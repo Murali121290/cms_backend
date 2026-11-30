@@ -36,6 +36,10 @@ OPTION_RE = re.compile(r"^(\*?)([A-Z])\.\t(.*)$", re.S)
 ORDER_ITEM_RE = re.compile(r"^(\d+)\.\t([A-Z])\.\t(.*)$", re.S)
 LOOSE_OPTION_RE = re.compile(r"^\s*\*?\s*\*?([A-Z])[.)]\s*\*?\s*\S")
 TF_RE = re.compile(r"^(\*?)(True|False)\.?$")
+# Combined matching item: "A.<TAB>Electrical fires [[Class A, Class B, *Class C]]"
+MATCH_ITEM_RE = re.compile(r"\[\[(.*)\]\]\s*$", re.S)
+# Completion (fill in the blank): the answer sits in the stem as [[answer]]
+COMPLETION_RE = re.compile(r"\[\[.*?\]\]", re.S)
 SHUFFLE_LOOSE_RE = re.compile(r"^\s*shuffle\s*:", re.I)
 TITLE_RE = re.compile(r"^Title:", re.I)
 LO_RE = re.compile(r"^Learning\s*Outcome\s*:", re.I)
@@ -84,7 +88,7 @@ class Question:
     stem: str
     raw: str
     idx: int
-    kind: str = "MC"  # MC | TF | ORDER | SA | EMPTY
+    kind: str = "MC"  # MC | TF | ORDER | SA | MATCH | COMP | EMPTY
     has_tab_error: bool = False
     order_positions: list[int] = field(default_factory=list)  # ORDER: the leading 1, 2, 3…
     options: list[Option] = field(default_factory=list)
@@ -401,6 +405,13 @@ def parse_docx(data: bytes, filename: str) -> ChapterFile:
         any(o.starred for o in q.options) or q.shuffle_line is not None
         for q in cf.questions
     )
+    for q in cf.questions:
+        if q.kind != "MC":
+            continue
+        if q.options and all(MATCH_ITEM_RE.search(o.text) for o in q.options):
+            q.kind = "MATCH"      # "A.<TAB>item [[choice, *correct, …]]" lines
+        elif not q.options and COMPLETION_RE.search(q.stem):
+            q.kind = "COMP"       # "… called [[conflict resolution]]."
     for q in cf.questions:
         if q.kind == "MC":
             if not q.options and q.shuffle_line is None:

@@ -20,6 +20,14 @@ import logging
 import re
 from pathlib import Path
 
+from app.processing.word_image_utils import (
+    append_image_to_xml_parent,
+    insert_unanchored_new_images,
+    iter_paragraph_drawing_elements,
+    renumber_drawing_ids,
+    snapshot_document_drawings,
+    snapshot_paragraph_drawings,
+)
 from app.utils.utils.structuring_lib.annotator import normalize_structural_tag_case
 
 logger = logging.getLogger("app.processing.xhtml_to_docx")
@@ -135,6 +143,8 @@ class XhtmlToDocxEngine:
         # to prevent parent-child double matching when list items contain styled paragraphs.
         html_paras = []
         for el in all_elements:
+            if any(parent.tag == "table" for parent in el.iterancestors()):
+                continue
             if el.tag == "li":
                 has_nested_block = any(child.tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6") for child in el.iterdescendants())
                 if has_nested_block:
@@ -145,7 +155,8 @@ class XhtmlToDocxEngine:
         for el in html_paras:
             is_page_break = el.tag in ("div", "hr") and "page-break" in (el.get("class") or "")
             raw_text = el.text_content().strip()
-            if not raw_text and not is_page_break:
+            has_img = el.find(".//img") is not None
+            if not raw_text and not is_page_break and not has_img:
                 continue
 
             if is_page_break:
@@ -165,19 +176,28 @@ class XhtmlToDocxEngine:
                     style_label = "Normal"
                 style_label = normalize_structural_tag_case(style_label)
 
+            if is_page_break:
+                clean_key = "__PAGE_BREAK__"
+            elif raw_text:
+                clean_key = self._clean(raw_text)
+            else:
+                clean_key = "__IMG__"
+
             html_entries.append({
-                "clean": self._clean(raw_text) if not is_page_break else "__PAGE_BREAK__",
+                "clean": clean_key,
                 "style": style_label,
                 "element": el,
+                "has_img": has_img,
             })
 
         # Also collect table cells
         html_table_cells = []
         for td_el in root.xpath("//table//td | //table//th"):
             cell_text = td_el.text_content().strip()
-            if cell_text:
+            cell_has_img = td_el.find(".//img") is not None
+            if cell_text or cell_has_img:
                 html_table_cells.append({
-                    "clean": self._clean(cell_text),
+                    "clean": self._clean(cell_text) if cell_text else "__IMG__",
                     "element": td_el,
                 })
 
@@ -187,15 +207,24 @@ class XhtmlToDocxEngine:
 
         # 2. ── Load DOCX and build paragraph index ───────────────────────────
         doc = Document(docx_path)
+        self._doc_drawings = snapshot_document_drawings(doc)
 
+        from docx.text.paragraph import Paragraph as _BodyPara
+        all_body_p_elems = list(doc.element.body.iter(qn("w:p")))
         docx_entries = []
+        para_idx_by_elem = {}
         para_map: list = []  # maps docx_entries index → doc.paragraphs index
 
         for i, para in enumerate(doc.paragraphs):
             text = para.text.strip()
-            if not text:
+            has_drawing = bool(iter_paragraph_drawing_elements(para._element))
+            if not text and not has_drawing:
                 continue
-            docx_entries.append({"clean": self._clean(text), "para": para})
+            para_idx_by_elem[para._element] = len(docx_entries)
+            docx_entries.append({
+                "clean": self._clean(text) if text else "__IMG__",
+                "para": para,
+            })
             para_map.append(i)
 
         if not docx_entries:
@@ -206,6 +235,7 @@ class XhtmlToDocxEngine:
         n_docx = len(docx_entries)
         docx_cursor = 0
         changes_applied = 0
+        last_matched_para = docx_entries[0]["para"]
 
         for html_entry in html_entries:
             h_clean = html_entry["clean"]
@@ -227,20 +257,61 @@ class XhtmlToDocxEngine:
 
             # Scan a window of 20 DOCX paragraphs ahead
             best_idx = -1
+            html_img_el = html_entry["element"].find(".//img") if html_entry.get("has_img") else None
+            html_is_existing_img = bool(
+                html_img_el is not None
+                and (html_img_el.get("data-drawing-id") or html_img_el.get("data-embed") or html_img_el.get("data-drawing-hash"))
+            )
             for offset in range(20):
                 i = docx_cursor + offset
                 if i >= n_docx:
                     break
                 d_clean = docx_entries[i]["clean"]
+                if h_clean == "__IMG__" or d_clean == "__IMG__":
+                    if h_clean == d_clean and html_is_existing_img:
+                        best_idx = i
+                        break
+                    continue
                 if h_clean == d_clean or (d_clean and d_clean in h_clean) or (h_clean and h_clean in d_clean):
                     best_idx = i
                     break
 
+            # Fallback to data-para-idx when text in an existing paragraph was edited
             if best_idx == -1:
-                # No match found — advance cursor conservatively
+                raw_pidx = html_entry["element"].get("data-para-idx")
+                if raw_pidx is not None:
+                    try:
+                        pidx = int(raw_pidx)
+                        if 0 <= pidx < len(all_body_p_elems):
+                            mapped_idx = para_idx_by_elem.get(all_body_p_elems[pidx])
+                            if mapped_idx is not None and mapped_idx >= docx_cursor:
+                                best_idx = mapped_idx
+                    except ValueError:
+                        pass
+
+            if best_idx == -1:
+                # If user pasted a brand-new image paragraph into HTML, create it in DOCX
+                if html_entry.get("has_img"):
+                    try:
+                        from docx.oxml import OxmlElement as _OxmlElement
+                        from docx.text.paragraph import Paragraph as _Paragraph
+                        new_p_el = _OxmlElement("w:p")
+                        last_matched_para._p.addnext(new_p_el)
+                        new_para = _Paragraph(new_p_el, doc)
+                        _ensure_paragraph_style(doc, new_style)
+                        try:
+                            new_para.style = new_style
+                        except Exception:
+                            self._force_style_xml(new_para, new_style)
+                        self._rebuild_paragraph_runs(new_para, html_entry["element"], username=username)
+                        last_matched_para = new_para
+                        changes_applied += 1
+                    except Exception as new_img_err:
+                        logger.warning(f"Could not insert new image paragraph: {new_img_err}")
                 continue
 
             para = docx_entries[best_idx]["para"]
+            last_matched_para = para
             docx_cursor = best_idx + 1
 
             # Apply the style
@@ -262,21 +333,11 @@ class XhtmlToDocxEngine:
                         f"'{para.text[:40]}': {xml_err}"
                     )
             
-            # Rebuild runs & text (bold, italic, track changes) with username
-            # Skip run rebuild if the paragraph contains drawings/images to preserve them losslessly
-            has_drawing = False
-            for draw_tag in ('w:drawing', 'w:pict'):
-                if para._element.find(f'.//{qn(draw_tag)}') is not None:
-                    has_drawing = True
-                    break
-
-            if not has_drawing:
-                try:
-                    self._rebuild_paragraph_runs(para, html_entry["element"], username=username)
-                except Exception as run_err:
-                    logger.warning(f"Could not rebuild runs for paragraph: {run_err}")
-            else:
-                logger.info(f"Preserved drawing/image runs in paragraph: '{para.text[:30]}'")
+            # Rebuild runs & text while preserving/updating drawings via snapshot
+            try:
+                self._rebuild_paragraph_runs(para, html_entry["element"], username=username)
+            except Exception as run_err:
+                logger.warning(f"Could not rebuild runs for paragraph: {run_err}")
 
         logger.info(
             f"Style patch: {changes_applied} paragraph(s) updated in {docx_path}"
@@ -289,9 +350,10 @@ class XhtmlToDocxEngine:
                 for cell in row.cells:
                     for para in cell.paragraphs:
                         text = para.text.strip()
-                        if not text:
+                        has_drawing = bool(iter_paragraph_drawing_elements(para._element))
+                        if not text and not has_drawing:
                             continue
-                        para_clean = self._clean(text)
+                        para_clean = self._clean(text) if text else "__IMG__"
 
                         # Find matching HTML cell
                         for html_cell in html_table_cells:
@@ -306,6 +368,13 @@ class XhtmlToDocxEngine:
 
         if table_cells_processed > 0:
             logger.info(f"Table cell formatting: {table_cells_processed} cell(s) updated")
+
+        # 3.6 ── Embed any top-level unanchored pasted images & ensure unique IDs ──
+        try:
+            insert_unanchored_new_images(root, doc)
+            renumber_drawing_ids(doc)
+        except Exception as img_err:
+            logger.warning(f"Failed to finalize pasted images: {img_err}")
 
         # 4. ── Apply final manuscript formatting (Times New Roman, 12pt, double spacing) ──
         try:
@@ -386,11 +455,13 @@ class XhtmlToDocxEngine:
         # Track unique revision IDs for this paragraph
         revision_id = [0]  # Use list to allow mutation in nested function
 
-        # 1. Clear all existing runs, ins, del, and hyperlink elements
         p_elem = para._element
+        para_drawings = snapshot_paragraph_drawings(p_elem)
+
+        # 1. Clear all existing runs, ins, del, hyperlink, and direct drawing elements
         for child in list(p_elem):
             tag_name = etree.QName(child.tag).localname
-            if tag_name in ('r', 'ins', 'del', 'hyperlink'):
+            if tag_name in ('r', 'ins', 'del', 'hyperlink', 'drawing', 'pict', 'object'):
                 p_elem.remove(child)
 
         # ISO 8601 timestamp with UTC timezone
@@ -581,6 +652,24 @@ class XhtmlToDocxEngine:
 
             current_xml_parent = parent_xml
             is_del = False
+
+            if tag == 'img':
+                append_image_to_xml_parent(
+                    current_xml_parent,
+                    para,
+                    el,
+                    para_drawings=para_drawings,
+                    doc_drawings=getattr(self, "_doc_drawings", None),
+                )
+                if el.tail:
+                    add_rich_run(
+                        parent_xml, el.tail,
+                        bold=bold, italic=italic, underline=underline,
+                        color=color, bg_color=bg_color, font_size=font_size, font_name=font_name,
+                        superscript=superscript, subscript=subscript, is_link=is_link,
+                        is_del=False, char_style=char_style
+                    )
+                return
 
             if tag == 'ins':
                 revision_id[0] += 1

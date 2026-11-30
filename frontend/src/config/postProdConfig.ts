@@ -51,6 +51,13 @@ export const POST_PROD_SERVICES: PostProdService[] = [
     enabled: true,
   },
   {
+    id: 'eoc-builder',
+    title: 'G-W EOC Builder',
+    description: 'Create EOC Word files from previous-edition chapters (.rtf / .docx) and answer keys: answers starred, Shuffle, Title, Learning Outcome and Reference lines added, then validated.',
+    icon: 'FilePlus2',
+    enabled: true,
+  },
+  {
     id: 'xml-conversion',
     title: 'PDF2XML Conversion',
     description: 'Upload PDFs and convert them into structured JATS or BITS XML formats with DTD validation.',

@@ -5,8 +5,8 @@ const CAPTION_CHAR_STYLES = new Set(["FigureCitation", "TableCitation", "FIG-NUM
 
 function isPipelineCharStyle(cls: string): boolean {
   if (!cls || cls.startsWith("tc-") || cls.startsWith("occurrence-")) return false;
-  // Equation wrappers belong to MathNode — never treat them as a char style.
-  if (cls === "math-node") return false;
+  // Equation and figure-image wrappers belong to MathNode / ImageNode — never treat as a char style.
+  if (cls === "math-node" || cls === "docx-figure-img") return false;
   if (cls.startsWith("bib_") || cls.startsWith("cite_")) return true;
   if (CAPTION_CHAR_STYLES.has(cls)) return true;
   if (/^[a-z0-9_-]+$/i.test(cls) && cls.length > 1) return true; // formatting styles: bold, italic, kt, sansitalic, etc.

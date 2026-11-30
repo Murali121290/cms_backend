@@ -162,13 +162,13 @@ def test_file_wide_wrong_prefix_reported_once():
 
 def test_title_rules():
     long_q = "The Industrial Revolution could not have taken place without the cheap, convenient power of the _____."
-    ok = q_block(1, long_q, GOOD_OPTS, title="The Industrial Revolution could not have taken place …")
+    ok = q_block(1, long_q, GOOD_OPTS, title="The Industrial Revolution could not have taken place...")
     assert "T1" not in rules(run(ok), "error")
     no_ellipsis = q_block(1, long_q, GOOD_OPTS, title="The Industrial Revolution could not have taken place")
     assert "T1" in rules(run(no_ellipsis), "error")
-    typo = q_block(1, long_q, GOOD_OPTS, title="The Industrial Revolutions could not have taken place …")
+    typo = q_block(1, long_q, GOOD_OPTS, title="The Industrial Revolutions could not have taken place...")
     assert "T1" in rules(run(typo), "error")
-    mid_word = q_block(1, long_q, GOOD_OPTS, title="The Industrial Revolution could not have taken pla …")
+    mid_word = q_block(1, long_q, GOOD_OPTS, title="The Industrial Revolution could not have taken pla...")
     assert "T1" in rules(run(mid_word), "error")
     mismatch = q_block(1, "Cast iron plates are affected by temperature changes.", ["*True", "False"],
                        shuffle=False, title="Cast iron plates are affected by temperature.")
@@ -283,11 +283,11 @@ def test_fixer_title_regenerated_but_typo_left_for_human():
     wrong = q_block(1, long_q, GOOD_OPTS, title="Something else entirely")
     out, fixes, _ = fix_and_lines(wrong)
     assert "Title: " + make_title(long_q) in out
-    assert make_title(long_q).endswith(" …") and len(make_title(long_q)) <= 60
+    assert make_title(long_q).endswith("...") and len(make_title(long_q)) <= 60
     typo_q = "What type of workholding de2vices are most likely to be used on a lathe?"
-    typo = q_block(1, typo_q, GOOD_OPTS, title="What type of workholding devices are most likely to be …")
+    typo = q_block(1, typo_q, GOOD_OPTS, title="What type of workholding devices are most likely to be...")
     out, fixes, _ = fix_and_lines(typo)
-    assert "Title: What type of workholding devices are most likely to be …" in out
+    assert "Title: What type of workholding devices are most likely to be..." in out
     assert not any(f.rule == "T1" for f in fixes)
 
 
@@ -389,7 +389,7 @@ def test_stray_title_after_reference_two_dot_title_and_lo_hyphen_are_fixed():
     assert {"T1", "L1", "R2"} <= set(rules(issues, "error"))
     out, fixes, fixed = fix_and_lines(lines)
     assert "Title: lines in all buildings." not in out
-    assert "Title: Pressure pipe and fittings are required for drain/waste …" in out
+    assert "Title: Pressure pipe and fittings are required for drain/waste..." in out
     assert "Learning Outcome: 5.1" in out
     assert [i for i in check_run([parse_docx(fixed, "machfun2028_tx_ch05.docx")], PREFIX) if i.severity == "error"] == []
 
@@ -399,10 +399,10 @@ def test_title_of_60_chars_or_fewer_gets_no_warning_or_info():
     a = q_block(1, "First", GOOD_OPTS, title="First.")
     # question ≤ 60 chars but title shortened (was a warning)
     b = q_block(2, "Steel parts are often hardened by heating and quenching them.", GOOD_OPTS,
-                title="Steel parts are often hardened by heating and …")
+                title="Steel parts are often hardened by heating and...")
     # short title when one more word would fit (was a warning)
     long_q = "Installation of HVAC systems is the primary responsibility of the mechanical contractor."
-    c = q_block(3, long_q, GOOD_OPTS, title="Installation of HVAC systems is the primary …")
+    c = q_block(3, long_q, GOOD_OPTS, title="Installation of HVAC systems is the primary...")
     issues = run(a + b + c)
     assert not any(i.rule == "T1" and i.severity in ("warning", "info") for i in issues)
     # …but real errors on short titles are still reported
@@ -418,18 +418,18 @@ def test_title_length_counts_the_ellipsis_ending():
     from app.domains.post_prod.eoc_validator.rules import title_text_length
     body = "The Industrial Revolution could not have taken place without"  # 60 characters
     assert len(body) == 60
-    # whatever the current ending, it is counted as the required ' …' (2 chars)
-    for ending in (" …", "…", "...", ".."):
-        assert title_text_length(body + ending) == 62
+    # whatever the current ending, it is counted as the required '...' (3 chars)
+    for ending in ("...", " ...", "…", " …", "..", "...."):
+        assert title_text_length(body + ending) == 63
     assert title_text_length("First.") == 6  # full (not shortened) title: counted as is
 
 
 def test_title_over_60_including_ellipsis_is_error_and_rebuilt():
     q = "The Industrial Revolution could not have taken place without the cheap, convenient power of the _____."
-    lines = q_block(1, q, GOOD_OPTS, title="The Industrial Revolution could not have taken place without …")  # 62
+    lines = q_block(1, q, GOOD_OPTS, title="The Industrial Revolution could not have taken place without...")  # 62
     assert any(i.rule == "T1" and "60 characters or fewer" in i.message for i in run(lines) if i.severity == "error")
     out, _, fixed = fix_and_lines(lines)
-    new = "The Industrial Revolution could not have taken place …"
+    new = "The Industrial Revolution could not have taken place..."
     assert "Title: " + new in out and len(new) <= 60
     assert not any(i.rule == "T1" for i in check_run([parse_docx(fixed, "machfun2028_tx_ch05.docx")], PREFIX))
 
@@ -444,8 +444,8 @@ def test_short_question_title_must_be_whole_question_and_is_fixed():
 
 
 @pytest.mark.parametrize("title,expected", [
-    ("Machinists can attain professional…", "Machinists can attain professional _____ through …"),
-    ("The introduction of the microchip in the…", "The introduction of the microchip in the mid-1970s led to …"),
+    ("Machinists can attain professional…", "Machinists can attain professional _____ through..."),
+    ("The introduction of the microchip in the…", "The introduction of the microchip in the mid-1970s led to..."),
 ])
 def test_too_short_title_is_error_and_rebuilt(title, expected):
     stems = {
@@ -462,41 +462,43 @@ def test_too_short_title_is_error_and_rebuilt(title, expected):
 
 def test_short_title_ok_when_next_word_does_not_fit():
     stem = "Which of the following is not a useful industrial application of robots?"
-    lines = q_block(1, stem, GOOD_OPTS, title="Which of the following is not a useful industrial …")  # 49 + 'application' > 60
+    lines = q_block(1, stem, GOOD_OPTS, title="Which of the following is not a useful industrial...")  # 49 + 'application' > 60
     assert not any(i.rule == "T1" for i in run(lines))
 
 
 def test_title_dropping_only_a_blank_is_fine():
     q = "The recommended minimum bending radius for 1/2 PEX is _____."
     lines = q_block(1, q, ["A.\t10", "B.\t9", "C.\t7", "*D.\t5"], shuffle=False,
-                    title="The recommended minimum bending radius for 1/2 PEX is …")
+                    title="The recommended minimum bending radius for 1/2 PEX is...")
     assert not any(i.rule == "T1" and i.severity in ("error", "warning") for i in run(lines))
 
 
-def test_three_dot_title_is_error_and_fixed_to_ellipsis():
-    long_q = "According to National Safety Council statistics, the most common injuries are _____."
-    lines = q_block(1, long_q, GOOD_OPTS, title="According to National Safety Council statistics, the most...")
-    assert "T1" in rules(run(lines), "error")
-    out, fixes, fixed = fix_and_lines(lines)
-    assert "Title: According to National Safety Council statistics, the most …" in out
-    # tracked change touches only the dots
-    body = docx.Document(io.BytesIO(fixed)).element.body
-    assert ["".join(t.text for t in e.iter(qn("w:delText"))) for e in body.iter(qn("w:del"))] == ["..."]
-    assert ["".join(t.text for t in e.iter(qn("w:t"))) for e in body.iter(qn("w:ins"))] == [" …"]
-    assert [i for i in check_run([parse_docx(fixed, "machfun2028_tx_ch05.docx")], PREFIX) if i.severity == "error"] == []
+TITLE_BODY = "According to National Safety Council statistics, the most"
+TITLE_Q = "According to National Safety Council statistics, the most common injuries are _____."
 
 
-def test_ellipsis_without_space_is_error_and_space_added():
-    long_q = "According to National Safety Council statistics, the most common injuries are _____."
-    lines = q_block(1, long_q, GOOD_OPTS, title="According to National Safety Council statistics, the most…")
-    assert any(i.rule == "T1" and "space" in i.message for i in run(lines) if i.severity == "error")
+def test_three_periods_without_space_is_the_correct_title_ending():
+    lines = q_block(1, TITLE_Q, GOOD_OPTS, title=TITLE_BODY + "...")
+    assert "T1" not in rules(run(lines), "error")
+    out, fixes, _ = fix_and_lines(lines)
+    assert "Title: " + TITLE_BODY + "..." in out and not any(f.rule == "T1" for f in fixes)
+
+
+@pytest.mark.parametrize("ending,message", [
+    (" …", "ellipsis character"), ("…", "ellipsis character"), (" ...", "Space before"),
+    ("..", "two dots"), ("....", "four or more dots"),
+])
+def test_wrong_title_ending_is_error_and_fixed_to_three_periods(ending, message):
+    lines = q_block(1, TITLE_Q, GOOD_OPTS, title=TITLE_BODY + ending)
+    assert any(i.rule == "T1" and message in i.message for i in run(lines) if i.severity == "error")
     out, fixes, fixed = fix_and_lines(lines)
-    assert "Title: According to National Safety Council statistics, the most …" in out
-    assert any("space before the ellipsis" in f.action for f in fixes)
-    # only a space is inserted; the existing '…' stays
+    assert "Title: " + TITLE_BODY + "..." in out
+    assert any(f.rule == "T1" and "with '...'" in f.action for f in fixes)
+    # tracked change touches only the ending
     body = docx.Document(io.BytesIO(fixed)).element.body
-    assert ["".join(t.text for t in e.iter(qn("w:t"))) for e in body.iter(qn("w:ins"))] == [" "]
-    assert list(body.iter(qn("w:del"))) == []
+    deleted = "".join(t.text for e in body.iter(qn("w:del")) for t in e.iter(qn("w:delText")))
+    inserted = "".join(t.text for e in body.iter(qn("w:ins")) for t in e.iter(qn("w:t")))
+    assert len(deleted) <= len(ending) and len(inserted) <= 3
     assert [i for i in check_run([parse_docx(fixed, "machfun2028_tx_ch05.docx")], PREFIX) if i.severity == "error"] == []
 
 
@@ -680,7 +682,7 @@ def test_hyphenated_learning_outcomes_and_short_answer():
     # Q1: Short answer question with hyphenated LO
     d.add_paragraph("1.\tExplain the difference between a good, a service, and an idea.")
     d.add_paragraph("A good is a physical item that can be touched. A service is an action that one person performs.")
-    d.add_paragraph("Title: Explain the difference between a good, a service, and an …")
+    d.add_paragraph("Title: Explain the difference between a good, a service, and an...")
     d.add_paragraph("Learning Outcome: 1.2-1")
     d.add_paragraph("Reference: md6e_2028_eoc01_001")
 
@@ -739,7 +741,7 @@ def test_fill_in_the_blank_title_matching():
     # 4. Truncated title with blank (50-60 chars)
     s4 = "A(n) [[standard]] is a means to measure how well you achieve your long-term goals in life."
     q4 = Question(number=9, idx=3, raw="9.\t" + s4, stem=s4)
-    assert check_title(q4, "A(n) _____ is a means to measure how well you achieve …") == []
+    assert check_title(q4, "A(n) _____ is a means to measure how well you achieve...") == []
 
     # 5. Multiple blanks
     s5 = "[[Human]] resources and [[nonhuman]] resources help people meet needs."
@@ -758,7 +760,7 @@ def test_fill_in_the_blank_title_matching():
     gen_title = make_title(long_blank_stem)
     assert "[[" not in gen_title
     assert "_____ " in gen_title
-    assert gen_title.endswith(" …")
+    assert gen_title.endswith("...")
     assert len(gen_title) <= 60
 
 

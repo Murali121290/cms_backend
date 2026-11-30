@@ -8,6 +8,8 @@ from fractions import Fraction
 from typing import Optional
 
 from .parser import (
+    COMPLETION_RE,
+    MATCH_ITEM_RE,
     ChapterFile,
     LOOSE_OPTION_RE,
     LOOSE_QUESTION_RE,
@@ -101,6 +103,10 @@ def shuffle_decision(q: Question) -> tuple[Optional[bool], str, bool]:
     """
     if q.kind == "TF":
         return False, "True/False question", False
+    if q.kind == "MATCH":
+        return False, "matching question", False
+    if q.kind == "COMP":
+        return False, "completion (fill-in-the-blank) question", False
     if q.kind == "ORDER":
         return None, "ordering question", True
     texts = [o.text for o in q.options]
@@ -186,17 +192,17 @@ def check_title(q: Question, title: str) -> list[tuple[str, str]]:
     return results
 
 
-_TITLE_ENDING_RE = re.compile(r"\s*(…|\.{2,3})\s*$")
-ELLIPSIS_END = " …"
+_TITLE_ENDING_RE = re.compile(r"\s*(…|\.{2,})\s*$")
+ELLIPSIS_END = "..."  # client rule: three periods, no space before them
 
 
 def title_text_length(title: str) -> int:
     """Length of the title as it will be once its ending is correct.
 
-    A shortened title is counted with the required ending ' …' (2 characters),
-    whatever ending it has now ('...', '..', '…'), so the count never changes
-    when the fixer corrects the ending. The 60-character limit applies to the
-    whole title, ' …' included."""
+    A shortened title is counted with the required ending '...' (3 characters),
+    whatever ending it has now (' …', '…', '..', ' ...'), so the count never
+    changes when the fixer corrects the ending. The 60-character limit applies
+    to the whole title, '...' included."""
     t = normalize_blanks(title.strip())
     body = _TITLE_ENDING_RE.sub("", t)
     return len(body) + len(ELLIPSIS_END) if body != t else len(t)
@@ -213,16 +219,18 @@ def _check_title(q: Question, title: str) -> list[tuple[str, str]]:
     ns = _norm_quotes(normalize_blanks(stem))
     nt = _norm_quotes(normalize_blanks(t))
     if re.search(r"(?<!\.)\.\.$", nt):
-        return [(ERROR, "Title ends with two dots '..' — a shortened title must end with a space and the ellipsis ' …'")]
+        return [(ERROR, "Title ends with two dots '..' — a shortened title must end with three periods '...' (no space before)")]
+    if re.search(r"\.{4,}$", nt):
+        return [(ERROR, "Title ends with four or more dots — a shortened title must end with three periods '...' (no space before)")]
     ellipsis = nt.endswith("…")
     three_dots = nt.endswith("...")
     body = nt[:-1] if ellipsis else (nt[:-3] if three_dots else nt)
-    body = body.rstrip()
 
-    if three_dots:
-        out.append((ERROR, "Title ends with three dots '...' — must end with a space and the ellipsis ' …'"))
-    elif ellipsis and not nt.endswith(" …"):
-        out.append((ERROR, "No space before the ellipsis — must end with a space and the ellipsis ' …'"))
+    if ellipsis:
+        out.append((ERROR, "Title ends with the ellipsis character '…' — must end with three periods '...' (no space before)"))
+    elif three_dots and body != body.rstrip():
+        out.append((ERROR, "Space before '...' — a shortened title must end with three periods '...' with no space before"))
+    body = body.rstrip()
 
     if not (ellipsis or three_dots):
         # Full question expected.
@@ -232,7 +240,7 @@ def _check_title(q: Question, title: str) -> list[tuple[str, str]]:
             out.append((INFO, "Title differs from the question only by a trailing period"))
             return out
         if ns.startswith(nt):
-            out.append((ERROR, "Title is a shortened question but does not end with a space and the ellipsis ' …'"))
+            out.append((ERROR, "Title is a shortened question but does not end with three periods '...'"))
         else:
             out.append((ERROR, "Title does not match the question text"))
         return out
@@ -250,17 +258,19 @@ def _check_title(q: Question, title: str) -> list[tuple[str, str]]:
     nxt = ns[len(body):len(body) + 1]
     if nxt and nxt.isalnum() and body and body[-1].isalnum():
         out.append((ERROR, "Title is cut in the middle of a word"))
-    # Lengths include the required ending ' …' (the whole title must be ≤ 60).
+    # Lengths include the required ending '...' (the whole title must be ≤ 60).
     full_len = len(body) + len(ELLIPSIS_END)
     if full_len > 60:
-        out.append((ERROR, f"Title is {full_len} characters including ' …' — the whole title must be 60 characters or fewer"))
+        out.append((ERROR, f"Title is {full_len} characters including '...' — the whole title must be 60 characters or fewer"))
     elif len(ns) > 60:
         # "First approximately 50–60 characters, end at a full word": a title
         # under 50 is too short only if at least one more full word still fits in 60.
-        rest = ns[len(body):].lstrip()
-        next_word = rest.split(" ", 1)[0] if rest else ""
-        if full_len < 50 and next_word and len(body) + 1 + len(next_word) + len(ELLIPSIS_END) <= 60:
-            out.append((ERROR, f"Title is too short ({full_len} characters including ' …') — more of the question fits; "
+        # The next whole word, with any punctuation in between: after "…moral system"
+        # comes ", caregivers", so the longer title would be "…system, caregivers...".
+        nxt = re.match(r"\S*\s+\S+", ns[len(body):])
+        grow = len(nxt.group(0).rstrip(",;:—–-")) if nxt else 0
+        if full_len < 50 and grow and len(body) + grow + len(ELLIPSIS_END) <= 60:
+            out.append((ERROR, f"Title is too short ({full_len} characters including '...') — more of the question fits; "
                                "use about 50–60 characters ending at a full word"))
     return out
 
@@ -434,6 +444,29 @@ def check_file(cf: ChapterFile, reference_prefix: str, assessment_type: str = "a
             if sorted(letters) != sorted(exp):
                 add("O1", ERROR, f"Ordering letters {', '.join(letters)} should use each of {', '.join(sorted(exp))} exactly once", q, q.raw, q.idx)
             add("SH3", WARNING, "Ordering question — confirm by hand whether 'Shuffle: True' is wanted (the rules don't cover this type)", q, q.raw, q.idx)
+        elif q.kind == "MATCH":
+            letters = [o.letter for o in q.options]
+            exp = [chr(ord("A") + i) for i in range(len(letters))]
+            if letters != exp:
+                add("O1", ERROR, f"Matching item letters are {', '.join(letters)} — expected {', '.join(exp)} in order", q, q.raw, q.idx)
+            base = None
+            for o in q.options:
+                m = MATCH_ITEM_RE.search(o.text)
+                choices = [c.strip() for c in m.group(1).split(",")] if m else []
+                stars = sum(1 for c in choices if c.startswith("*"))
+                if not choices or any(not c.lstrip("*").strip() for c in choices):
+                    add("M1", ERROR, f"Matching item {o.letter} has an empty choice inside [[ ]]", q, o.raw, o.idx)
+                if stars != 1:
+                    add("M1", ERROR, f"Matching item {o.letter} has {stars} choices marked with * — exactly one expected", q, o.raw, o.idx)
+                plain = [c.lstrip("*").strip() for c in choices]
+                if base is None:
+                    base = plain
+                elif plain != base:
+                    add("M1", ERROR, f"Matching item {o.letter} lists different choices from item A — every item must list the same choices in the same order", q, o.raw, o.idx)
+        elif q.kind == "COMP":
+            for ans in COMPLETION_RE.findall(q.stem):
+                if not ans[2:-2].strip():
+                    add("C1", ERROR, "Empty answer in [[ ]] — the blank must hold the answer", q, q.raw, q.idx)
         elif q.kind == "SA":
             pass
 
@@ -594,7 +627,7 @@ def check_run(files: list[ChapterFile], reference_prefix: str, assessment_type: 
         if not has_any_mc:
             for cf in files:
                 for q in cf.questions:
-                    if q.kind != "EMPTY":
+                    if q.kind not in ("EMPTY", "MATCH", "COMP"):
                         q.kind = "SA"
 
     issues: list[Issue] = []

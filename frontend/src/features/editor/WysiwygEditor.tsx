@@ -68,6 +68,7 @@ import {
   CheckCircle2,
   Sigma,
   Omega,
+  Image as ImageIcon,
   Eye,
   EyeOff,
   Keyboard,
@@ -95,7 +96,7 @@ import { MathNode } from "./MathNode";
 import { convertMathForSave } from "./convertMathForSave";
 import { SdtBlock } from "./SdtBlock";
 import { SdtInline } from "./SdtInline";
-import { ImageNode } from "./ImageNode";
+import { ImageNode, readFileAsDataUrl, normalizeWordClipboardHtml } from "./ImageNode";
 import { SpecialSpaceMarks } from "./SpecialSpaceMarks";
 import { SpecialCharPicker, insertSpecialChar } from "./SpecialCharPicker";
 
@@ -253,7 +254,16 @@ function extractParagraphs(html: string): string[] {
   const blocks = Array.from(
     doc.body.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li"),
   );
-  const lines = blocks.map((el) => (el.textContent || "").replace(/\s+/g, " ").trim());
+  const lines = blocks.map((el) => {
+    const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+    if (text) return text;
+    const img = el.querySelector("img");
+    if (img) {
+      const alt = (img.getAttribute("alt") || "").trim();
+      return alt ? `[Image: ${alt}]` : "[Image]";
+    }
+    return "";
+  });
   // If the parser produced no block-level children (e.g. raw text), fall back
   // to the whole body text content.
   if (lines.length === 0) {
@@ -704,6 +714,8 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
     const [showSpecialChars, setShowSpecialChars] = useState(false);
     const closeSpecialChars = useCallback(() => setShowSpecialChars(false), []);
     const specialCharAnchorRef = useRef<HTMLDivElement>(null);
+    const imageInputRef = useRef<HTMLInputElement>(null);
+    const liveEditorRef = useRef<any>(null);
     const [currentFontSize, setCurrentFontSize] = useState("default");
     const [currentFontFamily, setCurrentFontFamily] = useState("default");
 
@@ -768,6 +780,84 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           class:
             "prose prose-sm focus:outline-none max-w-none px-0 py-0 text-base leading-relaxed",
         },
+        handlePaste: (_view, event) => {
+          const dt = event.clipboardData;
+          if (!dt) return false;
+          const imgFiles: File[] = [];
+          for (const item of Array.from(dt.items || [])) {
+            if (item.kind === "file" && item.type.startsWith("image/")) {
+              const f = item.getAsFile();
+              if (f) imgFiles.push(f);
+            }
+          }
+          if (imgFiles.length === 0 && dt.files) {
+            for (const f of Array.from(dt.files)) {
+              if (f.type.startsWith("image/")) imgFiles.push(f);
+            }
+          }
+          if (imgFiles.length === 0) return false;
+
+          const pastedHtml = dt.getData("text/html") || "";
+          const hasWordFileImg = /<img[^>]+src=["'](?:file:|cid:)/i.test(pastedHtml);
+          const hasPlainText = Boolean((dt.getData("text/plain") || "").trim());
+
+          // Intercept when clipboard carries a Word file:// image or raw image binary
+          if (!hasWordFileImg && pastedHtml.trim() && hasPlainText) {
+            return false;
+          }
+
+          event.preventDefault();
+          void (async () => {
+            const ed = liveEditorRef.current;
+            if (!ed || ed.isDestroyed) return;
+            try {
+              const firstDataUri = await readFileAsDataUrl(imgFiles[0]);
+              if (hasWordFileImg) {
+                const { html: normalized, replacedCount } = normalizeWordClipboardHtml(
+                  pastedHtml,
+                  firstDataUri,
+                );
+                if (replacedCount > 0) {
+                  ed.chain().focus().insertContent(normalized).run();
+                  return;
+                }
+              }
+              for (const f of imgFiles) {
+                const dataUri = f === imgFiles[0] ? firstDataUri : await readFileAsDataUrl(f);
+                ed.chain().focus().insertImage({ src: dataUri, alt: f.name || "Pasted image" }).run();
+              }
+            } catch (err) {
+              console.error("[WysiwygEditor] Failed to paste image:", err);
+            }
+          })();
+          return true;
+        },
+        handleDrop: (view, event, _slice, moved) => {
+          if (moved) return false;
+          const files = Array.from(event.dataTransfer?.files || []).filter((f) =>
+            f.type.startsWith("image/"),
+          );
+          if (files.length === 0) return false;
+
+          event.preventDefault();
+          const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+          void (async () => {
+            const ed = liveEditorRef.current;
+            if (!ed || ed.isDestroyed) return;
+            try {
+              if (coords?.pos != null) {
+                ed.chain().focus().setTextSelection(coords.pos).run();
+              }
+              for (const f of files) {
+                const dataUri = await readFileAsDataUrl(f);
+                ed.chain().focus().insertImage({ src: dataUri, alt: f.name || "Dropped image" }).run();
+              }
+            } catch (err) {
+              console.error("[WysiwygEditor] Failed to drop image:", err);
+            }
+          })();
+          return true;
+        },
       },
       onUpdate: () => {
         setIsDirty(true);
@@ -781,6 +871,8 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         }
       },
     });
+
+    liveEditorRef.current = editor;
 
     const prevInitialContentRef = useRef<string | null>(null);
 
@@ -1903,6 +1995,28 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
               <Sigma className="w-4 h-4 text-amber-500" />
             </ToolbarButton>
 
+            {/* Insert Image Button */}
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file || !editor) return;
+                void readFileAsDataUrl(file).then((dataUri) => {
+                  editor.chain().focus().insertImage({ src: dataUri, alt: file.name || "Image" }).run();
+                });
+              }}
+            />
+            <ToolbarButton
+              onClick={() => imageInputRef.current?.click()}
+              title="Insert Image"
+            >
+              <ImageIcon className="w-4 h-4 text-sky-500" />
+            </ToolbarButton>
+
             {/* Insert Symbol / Special Space picker */}
             <div ref={specialCharAnchorRef} data-special-char-toggle>
               <ToolbarButton
@@ -2722,6 +2836,26 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         }
         .sdt-inline[data-alias*="Bib"]::before, .sdt-inline[data-alias*="Ref"]::before {
           background: #6366f1 !important;
+        }
+
+        /* ── Word & Pasted Images ─────────────────────────────────────────── */
+        .ProseMirror img {
+          max-width: 100%;
+          height: auto;
+          border-radius: 4px;
+        }
+        .ProseMirror img[data-display="block"] {
+          display: block;
+          margin: 10px auto;
+        }
+        .ProseMirror img[data-display="inline"] {
+          display: inline-block;
+          vertical-align: middle;
+          margin: 0 3px;
+        }
+        .ProseMirror img.ProseMirror-selectednode {
+          outline: 2px solid #2563eb;
+          outline-offset: 2px;
         }
 
         /* ── Special spaces (on-screen markers only, never saved) ───────── */
