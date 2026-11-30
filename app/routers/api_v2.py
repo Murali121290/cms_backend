@@ -10602,7 +10602,7 @@ def _resolve_transition_extra_vars(
     curr_stage_cfg = _get_stage_notification_config(client_identifier, current_stage, workflow_name=wf_name, db=db)
     curr_emails, curr_lead_email, curr_group_email, curr_lead_username = _extract_stage_owner_recipients(curr_stage_cfg, db=db)
 
-    # Resolve Project Manager
+    # Resolve Project Manager & Hybrid Project Manager
     pm_email = None
     pm_name = "Project Manager"
     pm_username = getattr(project, "project_manager", None) or getattr(chapter, "project_manager_name", None)
@@ -10612,6 +10612,20 @@ def _resolve_transition_extra_vars(
             pm_email = pm_user.email
             full_n = f"{pm_user.first_name or ''} {pm_user.last_name or ''}".strip()
             pm_name = full_n if full_n else pm_user.username
+
+    hybrid_pm_email = None
+    hybrid_pm_name = ""
+    hybrid_pm_username = getattr(project, "hybrid_project_manager", None)
+    if hybrid_pm_username:
+        h_user = db.execute(select(User).where(User.username == hybrid_pm_username)).scalars().first()
+        if h_user:
+            hybrid_pm_email = h_user.email
+            full_hn = f"{h_user.first_name or ''} {h_user.last_name or ''}".strip()
+            hybrid_pm_name = full_hn if full_hn else h_user.username
+
+    # Combine all PM emails (primary PM + hybrid PM)
+    all_pm_emails = [e for e in [pm_email, hybrid_pm_email] if e]
+    all_pm_emails_str = ", ".join(all_pm_emails) if all_pm_emails else (pm_email or "")
 
     # Fallback team email for next stage
     def_next_team = None
@@ -10644,8 +10658,10 @@ def _resolve_transition_extra_vars(
         "{stage_group_email}": curr_group_email or (curr_emails[-1] if curr_emails else ""),
         "{stage_owner_name}": curr_owner_display,
         "{next_stage_owner_name}": next_owner_display,
-        "{project_manager_email}": pm_email or "",
+        "{project_manager_email}": all_pm_emails_str,
         "{project_manager_name}": pm_name,
+        "{hybrid_project_manager_email}": hybrid_pm_email or "",
+        "{hybrid_project_manager_name}": hybrid_pm_name,
     }
 
 

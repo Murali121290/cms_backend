@@ -511,21 +511,37 @@ def _send_planning_approved_email(
         if not pm_name:
             pm_name = pm_ident
 
+        # Resolve Hybrid PM
+        hybrid_pm_email = None
+        hybrid_pm_ident = getattr(project, "hybrid_project_manager", None)
+        if hybrid_pm_ident:
+            h_u = db.query(User).filter(
+                or_(User.username == hybrid_pm_ident, User.email == hybrid_pm_ident)
+            ).first()
+            if h_u and h_u.email:
+                hybrid_pm_email = h_u.email.strip()
+
         configured_cc = planning_cfg.get("cc") or ["{project_manager_email}"]
         for item in configured_cc:
-            if item == "{project_manager_email}" and pm_email:
-                if pm_email.lower() not in seen_cc:
+            if item == "{project_manager_email}":
+                if pm_email and pm_email.lower() not in seen_cc:
                     seen_cc.add(pm_email.lower())
                     final_cc.append(pm_email)
+                if hybrid_pm_email and hybrid_pm_email.lower() not in seen_cc:
+                    seen_cc.add(hybrid_pm_email.lower())
+                    final_cc.append(hybrid_pm_email)
             elif item and "@" in item and "{" not in item:
                 if item.lower() not in seen_cc:
                     seen_cc.add(item.lower())
                     final_cc.append(item.strip())
 
-        # Always ensure Project Manager is added in CC if not already present
+        # Always ensure Project Manager and Hybrid Project Manager are added in CC if not already present
         if pm_email and pm_email.lower() not in seen_cc:
             seen_cc.add(pm_email.lower())
             final_cc.append(pm_email)
+        if hybrid_pm_email and hybrid_pm_email.lower() not in seen_cc:
+            seen_cc.add(hybrid_pm_email.lower())
+            final_cc.append(hybrid_pm_email)
 
         # 4. Fetch planning schedule details
         sds = db.query(StageDetail).filter(

@@ -172,8 +172,15 @@ AVAILABLE_VARIABLES = [
     {
         "key": "{project_manager_email}",
         "label": "Project Manager Email",
-        "description": "Assigned Project Manager email from project record",
+        "description": "Assigned Project Manager (and Hybrid PM) email from project record",
         "sample": "pm.editorial@example.com",
+        "category": "Project"
+    },
+    {
+        "key": "{hybrid_project_manager_email}",
+        "label": "Hybrid Project Manager Email",
+        "description": "Assigned Hybrid Project Manager email from project record",
+        "sample": "hybrid.pm@example.com",
         "category": "Project"
     },
     {
@@ -181,6 +188,13 @@ AVAILABLE_VARIABLES = [
         "label": "Project Manager Name",
         "description": "Assigned Project Manager full display name",
         "sample": "John Smith",
+        "category": "Project"
+    },
+    {
+        "key": "{hybrid_project_manager_name}",
+        "label": "Hybrid Project Manager Name",
+        "description": "Assigned Hybrid Project Manager full display name",
+        "sample": "Murali",
         "category": "Project"
     },
     {

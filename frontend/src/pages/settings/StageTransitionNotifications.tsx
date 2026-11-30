@@ -1784,9 +1784,17 @@ export function StageTransitionNotifications() {
                           type="button"
                           onClick={() => handleAddCcEmail('{project_manager_email}')}
                           className="text-primary hover:underline font-mono font-semibold"
-                          title="Assigned Project Manager email from project record"
+                          title="Assigned Project Manager (and Hybrid PM) email from project record"
                         >
                           +ProjectManager
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddCcEmail('{hybrid_project_manager_email}')}
+                          className="text-primary hover:underline font-mono font-semibold"
+                          title="Assigned Hybrid Project Manager email from project record"
+                        >
+                          +HybridPM
                         </button>
                         <button
                           type="button"
