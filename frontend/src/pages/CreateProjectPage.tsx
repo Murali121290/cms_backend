@@ -588,7 +588,21 @@ export function CreateProjectPage() {
     return map
   }, [allWorkflowStages])
 
-  const workflowNames = useMemo(() => Array.from(workflowMap.keys()), [workflowMap])
+  // Filter workflows available to the selected division code (or all if none restricted)
+  const workflowNames = useMemo(() => {
+    return Array.from(workflowMap.entries())
+      .filter(([_, stages]) => {
+        const divs = stages[0]?.division_codes ?? []
+        // If no division restrictions are set, it is globally available
+        if (divs.length === 0) return true
+
+        // Check matching division_code
+        return form.division_code
+          ? divs.some(d => d.trim().toLowerCase() === form.division_code?.trim().toLowerCase())
+          : true
+      })
+      .map(([name]) => name)
+  }, [workflowMap, form.division_code])
 
   function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
     const hasLinks = stages.some(s => s.previous_stage || s.next_stage)

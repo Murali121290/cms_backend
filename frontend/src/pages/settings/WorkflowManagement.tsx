@@ -8,11 +8,14 @@ import { workflowsApi } from '@/api/workflows'
 import type { WorkflowStage, StageEntry } from '@/api/workflows'
 import { stagesApi } from '@/api/stages'
 import type { Stage } from '@/api/stages'
+import { clientsApi } from '@/api/clients'
+import type { Client } from '@/api/clients'
 import { projectsApi } from '@/api/projects'
 import { toast } from '@/store/useToastStore'
 import { Modal, ConfirmDialog } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
+import { MultiSelect } from '@/components/ui/MultiSelect'
 import { Spinner, FullPageSpinner } from '@/components/ui/Spinner'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -34,40 +37,42 @@ function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
 
 function buildLinkedList(names: string[]): StageEntry[] {
   return names.map((name, i) => ({
-    stage_name:     name,
+    stage_name: name,
     previous_stage: i > 0 ? names[i - 1] : null,
-    next_stage:     i < names.length - 1 ? names[i + 1] : null,
+    next_stage: i < names.length - 1 ? names[i + 1] : null,
   }))
 }
 
 // ── WorkflowModal ─────────────────────────────────────────────────────────────
 
 interface WorkflowModalProps {
-  isOpen:        boolean
-  onClose:       () => void
-  onSaved:       (name: string, stages: WorkflowStage[]) => void
-  editName:      string | null   // null = create mode
-  editStages:    WorkflowStage[]
-  initName?:     string          // pre-fill for clone
-  masterStages:  Stage[]
-  usageCount:    number
+  isOpen: boolean
+  onClose: () => void
+  onSaved: (name: string, stages: WorkflowStage[]) => void
+  editName: string | null   // null = create mode
+  editStages: WorkflowStage[]
+  initName?: string          // pre-fill for clone
+  masterStages: Stage[]
+  usageCount: number
+  clients: Client[]
 }
 
 function WorkflowModal({
   isOpen, onClose, onSaved,
   editName, editStages, initName,
-  masterStages, usageCount,
+  masterStages, usageCount, clients,
 }: WorkflowModalProps) {
-  const [workflowName,    setWorkflowName]    = useState('')
-  const [description,     setDescription]     = useState('')
-  const [activeStatus,    setActiveStatus]     = useState(true)
-  const [selectedStages,  setSelectedStages]  = useState<string[]>([])
-  const [search,          setSearch]          = useState('')
-  const [errors,          setErrors]          = useState<Record<string, string>>({})
-  const [saving,          setSaving]          = useState(false)
+  const [workflowName, setWorkflowName] = useState('')
+  const [description, setDescription] = useState('')
+  const [activeStatus, setActiveStatus] = useState(true)
+  const [divisionCodes, setDivisionCodes] = useState<string[]>([])
+  const [selectedStages, setSelectedStages] = useState<string[]>([])
+  const [search, setSearch] = useState('')
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
 
   // DnD state
-  const dragRef    = useRef<{ source: 'available' | 'workflow'; stageName: string; fromIndex: number } | null>(null)
+  const dragRef = useRef<{ source: 'available' | 'workflow'; stageName: string; fromIndex: number } | null>(null)
   const [dragOverIdx, setDragOverIdx] = useState(-1)
 
   // ── Initialise on open ──────────────────────────────────────────────────────
@@ -79,10 +84,11 @@ function WorkflowModal({
     setWorkflowName(editName ?? initName ?? '')
     setDescription(src[0]?.description ?? '')
     setActiveStatus(src[0]?.active_status ?? true)
+    setDivisionCodes(src[0]?.division_codes ?? [])
     setSelectedStages(ordered.map(s => s.stage_name))
     setSearch('')
     setErrors({})
-  }, [open, editName, editStages, initName])
+  }, [isOpen, editName, editStages, initName])
 
   // ── Computed ────────────────────────────────────────────────────────────────
 
@@ -92,7 +98,7 @@ function WorkflowModal({
     masterStages
       .filter(s => s.active_status && !selectedSet.has(s.stage_name))
       .filter(s => !search || s.stage_name.toLowerCase().includes(search.toLowerCase()))
-  , [masterStages, selectedSet, search])
+    , [masterStages, selectedSet, search])
 
   const activeCount = useMemo(
     () => masterStages.filter(s => s.active_status).length,
@@ -182,15 +188,17 @@ function WorkflowModal({
       if (editName) {
         saved = await workflowsApi.update(editName, {
           workflow_name: workflowName.trim(),
-          description:   description || null,
+          description: description || null,
           active_status: activeStatus,
+          division_codes: divisionCodes,
           stages,
         })
       } else {
         saved = await workflowsApi.create({
           workflow_name: workflowName.trim(),
-          description:   description || null,
+          description: description || null,
           active_status: activeStatus,
+          division_codes: divisionCodes,
           stages,
         })
       }
@@ -262,18 +270,47 @@ function WorkflowModal({
         </div>
 
         {/* Active status toggle */}
-        <label className="inline-flex items-center gap-2.5 cursor-pointer w-fit select-none">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={activeStatus}
-            onClick={() => setActiveStatus(v => !v)}
-            className={`relative w-9 h-5 rounded-full transition-colors ${activeStatus ? 'bg-primary' : 'bg-border'}`}
-          >
-            <span className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${activeStatus ? 'translate-x-4' : ''}`} />
-          </button>
-          <span className="text-xs font-medium text-text">{activeStatus ? 'Active' : 'Inactive'}</span>
-        </label>
+        <div className="flex items-center justify-between gap-4">
+          <label className="inline-flex items-center gap-2.5 cursor-pointer w-fit select-none">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={activeStatus}
+              onClick={() => setActiveStatus(v => !v)}
+              className={`relative w-9 h-5 rounded-full transition-colors ${activeStatus ? 'bg-primary' : 'bg-border'}`}
+            >
+              <span className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${activeStatus ? 'translate-x-4' : ''}`} />
+            </button>
+            <span className="text-xs font-medium text-text">{activeStatus ? 'Active' : 'Inactive'}</span>
+          </label>
+        </div>
+
+        {/* Client Access by Division */}
+        <div className="flex flex-col gap-1">
+          <MultiSelect
+            label="Client Access (Leave empty for All Clients)"
+            placeholder="All Clients (Globally accessible)"
+            options={(() => {
+              const seen = new Set<string>()
+              const opts: { value: string; label: string }[] = []
+              for (const c of clients) {
+                if (c.division && !seen.has(c.division)) {
+                  seen.add(c.division)
+                  const name = c.name_company || c.company || c.division
+                  opts.push({ value: c.division, label: `${name} (${c.division})` })
+                }
+              }
+              return opts.sort((a, b) => a.label.localeCompare(b.label))
+            })()}
+            value={divisionCodes}
+            onChange={vals => setDivisionCodes(vals)}
+          />
+          <p className="text-[11px] text-muted">
+            {divisionCodes.length === 0
+              ? 'This workflow is currently available to all clients & divisions.'
+              : `Enabled for ${divisionCodes.length} selected division${divisionCodes.length !== 1 ? 's' : ''}: ${divisionCodes.join(', ')}.`}
+          </p>
+        </div>
 
         {/* ── Flow preview ───────────────────────────────────────────────────── */}
         {selectedStages.length > 0 && (
@@ -385,11 +422,10 @@ function WorkflowModal({
                         onDragOver={e => onDragOverItem(e, i)}
                         onDrop={e => onDropItem(e, i)}
                         onDragEnd={() => { dragRef.current = null; setDragOverIdx(-1) }}
-                        className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-grab active:cursor-grabbing ${
-                          dragOverIdx === i && dragRef.current?.source === 'workflow'
-                            ? 'border-primary bg-accent/50'
-                            : 'border-border bg-card hover:border-primary/30'
-                        }`}
+                        className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-grab active:cursor-grabbing ${dragOverIdx === i && dragRef.current?.source === 'workflow'
+                          ? 'border-primary bg-accent/50'
+                          : 'border-border bg-card hover:border-primary/30'
+                          }`}
                       >
                         <GripVertical size={11} className="text-muted flex-shrink-0" />
                         <span className="w-5 h-5 rounded-full bg-primary/10 text-primary text-[10px] font-bold flex items-center justify-center flex-shrink-0">
@@ -446,26 +482,28 @@ function FlowChip({ stages }: { stages: WorkflowStage[] }) {
 export function WorkflowManagement() {
   const navigate = useNavigate()
 
-  const [workflowMap,    setWorkflowMap]    = useState<Map<string, WorkflowStage[]>>(new Map())
-  const [masterStages,   setMasterStages]   = useState<Stage[]>([])
-  const [projectUsage,   setProjectUsage]   = useState<Map<string, number>>(new Map())
-  const [loading,        setLoading]        = useState(true)
+  const [workflowMap, setWorkflowMap] = useState<Map<string, WorkflowStage[]>>(new Map())
+  const [masterStages, setMasterStages] = useState<Stage[]>([])
+  const [clients, setClients] = useState<Client[]>([])
+  const [projectUsage, setProjectUsage] = useState<Map<string, number>>(new Map())
+  const [loading, setLoading] = useState(true)
 
   // Modal state
-  const [modalOpen,      setModalOpen]      = useState(false)
-  const [editName,       setEditName]       = useState<string | null>(null)
-  const [cloneName,      setCloneName]      = useState<string | undefined>(undefined)
+  const [modalOpen, setModalOpen] = useState(false)
+  const [editName, setEditName] = useState<string | null>(null)
+  const [cloneName, setCloneName] = useState<string | undefined>(undefined)
 
   // Delete confirm
-  const [confirmDelete,  setConfirmDelete]  = useState<string | null>(null)
-  const [deleteLoading,  setDeleteLoading]  = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  const [deleteLoading, setDeleteLoading] = useState(false)
 
   useEffect(() => {
     Promise.all([
       workflowsApi.getAllStages().catch(() => [] as WorkflowStage[]),
       stagesApi.list().catch(() => { toast.error('Failed to load stages from stage master'); return [] as Stage[] }),
+      clientsApi.list().catch(() => [] as Client[]),
       projectsApi.list().then(res => res.projects).catch(() => []),
-    ]).then(([allStages, stages, projects]) => {
+    ]).then(([allStages, stages, clientList, projects]) => {
       const map = new Map<string, WorkflowStage[]>()
       for (const s of allStages) {
         const list = map.get(s.workflow_name) ?? []
@@ -474,6 +512,7 @@ export function WorkflowManagement() {
       }
       setWorkflowMap(map)
       setMasterStages(stages)
+      setClients(clientList)
 
       const usage = new Map<string, number>()
       for (const p of projects) {
@@ -484,8 +523,8 @@ export function WorkflowManagement() {
       }
       setProjectUsage(usage)
     })
-    .catch(() => toast.error('Failed to load workflows'))
-    .finally(() => setLoading(false))
+      .catch(() => toast.error('Failed to load workflows'))
+      .finally(() => setLoading(false))
   }, [])
 
   function openCreate() {
@@ -529,6 +568,17 @@ export function WorkflowManagement() {
     }
   }
 
+  const divisionLabelMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const c of clients) {
+      if (c.division && !map.has(c.division)) {
+        const name = c.name_company || c.company || c.division
+        map.set(c.division, `${name} (${c.division})`)
+      }
+    }
+    return map
+  }, [clients])
+
   const workflows = useMemo(() => Array.from(workflowMap.entries()), [workflowMap])
 
   const cloneStages = useMemo(() => {
@@ -571,7 +621,7 @@ export function WorkflowManagement() {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-border bg-background">
-              {['Workflow Name', 'Stages', 'Flow', 'Actions'].map(h => (
+              {['Workflow Name', 'Stages', 'Flow', 'Client Access', 'Actions'].map(h => (
                 <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase tracking-wide whitespace-nowrap">
                   {h}
                 </th>
@@ -581,7 +631,7 @@ export function WorkflowManagement() {
           <tbody className="divide-y divide-border">
             {workflows.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-4 py-16 text-center">
+                <td colSpan={5} className="px-4 py-16 text-center">
                   <div className="flex flex-col items-center gap-2 text-muted">
                     <Workflow size={32} className="opacity-30" />
                     <p className="text-sm">No workflows yet. Create your first workflow.</p>
@@ -596,8 +646,9 @@ export function WorkflowManagement() {
               </tr>
             ) : workflows.map(([name, stages]) => {
               const usage = projectUsage.get(name) ?? 0
-              const desc  = stages[0]?.description
+              const desc = stages[0]?.description
               const active = stages[0]?.active_status ?? true
+              const divs = stages[0]?.division_codes ?? []
               return (
                 <tr key={name} className="hover:bg-background/60 transition-colors">
                   <td className="px-4 py-3">
@@ -625,6 +676,25 @@ export function WorkflowManagement() {
                   </td>
                   <td className="px-4 py-3 max-w-sm">
                     <FlowChip stages={stages} />
+                  </td>
+                  <td className="px-4 py-3">
+                    {divs.length === 0 ? (
+                      <span className="inline-flex items-center text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-medium">
+                        All Clients
+                      </span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1 max-w-[220px]">
+                        {divs.map(d => (
+                          <span
+                            key={d}
+                            className="inline-flex items-center text-xs bg-accent text-primary border border-primary/20 px-2 py-0.5 rounded-md font-semibold"
+                            title={divisionLabelMap.get(d) ?? d}
+                          >
+                            {d}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-1.5">
@@ -665,17 +735,17 @@ export function WorkflowManagement() {
         initName={cloneName}
         masterStages={masterStages}
         usageCount={editName ? (projectUsage.get(editName) ?? 0) : 0}
+        clients={clients}
       />
 
       {/* Delete confirm */}
       <ConfirmDialog
         isOpen={confirmDelete !== null}
         title="Delete Workflow"
-        message={`Delete "${confirmDelete}" and all its stages? This cannot be undone.${
-          (projectUsage.get(confirmDelete ?? '') ?? 0) > 0
-            ? ` This workflow is used by ${projectUsage.get(confirmDelete ?? '')} project(s).`
-            : ''
-        }`}
+        message={`Delete "${confirmDelete}" and all its stages? This cannot be undone.${(projectUsage.get(confirmDelete ?? '') ?? 0) > 0
+          ? ` This workflow is used by ${projectUsage.get(confirmDelete ?? '')} project(s).`
+          : ''
+          }`}
         confirmLabel="Delete"
         onConfirm={() => confirmDelete && handleDelete(confirmDelete)}
         onClose={() => setConfirmDelete(null)}

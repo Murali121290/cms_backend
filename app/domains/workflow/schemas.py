@@ -191,6 +191,7 @@ class StageEntry(BaseModel):
 class WorkflowCreate(BaseModel):
     workflow_name: str
     description: Optional[str] = None
+    division_codes: List[str] = []
     active_status: bool = True
     stages: List[StageEntry]
 
@@ -198,6 +199,7 @@ class WorkflowCreate(BaseModel):
 class WorkflowUpdate(BaseModel):
     workflow_name: Optional[str] = None
     description: Optional[str] = None
+    division_codes: Optional[List[str]] = None
     active_status: Optional[bool] = None
     stages: List[StageEntry]
 
@@ -206,6 +208,7 @@ class WorkflowStageUpdate(BaseModel):
     stage_name: Optional[str] = None
     previous_stage: Optional[str] = None
     next_stage: Optional[str] = None
+    division_codes: Optional[List[str]] = None
     active_status: Optional[bool] = None
 
 
@@ -216,6 +219,7 @@ class WorkflowStageResponse(BaseModel):
     previous_stage: Optional[str]
     next_stage: Optional[str]
     description: Optional[str]
+    division_codes: Optional[List[str]] = []
     active_status: bool
     created_at: datetime
     updated_at: datetime

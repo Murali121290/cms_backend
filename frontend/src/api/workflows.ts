@@ -7,6 +7,7 @@ export interface WorkflowStage {
   previous_stage: string | null
   next_stage: string | null
   description: string | null
+  division_codes?: string[] | null
   active_status: boolean
   created_at: string
   updated_at: string
@@ -21,6 +22,7 @@ export interface StageEntry {
 export interface WorkflowCreate {
   workflow_name: string
   description?: string | null
+  division_codes?: string[]
   active_status?: boolean
   stages: StageEntry[]
 }
@@ -28,6 +30,7 @@ export interface WorkflowCreate {
 export interface WorkflowUpdate {
   workflow_name?: string
   description?: string | null
+  division_codes?: string[]
   active_status?: boolean
   stages: StageEntry[]
 }

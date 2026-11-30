@@ -1123,9 +1123,11 @@ def update_workflow(workflow_name: str, data: WorkflowUpdate, db: Session = Depe
     if not existing:
         raise HTTPException(status_code=404, detail="Workflow not found")
     crud.delete_workflow(db, workflow_name)
+    division_codes = data.division_codes if data.division_codes is not None else (existing[0].division_codes if (existing and hasattr(existing[0], 'division_codes')) else [])
     new_data = WorkflowCreate(
         workflow_name=data.workflow_name or workflow_name,
         description=data.description,
+        division_codes=division_codes,
         active_status=data.active_status if data.active_status is not None else True,
         stages=data.stages
     )
