@@ -229,6 +229,7 @@ def _get_user_assigned_project_codes(db: Session, user: models.User) -> list[str
     project_codes = set()
 
     from app.domains.workflow import access as wf_access
+    from app.domains.projects.models import Project as _Project
     conds = [ChapterInfo.current_assignee_name == user.username]
     owned = wf_access.visible_stage_names(db, user)
     if owned is None:  # manages every stage -> every project with chapters
@@ -237,6 +238,17 @@ def _get_user_assigned_project_codes(db: Session, user: models.User) -> list[str
         conds.append(ChapterInfo.stage_name.in_(owned))  # stage owners see projects with chapters in their stages
     chapter_projects = db.query(ChapterInfo.project).filter(or_(*conds)).all()
     for (code,) in chapter_projects:
+        if code:
+            project_codes.add(code)
+
+    # Also include projects where user is the project manager or hybrid project manager
+    pm_projects = db.query(_Project.project_code).filter(
+        or_(
+            _Project.project_manager == user.username,
+            _Project.hybrid_project_manager == user.username,
+        )
+    ).all()
+    for (code,) in pm_projects:
         if code:
             project_codes.add(code)
 
@@ -313,6 +325,7 @@ def _serialize_project_summary(project: Project):
         composition=getattr(project, "composition", None),
         copyediting_level=getattr(project, "copyediting_level", None),
         project_manager=getattr(project, "project_manager", None),
+        hybrid_project_manager=getattr(project, "hybrid_project_manager", None),
         client_project_manager=getattr(project, "client_project_manager", None),
         sales_person=getattr(project, "sales_person", None),
         priority=getattr(project, "priority", None),
@@ -1962,6 +1975,7 @@ def api_v2_project_bootstrap(
     composition: str | None = Form(None),
     copyediting_level: str | None = Form(None),
     project_manager: str | None = Form(None),
+    hybrid_project_manager: str | None = Form(None),
     client_project_manager: str | None = Form(None),
     sales_person: str | None = Form(None),
     priority: str | None = Form(None),
@@ -2070,7 +2084,7 @@ def api_v2_project_bootstrap(
 
     logging.error(f"DEBUG: client_project_manager from form: {locals().get('client_project_manager')}")
     for _f in ("division_code", "customer_contact", "category", "composition", "copyediting_level",
-               "project_manager", "client_project_manager", "sales_person", "priority", "edition", "color",
+               "project_manager", "hybrid_project_manager", "client_project_manager", "sales_person", "priority", "edition", "color",
                "trim_size", "copyright_year", "manuscript_pages", "estimated_pages",
                "actual_pages", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = locals().get(_f)
@@ -2326,12 +2340,12 @@ def api_v2_update_project(
         if c:
             project.client_name = c.company
 
-    if payload.project_manager is not None:
+    if payload.project_manager is not None or payload.hybrid_project_manager is not None:
         from app.domains.auth.rbac_config import has_permission
         if not has_permission(viewer, "edit_assignee"):
             raise HTTPException(status_code=403, detail="Permission denied to edit assignee.")
 
-    for _f in ("project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
+    for _f in ("project_manager", "hybrid_project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
                "color", "trim_size", "copyright_year", "estimated_pages", "actual_pages", "manuscript_pages",
                "division_code", "customer_contact", "sales_person", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = getattr(payload, _f, None)

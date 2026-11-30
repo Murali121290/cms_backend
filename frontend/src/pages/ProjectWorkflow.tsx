@@ -1794,7 +1794,8 @@ export function ProjectWorkflow() {
                 </button>
                 <button
                   onClick={() => {
-                    if (project.project_manager !== viewer?.username && !canAccess(['admin'])) {
+                    const isPm = project.project_manager === viewer?.username || project.hybrid_project_manager === viewer?.username
+                    if (!isPm && !canAccess(['admin'])) {
                       toast.error('Only the assigned Project Manager can open planning.')
                       return
                     }

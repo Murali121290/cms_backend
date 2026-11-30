@@ -135,7 +135,7 @@ function computeCastOffDiff(total: number | '', castOff: number | ''): number | 
 export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: ProjectBookMapModalProps) {
   const { canAccess, viewer } = useRBAC()
   // Accessible to managers & admins
-  const canEdit = canAccess(['admin', 'manager', 'lead']) || project.project_manager === viewer?.username
+  const canEdit = canAccess(['admin', 'manager', 'lead']) || project.project_manager === viewer?.username || project.hybrid_project_manager === viewer?.username
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)

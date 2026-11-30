@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/Button'
 import { Badge, statusToBadge } from '@/components/ui/Badge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useUsersStore } from '@/stores/usersStore'
+import { pmCandidates } from '@/utils/pmRoles'
+import { getUserDisplayName } from '@/utils/userUtils'
 import { formatDate, formatDateTime } from '@/utils/dateUtils'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -50,6 +52,8 @@ function formatProjectType(val: string | null | undefined): string {
 }
 
 interface EditForm {
+  project_manager: string
+  hybrid_project_manager: string
   composition: string
   edition: string
   color: string
@@ -76,7 +80,20 @@ interface ProjectInfoModalProps {
 }
 
 export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: ProjectInfoModalProps) {
+  const users = useUsersStore(state => state.users)
+  const fetchUsers = useUsersStore(state => state.fetchUsers)
+
+  useEffect(() => {
+    if (open) {
+      fetchUsers()
+    }
+  }, [open, fetchUsers])
+
+  const pmUsers = pmCandidates(users || [])
+
   const [form, setForm] = useState<EditForm>({
+    project_manager: '',
+    hybrid_project_manager: '',
     composition: '',
     edition: '',
     color: '',
@@ -117,6 +134,8 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
   useEffect(() => {
     if (project) {
       setForm({
+        project_manager: project.project_manager ?? '',
+        hybrid_project_manager: project.hybrid_project_manager ?? '',
         composition: project.composition ?? '',
         edition: project.edition ?? '',
         color: project.color ?? '',
@@ -186,6 +205,8 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
       }
 
       const data: ProjectUpdate = {
+        project_manager: form.project_manager || null,
+        hybrid_project_manager: form.hybrid_project_manager || null,
         composition: form.composition || null,
         edition: form.edition || null,
         color: form.color || null,
@@ -265,7 +286,41 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         <InfoField label="Project Type" value={formatProjectType(project.project_type ?? form.project_type)} />
         <InfoField label="Composition" value={project.composition} />
         <InfoField label="Workflow" value={project.workflow_name} />
-        <InfoField label="Project Manager" value={project.project_manager ? useUsersStore.getState().getUserDisplayNameByUsername(project.project_manager) : '—'} />
+        {mode === 'view' ? (
+          <>
+            <InfoField label="Project Manager" value={project.project_manager ? useUsersStore.getState().getUserDisplayNameByUsername(project.project_manager) : '—'} />
+            <InfoField label="Hybrid Project Manager" value={project.hybrid_project_manager ? useUsersStore.getState().getUserDisplayNameByUsername(project.hybrid_project_manager) : '—'} />
+          </>
+        ) : (
+          <>
+            <Select
+              label="Project Manager"
+              value={form.project_manager}
+              onChange={e => set('project_manager', e.target.value)}
+              options={[
+                { value: '', label: '— Unassigned —' },
+                ...pmUsers.map(u => ({
+                  value: u.user_name,
+                  label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name
+                }))
+              ]}
+              placeholder="Select project manager"
+            />
+            <Select
+              label="Hybrid Project Manager"
+              value={form.hybrid_project_manager}
+              onChange={e => set('hybrid_project_manager', e.target.value)}
+              options={[
+                { value: '', label: '— Unassigned —' },
+                ...pmUsers.map(u => ({
+                  value: u.user_name,
+                  label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name
+                }))
+              ]}
+              placeholder="Select hybrid project manager"
+            />
+          </>
+        )}
         <InfoField label="Sales Person" value={project.sales_person ? useUsersStore.getState().getUserDisplayNameByUsername(project.sales_person) : '—'} />
         {mode === 'view' ? (
           <>

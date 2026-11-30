@@ -49,6 +49,7 @@ export interface Project extends ProjectSummary {
   copyediting_level?: string | null
   workflow_name: string | null
   project_manager?: string | null
+  hybrid_project_manager?: string | null
   client_project_manager?: string | null
   sales_person?: string | null
   priority?: string | null
@@ -93,6 +94,7 @@ export interface ProjectCreate {
   workflow_name?: string | null
   status?: string | null
   project_manager?: string | null
+  hybrid_project_manager?: string | null
   client_project_manager?: string | null
   sales_person?: string | null
   priority?: string | null
@@ -125,6 +127,7 @@ export interface POExtractionResponse {
 
 export interface ProjectUpdate {
   project_manager?: string | null
+  hybrid_project_manager?: string | null
   client_project_manager?: string | null
   priority?: string | null
   status?: string | null

@@ -54,6 +54,7 @@ interface ProjectRecord {
   title: string;
   client_name: string | null;
   project_manager: string | null;
+  hybrid_project_manager?: string | null;
   status: string;
   created_at: string | null;
   due_date: string | null;
@@ -247,50 +248,53 @@ export default function MyWorkReport() {
     [usersLookup]
   );
 
-  // Filter projects by PM ownership
+  // Filter projects by PM ownership (matches primary PM or hybrid PM)
   const myProjects = useMemo(() => {
     if (!userInfo.canAccess) return [];
 
     return projectsList.filter((p) => {
+      const pmRaw = (p.project_manager || "").trim().toLowerCase();
+      const hybridPmRaw = (p.hybrid_project_manager || "").trim().toLowerCase();
+
       if (userInfo.isAdmin) {
         if (adminPmFilter !== "all") {
-          const pmRaw = (p.project_manager || "").trim().toLowerCase();
-          return pmRaw === adminPmFilter.toLowerCase();
+          const filterLower = adminPmFilter.toLowerCase();
+          return pmRaw === filterLower || hybridPmRaw === filterLower;
         }
         return true;
       }
 
-      // Non-admin PM: must match logged-in PM
-      const rawPm = (p.project_manager || "").trim().toLowerCase();
-      if (!rawPm) return false;
+      // Non-admin PM: must match logged-in PM or hybrid PM
+      if (!pmRaw && !hybridPmRaw) return false;
 
       const currentUsername = userInfo.username.trim().toLowerCase();
       const currentFullName = userInfo.fullName.trim().toLowerCase();
       const currentId = String(userInfo.userId);
 
-      if (rawPm === currentUsername || rawPm === currentFullName || rawPm === currentId) {
-        return true;
-      }
-
-      // Check if rawPm matches user's lookup info
-      const pmUser = usersLookup.find(
-        (u) =>
-          u.username.toLowerCase() === rawPm ||
-          String(u.id) === rawPm ||
-          (u.full_name && u.full_name.toLowerCase() === rawPm)
-      );
-
-      if (pmUser) {
-        if (
-          pmUser.username.toLowerCase() === currentUsername ||
-          pmUser.full_name.toLowerCase() === currentFullName ||
-          String(pmUser.id) === currentId
-        ) {
+      const checkMatchesUser = (target: string) => {
+        if (!target) return false;
+        if (target === currentUsername || target === currentFullName || target === currentId) {
           return true;
         }
-      }
+        const userObj = usersLookup.find(
+          (u) =>
+            u.username.toLowerCase() === target ||
+            String(u.id) === target ||
+            (u.full_name && u.full_name.toLowerCase() === target)
+        );
+        if (userObj) {
+          if (
+            userObj.username.toLowerCase() === currentUsername ||
+            userObj.full_name.toLowerCase() === currentFullName ||
+            String(userObj.id) === currentId
+          ) {
+            return true;
+          }
+        }
+        return false;
+      };
 
-      return false;
+      return checkMatchesUser(pmRaw) || checkMatchesUser(hybridPmRaw);
     });
   }, [projectsList, userInfo, adminPmFilter, usersLookup]);
 
@@ -369,6 +373,7 @@ export default function MyWorkReport() {
         ...p,
         projectCode: code,
         pmDisplayName: getUserDisplayName(p.project_manager),
+        hybridPmDisplayName: p.hybrid_project_manager ? getUserDisplayName(p.hybrid_project_manager) : null,
         hasDelayedStage,
         completedChapters,
         totalChapters,
@@ -434,11 +439,12 @@ export default function MyWorkReport() {
     return result;
   }, [enrichedProjects, statusFilter, searchTerm]);
 
-  // Unique PMs for Admin Filter
+  // Unique PMs for Admin Filter (includes primary and hybrid PMs)
   const pmOptions = useMemo(() => {
     const pms = new Set<string>();
     projectsList.forEach((p) => {
       if (p.project_manager) pms.add(p.project_manager);
+      if (p.hybrid_project_manager) pms.add(p.hybrid_project_manager);
     });
     return Array.from(pms).map((raw) => ({
       raw,
@@ -922,6 +928,14 @@ export default function MyWorkReport() {
                                 • {p.client_name}
                               </span>
                             )}
+                            {p.hybrid_project_manager && (
+                              <span
+                                className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/30"
+                                title={`Hybrid PM: ${p.hybridPmDisplayName || p.hybrid_project_manager}`}
+                              >
+                                Hybrid PM
+                              </span>
+                            )}
                           </div>
                           <h3
                             className="text-xs font-bold text-text mt-1.5 line-clamp-1"
@@ -1028,10 +1042,20 @@ export default function MyWorkReport() {
                     )}
                   </div>
                   <h2 className="text-base font-bold text-text mt-1">{selectedProject.title}</h2>
-                  <p className="text-xs text-muted mt-0.5">
-                    Assigned PM: <strong className="text-text">{selectedProject.pmDisplayName}</strong> | Workflow:{" "}
-                    <strong className="text-text">{selectedProject.workflow_name || "Standard Book Workflow"}</strong>
-                  </p>
+                  <div className="flex items-center gap-2 flex-wrap text-xs text-muted mt-1">
+                    <span>
+                      Assigned PM: <strong className="text-text">{selectedProject.pmDisplayName}</strong>
+                    </span>
+                    {selectedProject.hybrid_project_manager && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/30">
+                        Hybrid PM: <strong className="font-bold">{selectedProject.hybridPmDisplayName || selectedProject.hybrid_project_manager}</strong>
+                      </span>
+                    )}
+                    <span>|</span>
+                    <span>
+                      Workflow: <strong className="text-text">{selectedProject.workflow_name || "Standard Book Workflow"}</strong>
+                    </span>
+                  </div>
                 </div>
 
                 {/* Quick Link Navigation Buttons */}

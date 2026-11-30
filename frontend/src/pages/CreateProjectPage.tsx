@@ -694,6 +694,7 @@ export function CreateProjectPage() {
       if (form.composition) formData.append('composition', form.composition)
       if (form.copyediting_level) formData.append('copyediting_level', form.copyediting_level)
       if (form.project_manager) formData.append('project_manager', form.project_manager)
+      if (form.hybrid_project_manager) formData.append('hybrid_project_manager', form.hybrid_project_manager)
       if (form.client_project_manager) formData.append('client_project_manager', form.client_project_manager)
       if (form.sales_person) formData.append('sales_person', form.sales_person)
       if (form.priority) formData.append('priority', form.priority)
@@ -948,6 +949,13 @@ export function CreateProjectPage() {
               onChange={e => set('project_manager', e.target.value || null)}
               options={pmUsers.map(u => ({ value: u.user_name, label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name }))}
               placeholder="Select project manager"
+            />
+            <Select
+              label="Hybrid Project Manager"
+              value={form.hybrid_project_manager ?? ''}
+              onChange={e => set('hybrid_project_manager', e.target.value || null)}
+              options={pmUsers.map(u => ({ value: u.user_name, label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name }))}
+              placeholder="Select hybrid project manager"
             />
             <Select
               label="Sales Person"
