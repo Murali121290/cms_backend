@@ -28,6 +28,28 @@ def is_markup_tag_paragraph(text: str) -> bool:
     return len(cleaned) == 0
 
 
+_PUBLISHER_HEADING_STYLES: frozenset[str] = frozenset({
+    # LWW / Elsevier / Wolters Kluwer manuscript convention:
+    # "A-Head" (level 1 sub-head), "B-Head" (level 2), "C-Head", "D-Head".
+    # After ``s_norm`` collapses whitespace / hyphen / underscore, these
+    # become "ahead", "bhead", "chead", "dhead".
+    "ahead", "bhead", "chead", "dhead", "ehead",
+    # Section head/title conventions.
+    "subhead", "subheading", "subsectionhead", "subsectionheading",
+    "sectionhead", "sectionheading", "sectiontitle", "sectionsubtitle",
+    # LWW's numbered head styles ("LWW Head 1" → "lwwhead1").
+    "lwwhead", "lwwhead1", "lwwhead2", "lwwhead3", "lwwhead4", "lwwhead5", "lwwhead6",
+    # Other common "head{letter|digit}" conventions.
+    "heada", "headb", "headc", "headd",
+})
+
+# Short-form section/sub-head codes. SH, SH1, SH-1, SH 1, A1, A2, B1 …
+# After ``s_norm`` strips whitespace/hyphens/underscores, patterns like
+# ``SH-1``/``SH 1`` collapse to ``sh1``. We accept SH followed by an optional
+# digit, and single-letter + digit combos used by LWW/Elsevier sub-heads.
+_PUBLISHER_HEADING_PATTERN = re.compile(r"^(?:sh\d*|[a-d][1-9])$")
+
+
 def is_heading_style(style_name: str, text: str) -> bool:
     s = (style_name or "").strip().lower()
     # Normalize space/hyphen/underscore variants so "ChapterNumber", "chapter_number",
@@ -40,6 +62,15 @@ def is_heading_style(style_name: str, text: str) -> bool:
         "pt", "cn", "ct", "obj", "obj1",
         "parttitle", "chapternumber", "chaptertitle", "chapterauthor", "title",
     }:
+        return True
+
+    # Publisher-specific heading styles (LWW A-Head/B-Head/..., Subhead,
+    # Section Title, LWW Head 1, SH1, A2, …). Backs
+    # ``Ninja Inkflow_LE module_1.xlsx`` rows #11/#12 where ``terminal_punctuation``
+    # fired on headings whose style name didn't match the prefix list above.
+    if s_norm in _PUBLISHER_HEADING_STYLES:
+        return True
+    if s_norm and _PUBLISHER_HEADING_PATTERN.fullmatch(s_norm):
         return True
 
     # Check text tag prefix patterns e.g. <H1-INTRO>, <H2-SUB>, <PT>, <CN>, <CT>, <OBJ1>, <FM-TITLE>

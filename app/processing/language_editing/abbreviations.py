@@ -2328,6 +2328,69 @@ def _title_case_expansion_map() -> dict[str, str]:
     return out
 
 
+def _flanked_by_titlecased_words(text: str, start: int, end: int) -> bool:
+    """True when the token at ``[start:end]`` is embedded in a proper-noun
+    phrase — i.e., a Title-cased word on each side, possibly with
+    lowercase connector words (``of``, ``for``, ``and``, ``the``, …) in
+    between.
+
+    Backs Finalisation-Fix for QA #3 in ``Ninja Inkflow_LE module_1.xlsx``
+    — ``Cancer`` inside the body-text proper-noun phrase
+    ``National Cancer Institute`` (and ``Disease`` inside ``Centers for
+    Disease Control``) must NOT be lowercased by AB14. The existing
+    proper-name parenthetical protection only fires inside ``(…)``;
+    this helper extends the protection to bare body-text sequences
+    that look like organisation / institution names.
+
+    Scanning rule: walk outward one word at a time. A Title-cased word
+    confirms the side. A connector word is neutral — keep walking.
+    Anything else (lowercase content word, punctuation, end of text)
+    short-circuits that side to "not Title-cased".
+
+    Deliberately strict: BOTH sides must ultimately land on a
+    Title-cased word. A single Title-cased neighbour is ambiguous
+    (``The Cancer research`` could be a mis-cap) and we prefer to
+    keep flagging those as suggestions.
+    """
+
+    def _scan(direction: int, origin: int) -> bool:
+        pos = origin
+        text_len = len(text)
+        while True:
+            # Skip whitespace between words.
+            if direction < 0:
+                while pos >= 0 and text[pos] in " \t":
+                    pos -= 1
+                if pos < 0 or not text[pos].isalnum():
+                    return False
+                word_end_exclusive = pos + 1
+                while pos >= 0 and (text[pos].isalnum() or text[pos] in "'-"):
+                    pos -= 1
+                word = text[pos + 1:word_end_exclusive]
+                next_origin = pos  # leave at the whitespace/punct before word
+            else:
+                while pos < text_len and text[pos] in " \t":
+                    pos += 1
+                if pos >= text_len or not text[pos].isalnum():
+                    return False
+                word_start = pos
+                while pos < text_len and (text[pos].isalnum() or text[pos] in "'-"):
+                    pos += 1
+                word = text[word_start:pos]
+                next_origin = pos  # leave at the whitespace/punct after word
+
+            if not word:
+                return False
+            if word[0].isupper():
+                return True
+            if word.lower() in _PROPER_NAME_CONNECTORS:
+                pos = next_origin
+                continue
+            return False
+
+    return _scan(-1, start - 1) and _scan(+1, end)
+
+
 def _analyze_case_of_expansion(
     text: str,
     *,
@@ -2379,6 +2442,11 @@ def _analyze_case_of_expansion(
             # construct — same exclusion ``build_document_state``
             # uses for AB02 expansion occurrences.
             if any(ps <= s and e <= pe for ps, pe in proper_name_spans):
+                continue
+            # QA #3: also skip body-text proper-noun phrases like
+            # ``National Cancer Institute`` where the Title-cased hit is
+            # flanked on both sides by other Title-cased words.
+            if _flanked_by_titlecased_words(text, s, e):
                 continue
             eff_tb = _effective_tool_behaviour("AB14", "flag", rule_overrides)
             severity = "suggestion" if eff_tb == "auto_replace" else "warning"
