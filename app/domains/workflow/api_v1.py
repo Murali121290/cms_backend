@@ -641,26 +641,78 @@ def _send_planning_approved_email(
             trk = _get_track_name(s.chapters)
             track_data[trk][s.stage_name].append(s)
 
-        # Standard display order for tracks
-        track_display_order = ["Manuscripts", "Art Tracks", "Design"]
-        available_tracks = [t for t in track_display_order if t in track_data]
+        # Standard display order for tracks (always include Manuscripts, Design, and Art Tracks)
+        track_display_order = ["Manuscripts", "Design", "Art Tracks"]
+        available_tracks = list(track_display_order)
         for t in track_data.keys():
             if t not in available_tracks:
                 available_tracks.append(t)
+
+        # Track workflow and customization resolution
+        proj_fd = getattr(project, "file_details", None) or {}
+        if not isinstance(proj_fd, dict):
+            proj_fd = {}
+        track_wfs = proj_fd.get("track_workflows") or {}
+        skipped_stages_cfg = proj_fd.get("skipped_stages") or {}
+
+        # Cache workflow stages by workflow_name
+        wf_cache = {}
+        if wf_name:
+            wf_cache[wf_name] = wf_stages
+
+        def _resolve_track_key(trk_name: str) -> str:
+            lower = trk_name.lower()
+            if "art" in lower:
+                return "art"
+            if "design" in lower:
+                return "design"
+            return "manuscript"
+
+        def _order_workflow_stages(stages_list: list) -> list[str]:
+            """Orders workflow stages topologically using previous_stage -> next_stage chain."""
+            if not stages_list:
+                return []
+            by_name = {s.stage_name: s for s in stages_list}
+            first_stage = next((s for s in stages_list if not s.previous_stage), stages_list[0])
+            ordered = []
+            visited = set()
+            curr = first_stage
+            while curr and curr.stage_name not in visited:
+                ordered.append(curr.stage_name)
+                visited.add(curr.stage_name)
+                curr = by_name.get(curr.next_stage) if curr.next_stage else None
+            for s in stages_list:
+                if s.stage_name not in visited:
+                    ordered.append(s.stage_name)
+                    visited.add(s.stage_name)
+            return ordered
+
+        def _get_active_stages_for_track(trk_name: str) -> list[str]:
+            trk_key = _resolve_track_key(trk_name)
+            trk_wf = track_wfs.get(trk_key) or wf_name
+            if not trk_wf:
+                return []
+            if trk_wf not in wf_cache:
+                wf_cache[trk_wf] = db.query(WorkflowMaster).filter(
+                    WorkflowMaster.workflow_name == trk_wf
+                ).all()
+            stages = _order_workflow_stages(wf_cache[trk_wf])
+            # Filter out customized skipped stages for this track
+            skipped = set(skipped_stages_cfg.get(trk_key) or [])
+            return [s for s in stages if s not in skipped]
 
         sched_html_blocks = []
         sched_text_blocks = []
 
         for trk_name in available_tracks:
-            stages_map = track_data[trk_name]
-            if not stages_map:
-                continue
+            stages_map = track_data.get(trk_name, {})
 
-            # Stage ordering
-            stage_order = [w.stage_name for w in wf_stages if w.stage_name in stages_map]
-            for st in stages_map.keys():
-                if st not in stage_order:
-                    stage_order.append(st)
+            # Stage ordering: strictly only include stages that belong to this track's active workflow and not skipped
+            active_track_stages = _get_active_stages_for_track(trk_name)
+            if active_track_stages:
+                stage_order = [s for s in active_track_stages if s in stages_map]
+            else:
+                stage_order = [w.stage_name for w in wf_stages if w.stage_name in stages_map]
 
             trk_html_rows = []
             trk_text_rows = []
@@ -705,8 +757,8 @@ def _send_planning_approved_email(
             # Badge color / icon per track
             track_colors = {
                 "Manuscripts": "#2563eb",
+                "Design": "#d97706",
                 "Art Tracks": "#059669",
-                "Design": "#d97706"
             }
             trk_color = track_colors.get(trk_name, "#4f46e5")
 
