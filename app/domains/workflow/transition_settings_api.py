@@ -19,11 +19,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/settings/stage-transitions", tags=["Stage Transition Settings"])
 
-CONFIG_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "config", "stage_transition")
-)
-os.makedirs(CONFIG_DIR, exist_ok=True)
-
 # ── Available Variables & Placeholders ────────────────────────────────────────
 
 AVAILABLE_VARIABLES = [
@@ -314,6 +309,7 @@ class AddStagePayload(BaseModel):
 
 
 class CustomerTransitionConfigUpdate(BaseModel):
+    workflow_name: Optional[str] = None
     stages: Dict[str, StageEmailConfig]
 
 
@@ -322,6 +318,7 @@ class TestEmailRequest(BaseModel):
     subject: str
     body: str
     client_code: Optional[str] = None
+    workflow_name: Optional[str] = None
     stage_name: Optional[str] = None
 
 
@@ -342,6 +339,7 @@ class StageInfo(BaseModel):
 
 class CustomerConfigResponse(BaseModel):
     client_code: str
+    workflow_name: Optional[str] = None
     client_name: str
     is_custom: bool
     is_in_db: bool = False
@@ -349,7 +347,7 @@ class CustomerConfigResponse(BaseModel):
     all_system_stages: List[StageInfo]
 
 
-# ── Database & Seed Helpers ───────────────────────────────────────────────────
+# ── Database Helpers ──────────────────────────────────────────────────────────
 
 def _sanitize_code(code: str) -> str:
     cleaned = code.strip()
@@ -358,74 +356,120 @@ def _sanitize_code(code: str) -> str:
     return cleaned
 
 
-def _get_file_path(client_code: str) -> str:
-    safe_code = _sanitize_code(client_code)
-    return os.path.join(CONFIG_DIR, f"{safe_code}.json")
-
-
-def _read_json_file(file_path: str) -> dict:
-    if not os.path.exists(file_path):
-        return {}
-    try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        logger.error(f"Error reading JSON from {file_path}: {e}")
-        return {}
-
-
-def _get_raw_config_for_client(db: Session, safe_code: str) -> tuple[Dict[str, Any], bool, bool]:
+def _get_raw_config_for_client(
+    db: Session,
+    safe_code: str,
+    workflow_name: Optional[str] = None
+) -> tuple[Dict[str, Any], bool, bool]:
     """
     Returns (stages_data, is_custom, is_in_db).
-    1. Checks PostgreSQL first.
-    2. If not found in DB, falls back to disk JSON files as seed.
+    1. If workflow_name is provided, checks PostgreSQL for (safe_code, workflow_name).
+    2. Checks PostgreSQL for safe_code (global/default workflow for that client).
+    3. Fallback to default in DB (matching workflow or global).
     """
-    # 1. Check DB for client
+    wf_clean = workflow_name.strip() if workflow_name and workflow_name.strip() else None
+
+    # 1. Check DB for client with specific workflow
+    if wf_clean:
+        try:
+            db_rec = (
+                db.query(StageTransitionConfig)
+                .filter(
+                    StageTransitionConfig.client_code == safe_code,
+                    StageTransitionConfig.workflow_name == wf_clean
+                )
+                .first()
+            )
+            if db_rec and db_rec.stages_config:
+                clean = {k: v for k, v in db_rec.stages_config.items() if not k.startswith("_")}
+                return clean, (safe_code != "default"), True
+        except Exception as e:
+            logger.warning(f"Error querying StageTransitionConfig for {safe_code} with wf {wf_clean}: {e}")
+
+    # 2. Check DB for client (general/null workflow)
     try:
-        db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == safe_code).first()
+        db_rec = (
+            db.query(StageTransitionConfig)
+            .filter(
+                StageTransitionConfig.client_code == safe_code,
+                (StageTransitionConfig.workflow_name.is_(None) | (StageTransitionConfig.workflow_name == ""))
+            )
+            .first()
+        )
+        if not db_rec:
+            db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == safe_code).first()
+
         if db_rec and db_rec.stages_config:
             clean = {k: v for k, v in db_rec.stages_config.items() if not k.startswith("_")}
             return clean, (safe_code != "default"), True
     except Exception as e:
         logger.warning(f"Error querying StageTransitionConfig for {safe_code}: {e}")
 
-    # 2. Check disk for custom file (seed / legacy)
-    if safe_code != "default":
-        custom_path = _get_file_path(safe_code)
-        if os.path.exists(custom_path):
-            raw = _read_json_file(custom_path)
-            if raw:
-                clean = {k: v for k, v in raw.items() if not k.startswith("_")}
-                return clean, True, False
-
-    # 3. Fallback to default in DB
+    # 3. Fallback to default in DB (try with workflow_name first, then general)
     if safe_code != "default":
         try:
-            db_default = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == "default").first()
+            if wf_clean:
+                db_default_wf = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == "default",
+                        StageTransitionConfig.workflow_name == wf_clean
+                    )
+                    .first()
+                )
+                if db_default_wf and db_default_wf.stages_config:
+                    clean = {k: v for k, v in db_default_wf.stages_config.items() if not k.startswith("_")}
+                    return clean, False, True
+
+            db_default = (
+                db.query(StageTransitionConfig)
+                .filter(
+                    StageTransitionConfig.client_code == "default",
+                    (StageTransitionConfig.workflow_name.is_(None) | (StageTransitionConfig.workflow_name == ""))
+                )
+                .first()
+            )
+            if not db_default:
+                db_default = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == "default").first()
+
             if db_default and db_default.stages_config:
                 clean = {k: v for k, v in db_default.stages_config.items() if not k.startswith("_")}
                 return clean, False, True
         except Exception:
             pass
 
-    # 4. Fallback to default.json on disk
-    default_path = _get_file_path("default")
-    default_raw = _read_json_file(default_path)
-    clean = {k: v for k, v in default_raw.items() if not k.startswith("_")}
-    return clean, False, False
+    return {}, False, False
 
 
-def _save_raw_config_to_db(db: Session, safe_code: str, stages_dict: Dict[str, Any]):
-    """Save or update transition configuration directly in PostgreSQL."""
+def _save_raw_config_to_db(
+    db: Session,
+    safe_code: str,
+    stages_dict: Dict[str, Any],
+    workflow_name: Optional[str] = None
+):
+    """Save or update transition configuration directly in PostgreSQL by client_code and workflow_name."""
     from sqlalchemy.orm.attributes import flag_modified
-    db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == safe_code).first()
+    wf_clean = workflow_name.strip() if workflow_name and workflow_name.strip() else None
+
+    query = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == safe_code)
+    if wf_clean:
+        query = query.filter(StageTransitionConfig.workflow_name == wf_clean)
+    else:
+        query = query.filter(
+            (StageTransitionConfig.workflow_name.is_(None)) | (StageTransitionConfig.workflow_name == "")
+        )
+
+    db_rec = query.first()
+
     if db_rec:
         db_rec.stages_config = dict(stages_dict)
+        db_rec.workflow_name = wf_clean
         flag_modified(db_rec, "stages_config")
         db_rec.updated_at = datetime.utcnow()
     else:
         db_rec = StageTransitionConfig(
             client_code=safe_code,
+            workflow_name=wf_clean,
             stages_config=dict(stages_dict)
         )
         db.add(db_rec)
@@ -441,55 +485,12 @@ def get_template_variables():
     return AVAILABLE_VARIABLES
 
 
-@router.post("/sync-all-to-db")
-def sync_all_json_to_db(db: Session = Depends(get_db)):
-    """
-    Read all JSON files from app/config/stage_transition/*.json and save them directly into
-    the PostgreSQL stage_transition_configs table.
-    """
-    if not os.path.exists(CONFIG_DIR):
-        raise HTTPException(status_code=404, detail="Config directory not found.")
-
-    synced_clients = []
-    for fname in sorted(os.listdir(CONFIG_DIR)):
-        if fname.endswith(".json") and not fname.endswith(".bak") and not fname.endswith(".tmp"):
-            code = fname[:-5]
-            fpath = os.path.join(CONFIG_DIR, fname)
-            try:
-                with open(fpath, "r", encoding="utf-8") as f:
-                    raw_data = json.load(f)
-                clean_stages = {k: v for k, v in raw_data.items() if not k.startswith("_")}
-
-                db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == code).first()
-                if db_rec:
-                    db_rec.stages_config = dict(clean_stages)
-                    from sqlalchemy.orm.attributes import flag_modified
-                    flag_modified(db_rec, "stages_config")
-                    db_rec.updated_at = datetime.utcnow()
-                else:
-                    db_rec = StageTransitionConfig(
-                        client_code=code,
-                        stages_config=dict(clean_stages)
-                    )
-                    db.add(db_rec)
-                synced_clients.append(code)
-            except Exception as e:
-                logger.error(f"Error syncing {fname} to DB: {e}")
-
-    db.commit()
-    return {
-        "success": True,
-        "message": f"Successfully synced {len(synced_clients)} customer configurations into PostgreSQL database.",
-        "synced_clients": synced_clients
-    }
-
-
 @router.get("", response_model=List[CustomerSummary])
 @router.get("/customers", response_model=List[CustomerSummary])
 def list_transition_customers(db: Session = Depends(get_db)):
     """
-    List all customers from PostgreSQL and disk configs.
-    Includes default template and indicators for whether customer has custom overrides.
+    List all customers from PostgreSQL.
+    Includes default template and indicators for whether customer has custom overrides in stage_transition_configs.
     """
     # 1. Fetch DB clients
     db_clients = []
@@ -512,28 +513,13 @@ def list_transition_customers(db: Session = Depends(get_db)):
         for cfg in all_db_cfgs:
             mtime_str = cfg.updated_at.strftime("%Y-%m-%d %H:%M") if cfg.updated_at else None
             stg_cnt = len([k for k in cfg.stages_config.keys() if not k.startswith("_")]) if cfg.stages_config else 0
-            db_configs[cfg.client_code] = {"mtime": mtime_str, "stages_count": stg_cnt}
+            # If not yet set or higher stage count, record it
+            if cfg.client_code not in db_configs or stg_cnt > db_configs[cfg.client_code]["stages_count"]:
+                db_configs[cfg.client_code] = {"mtime": mtime_str, "stages_count": stg_cnt}
     except Exception as e:
         logger.warning(f"Could not fetch StageTransitionConfig from DB: {e}")
 
-    # 3. Inspect disk configs (seed / fallback files)
-    disk_files = {}
-    if os.path.exists(CONFIG_DIR):
-        for fname in os.listdir(CONFIG_DIR):
-            if fname.endswith(".json") and not fname.endswith(".bak") and not fname.endswith(".tmp"):
-                code = fname[:-5]
-                fpath = os.path.join(CONFIG_DIR, fname)
-                mtime = os.path.getmtime(fpath)
-                mtime_str = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
-                try:
-                    with open(fpath, "r", encoding="utf-8") as f:
-                        cfg_data = json.load(f)
-                    stages_cnt = len([k for k in cfg_data.keys() if not k.startswith("_")])
-                except Exception:
-                    stages_cnt = 0
-                disk_files[code] = {"mtime": mtime_str, "stages_count": stages_cnt}
-
-    default_info = db_configs.get("default") or disk_files.get("default", {"mtime": None, "stages_count": 0})
+    default_info = db_configs.get("default", {"mtime": None, "stages_count": 0})
 
     results: List[CustomerSummary] = []
 
@@ -555,17 +541,9 @@ def list_transition_customers(db: Session = Depends(get_db)):
     # Add DB clients
     for code, name in sorted(client_map.items(), key=lambda x: x[1].lower()):
         seen_codes.add(code)
-        has_custom = (code in db_configs) or (code in disk_files)
-        is_in_db = code in db_configs
-        if code in db_configs:
-            stages_cnt = db_configs[code]["stages_count"]
-            mtime = db_configs[code]["mtime"]
-        elif code in disk_files:
-            stages_cnt = disk_files[code]["stages_count"]
-            mtime = disk_files[code]["mtime"]
-        else:
-            stages_cnt = default_info["stages_count"]
-            mtime = None
+        has_custom = code in db_configs
+        stages_cnt = db_configs[code]["stages_count"] if has_custom else default_info["stages_count"]
+        mtime = db_configs[code]["mtime"] if has_custom else None
 
         results.append(
             CustomerSummary(
@@ -573,24 +551,23 @@ def list_transition_customers(db: Session = Depends(get_db)):
                 client_name=name,
                 is_custom=has_custom,
                 has_file=has_custom,
-                is_in_db=is_in_db,
+                is_in_db=has_custom,
                 stages_count=stages_cnt,
                 last_modified=mtime
             )
         )
 
-    # Add disk/db codes not matching any DB client (historical / custom codes)
-    all_extra = set(disk_files.keys()).union(set(db_configs.keys()))
-    for code in sorted(all_extra, key=lambda x: x.lower()):
+    # Add DB configs not matching any known client
+    for code in sorted(db_configs.keys(), key=lambda x: x.lower()):
         if code not in seen_codes:
-            info = db_configs.get(code) or disk_files.get(code, {"stages_count": 0, "mtime": None})
+            info = db_configs[code]
             results.append(
                 CustomerSummary(
                     client_code=code,
                     client_name=f"{code} (Custom)",
                     is_custom=True,
                     has_file=True,
-                    is_in_db=code in db_configs,
+                    is_in_db=True,
                     stages_count=info["stages_count"],
                     last_modified=info["mtime"]
                 )
@@ -600,12 +577,18 @@ def list_transition_customers(db: Session = Depends(get_db)):
 
 
 @router.get("/{client_code}", response_model=CustomerConfigResponse)
-def get_customer_transition_config(client_code: str, db: Session = Depends(get_db)):
+def get_customer_transition_config(
+    client_code: str,
+    workflow_name: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
     """
-    Get stage transition notification settings for a specific client (or 'default').
+    Get stage transition notification settings for a specific client (or 'default')
+    and optional workflow_name.
     Reads from PostgreSQL first; if not found, falls back to disk seed.
     """
     safe_code = _sanitize_code(client_code)
+    wf_name = workflow_name.strip() if workflow_name and workflow_name.strip() else None
 
     # Get system stages
     all_stages: List[StageInfo] = []
@@ -645,7 +628,7 @@ def get_customer_transition_config(client_code: str, db: Session = Depends(get_d
         except Exception:
             client_name = safe_code
 
-    stages_data, is_custom, is_in_db = _get_raw_config_for_client(db, safe_code)
+    stages_data, is_custom, is_in_db = _get_raw_config_for_client(db, safe_code, workflow_name=wf_name)
 
     user_fn_map = {}
     user_email_map = {}
@@ -713,6 +696,7 @@ def get_customer_transition_config(client_code: str, db: Session = Depends(get_d
 
     return CustomerConfigResponse(
         client_code=safe_code,
+        workflow_name=wf_name,
         client_name=client_name,
         is_custom=is_custom,
         is_in_db=is_in_db,
@@ -795,7 +779,7 @@ def save_customer_transition_config(
             "body": body_text
         }
 
-    _save_raw_config_to_db(db, safe_code, stages_dict)
+    _save_raw_config_to_db(db, safe_code, stages_dict, workflow_name=payload.workflow_name)
 
     return {
         "success": True,
@@ -939,25 +923,13 @@ def delete_customer_config(client_code: str, db: Session = Depends(get_db)):
 
     # 1. Delete from DB
     try:
-        db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == safe_code).first()
-        if db_rec:
-            db.delete(db_rec)
-            db.commit()
+        deleted_count = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == safe_code).delete()
+        db.commit()
+        if deleted_count > 0:
             deleted = True
     except Exception as e:
         logger.error(f"Error deleting config from DB for {safe_code}: {e}")
         db.rollback()
-
-    # 2. Check disk file and archive if exists
-    file_path = _get_file_path(safe_code)
-    bak_path = f"{file_path}.bak"
-    if os.path.exists(file_path):
-        try:
-            shutil.copy2(file_path, bak_path)
-            os.remove(file_path)
-            deleted = True
-        except Exception as e:
-            logger.error(f"Error removing disk file {file_path}: {e}")
 
     if not deleted:
         raise HTTPException(

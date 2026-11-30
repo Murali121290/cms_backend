@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react";
 import { Modal } from "@/components/ui/Modal";
-import { Mail, ArrowRight, Truck } from "lucide-react";
+import { Mail, ArrowRight, Truck, AlertTriangle } from "lucide-react";
 
 interface TransitionConfirmModalProps {
   isOpen: boolean;
@@ -36,7 +36,20 @@ export function TransitionConfirmModal({
   config,
 }: TransitionConfirmModalProps) {
   const [shipmentNotes, setShipmentNotes] = useState("");
+  const [missingOwnerConfirmOpen, setMissingOwnerConfirmOpen] = useState(false);
   const displayMsg = config.custom_message || `Complete ${currentStage} and move to ${nextStage}?`;
+
+  const validTo = useMemo(() => {
+    return (config.to || []).filter(e => e && e.includes("@") && !e.includes("{") && !e.includes("}"));
+  }, [config.to]);
+
+  const handleProceedClick = () => {
+    if (validTo.length === 0) {
+      setMissingOwnerConfirmOpen(true);
+      return;
+    }
+    onConfirm(shipmentNotes.trim() || undefined);
+  };
 
   // Format next stage due date or target date cleanly as DD-Mon-YYYY
   const displayDueDate = useMemo(() => {
@@ -345,7 +358,7 @@ export function TransitionConfirmModal({
           </button>
           <button
             type="button"
-            onClick={() => onConfirm(shipmentNotes.trim() || undefined)}
+            onClick={handleProceedClick}
             disabled={loading}
             className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/95 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
           >
@@ -353,6 +366,51 @@ export function TransitionConfirmModal({
           </button>
         </div>
       </div>
+
+      {/* Confirmation Dialog: No Stage Owner / TO Address */}
+      <Modal
+        isOpen={missingOwnerConfirmOpen}
+        onClose={() => setMissingOwnerConfirmOpen(false)}
+        title="No Next Stage Owner Configured"
+        size="md"
+        footer={
+          <div className="flex gap-3 justify-end items-center">
+            <button
+              onClick={() => setMissingOwnerConfirmOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-text bg-background border border-border rounded-lg hover:bg-surface transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={() => {
+                setMissingOwnerConfirmOpen(false);
+                onConfirm(shipmentNotes.trim() || undefined);
+              }}
+              disabled={loading}
+              className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors inline-flex items-center gap-1.5 shadow-sm"
+            >
+              Yes, Move to {nextStage}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 py-1">
+          <div className="flex items-start gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-xl">
+            <AlertTriangle className="size-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-xs text-text space-y-1">
+              <p className="font-semibold text-amber-700 dark:text-amber-400">
+                There is no recipient (TO address) configured for the next stage owner.
+              </p>
+              <p className="text-muted leading-relaxed">
+                If you proceed, the chapter will move to <strong>{nextStage}</strong>, but no notification email will be sent.
+              </p>
+            </div>
+          </div>
+          <p className="text-xs font-medium text-text text-center pt-1">
+            There is no next stage owner. Shall we proceed to the next stage?
+          </p>
+        </div>
+      </Modal>
     </Modal>
   );
 }

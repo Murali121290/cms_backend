@@ -1001,6 +1001,12 @@ export function ProjectWorkflow() {
   const [executingGroupProceed, setExecutingGroupProceed] = useState(false)
   const [sendEmailToggle, setSendEmailToggle] = useState(true)
   const [groupShipmentNotes, setGroupShipmentNotes] = useState('')
+  const [showEmailDetails, setShowEmailDetails] = useState(true)
+  const [groupEmailTo, setGroupEmailTo] = useState<string[]>([])
+  const [groupEmailCc, setGroupEmailCc] = useState<string[]>([])
+  const [groupEmailSubject, setGroupEmailSubject] = useState('')
+  const [groupEmailBody, setGroupEmailBody] = useState('')
+  const [missingOwnerWarningOpen, setMissingOwnerWarningOpen] = useState(false)
 
   const [batchModalType, setBatchModalType] = useState<'word_to_xml' | 'word_to_indesign' | 'style_validation' | 'structuring' | 'xml_to_indesign' | 'indesign_to_xml' | null>(null)
   const [batchSelectedChapterIds, setBatchSelectedChapterIds] = useState<Set<number>>(new Set())
@@ -1022,6 +1028,10 @@ export function ProjectWorkflow() {
     })
       .then(config => {
         setGroupProceedConfig(config)
+        setGroupEmailTo(config.to || [])
+        setGroupEmailCc(config.cc || [])
+        setGroupEmailSubject(config.subject || '')
+        setGroupEmailBody(config.body || '')
       })
       .catch(() => toast.error('Failed to load stage transition configuration'))
       .finally(() => setLoadingGroupProceedConfig(false))
@@ -1368,15 +1378,35 @@ export function ProjectWorkflow() {
     setSelectedBulkChapterIds(new Set())
   }
 
+  function handleGroupProceedClick() {
+    if (!groupProceedStage || selectedGroupProceedChapterIds.size === 0) return
+
+    // If email notification is checked, check if there are valid TO recipient emails
+    if (sendEmailToggle) {
+      const validTo = groupEmailTo.filter(e => e && e.includes('@') && !e.includes('{') && !e.includes('}'))
+      if (validTo.length === 0) {
+        setMissingOwnerWarningOpen(true)
+        return
+      }
+    }
+
+    handleGroupProceedSubmit()
+  }
+
   async function handleGroupProceedSubmit() {
     if (!groupProceedStage || selectedGroupProceedChapterIds.size === 0) return
     setExecutingGroupProceed(true)
+    setMissingOwnerWarningOpen(false)
     try {
       const res = await chaptersApi.bulkTransitionExecute({
         stage_name: groupProceedStage,
         chapter_ids: Array.from(selectedGroupProceedChapterIds),
         send_email: sendEmailToggle,
         shipment_notes: groupShipmentNotes.trim() || undefined,
+        to_emails: groupEmailTo,
+        cc_emails: groupEmailCc,
+        subject: groupEmailSubject,
+        body: groupEmailBody,
       })
       toast.success(`Successfully transitioned ${res.transitioned_count} chapter(s) to their next stage.`)
       setGroupProceedModalOpen(false)
@@ -2735,6 +2765,7 @@ export function ProjectWorkflow() {
         onClose={() => { if (!executingGroupProceed) setGroupProceedModalOpen(false) }}
         title="Group Proceed Chapters to Next Stage"
         description={`Advance selected chapters from stage "${groupProceedStage}" to their next workflow stage. Email notifications will be sent automatically based on stage configuration.`}
+        size="2xl"
         footer={
           <div className="flex gap-3 justify-end items-center">
             <button
@@ -2745,7 +2776,7 @@ export function ProjectWorkflow() {
               Cancel
             </button>
             <button
-              onClick={handleGroupProceedSubmit}
+              onClick={handleGroupProceedClick}
               disabled={executingGroupProceed || selectedGroupProceedChapterIds.size === 0 || loadingGroupProceedConfig}
               className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
@@ -2903,7 +2934,7 @@ export function ProjectWorkflow() {
           )}
 
           {/* Email Notification Section */}
-          <div className="border border-border rounded-xl p-3 bg-surface/40 space-y-1.5">
+          <div className="border border-border rounded-xl p-3 bg-surface/40 space-y-3">
             <div className="flex items-center justify-between">
               <label className="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-text">
                 <input
@@ -2916,17 +2947,136 @@ export function ProjectWorkflow() {
                 Send Email Notification on Stage Transition
               </label>
               {(groupProceedConfig?.has_config || groupProceedConfig?.has_email_config) && (
-                <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded font-semibold">
-                  Configured via JSON
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded font-semibold">
+                    Configured via Database
+                  </span>
+                  {sendEmailToggle && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEmailDetails(v => !v)}
+                      className="text-[11px] text-emerald-600 hover:text-emerald-700 font-medium underline flex items-center gap-1"
+                    >
+                      {showEmailDetails ? 'Hide Details' : 'Show Details'}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-            {sendEmailToggle && (
+
+            {sendEmailToggle && !showEmailDetails && (
               <p className="text-[11px] text-muted pl-6">
-                Recipients and email template will be automatically fetched from the client stage transition JSON configuration.
+                Recipients and email template will be automatically fetched from the client stage transition configuration.
               </p>
             )}
+
+            {/* Email Recipients & Template Details Preview */}
+            {sendEmailToggle && showEmailDetails && (
+              <div className="space-y-3 pt-2 border-t border-border/60">
+                {/* To & CC recipients */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-muted mb-1">
+                      To Recipients (comma-separated):
+                    </label>
+                    <input
+                      type="text"
+                      value={groupEmailTo.join(', ')}
+                      onChange={e => setGroupEmailTo(e.target.value.split(',').map(s => s.trim()).filter(Boolean))}
+                      placeholder="e.g. next_stage_owner@example.com"
+                      className="w-full text-xs px-2.5 py-1.5 bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-muted mb-1">
+                      CC Recipients (comma-separated):
+                    </label>
+                    <input
+                      type="text"
+                      value={groupEmailCc.join(', ')}
+                      onChange={e => setGroupEmailCc(e.target.value.split(',').map(s => s.trim()).filter(Boolean))}
+                      placeholder="e.g. pm@example.com, lead@example.com"
+                      className="w-full text-xs px-2.5 py-1.5 bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Email Subject */}
+                <div className="text-xs">
+                  <label className="block text-[11px] font-semibold text-muted mb-1">
+                    Subject Template:
+                  </label>
+                  <input
+                    type="text"
+                    value={groupEmailSubject}
+                    onChange={e => setGroupEmailSubject(e.target.value)}
+                    placeholder="Subject line..."
+                    className="w-full text-xs px-2.5 py-1.5 bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-emerald-500 font-medium"
+                  />
+                </div>
+
+                {/* Email Body Template */}
+                <div className="text-xs">
+                  <label className="block text-[11px] font-semibold text-muted mb-1">
+                    Message Body Template:
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={groupEmailBody}
+                    onChange={e => setGroupEmailBody(e.target.value)}
+                    placeholder="Email body text and template placeholders..."
+                    className="w-full text-xs p-2.5 bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono text-[11px] leading-relaxed"
+                  />
+                  <p className="text-[10px] text-muted mt-1">
+                    Tip: The transition table and shipment notes will be automatically resolved and merged into this template upon sending.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
+        </div>
+      </Modal>
+
+      {/* Confirmation Dialog: No Stage Owner / TO Address */}
+      <Modal
+        isOpen={missingOwnerWarningOpen}
+        onClose={() => setMissingOwnerWarningOpen(false)}
+        title="No Next Stage Owner Configured"
+        size="md"
+        footer={
+          <div className="flex gap-3 justify-end items-center">
+            <button
+              onClick={() => setMissingOwnerWarningOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-text bg-background border border-border rounded-lg hover:bg-surface transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleGroupProceedSubmit}
+              disabled={executingGroupProceed}
+              className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors inline-flex items-center gap-1.5 shadow-sm"
+            >
+              {executingGroupProceed && <Spinner size="sm" />}
+              Yes, Proceed to Next Stage
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 py-1">
+          <div className="flex items-start gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-xl">
+            <AlertTriangle className="size-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-xs text-text space-y-1">
+              <p className="font-semibold text-amber-700 dark:text-amber-400">
+                There is no recipient (TO address) configured for the next stage owner.
+              </p>
+              <p className="text-muted leading-relaxed">
+                If you continue, the chapter(s) will be transitioned to the next stage, but no notification email will be dispatched.
+              </p>
+            </div>
+          </div>
+          <p className="text-xs font-medium text-text text-center pt-1">
+            Shall we proceed to the next stage anyway?
+          </p>
         </div>
       </Modal>
 

@@ -9941,15 +9941,40 @@ class StageRevertRequest(BaseModel):
     target_stage: Optional[str] = None
     remarks: Optional[str] = None
 
-def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -> Optional[dict]:
+def _get_stage_notification_config(client_name: str, stage_name: str, workflow_name: Optional[str] = None, db=None) -> Optional[dict]:
     import json
     import os
 
-    # 1. Check PostgreSQL DB first for customer override
+    wf_clean = workflow_name.strip() if workflow_name and workflow_name.strip() else None
+
+    # 1. Check PostgreSQL DB first for customer override (matching workflow first, then general)
     if db and client_name:
         try:
             from app.domains.workflow.models import StageTransitionConfig
-            db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == client_name.strip()).first()
+            
+            db_rec = None
+            if wf_clean:
+                db_rec = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == client_name.strip(),
+                        StageTransitionConfig.workflow_name == wf_clean
+                    )
+                    .first()
+                )
+
+            if not db_rec:
+                db_rec = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == client_name.strip(),
+                        (StageTransitionConfig.workflow_name.is_(None) | (StageTransitionConfig.workflow_name == ""))
+                    )
+                    .first()
+                )
+            if not db_rec:
+                db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == client_name.strip()).first()
+
             if db_rec and db_rec.stages_config:
                 if stage_name in db_rec.stages_config:
                     cfg = db_rec.stages_config.get(stage_name)
@@ -9978,33 +10003,32 @@ def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -
         except Exception as e:
             print(f"Error reading DB stage notification config for {client_name}: {e}")
 
-    config_dir = os.path.join(os.path.dirname(__file__), "..", "config", "stage_transition")
-    
-    # 2. Try client config file on disk
-    if client_name:
-        client_file = f"{client_name.strip()}.json"
-        client_config_path = os.path.join(config_dir, client_file)
-        if os.path.exists(client_config_path):
-            try:
-                with open(client_config_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if stage_name in data:
-                    stage_cfg = data.get(stage_name)
-                    # If explicitly disabled for this client, do NOT send email and do NOT fall back to default
-                    if stage_cfg and stage_cfg.get("enabled", True) is False:
-                        return None
-                    return stage_cfg
-                else:
-                    # Client has custom config file and this stage was deleted/removed from it
-                    return None
-            except Exception as e:
-                print(f"Error loading stage notification config for client {client_name}: {e}")
-
-    # 3. Check DB default template
+    # 2. Check DB default template (matching workflow first, then general default)
     if db:
         try:
             from app.domains.workflow.models import StageTransitionConfig
-            db_default = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == "default").first()
+            db_default = None
+            if wf_clean:
+                db_default = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == "default",
+                        StageTransitionConfig.workflow_name == wf_clean
+                    )
+                    .first()
+                )
+            if not db_default:
+                db_default = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == "default",
+                        (StageTransitionConfig.workflow_name.is_(None) | (StageTransitionConfig.workflow_name == ""))
+                    )
+                    .first()
+                )
+            if not db_default:
+                db_default = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == "default").first()
+
             if db_default and db_default.stages_config:
                 stage_cfg = db_default.stages_config.get(stage_name)
                 if stage_cfg and stage_cfg.get("enabled", True) is False:
@@ -10013,20 +10037,7 @@ def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -
                     return stage_cfg
         except Exception as e:
             print(f"Error reading DB default stage notification config: {e}")
-                
-    # 4. Try default config file on disk
-    default_config_path = os.path.join(config_dir, "default.json")
-    if os.path.exists(default_config_path):
-        try:
-            with open(default_config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            stage_cfg = data.get(stage_name)
-            if stage_cfg and stage_cfg.get("enabled", True) is False:
-                return None
-            return stage_cfg
-        except Exception as e:
-            print(f"Error loading default stage notification config: {e}")
-            
+
     return None
 
 def _extract_stage_owner_recipients(stage_cfg: Optional[dict], db=None) -> tuple[list[str], Optional[str], Optional[str], Optional[str]]:
@@ -10089,11 +10100,11 @@ def _resolve_placeholders(text: str, chapter, project, client, current_stage: st
         "{project_code}": getattr(chapter, "project", None) or getattr(project, "project_code", "") or "",
         "{client_name}": client_display,
         "{customer_name}": client_display,
-        "{author_email}": getattr(project, "customer_contact", None) or getattr(client, "email", None) or "author@example.com",
-        "{client_email}": getattr(client, "email", None) or "client@example.com",
-        "{languageediting_team_email}": "languageediting_team@example.com",
-        "{pre_editing_team_email}": "pre_editing_team@example.com",
-        "{next_stage_team_email}": f"{next_stage.lower().replace(' ', '_').replace('-', '_').replace('+', '')}_team@example.com",
+        "{author_email}": getattr(project, "customer_contact", None) or getattr(client, "email", None) or "",
+        "{client_email}": getattr(client, "email", None) or "",
+        "{languageediting_team_email}": "",
+        "{pre_editing_team_email}": "",
+        "{next_stage_team_email}": "",
     }
     if extra_placeholders:
         placeholders.update(extra_placeholders)
@@ -10561,17 +10572,20 @@ def _resolve_transition_extra_vars(
     current_stage: str,
     next_stage: str,
     project,
-    chapter
+    chapter,
+    workflow_name: Optional[str] = None
 ) -> dict:
     from app.domains.auth.models import User
     from sqlalchemy import select
 
+    wf_name = workflow_name or getattr(project, "workflow_name", None) or getattr(chapter, "workflow_name", None)
+
     # Next Stage Owner and Group DL
-    next_stage_cfg = _get_stage_notification_config(client_identifier, next_stage, db=db)
+    next_stage_cfg = _get_stage_notification_config(client_identifier, next_stage, workflow_name=wf_name, db=db)
     next_emails, next_lead_email, next_group_email, next_lead_username = _extract_stage_owner_recipients(next_stage_cfg, db=db)
 
     # Current Stage Owner and Group DL
-    curr_stage_cfg = _get_stage_notification_config(client_identifier, current_stage, db=db)
+    curr_stage_cfg = _get_stage_notification_config(client_identifier, current_stage, workflow_name=wf_name, db=db)
     curr_emails, curr_lead_email, curr_group_email, curr_lead_username = _extract_stage_owner_recipients(curr_stage_cfg, db=db)
 
     # Resolve Project Manager
@@ -10586,10 +10600,10 @@ def _resolve_transition_extra_vars(
             pm_name = full_n if full_n else pm_user.username
 
     # Fallback team email for next stage
-    def_next_team = f"{next_stage.lower().replace(' ', '_').replace('-', '_').replace('+', '')}_team@example.com" if next_stage else "team@example.com"
+    def_next_team = None
     if not next_emails:
-        next_emails = [def_next_team]
-        next_group_email = def_next_team
+        next_emails = []
+        next_group_email = None
 
     # Resolve display names for stage leads
     curr_owner_display = curr_lead_username or f"{current_stage} Team"
@@ -10607,9 +10621,10 @@ def _resolve_transition_extra_vars(
             next_owner_display = fn if fn else u_obj.username
 
     return {
-        "{next_stage_owner_emails}": ", ".join(next_emails) if next_emails else def_next_team,
-        "{next_stage_owner_email}": next_lead_email or (next_emails[0] if next_emails else def_next_team),
-        "{next_stage_group_email}": next_group_email or (next_emails[-1] if next_emails else def_next_team),
+        "{next_stage_owner_emails}": ", ".join(next_emails) if next_emails else "",
+        "{next_stage_owner_email}": next_lead_email or (next_emails[0] if next_emails else ""),
+        "{next_stage_group_email}": next_group_email or (next_emails[-1] if next_emails else ""),
+        "{next_stage_team_email}": next_group_email or (next_emails[-1] if next_emails else ""),
         "{stage_owner_emails}": ", ".join(curr_emails) if curr_emails else "",
         "{stage_owner_email}": curr_lead_email or (curr_emails[0] if curr_emails else ""),
         "{stage_group_email}": curr_group_email or (curr_emails[-1] if curr_emails else ""),
@@ -10665,12 +10680,13 @@ def api_v2_get_chapter_transition_config(
     client_name = project.client_name if project else chapter.client
     client_identifier = client.division if (client and client.division) else client_name
     current_stage = chapter.stage_name or ""
+    ch_workflow = getattr(project, "workflow_name", None) or getattr(chapter, "workflow_name", None)
     
-    cfg = _get_stage_notification_config(client_identifier, current_stage, db=db)
+    cfg = _get_stage_notification_config(client_identifier, current_stage, workflow_name=ch_workflow, db=db)
     if not cfg:
         return TransitionConfigResponse(has_config=False)
 
-    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage, next_stage, project, chapter)
+    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage, next_stage, project, chapter, workflow_name=ch_workflow)
     raw_to = cfg.get("to", []) or ["{next_stage_owner_emails}"]
     to_resolved = _expand_and_clean_recipients(raw_to, chapter, project, client, current_stage, next_stage, extra_vars)
     raw_cc = cfg.get("cc", [])
@@ -11172,12 +11188,13 @@ def api_v2_bulk_transition_config(
     current_stage_label = first_ch.stage_name or ""
     sample_next_stage = previews[0].next_stage or ""
     sample_due_date = previews[0].next_stage_due_date if previews else None
+    first_wf = previews[0].workflow_name if previews else None
 
-    cfg = _get_stage_notification_config(client_identifier, current_stage_label, db=db)
+    cfg = _get_stage_notification_config(client_identifier, current_stage_label, workflow_name=first_wf, db=db)
     if not cfg:
         return schemas_v2.BulkTransitionConfigResponse(has_config=False, chapters=previews, next_stage_due_date=sample_due_date)
 
-    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch)
+    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch, workflow_name=first_wf)
     raw_to = cfg.get("to", []) or ["{next_stage_owner_emails}"]
     to_resolved = _expand_and_clean_recipients(raw_to, first_ch, first_project, first_client, current_stage_label, sample_next_stage, extra_vars)
     raw_cc = cfg.get("cc", [])
@@ -11341,10 +11358,11 @@ def api_v2_bulk_transition_execute(
             client_identifier = first_client.division if (first_client and first_client.division) else client_name
             current_stage_label = transitioned_chapters[0]["from_stage"] if transitioned_chapters else (first_ch.stage_name or "")
             sample_next_stage = transitioned_chapters[0]["to_stage"] if transitioned_chapters else ""
+            ch_workflow = getattr(first_project, "workflow_name", None) or getattr(first_ch, "workflow_name", None)
 
-            cfg = _get_stage_notification_config(client_identifier, current_stage_label, db=db)
+            cfg = _get_stage_notification_config(client_identifier, current_stage_label, workflow_name=ch_workflow, db=db)
             if cfg:
-                extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch)
+                extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch, workflow_name=ch_workflow)
 
                 raw_to = payload.to_emails if payload.to_emails else (cfg.get("to", []) or ["{next_stage_owner_emails}"])
                 raw_cc = payload.cc_emails if payload.cc_emails else cfg.get("cc", [])

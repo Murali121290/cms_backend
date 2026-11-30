@@ -288,8 +288,8 @@ function WorkflowModal({
         {/* Client Access by Division */}
         <div className="flex flex-col gap-1">
           <MultiSelect
-            label="Client Access (Leave empty for All Clients)"
-            placeholder="All Clients (Globally accessible)"
+            label="Client Access (Select clients for this workflow)"
+            placeholder="Select clients..."
             options={(() => {
               const seen = new Set<string>()
               const opts: { value: string; label: string }[] = []
@@ -568,6 +568,17 @@ export function WorkflowManagement() {
     }
   }
 
+  const clientNameMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const c of clients) {
+      if (c.division && !map.has(c.division)) {
+        const name = c.name_company || c.company || c.division
+        map.set(c.division, name)
+      }
+    }
+    return map
+  }, [clients])
+
   const divisionLabelMap = useMemo(() => {
     const map = new Map<string, string>()
     for (const c of clients) {
@@ -679,20 +690,23 @@ export function WorkflowManagement() {
                   </td>
                   <td className="px-4 py-3">
                     {divs.length === 0 ? (
-                      <span className="inline-flex items-center text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-medium">
-                        All Clients
+                      <span className="text-xs text-muted italic">
+                        No clients configured
                       </span>
                     ) : (
-                      <div className="flex flex-wrap gap-1 max-w-[220px]">
-                        {divs.map(d => (
-                          <span
-                            key={d}
-                            className="inline-flex items-center text-xs bg-accent text-primary border border-primary/20 px-2 py-0.5 rounded-md font-semibold"
-                            title={divisionLabelMap.get(d) ?? d}
-                          >
-                            {d}
-                          </span>
-                        ))}
+                      <div className="flex flex-wrap gap-1 max-w-[280px]">
+                        {divs.map(d => {
+                          const clientName = clientNameMap.get(d) ?? d
+                          return (
+                            <span
+                              key={d}
+                              className="inline-flex items-center text-xs bg-accent text-primary border border-primary/20 px-2 py-0.5 rounded-md font-semibold"
+                              title={divisionLabelMap.get(d) ?? d}
+                            >
+                              {clientName}
+                            </span>
+                          )
+                        })}
                       </div>
                     )}
                   </td>

@@ -449,7 +449,8 @@ class StageTransitionConfig(Base):
     __tablename__ = "stage_transition_configs"
 
     id = Column(Integer, primary_key=True, index=True)
-    client_code = Column(String(100), unique=True, index=True, nullable=False)
+    client_code = Column(String(100), index=True, nullable=False)
+    workflow_name = Column(String(255), index=True, nullable=True)
     stages_config = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

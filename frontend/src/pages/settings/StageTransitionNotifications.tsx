@@ -35,6 +35,7 @@ import {
 } from 'lucide-react'
 import { useUsersStore } from '@/stores/usersStore'
 import { clientsApi, type Client } from '@/api/clients'
+import { workflowsApi, type WorkflowStage } from '@/api/workflows'
 import {
   transitionNotificationsApi,
   type CustomerSummary,
@@ -66,6 +67,7 @@ export function StageTransitionNotifications() {
   const [saving, setSaving] = useState(false)
   const [customers, setCustomers] = useState<CustomerSummary[]>([])
   const [clientsList, setClientsList] = useState<Client[]>([])
+  const [allWorkflowStages, setAllWorkflowStages] = useState<WorkflowStage[]>([])
   const [variables, setVariables] = useState<TemplateVariable[]>([])
 
   // User Lead Searchable Dropdown state
@@ -87,8 +89,9 @@ export function StageTransitionNotifications() {
     }
   }, [isOwnerDropdownOpen])
 
-  // Selected customer
+  // Selected customer & workflow
   const [selectedClientCode, setSelectedClientCode] = useState<string>('default')
+  const [selectedWorkflowName, setSelectedWorkflowName] = useState<string>('')
   const [clientConfig, setClientConfig] = useState<CustomerConfigResponse | null>(null)
   const [configLoading, setConfigLoading] = useState(false)
 
@@ -166,14 +169,16 @@ export function StageTransitionNotifications() {
     async function loadInitial() {
       setLoading(true)
       try {
-        const [custList, vars, cList] = await Promise.all([
+        const [custList, vars, cList, wfList] = await Promise.all([
           transitionNotificationsApi.listCustomers(),
           transitionNotificationsApi.getVariables(),
           clientsApi.list().catch(() => [] as Client[]),
+          workflowsApi.getAllStages().catch(() => [] as WorkflowStage[]),
         ])
         setCustomers(custList)
         setVariables(vars)
         setClientsList(cList)
+        setAllWorkflowStages(wfList)
         if (custList.length > 0) {
           setSelectedClientCode('default')
         }
@@ -186,6 +191,34 @@ export function StageTransitionNotifications() {
     loadInitial()
   }, [])
 
+  // ── Workflows available for selected customer ──────────────────────────────
+  // Show only workflows that have this client/division configured.
+  // If no client is selected or default is selected, only workflows with no division restriction (or none if none configured)
+  const availableWorkflows = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const s of allWorkflowStages) {
+      const divs = s.division_codes ?? []
+
+      // If a specific client is selected: only show workflows where this client is in division_codes
+      // If default is selected: show global workflows (divs.length === 0)
+      const matches = selectedClientCode === 'default'
+        ? divs.length === 0
+        : divs.some(d => d.trim().toLowerCase() === selectedClientCode.trim().toLowerCase())
+
+      if (matches) {
+        const list = map.get(s.workflow_name) ?? []
+        if (!list.includes(s.stage_name)) list.push(s.stage_name)
+        map.set(s.workflow_name, list)
+      }
+    }
+    return Array.from(map.entries()).map(([wfName, stages]) => ({ wfName, stages }))
+  }, [selectedClientCode, allWorkflowStages])
+
+  // When selectedClientCode changes, reset or initialize workflow selection
+  useEffect(() => {
+    setSelectedWorkflowName('')
+  }, [selectedClientCode])
+
   // ── Load Client Config on selection ──────────────────────────────────────────
   useEffect(() => {
     if (!selectedClientCode) return
@@ -194,7 +227,7 @@ export function StageTransitionNotifications() {
     async function loadConfig() {
       setConfigLoading(true)
       try {
-        const res = await transitionNotificationsApi.getCustomerConfig(selectedClientCode)
+        const res = await transitionNotificationsApi.getCustomerConfig(selectedClientCode, selectedWorkflowName || undefined)
         if (!active) return
         setClientConfig(res)
         setWorkingStages(JSON.parse(JSON.stringify(res.stages || {})))
@@ -219,7 +252,7 @@ export function StageTransitionNotifications() {
     return () => {
       active = false
     }
-  }, [selectedClientCode])
+  }, [selectedClientCode, selectedWorkflowName])
 
   // Current stage config for drawer
   const currentStageConfig: StageEmailConfig = useMemo(() => {
@@ -258,9 +291,21 @@ export function StageTransitionNotifications() {
     return map
   }, [clientConfig])
 
+  // Selected workflow's stages (or all configured stages if no workflow selected)
+  const activeWorkflowStages = useMemo(() => {
+    if (!selectedWorkflowName) return null
+    const found = availableWorkflows.find(w => w.wfName === selectedWorkflowName)
+    return found ? new Set(found.stages) : null
+  }, [selectedWorkflowName, availableWorkflows])
+
   // Filtered stages for the table
   const filteredStageList = useMemo(() => {
     return Object.keys(workingStages).filter(stName => {
+      // If a specific workflow is selected, show only that workflow's stages
+      if (activeWorkflowStages && !activeWorkflowStages.has(stName)) {
+        return false
+      }
+
       const cfg = workingStages[stName]
       const isEnabled = cfg?.enabled !== false
 
@@ -280,15 +325,18 @@ export function StageTransitionNotifications() {
 
       return true
     })
-  }, [workingStages, statusFilter, stageSearchQuery, stageDescriptions])
+  }, [workingStages, activeWorkflowStages, statusFilter, stageSearchQuery, stageDescriptions])
 
   // Stage statistics
   const stageStats = useMemo(() => {
-    const all = Object.keys(workingStages)
+    const all = Object.keys(workingStages).filter(stName => {
+      if (activeWorkflowStages && !activeWorkflowStages.has(stName)) return false
+      return true
+    })
     const active = all.filter(k => workingStages[k]?.enabled !== false).length
     const disabled = all.length - active
     return { total: all.length, active, disabled }
-  }, [workingStages])
+  }, [workingStages, activeWorkflowStages])
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   const updateCurrentStage = (field: keyof StageEmailConfig, value: any) => {
@@ -421,13 +469,14 @@ export function StageTransitionNotifications() {
     try {
       const res = await transitionNotificationsApi.saveCustomerConfig(
         selectedClientCode,
-        workingStages
+        workingStages,
+        selectedWorkflowName || undefined
       )
       toast.success(res.message || 'Settings saved successfully.')
       setHasUnsavedChanges(false)
 
       const [updatedConfig, updatedCustList] = await Promise.all([
-        transitionNotificationsApi.getCustomerConfig(selectedClientCode),
+        transitionNotificationsApi.getCustomerConfig(selectedClientCode, selectedWorkflowName || undefined),
         transitionNotificationsApi.listCustomers(),
       ])
       setClientConfig(updatedConfig)
@@ -939,16 +988,16 @@ export function StageTransitionNotifications() {
         </div>
       </div>
 
-      {/* ── Customer Selector Bar ───────────────────────────────────────────── */}
+      {/* ── Customer & Workflow Selector Bar ───────────────────────────────────────────── */}
       <div className="bg-card rounded-xl border border-border shadow-sm p-3.5 sm:p-4">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 sm:gap-4">
-          {/* Customer Dropdown + Indicator */}
+          {/* Customer & Workflow Dropdowns */}
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <span className="text-xs font-bold text-muted uppercase tracking-wider whitespace-nowrap">
-              Select Customer:
+              Customer:
             </span>
 
-            <div className="w-64 sm:w-80">
+            <div className="w-56 sm:w-72">
               <Dropdown
                 value={selectedClientCode}
                 onChange={setSelectedClientCode}
@@ -956,6 +1005,30 @@ export function StageTransitionNotifications() {
                 searchable={true}
                 placeholder="Select a customer..."
                 icon={isDefaultSelected ? <Globe size={15} className="text-indigo-600 shrink-0" /> : <Building2 size={15} className="text-primary shrink-0" />}
+                className="h-9 text-xs font-semibold bg-surface border-border shadow-xs"
+                dropdownClassName="w-80 max-h-72 shadow-xl border-border bg-card"
+              />
+            </div>
+
+            {/* Workflow Dropdown */}
+            <span className="text-xs font-bold text-muted uppercase tracking-wider whitespace-nowrap ml-1">
+              Workflow:
+            </span>
+
+            <div className="w-56 sm:w-72">
+              <Dropdown
+                value={selectedWorkflowName}
+                onChange={setSelectedWorkflowName}
+                options={[
+                  { value: '', label: `All Workflows (${availableWorkflows.length})` },
+                  ...availableWorkflows.map(wf => ({
+                    value: wf.wfName,
+                    label: `${wf.wfName} (${wf.stages.length} stages)`,
+                  })),
+                ]}
+                searchable={true}
+                placeholder="All Workflows..."
+                icon={<SlidersHorizontal size={15} className="text-primary shrink-0" />}
                 className="h-9 text-xs font-semibold bg-surface border-border shadow-xs"
                 dropdownClassName="w-80 max-h-72 shadow-xl border-border bg-card"
               />
