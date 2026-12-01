@@ -8,7 +8,11 @@ import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
 import { toast } from '@/store/useToastStore'
 import api from '@/api/client'
-import { formatDateTime as fmtUtcDateTime, formatDate, parseUtcDate } from '@/utils/dateUtils'
+import { formatDateTime as fmtUtcDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/utils/dateUtils'
+import {
+  calculateDefaultBodDueDate,
+  getChronologicalStageTimeline as buildChronologicalStageTimeline,
+} from './bodTimelineUtils'
 import { useUsersStore } from '@/stores/usersStore'
 import { useSessionStore } from '@/stores/sessionStore'
 
@@ -72,130 +76,8 @@ export function BodInternalJobPage() {
   // Build chronological sequence of stage events (without artificial grouping, preserving full cycle progression)
   const getChronologicalStageTimeline = (jobObj: any) => {
     if (!jobObj) return []
-    const assigned: any[] = Array.isArray(jobObj.assigned_users) ? jobObj.assigned_users : []
-    const stageHist = jobObj.stage_history || {}
-    const reopens: any[] = Array.isArray(jobObj.reopen_history) ? jobObj.reopen_history : []
     const isJobDone = jobObj.status === 'Completed' || jobObj.current_stage_name === 'Archive'
-
-    // If job has never been reopened, return simple linear stage history
-    if (reopens.length === 0) {
-      const standardOrder = ['Add job', 'Job Analysis', 'Production', 'QC', 'Ready to Dispatch', 'Archive']
-      const items: any[] = []
-      for (const s of standardOrder) {
-        const d = stageHist[s]
-        if (!d && s !== jobObj.current_stage_name) continue
-        items.push({
-          stageName: s,
-          cycleVersion: null,
-          startTime: d?.start_time || null,
-          endTime: d?.end_time || null,
-          assignee: d?.assignee || null,
-          dispatchedBy: d?.dispatched_by || null,
-          isCurrent: s === jobObj.current_stage_name && !isJobDone
-        })
-      }
-      return items
-    }
-
-    // Reopen cycles present: reconstruct exact chronological flow
-    const events: any[] = []
-
-    // 1. Add job
-    const addJobData = stageHist['Add job'] || {}
-    events.append = undefined // safety
-    events.push({
-      stageName: 'Add job',
-      cycleVersion: null,
-      startTime: addJobData.start_time || null,
-      endTime: addJobData.end_time || null,
-      assignee: addJobData.assignee || null,
-      dispatchedBy: null,
-      isCurrent: false
-    })
-
-    let currEvent: any = null
-    let currCycleVersion: string | null = null
-
-    for (const entry of assigned) {
-      const st = entry.stage
-      const action = entry.action || ''
-      const user = entry.user_id
-      const t = entry.time
-
-      // Check if entry is a reopen trigger
-      if (action.includes('Reopened to QC')) {
-        const m = action.match(/\((R\d+)\)/)
-        currCycleVersion = m ? m[1] : 'Reopen'
-      }
-
-      if (!currEvent || currEvent.stageName !== st) {
-        if (currEvent) {
-          if (!currEvent.endTime) {
-            currEvent.endTime = t
-          }
-          events.push(currEvent)
-        }
-
-        let startT = t
-        if (currCycleVersion === null) {
-          if (st === 'Production' && stageHist['Production']?.start_time) {
-            startT = stageHist['Production'].start_time
-          } else if (st === 'Job Analysis' && stageHist['Job Analysis']?.start_time) {
-            startT = stageHist['Job Analysis'].start_time
-          } else if (st === 'QC' && stageHist['Production']?.end_time) {
-            startT = stageHist['Production'].end_time
-          }
-        }
-
-        currEvent = {
-          stageName: st,
-          cycleVersion: currCycleVersion,
-          startTime: startT,
-          endTime: null,
-          assignee: user,
-          dispatchedBy: null,
-          isCurrent: false
-        }
-      } else {
-        if (user) {
-          currEvent.assignee = user
-        }
-      }
-
-      if (action.includes('Dispatched to FTP by')) {
-        const dispUser = user || entry.assigned_by
-        currEvent.dispatchedBy = dispUser
-        currEvent.endTime = t
-        events.push(currEvent)
-
-        // Following FTP dispatch, Archive completes
-        events.push({
-          stageName: 'Archive',
-          cycleVersion: currCycleVersion,
-          startTime: t,
-          endTime: t,
-          assignee: dispUser,
-          dispatchedBy: dispUser,
-          isCurrent: false
-        })
-        currEvent = null
-      }
-    }
-
-    if (currEvent) {
-      events.push(currEvent)
-    }
-
-    // Set current active stage
-    for (let idx = 0; idx < events.length; idx++) {
-      const isCur = idx === events.length - 1 && !isJobDone
-      events[idx].isCurrent = isCur
-      if (isCur) {
-        events[idx].endTime = null
-      }
-    }
-
-    return events
+    return buildChronologicalStageTimeline(jobObj, isJobDone)
   }
 
   const formatDateTime = (dateStr: string | null) => {
@@ -358,12 +240,7 @@ export function BodInternalJobPage() {
   const [analysisReason, setAnalysisReason] = useState<string>('')
 
   const calculateDefaultDueDate = (type: string, baseDate?: string | Date) => {
-    const isImage = (type || '').toLowerCase().includes('image')
-    const days = isImage ? 6 : 3
-
-    const base = baseDate ? new Date(baseDate) : new Date()
-    const result = new Date(base.getTime() + days * 24 * 60 * 60 * 1000)
-    return result.toISOString().slice(0, 10)
+    return calculateDefaultBodDueDate(type, baseDate)
   }
 
   const startEditingAnalysis = () => {
@@ -372,7 +249,7 @@ export function BodInternalJobPage() {
     setAnalysisEisbn(job.eisbn || '')
     setAnalysisType(job.pdf_type || 'Text PDF')
     setAnalysisLanguage(job.pdf_language || 'English')
-    const dStr = job.due_date ? (parseUtcDate(job.due_date)?.toISOString().slice(0, 10) || '') : ''
+    const dStr = job.due_date ? formatLocalYmd(job.due_date) : ''
     setAnalysisDueDate(dStr)
     setAnalysisReason('')
     setIsEditingAnalysis(true)
@@ -387,7 +264,7 @@ export function BodInternalJobPage() {
     setIsSavingAnalysis(true)
     try {
       const pageCountNum = analysisPages !== '' ? parseInt(String(analysisPages), 10) : null
-      const formattedDueDate = analysisDueDate ? new Date(`${analysisDueDate}T23:59:59Z`).toISOString() : ''
+      const formattedDueDate = analysisDueDate ? new Date(`${analysisDueDate}T23:59:59`).toISOString() : ''
 
       await api.put(`/bod/jobs/${job.id}/analysis`, {
         pdf_page_count: isNaN(pageCountNum as any) ? null : pageCountNum,
@@ -429,9 +306,32 @@ export function BodInternalJobPage() {
     }
   }
 
+  const resolveExpectedEisbn = (jobObj: any): string => {
+    const direct = (jobObj?.eisbn || '').trim()
+    if (direct) return direct
+    for (const candidate of [jobObj?.pdf_filename, jobObj?.project_name]) {
+      if (candidate) {
+        const m = String(candidate).match(/(\d{10,13})/)
+        if (m) return m[1]
+      }
+    }
+    if (jobObj?.pdf_filename) return String(jobObj.pdf_filename).replace(/\.[^.]+$/, '').trim()
+    if (jobObj?.project_name) return String(jobObj.project_name).trim()
+    return ''
+  }
+
   const uploadEpub = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return
     const file = e.target.files[0]
+
+    const expectedEisbn = resolveExpectedEisbn(job)
+    const expectedFilename = `${expectedEisbn}_1_ePub_all.epub`
+
+    if (!expectedEisbn || file.name !== expectedFilename) {
+      toast.error(`File name incorrect. Expected "${expectedFilename}"`)
+      if (e.target) e.target.value = ''
+      return
+    }
 
     const MAX_EPUB_SIZE_BYTES = 100 * 1024 * 1024 // 100 MB
     if (file.size > MAX_EPUB_SIZE_BYTES) {

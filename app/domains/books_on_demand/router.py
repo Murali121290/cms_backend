@@ -1203,9 +1203,11 @@ def update_due_date(
     new_date = None
     if payload.due_date:
         try:
-            from datetime import datetime
             new_date = datetime.fromisoformat(payload.due_date.replace('Z', '+00:00'))
-            new_date = new_date.replace(tzinfo=None) # Store as naive UTC matching other dates
+            if new_date.tzinfo is None:
+                new_date = new_date.replace(tzinfo=LOCAL_TZ)
+            else:
+                new_date = new_date.astimezone(LOCAL_TZ)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format")
 
@@ -1216,7 +1218,8 @@ def update_due_date(
     else:
         full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
 
-    old_str = job.due_date.strftime("%d %b %Y") if job.due_date else None
+    old_due_local = job.due_date.astimezone(LOCAL_TZ) if (job.due_date and job.due_date.tzinfo) else job.due_date
+    old_str = old_due_local.strftime("%d %b %Y") if old_due_local else None
     new_str = new_date.strftime("%d %b %Y") if new_date else None
 
     changes = [
@@ -1323,19 +1326,23 @@ def update_job_analysis(
             job.eisbn = new_eisbn or None
 
     # 5. Due Date
+    old_due_local = job.due_date.astimezone(LOCAL_TZ) if (job.due_date and job.due_date.tzinfo) else job.due_date
     if payload.due_date is not None and payload.due_date.strip():
         new_due_date = None
         try:
             new_due_date = datetime.fromisoformat(payload.due_date.replace('Z', '+00:00'))
-            new_due_date = new_due_date.replace(tzinfo=None)
+            if new_due_date.tzinfo is None:
+                new_due_date = new_due_date.replace(tzinfo=LOCAL_TZ)
+            else:
+                new_due_date = new_due_date.astimezone(LOCAL_TZ)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format")
 
-        old_ymd = job.due_date.strftime("%Y-%m-%d") if job.due_date else None
+        old_ymd = old_due_local.strftime("%Y-%m-%d") if old_due_local else None
         new_ymd = new_due_date.strftime("%Y-%m-%d") if new_due_date else None
 
         if old_ymd != new_ymd:
-            old_str = job.due_date.strftime("%d %b %Y") if job.due_date else None
+            old_str = old_due_local.strftime("%d %b %Y") if old_due_local else None
             new_str = new_due_date.strftime("%d %b %Y") if new_due_date else None
             changes.append({
                 "field": "Due Date",
@@ -1344,20 +1351,20 @@ def update_job_analysis(
             })
             job.due_date = new_due_date
     elif type_changed:
-        calc_due = calculate_bod_due_date(job.pdf_type, job.pdf_page_count, job.created_at)
-        new_due_date = calc_due.replace(tzinfo=None)
-        old_ymd = job.due_date.strftime("%Y-%m-%d") if job.due_date else None
-        new_ymd = new_due_date.strftime("%Y-%m-%d") if new_due_date else None
+        new_due_date = calculate_bod_due_date(job.pdf_type, job.pdf_page_count, job.created_at)
+        new_due_local = new_due_date.astimezone(LOCAL_TZ) if (new_due_date and new_due_date.tzinfo) else new_due_date
+        old_ymd = old_due_local.strftime("%Y-%m-%d") if old_due_local else None
+        new_ymd = new_due_local.strftime("%Y-%m-%d") if new_due_local else None
 
         if old_ymd != new_ymd:
-            old_str = job.due_date.strftime("%d %b %Y") if job.due_date else None
-            new_str = new_due_date.strftime("%d %b %Y") if new_due_date else None
+            old_str = old_due_local.strftime("%d %b %Y") if old_due_local else None
+            new_str = new_due_local.strftime("%d %b %Y") if new_due_local else None
             changes.append({
                 "field": "Due Date",
                 "old": old_str,
                 "new": new_str
             })
-            job.due_date = new_due_date
+            job.due_date = new_due_local
 
     if changes:
         if not payload.due_date_reason or not payload.due_date_reason.strip():
@@ -1453,12 +1460,14 @@ def assign_job(
             "action": "Unassigned"
         })
         job.assigned_users = new_history
+        flag_modified(job, "assigned_users")
         
-        history = dict(job.stage_history)
-        stage_data = history.get(job.current_stage_name, {})
+        history = dict(job.stage_history) if job.stage_history else {}
+        stage_data = dict(history.get(job.current_stage_name, {}) or {})
         stage_data["assignee"] = None
         history[job.current_stage_name] = stage_data
         job.stage_history = history
+        flag_modified(job, "stage_history")
         
         db.commit()
         db.refresh(job)
@@ -1476,13 +1485,15 @@ def assign_job(
         "assigned_by": assigned_by
     })
     job.assigned_users = new_history
+    flag_modified(job, "assigned_users")
     
     # Update stage history
-    history = dict(job.stage_history)
-    stage_data = history.get(job.current_stage_name, {})
+    history = dict(job.stage_history) if job.stage_history else {}
+    stage_data = dict(history.get(job.current_stage_name, {}) or {})
     stage_data["assignee"] = user_id
     history[job.current_stage_name] = stage_data
     job.stage_history = history
+    flag_modified(job, "stage_history")
     
     db.commit()
     db.refresh(job)
@@ -1516,8 +1527,10 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     now_iso = datetime.now(timezone.utc).isoformat()
     history = dict(job.stage_history) if job.stage_history else {}
     current_stage = job.current_stage_name
-    stage_data = history.get(current_stage, {})
+    stage_data = dict(history.get(current_stage, {}) or {})
     stage_data["end_time"] = now_iso
+    if job.current_assignee and not stage_data.get("assignee"):
+        stage_data["assignee"] = job.current_assignee
     if current_stage == "QC" and "runs" in stage_data:
         runs = list(stage_data.get("runs", []))
         if runs:
@@ -1540,7 +1553,7 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     job.current_stage_name = new_stage
     
     # Set start time for next stage
-    new_stage_data = history.get(new_stage, {})
+    new_stage_data = dict(history.get(new_stage, {}) or {})
     new_stage_data["start_time"] = now_iso
 
     # When moving from 'Add job' to 'Job Analysis', recalculate due date from now (move date)
@@ -1923,6 +1936,23 @@ def upload_qc_reports(
         
     db.commit()
     return {"message": "Reports uploaded successfully"}
+def _resolve_job_eisbn(job: BodJob) -> str:
+    """Resolve the canonical eISBN string for a BOD job."""
+    eisbn = (getattr(job, "eisbn", None) or "").strip()
+    if eisbn:
+        return eisbn
+    for candidate in (job.pdf_filename, job.project_name):
+        if candidate:
+            m_isbn = re.search(r'(\d{10,13})', str(candidate))
+            if m_isbn:
+                return m_isbn.group(1)
+    if job.pdf_filename:
+        return job.pdf_filename.rsplit('.', 1)[0].strip()
+    if job.project_name:
+        return str(job.project_name).strip()
+    return ""
+
+
 @router.post("/jobs/{job_id}/upload-epub")
 def upload_epub(
     job_id: int, 
@@ -1935,9 +1965,18 @@ def upload_epub(
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-        
-    if not file.filename.endswith('.epub'):
-        raise HTTPException(status_code=400, detail="File must be an EPUB")
+
+    upload_filename = os.path.basename(file.filename or "").strip()
+    if not upload_filename.endswith('.epub'):
+        raise HTTPException(status_code=400, detail="File name incorrect. File must be an EPUB (.epub)")
+
+    expected_eisbn = _resolve_job_eisbn(job)
+    expected_filename = f"{expected_eisbn}_1_ePub_all.epub"
+    if not expected_eisbn or upload_filename != expected_filename:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File name incorrect. Expected '{expected_filename}'"
+        )
 
     # Reject EPUB file if it exceeds 100 MB
     MAX_EPUB_SIZE_BYTES = 100 * 1024 * 1024  # 100 MB
@@ -2004,7 +2043,7 @@ def upload_epub(
                 "original_filename": old_basename,
                 "backup_filename": backup_filename,
                 "backup_filepath": backup_path,
-                "new_filename": file.filename,
+                "new_filename": upload_filename,
                 "user": user_identifier,
                 "timestamp": now_iso,
                 "stage": job.current_stage_name or "QC",
@@ -2013,12 +2052,12 @@ def upload_epub(
         except Exception as e:
             logger.warning(f"Could not backup existing EPUB before upload: {e}")
     
-    local_path = os.path.join(project_dir, file.filename)
+    local_path = os.path.join(project_dir, upload_filename)
     
     with open(local_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
-    job.epub_filename = file.filename
+    job.epub_filename = upload_filename
     job.epub_filepath = local_path
     
     # Clean up any previously extracted EPUB validator files & project records

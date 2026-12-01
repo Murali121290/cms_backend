@@ -10,7 +10,11 @@ import { Dropdown } from '@/components/ui/Dropdown'
 import { toast } from '@/store/useToastStore'
 import api from '@/api/client'
 import { getUserDisplayName as formatUserDisplayName } from '@/utils/userUtils'
-import { formatDateTime, formatDate, parseUtcDate } from '@/utils/dateUtils'
+import { formatDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/utils/dateUtils'
+import {
+  calculateDefaultBodDueDate,
+  getChronologicalStageTimeline as buildChronologicalStageTimeline,
+} from './bodTimelineUtils'
 
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
@@ -304,129 +308,7 @@ export function BodInternalPage() {
   // Build chronological sequence of stage events (without artificial grouping, preserving full cycle progression)
   const getChronologicalStageTimeline = (jobObj: any) => {
     if (!jobObj) return []
-    const assigned: any[] = Array.isArray(jobObj.assigned_users) ? jobObj.assigned_users : []
-    const stageHist = jobObj.stage_history || {}
-    const reopens: any[] = Array.isArray(jobObj.reopen_history) ? jobObj.reopen_history : []
-    const isJobDone = isJobCompleted(jobObj)
-
-    // If job has never been reopened, return simple linear stage history
-    if (reopens.length === 0) {
-      const standardOrder = ['Add job', 'Job Analysis', 'Production', 'QC', 'Ready to Dispatch', 'Archive']
-      const items: any[] = []
-      for (const s of standardOrder) {
-        const d = stageHist[s]
-        if (!d && s !== jobObj.current_stage_name) continue
-        items.push({
-          stageName: s,
-          cycleVersion: null,
-          startTime: d?.start_time || null,
-          endTime: d?.end_time || null,
-          assignee: d?.assignee || null,
-          dispatchedBy: d?.dispatched_by || null,
-          isCurrent: s === jobObj.current_stage_name && !isJobDone
-        })
-      }
-      return items
-    }
-
-    // Reopen cycles present: reconstruct exact chronological flow
-    const events: any[] = []
-
-    // 1. Add job
-    const addJobData = stageHist['Add job'] || {}
-    events.push({
-      stageName: 'Add job',
-      cycleVersion: null,
-      startTime: addJobData.start_time || null,
-      endTime: addJobData.end_time || null,
-      assignee: addJobData.assignee || null,
-      dispatchedBy: null,
-      isCurrent: false
-    })
-
-    let currEvent: any = null
-    let currCycleVersion: string | null = null
-
-    for (const entry of assigned) {
-      const st = entry.stage
-      const action = entry.action || ''
-      const user = entry.user_id
-      const t = entry.time
-
-      // Check if entry is a reopen trigger
-      if (action.includes('Reopened to QC')) {
-        const m = action.match(/\((R\d+)\)/)
-        currCycleVersion = m ? m[1] : 'Reopen'
-      }
-
-      if (!currEvent || currEvent.stageName !== st) {
-        if (currEvent) {
-          if (!currEvent.endTime) {
-            currEvent.endTime = t
-          }
-          events.push(currEvent)
-        }
-
-        let startT = t
-        if (currCycleVersion === null) {
-          if (st === 'Production' && stageHist['Production']?.start_time) {
-            startT = stageHist['Production'].start_time
-          } else if (st === 'Job Analysis' && stageHist['Job Analysis']?.start_time) {
-            startT = stageHist['Job Analysis'].start_time
-          } else if (st === 'QC' && stageHist['Production']?.end_time) {
-            startT = stageHist['Production'].end_time
-          }
-        }
-
-        currEvent = {
-          stageName: st,
-          cycleVersion: currCycleVersion,
-          startTime: startT,
-          endTime: null,
-          assignee: user,
-          dispatchedBy: null,
-          isCurrent: false
-        }
-      } else {
-        if (user) {
-          currEvent.assignee = user
-        }
-      }
-
-      if (action.includes('Dispatched to FTP by')) {
-        const dispUser = user || entry.assigned_by
-        currEvent.dispatchedBy = dispUser
-        currEvent.endTime = t
-        events.push(currEvent)
-
-        // Following FTP dispatch, Archive completes
-        events.push({
-          stageName: 'Archive',
-          cycleVersion: currCycleVersion,
-          startTime: t,
-          endTime: t,
-          assignee: dispUser,
-          dispatchedBy: dispUser,
-          isCurrent: false
-        })
-        currEvent = null
-      }
-    }
-
-    if (currEvent) {
-      events.push(currEvent)
-    }
-
-    // Set current active stage
-    for (let idx = 0; idx < events.length; idx++) {
-      const isCur = idx === events.length - 1 && !isJobDone
-      events[idx].isCurrent = isCur
-      if (isCur) {
-        events[idx].endTime = null
-      }
-    }
-
-    return events
+    return buildChronologicalStageTimeline(jobObj, isJobCompleted(jobObj))
   }
 
   const getCompletedDate = (job: any): string | null => {
@@ -2538,7 +2420,7 @@ export function BodInternalPage() {
                               if (isManager) {
                                 e.stopPropagation()
                                 setShowEditDueDateModal(job)
-                                setNewDueDate(job.due_date ? (parseUtcDate(job.due_date)?.toISOString().slice(0, 10) || '') : '')
+                                setNewDueDate(job.due_date ? formatLocalYmd(job.due_date) : '')
                                 setDueDateReason('')
                               }
                             }}
@@ -2879,7 +2761,7 @@ export function BodInternalPage() {
                           if (isManager) {
                             e.stopPropagation()
                             setShowEditDueDateModal(job)
-                            setNewDueDate(job.due_date ? (parseUtcDate(job.due_date)?.toISOString().slice(0, 10) || '') : '')
+                            setNewDueDate(job.due_date ? formatLocalYmd(job.due_date) : '')
                             setDueDateReason('')
                           }
                         }}
@@ -3207,11 +3089,12 @@ export function BodInternalPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          const isImg = (showEditDueDateModal.pdf_type || '').toLowerCase().includes('image')
-                          const days = isImg ? 6 : 3
-                          const base = showEditDueDateModal.created_at ? new Date(showEditDueDateModal.created_at) : new Date()
-                          const result = new Date(base.getTime() + days * 24 * 60 * 60 * 1000)
-                          setNewDueDate(result.toISOString().slice(0, 10))
+                          setNewDueDate(
+                            calculateDefaultBodDueDate(
+                              showEditDueDateModal.pdf_type,
+                              showEditDueDateModal.created_at
+                            )
+                          )
                         }}
                         className="text-[11px] text-primary hover:underline font-semibold"
                         title="Calculate based on: Text (3 days) | Image (6 days)"

@@ -29,7 +29,7 @@ def upgrade() -> None:
         if 'dispatched_by' not in columns:
             op.add_column('bod_jobs', sa.Column('dispatched_by', sa.String(length=255), nullable=True))
         if 'dispatched_at' not in columns:
-            op.add_column('bod_jobs', sa.Column('dispatched_at', sa.DateTime(), nullable=True))
+            op.add_column('bod_jobs', sa.Column('dispatched_at', sa.DateTime(timezone=True), nullable=True))
         if 'is_fastrack' not in columns:
             op.add_column('bod_jobs', sa.Column('is_fastrack', sa.Boolean(), server_default='false', nullable=False))
 

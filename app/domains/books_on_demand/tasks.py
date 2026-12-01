@@ -262,15 +262,16 @@ def watch_ftp_for_new_pdfs():
                         existing_job.current_stage_name = job_analysis_stage
                         existing_job.current_stage_index = stages.index(job_analysis_stage) if job_analysis_stage in stages else 1
                         
-                        # Populate any extra metadata from CSV if missing
+                        # Populate any extra metadata from CSV; CSV language always takes priority over auto-detection
                         if csv_entry:
                             csv_entry.matched_job_id = existing_job.id
                             if csv_entry.pages and not existing_job.pdf_page_count:
                                 existing_job.pdf_page_count = csv_entry.pages
                             if csv_entry.pdf_type and not existing_job.pdf_type:
                                 existing_job.pdf_type = csv_entry.pdf_type
-                            if csv_entry.language and (not existing_job.pdf_language or existing_job.pdf_language == "None"):
-                                existing_job.pdf_language = csv_entry.language
+                            csv_lang = (csv_entry.language or "").strip()
+                            if csv_lang and csv_lang.lower() != "none":
+                                existing_job.pdf_language = csv_lang
 
                         existing_job.due_date = calculate_bod_due_date(existing_job.pdf_type, existing_job.pdf_page_count, now_utc)
 
@@ -329,9 +330,13 @@ def watch_ftp_for_new_pdfs():
                                 cover_filepath = None
                             break
                     
+                    csv_lang = (csv_entry.language or "").strip() if csv_entry else ""
+                    if csv_lang.lower() == "none":
+                        csv_lang = ""
+
                     page_count = None
                     pdf_type = None
-                    pdf_language = "None"
+                    pdf_language = csv_lang if csv_lang else "None"
                     try:
                         import fitz
                         doc = fitz.open(local_path)
@@ -344,9 +349,11 @@ def watch_ftp_for_new_pdfs():
                             text = page.get_text().strip()
                             if text:
                                 pdf_type = "Text PDF"
+                                if csv_lang:
+                                    break
                                 text_content += text + " "
                         
-                        if text_content:
+                        if not csv_lang and text_content:
                             try:
                                 from langdetect import detect
                                 code = detect(text_content)
@@ -358,6 +365,12 @@ def watch_ftp_for_new_pdfs():
                         doc.close()
                     except Exception as e:
                         logger.error(f"Failed to extract page count and type for {pdf_name}: {e}")
+
+                    if csv_entry:
+                        if not page_count and csv_entry.pages:
+                            page_count = csv_entry.pages
+                        if not pdf_type and csv_entry.pdf_type:
+                            pdf_type = csv_entry.pdf_type
                     
                     # Determine stage:
                     # If matching ISBN is found in stored CSV, move directly to 'Job Analysis', and calculate due date from now_utc.
