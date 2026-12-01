@@ -301,8 +301,8 @@ def _serialize_project_summary(project: Project):
                 if due_dt.tzinfo is not None:
                     now = datetime.now(due_dt.tzinfo)
                 else:
-                    now = datetime.now(timezone.utc).replace(tzinfo=None)
-                if due_dt < now:
+                    now = now_ist_naive()
+                if due_dt.date() < now.date():
                     is_delayed = True
                     break
 
@@ -316,7 +316,7 @@ def _serialize_project_summary(project: Project):
         client_name=project.client_name,
         xml_standard=project.xml_standard or "",
         status=project.status,
-        chapter_count=len(project.chapters),
+        chapter_count=chapter_service.count_book_chapters(project.chapters),
         file_count=len(project.files),
         workflow_name=project.workflow_name,
         division_code=getattr(project, "division_code", None),
@@ -902,8 +902,8 @@ def api_v2_dashboard(
                     if due_dt.tzinfo is not None:
                         now = _dt.now(due_dt.tzinfo)
                     else:
-                        now = _dt.now()
-                    if due_dt < now:
+                        now = now_ist_naive()
+                    if due_dt.date() < now.date():
                         is_delayed = True
                         break
         if is_delayed:
@@ -2498,6 +2498,8 @@ def api_v2_project_bootstrap(
         ).all():
             db.delete(row)
 
+    db.flush()
+    chapter_service.sync_project_chapter_count(db, project)
     db.commit()
 
     chapters = (
@@ -5026,7 +5028,7 @@ def api_v2_upload_zip(
             pass
 
         chapters_rows = db.query(models.Chapter).filter(models.Chapter.project == project.project_code).all()
-        final_chapters_count = sum(1 for c in chapters_rows if c.chapters.isdigit())
+        final_chapters_count = chapter_service.count_book_chapters(chapters_rows)
         project.chapter_count = final_chapters_count
         db.commit()
         db.refresh(project)
@@ -10009,6 +10011,8 @@ def api_v2_sync_chapters(project_id: int, db: Session = Depends(database.get_db)
             ))
             existing_nums.add(ch.chapters)
             created += 1
+    db.flush()
+    chapter_service.sync_project_chapter_count(db, project)
     db.commit()
     return {"synced": created, "total_chapters": len(cms_chapters)}
 
@@ -12086,7 +12090,7 @@ def api_v2_finalize_mapping(
         ci.chapters for ci in db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code).all()
     }
     for _ch in all_cms_chapters:
-        if _ch.chapters and _ch.chapters not in existing_ci_nums:
+        if _ch.chapters and _ch.chapters.strip().lower() != "ce support" and _ch.chapters not in existing_ci_nums:
             wf_name, start_stage = resolve_track_workflow(db, project, _ch.chapters)
             db.add(_ChapterInfo(
                 client=project.division_code or "",
@@ -12103,6 +12107,8 @@ def api_v2_finalize_mapping(
                 project_manager_name=getattr(project, "project_manager", None) or None,
             ))
             existing_ci_nums.add(_ch.chapters)
+    db.flush()
+    total_chapters = chapter_service.sync_project_chapter_count(db, project)
     db.commit()
 
     # Extract word count and manuscript pages from docx files
@@ -12171,9 +12177,7 @@ def api_v2_finalize_mapping(
     except Exception:
         pass
 
-    # Count actual chapters created
-    total_chapters = db.query(models.Chapter).filter(models.Chapter.project == project.project_code).count()
-
+    # Return synced countable chapter count
     return {"message": "Files mapped and chapters created.", "created_chapters": total_chapters}
 
 

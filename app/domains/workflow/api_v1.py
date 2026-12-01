@@ -396,6 +396,7 @@ def _send_planning_approved_email(
     from app.database import SessionLocal
     from app.domains.projects.models import Project
     from app.domains.clients.models import Client
+    from app.domains.chapters.service import count_book_chapters
     from app.domains.workflow.models import StageDetail, StageMaster, WorkflowMaster
     from app.domains.workflow.transition_settings_api import _get_raw_config_for_client
     from app.domains.auth.models import User
@@ -588,7 +589,7 @@ def _send_planning_approved_email(
             ("copyright_year", "Copyright Year", project.copyright_year),
             ("manuscript_pages", "Manuscript Pages", project.manuscript_pages),
             ("estimated_pages", "Estimated Pages", project.estimated_pages),
-            ("chapter_count", "Chapter Count", project.chapter_count),
+            ("chapter_count", "Chapter Count", count_book_chapters(project.chapters) if project.chapters else project.chapter_count),
             ("isbn_no", "ISBN No", project.isbn_no),
             ("billing_type", "Billing Type", project.billing_type),
             ("alt_text", "Alt Text", project.alt_text),

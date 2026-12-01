@@ -79,19 +79,35 @@ function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
 
 type StageInfo = { due: string; sla: number | null }
 
+function getLocalTodayStr(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function extractDueDateStr(due: string | null | undefined): string {
+  if (!due) return ''
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(due.trim())
+  if (isoMatch) return isoMatch[1]
+  const parsed = new Date(due)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`
+}
+
 function isDelayed(ch: Chapter, plannedDueDates?: Map<string, StageInfo>): boolean {
   if (ch.status === 'complete') return false
   const due = (ch.stage_name && plannedDueDates)
     ? (plannedDueDates.get(`${ch.chapters}||${ch.stage_name}`)?.due ?? ch.due_date)
     : ch.due_date
-  return !!due && new Date(due) < new Date()
+  const dueStr = extractDueDateStr(due)
+  return !!dueStr && dueStr < getLocalTodayStr()
 }
 
 // Effective due = planned_end_date for the chapter's current stage (dynamic), falling back to chapter.due_date
 function getEffectiveDue(ch: Chapter, plannedDueDates: Map<string, StageInfo>): { due: string | null; delayed: boolean } {
   const info = ch.stage_name ? plannedDueDates.get(`${ch.chapters}||${ch.stage_name}`) : undefined
   const due = info?.due ?? ch.due_date
-  const delayed = !!due && ch.status !== 'complete' && new Date(due) < new Date()
+  const dueStr = extractDueDateStr(due)
+  const delayed = !!dueStr && ch.status !== 'complete' && dueStr < getLocalTodayStr()
   return { due, delayed }
 }
 
@@ -110,9 +126,9 @@ function statusMeta(status: string): { cls: string; label: string } {
   }
 }
 
-function cardBorderCls(ch: Chapter): string {
+function cardBorderCls(ch: Chapter, plannedDueDates?: Map<string, StageInfo>): string {
   if (ch.status === 'complete') return 'border-l-4 border-l-emerald-500'
-  if (isDelayed(ch)) return 'border-l-4 border-l-red-500'
+  if (isDelayed(ch, plannedDueDates)) return 'border-l-4 border-l-red-500'
   if (ch.priority === 'Fast Track') return 'border-l-4 border-l-purple-500'
   if (ch.status === 'In-progress') return 'border-l-4 border-l-amber-400'
   if (ch.status === 'Hold') return 'border-l-4 border-l-slate-400'
@@ -634,7 +650,7 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
   // Compute delayed stages for this chapter (only previous completed stages and current active stage)
   const delayedStagesList = useMemo(() => {
     if (!stageDetails || stageDetails.length === 0) return []
-    const todayStr = new Date().toISOString().split('T')[0]
+    const todayStr = getLocalTodayStr()
     const chDetails = stageDetails.filter((d: any) => d.chapters === chapter.chapters)
     const sorted = [...chDetails].sort((a: any, b: any) => (a.id || 0) - (b.id || 0))
 
@@ -691,7 +707,7 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
   }
 
   return (
-    <div className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md ${cardBorderCls(chapter)}`}>
+    <div className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md ${cardBorderCls(chapter, plannedDueDates)}`}>
 
       {/* Header */}
       <div className="px-4 pt-3.5 pb-2.5">
@@ -2252,7 +2268,7 @@ export function ProjectWorkflow() {
                   const sm = statusMeta(ch.status)
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
-                    <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch)}`}>
+                    <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch, plannedDueDates)}`}>
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-bold text-primary uppercase">{ch.chapters}</span>
                         <div className="flex items-center gap-1">
@@ -2310,7 +2326,7 @@ export function ProjectWorkflow() {
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
                     <div key={ch.id} onClick={() => openChapter(ch)}
-                      className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch).replace('border-l-4', 'border-l-[3px]')}`}>
+                      className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch, plannedDueDates).replace('border-l-4', 'border-l-[3px]')}`}>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
                         <span className="text-xs font-bold text-primary uppercase w-8">{ch.chapters}</span>
                         {(ch.revision ?? 1) > 1 && (
@@ -2486,7 +2502,7 @@ export function ProjectWorkflow() {
           size="lg"
         >
           {(() => {
-            const todayStr = new Date().toISOString().split('T')[0]
+            const todayStr = getLocalTodayStr()
             const chName = delayModalChapter.chapters
             // Filter all stage details for this specific chapter
             const chDetails = allStageDetails.filter((d: any) => d.chapters === chName)
