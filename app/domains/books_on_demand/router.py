@@ -42,6 +42,38 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+def _resolve_job_eisbn(job: BodJob) -> str:
+    """Resolve the canonical eISBN string for a BOD job."""
+    eisbn = (getattr(job, "eisbn", None) or "").strip()
+    if eisbn:
+        return eisbn
+    for candidate in (job.pdf_filename, job.project_name):
+        if candidate:
+            m_isbn = re.search(r'(\d{10,13})', str(candidate))
+            if m_isbn:
+                return m_isbn.group(1)
+    if job.pdf_filename:
+        return job.pdf_filename.rsplit('.', 1)[0].strip()
+    if job.project_name:
+        return str(job.project_name).strip()
+    return ""
+
+
+def _mark_production_work_started(job: BodJob, db: Session, force: bool = False) -> None:
+    """Mark Production stage as In Progress (pdf_downloaded=True) if the job is in Production."""
+    if job.current_stage_name != "Production":
+        return
+    history = dict(job.stage_history) if job.stage_history else {}
+    prod_data = dict(history.get("Production", {}) or {})
+    if force or not prod_data.get("pdf_downloaded"):
+        prod_data["pdf_downloaded"] = True
+        prod_data["pdf_downloaded_at"] = datetime.now(timezone.utc).isoformat()
+        history["Production"] = prod_data
+        job.stage_history = history
+        flag_modified(job, "stage_history")
+        db.commit()
+
+
 @router.get("/jobs")
 def list_jobs(status: str = None, db: Session = Depends(get_db)):
     """List all Books on Demand jobs with optional filtering."""
@@ -187,21 +219,8 @@ def download_pdf(job_id: int, db: Session = Depends(get_db)):
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job or not job.pdf_filepath or not os.path.exists(job.pdf_filepath):
         raise HTTPException(status_code=404, detail="PDF not found")
-        
-    # Only track production work start if the job is actually in Production stage
-    if job.current_stage_name == "Production":
-        now_iso = datetime.now(timezone.utc).isoformat()
-        history = dict(job.stage_history) if job.stage_history else {}
-        prod_data = dict(history.get("Production", {}))
-        if not prod_data.get("pdf_downloaded"):
-            prod_data["pdf_downloaded"] = True
-            prod_data["pdf_downloaded_at"] = now_iso
-            history["Production"] = prod_data
-            job.stage_history = history
-            from sqlalchemy.orm.attributes import flag_modified
-            flag_modified(job, "stage_history")
-            db.commit()
 
+    _mark_production_work_started(job, db)
     return FileResponse(path=job.pdf_filepath, filename=job.pdf_filename, media_type='application/pdf')
 
 @router.get("/jobs/{job_id}/download-cover")
@@ -214,25 +233,66 @@ def download_cover(job_id: int, db: Session = Depends(get_db)):
     media_type = 'image/jpeg' if ext in ('.jpg', '.jpeg') else 'image/png' if ext == '.png' else 'application/octet-stream'
     return FileResponse(path=job.cover_filepath, filename=job.cover_filename or "cover.jpg", media_type=media_type)
 
+
+@router.get("/jobs/{job_id}/download-source-zip")
+def download_source_zip(
+    job_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Download Source PDF and Cover Image (when present) bundled as {eisbn}.zip."""
+    import tempfile
+    import zipfile
+
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    has_pdf = bool(job.pdf_filepath and os.path.exists(job.pdf_filepath))
+    has_cover = bool(job.cover_filepath and os.path.exists(job.cover_filepath))
+    if not has_pdf and not has_cover:
+        raise HTTPException(status_code=404, detail="Source PDF and cover image not found on disk")
+
+    eisbn = _resolve_job_eisbn(job) or f"job_{job.id}"
+    zip_filename = f"{eisbn}.zip"
+
+    tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+    tmp_path = tmp_file.name
+    tmp_file.close()
+
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+            if has_pdf:
+                pdf_arcname = job.pdf_filename or os.path.basename(job.pdf_filepath)
+                zipf.write(job.pdf_filepath, pdf_arcname)
+
+            if has_cover:
+                cover_arcname = job.cover_filename or os.path.basename(job.cover_filepath)
+                zipf.write(job.cover_filepath, cover_arcname)
+    except Exception as exc:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise HTTPException(status_code=500, detail=f"Failed to build source ZIP: {exc}")
+
+    _mark_production_work_started(job, db)
+    background_tasks.add_task(os.remove, tmp_path)
+    return FileResponse(
+        path=tmp_path,
+        filename=zip_filename,
+        media_type="application/zip",
+        background=background_tasks,
+    )
+
+
 @router.post("/jobs/{job_id}/start-work")
 def start_work(job_id: int, db: Session = Depends(get_db)):
     """Mark that work on the job in Production has started (e.g. after downloading PDF)."""
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-        
-    if job.current_stage_name == "Production":
-        now_iso = datetime.now(timezone.utc).isoformat()
-        history = dict(job.stage_history) if job.stage_history else {}
-        prod_data = dict(history.get("Production", {}))
-        prod_data["pdf_downloaded"] = True
-        prod_data["pdf_downloaded_at"] = now_iso
-        history["Production"] = prod_data
-        job.stage_history = history
-        from sqlalchemy.orm.attributes import flag_modified
-        flag_modified(job, "stage_history")
-        db.commit()
-        db.refresh(job)
+
+    _mark_production_work_started(job, db, force=True)
+    db.refresh(job)
     return {"message": "Work started", "job": job}
 
 @router.get("/jobs/{job_id}/download-epub")
@@ -286,7 +346,7 @@ def download_history_csv(job_id: int, db: Session = Depends(get_db)):
 def download_dispatch_package(job_id: int, db: Session = Depends(get_db)):
     """
     Builds and downloads the full dispatch package ZIP containing:
-      1. ePub file OR ePDF ({eisbn}_ePub_all.epub)
+      1. ePub file OR ePDF ({eisbn}_1_ePub_all.epub)
       2. history.csv (with WCAG Conformance level)
       3. ACE_report.zip
       4. EPUB-checker_log.txt
@@ -342,7 +402,7 @@ def download_dispatch_package(job_id: int, db: Session = Depends(get_db)):
         elif job.epub_filename:
             eisbn = job.epub_filename.rsplit('.', 1)[0].strip()
 
-    target_epub_entry_name = f"{eisbn}_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
+    target_epub_entry_name = f"{eisbn}_1_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
     target_ace_entry_name = "ACE_report.zip"
     target_epubcheck_entry_name = "EPUB-checker_log.txt"
 
@@ -1708,11 +1768,11 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
                 eisbn = job.epub_filename.rsplit('.', 1)[0].strip()
 
         # Target entry names inside the deliverable ZIP:
-        # 1. {eisbn}_ePub_all.epub (or ePDF if only PDF exists)
+        # 1. {eisbn}_1_ePub_all.epub (or ePDF if only PDF exists)
         # 2. history.csv (single-line comma-separated record without line breaks)
         # 3. ACE_report.zip
         # 4. EPUB-checker_log.txt
-        target_epub_entry_name = f"{eisbn}_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
+        target_epub_entry_name = f"{eisbn}_1_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
         target_ace_entry_name = "ACE_report.zip"
         target_epubcheck_entry_name = "EPUB-checker_log.txt"
 
@@ -1936,23 +1996,6 @@ def upload_qc_reports(
         
     db.commit()
     return {"message": "Reports uploaded successfully"}
-def _resolve_job_eisbn(job: BodJob) -> str:
-    """Resolve the canonical eISBN string for a BOD job."""
-    eisbn = (getattr(job, "eisbn", None) or "").strip()
-    if eisbn:
-        return eisbn
-    for candidate in (job.pdf_filename, job.project_name):
-        if candidate:
-            m_isbn = re.search(r'(\d{10,13})', str(candidate))
-            if m_isbn:
-                return m_isbn.group(1)
-    if job.pdf_filename:
-        return job.pdf_filename.rsplit('.', 1)[0].strip()
-    if job.project_name:
-        return str(job.project_name).strip()
-    return ""
-
-
 @router.post("/jobs/{job_id}/upload-epub")
 def upload_epub(
     job_id: int, 
@@ -2135,6 +2178,12 @@ def upload_cover(
     if not user_identifier:
         user_identifier = job.current_assignee or "System"
 
+    existing_cover_filename = (
+        (job.cover_filename or "").strip()
+        or (os.path.basename(job.cover_filepath) if job.cover_filepath else "")
+    )
+    uploaded_cover_filename = os.path.basename(file.filename or "").strip()
+
     # Backup existing cover if present
     if job.cover_filepath and os.path.exists(job.cover_filepath):
         timestamp_str = get_local_now().strftime("%Y%m%d_%H%M%S")
@@ -2150,7 +2199,8 @@ def upload_cover(
         except Exception as e:
             logger.warning(f"Could not backup existing cover image: {e}")
 
-    cover_filename = file.filename
+    # Preserve existing cover filename when replacing; use uploaded filename for first-time upload
+    cover_filename = existing_cover_filename or uploaded_cover_filename
     target_cover_path = os.path.join(project_dir, cover_filename)
     with open(target_cover_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
@@ -2165,6 +2215,7 @@ def upload_cover(
     file_hist.append({
         "action": "upload_cover",
         "cover_filename": cover_filename,
+        "uploaded_filename": uploaded_cover_filename,
         "cover_filepath": target_cover_path,
         "user": user_identifier,
         "timestamp": now_iso,

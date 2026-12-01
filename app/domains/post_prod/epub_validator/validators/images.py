@@ -72,7 +72,7 @@ def validate_images_are_jpeg(file_details, rule_config=None):
             "message": f"Image '{file_path}' has extension {ext}; allowed: {', '.join(allowed_extensions)}",
             "category": "Error",
             "file_path": file_path,
-            "extract": ext,
+            "extract":  f"Image '{file_path}' has extension {ext}; allowed: {', '.join(allowed_extensions)}",
         }]}
 
     # Verify actual image format using PIL (ensure image properties match expected format)

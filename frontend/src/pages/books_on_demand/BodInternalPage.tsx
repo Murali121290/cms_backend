@@ -14,6 +14,7 @@ import { formatDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/util
 import {
   calculateDefaultBodDueDate,
   getChronologicalStageTimeline as buildChronologicalStageTimeline,
+  resolveBodJobEisbn,
 } from './bodTimelineUtils'
 
 export function BodInternalPage() {
@@ -81,6 +82,8 @@ export function BodInternalPage() {
 
   // Delete Modal states
   const [showDeleteModal, setShowDeleteModal] = useState<number | null>(null)
+  const [missingCoverDownloadJob, setMissingCoverDownloadJob] = useState<any>(null)
+  const [isDownloadingSourceZip, setIsDownloadingSourceZip] = useState(false)
 
   // Dispatch Confirmation Modal states
   const [confirmDispatchModal, setConfirmDispatchModal] = useState<{
@@ -693,23 +696,54 @@ export function BodInternalPage() {
     }
   })
 
-  // Quick download PDF handler (starts work if in production)
-  const handleDownloadPdf = async (e: React.MouseEvent, job: any) => {
-    e.stopPropagation()
+  // Download PDF & Cover ZIP handler (starts work if in production)
+  const executeDownloadSourceZip = async (job: any) => {
+    setIsDownloadingSourceZip(true)
     try {
-      const response = await api.get(`/bod/jobs/${job.id}/download-pdf`, { responseType: 'blob' })
+      const eisbn = resolveBodJobEisbn(job) || `job_${job.id}`
+      const response = await api.get(`/bod/jobs/${job.id}/download-source-zip`, { responseType: 'blob' })
       const url = window.URL.createObjectURL(new Blob([response.data]))
       const link = document.createElement('a')
       link.href = url
-      link.setAttribute('download', job.pdf_filename)
+      link.setAttribute('download', `${eisbn}.zip`)
       document.body.appendChild(link)
       link.click()
       link.parentNode?.removeChild(link)
-      toast.success("PDF downloaded. Work in progress.")
+      window.URL.revokeObjectURL(url)
+      toast.success(
+        job.current_stage_name === 'Production'
+          ? `Downloaded ${eisbn}.zip. Work in progress.`
+          : `Downloaded ${eisbn}.zip`
+      )
+      setMissingCoverDownloadJob(null)
       fetchJobs()
-    } catch (err) {
-      toast.error("Failed to download PDF")
+    } catch (err: any) {
+      let errMsg = "Failed to download ZIP"
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text()
+          const parsed = JSON.parse(text)
+          if (parsed?.detail) errMsg = parsed.detail
+        } catch {
+          // keep default
+        }
+      } else if (err?.response?.data?.detail) {
+        errMsg = err.response.data.detail
+      }
+      toast.error(errMsg)
+    } finally {
+      setIsDownloadingSourceZip(false)
     }
+  }
+
+  const handleDownloadPdf = (e: React.MouseEvent, job: any) => {
+    e.stopPropagation()
+    const hasCover = Boolean(job.cover_filename || job.cover_filepath)
+    if (!hasCover) {
+      setMissingCoverDownloadJob(job)
+      return
+    }
+    executeDownloadSourceZip(job)
   }
 
   // Download dispatch package (ZIP containing EPUB, history.csv, ACE, EPUBCheck)
@@ -2648,7 +2682,7 @@ export function BodInternalPage() {
                         <button
                           onClick={(e) => handleDownloadPdf(e, job)}
                           className="p-1.5 text-muted hover:text-primary hover:bg-primary/10 rounded transition-colors"
-                          title="Download PDF (Starts Work in Production)"
+                          title="Download PDF & Cover ZIP (Starts Work in Production)"
                         >
                           <Download size={15} />
                         </button>
@@ -3065,6 +3099,60 @@ export function BodInternalPage() {
           </div>
         )
       }
+
+      {/* Missing Cover Confirmation Modal */}
+      {missingCoverDownloadJob && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          onClick={() => !isDownloadingSourceZip && setMissingCoverDownloadJob(null)}
+        >
+          <div
+            className="bg-card w-full max-w-md rounded-xl shadow-2xl border border-border overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-amber-500/5">
+              <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
+                <AlertCircle size={20} />
+                <h3 className="text-base font-bold m-0 text-text">Cover Missing</h3>
+              </div>
+              <button
+                onClick={() => setMissingCoverDownloadJob(null)}
+                className="text-muted hover:text-text p-1 rounded-lg transition-colors"
+                disabled={isDownloadingSourceZip}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-6 space-y-2 text-sm text-text/90">
+              <p className="m-0">
+                Cover image is missing for <span className="font-semibold text-text">{missingCoverDownloadJob.pdf_filename}</span>.
+              </p>
+              <p className="m-0 text-xs text-muted">
+                Only the PDF will be included in <span className="font-mono font-semibold text-text">{resolveBodJobEisbn(missingCoverDownloadJob) || `job_${missingCoverDownloadJob.id}`}.zip</span>. Do you want to download anyway or cancel?
+              </p>
+            </div>
+            <div className="px-6 py-4 border-t border-border flex justify-end gap-3 bg-muted/5">
+              <button
+                type="button"
+                onClick={() => setMissingCoverDownloadJob(null)}
+                disabled={isDownloadingSourceZip}
+                className="px-3.5 py-1.5 bg-background border border-border hover:bg-accent text-text font-semibold rounded-lg transition-colors text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => executeDownloadSourceZip(missingCoverDownloadJob)}
+                disabled={isDownloadingSourceZip}
+                className="px-4 py-1.5 bg-primary text-white font-semibold rounded-lg hover:bg-primary/90 transition-colors flex items-center gap-1.5 text-xs shadow-xs"
+              >
+                {isDownloadingSourceZip ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                {isDownloadingSourceZip ? 'Downloading...' : 'Download Anyway'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Edit Due Date Modal */}
       {
