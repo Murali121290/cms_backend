@@ -35,6 +35,7 @@ export interface StageDetailRecord {
   id: number;
   client: string;
   project: string;
+  project_title?: string | null;
   chapters: string;
   project_manager_name: string | null;
   assignee_name: string | null;
@@ -105,6 +106,7 @@ const TodaySchedule = () => {
   const [stagesMaster, setStagesMaster] = useState<StageMasterRecord[]>([]);
   const [rolesMaster, setRolesMaster] = useState<RolesMaster[]>([]);
   const [projectsList, setProjectsList] = useState<any[]>([]);
+  const [clientsList, setClientsList] = useState<any[]>([]);
   const [usersLookup, setUsersLookup] = useState<{ id?: number; username: string; full_name: string; role?: string }[]>([]);
 
   // Filtering states
@@ -128,11 +130,12 @@ const TodaySchedule = () => {
     const fetchOperationsData = async () => {
       try {
         setLoading(true);
-        const [detailsRes, stagesRes, rolesRes, projectsRes, usersRes] = await Promise.all([
+        const [detailsRes, stagesRes, rolesRes, projectsRes, clientsRes, usersRes] = await Promise.all([
           api.get<StageDetailRecord[]>("/api/v1/stage-details?limit=1000000").then((r) => r.data).catch(() => []),
           api.get<StageMasterRecord[]>("/api/v1/stages?limit=100000").then((r) => r.data).catch(() => []),
           rolesApi.listActive().catch(() => [] as RolesMaster[]),
           api.get<any>("/projects?limit=100000").then((r) => r.data?.projects || r.data || []).catch(() => []),
+          api.get<any[]>("/clients?limit=500").then((r) => r.data).catch(() => []),
           api.get<any[]>("/api/v1/users-lookup").then((r) => r.data).catch(() => []),
         ]);
 
@@ -141,6 +144,7 @@ const TodaySchedule = () => {
           setStagesMaster(stagesRes);
           setRolesMaster(Array.isArray(rolesRes) ? rolesRes : []);
           setProjectsList(Array.isArray(projectsRes) ? projectsRes : []);
+          setClientsList(Array.isArray(clientsRes) ? clientsRes : []);
           setUsersLookup(Array.isArray(usersRes) ? usersRes : []);
         }
       } catch (err) {
@@ -261,12 +265,22 @@ const TodaySchedule = () => {
 
     const username = sessionViewer?.username || authUser?.username || "";
 
+    const rawCustomerAccess = Array.isArray(sessionViewer?.customer_access)
+      ? sessionViewer.customer_access
+      : Array.isArray((authUser as any)?.customer_access)
+        ? (authUser as any).customer_access
+        : [];
+    const customerAccess = Array.from(new Set<string>(rawCustomerAccess)).filter(
+      (c): c is string => Boolean(c && c.trim())
+    );
+
     return {
       name: fullName,
       username,
       team: userTeams.join(", ") || (canViewAllTeams ? "All Teams" : "Unassigned"),
       teams: userTeams,
       roles: allRoles,
+      customerAccess,
       isAdmin,
       isProjectManager,
       canViewAllTeams,
@@ -305,16 +319,40 @@ const TodaySchedule = () => {
     return map;
   }, [stagesMaster]);
 
-  // Project code to title lookup
-  const projectTitleMap = useMemo(() => {
-    const map = new Map<string, string>();
+  // Project code to title & client metadata lookup
+  const { projectTitleMap, projectClientMap } = useMemo(() => {
+    const titleMap = new Map<string, string>();
+    const clientMap = new Map<string, { clientName?: string; divisionCode?: string }>();
     for (const p of projectsList) {
       const code = p.code || p.project_code || "";
       const title = p.title || p.project_title || "";
-      if (code) map.set(code, title);
+      if (code) {
+        titleMap.set(code, title);
+        clientMap.set(code, {
+          clientName: p.client_name || p.client?.company,
+          divisionCode: p.division_code || p.client?.division,
+        });
+      }
     }
-    return map;
+    return { projectTitleMap: titleMap, projectClientMap: clientMap };
   }, [projectsList]);
+
+  // Normalized customer tokens the non-admin user is permitted to see
+  const allowedCustomerTokens = useMemo(() => {
+    const tokens = new Set<string>();
+    for (const entry of userInfo.customerAccess) {
+      const clean = (entry || "").trim().toLowerCase();
+      if (clean) tokens.add(clean);
+    }
+    for (const c of clientsList) {
+      for (const val of [c?.company, c?.division, c?.name_company]) {
+        if (typeof val === "string" && val.trim()) {
+          tokens.add(val.trim().toLowerCase());
+        }
+      }
+    }
+    return tokens;
+  }, [userInfo.customerAccess, clientsList]);
 
   // Current chapter stage lookup (first uncompleted stage in workflow sequence)
   const currentChapterStageMap = useMemo(() => {
@@ -359,9 +397,22 @@ const TodaySchedule = () => {
         if ((item.chapters || "").trim().toLowerCase() === "ce support") {
           return false;
         }
-        const projectCodeLow = (item.project || "").trim().toLowerCase();
-        if (projectCodeLow.includes("test") || projectCodeLow.includes("sample")) {
-          return false;
+
+        if (!userInfo.isAdmin) {
+          if (allowedCustomerTokens.size === 0) {
+            return false;
+          }
+          const projMeta = projectClientMap.get(item.project);
+          const candidateTokens = [
+            projMeta?.clientName,
+            projMeta?.divisionCode,
+            item.client && item.client !== item.project ? item.client : undefined,
+          ]
+            .filter((v): v is string => Boolean(v && v.trim()))
+            .map((v) => v.trim().toLowerCase());
+          if (candidateTokens.length > 0 && !candidateTokens.some((tok) => allowedCustomerTokens.has(tok))) {
+            return false;
+          }
         }
         const pStart = item.planned_start_date ? item.planned_start_date.split("T")[0] : "";
         const pEnd = item.planned_end_date ? item.planned_end_date.split("T")[0] : "";
@@ -437,7 +488,7 @@ const TodaySchedule = () => {
           id: item.id,
           client: item.client || "—",
           projectCode: item.project || "—",
-          projectTitle: projectTitleMap.get(item.project) || "—",
+          projectTitle: projectTitleMap.get(item.project) || item.project_title || "—",
           chapterNumber: item.chapters || "—",
           stageName: item.stage_name || "—",
           currentStage,
@@ -458,7 +509,7 @@ const TodaySchedule = () => {
           roles: matchedRoles,
         };
       });
-  }, [stageDetails, stageRolesMap, projectTitleMap, currentChapterStageMap, usersLookup, getUserDisplayName]);
+  }, [stageDetails, stageRolesMap, projectTitleMap, projectClientMap, allowedCustomerTokens, userInfo.isAdmin, currentChapterStageMap, usersLookup, getUserDisplayName]);
 
   const roleMappedStages = useMemo(() => {
     if (userInfo.canViewAllTeams) return [] as string[];
@@ -791,6 +842,18 @@ const TodaySchedule = () => {
               </div>
               <span className="text-[11px] text-muted">
                 Role: <strong>{userInfo.roles[0] || "Team Member"}</strong> | Team: <strong>{userInfo.team}</strong>
+                {!userInfo.isAdmin && (
+                  <>
+                    {" "}| Customers:{" "}
+                    <strong>
+                      {userInfo.customerAccess.length === 0
+                        ? "None"
+                        : userInfo.customerAccess.length <= 3
+                          ? userInfo.customerAccess.join(", ")
+                          : `${userInfo.customerAccess.slice(0, 2).join(", ")} (+${userInfo.customerAccess.length - 2})`}
+                    </strong>
+                  </>
+                )}
               </span>
             </div>
           </div>

@@ -24,6 +24,7 @@ class Viewer(BaseModel):
     role: str | None = None
     additional_roles: list[str] = []
     additional_teams: list[str] = []
+    customer_access: list[str] = []
     is_active: bool
     team: str | None = None
     designation: str | None = None

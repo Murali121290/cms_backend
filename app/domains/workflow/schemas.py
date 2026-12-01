@@ -174,6 +174,7 @@ class BulkPlannedCreate(BaseModel):
 
 class StageDetailResponse(StageDetailBase):
     id: int
+    project_title: Optional[str] = None
     total_time_taken: Optional[float] = None
     created_at: datetime
     updated_at: datetime

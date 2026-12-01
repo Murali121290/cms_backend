@@ -211,6 +211,7 @@ def _serialize_viewer(user: models.User):
         role=role_val or None,
         additional_roles=getattr(user, "additional_roles", None) or [],
         additional_teams=getattr(user, "additional_teams", None) or [],
+        customer_access=getattr(user, "customer_access", None) or [],
         is_active=user.is_active,
         team=user.team,
         designation=user.designation,

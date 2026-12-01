@@ -9,7 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.domains.workflow import crud, stage_service
+from app.domains.auth.security import get_current_user_from_cookie
+from app.domains.workflow import access, crud, stage_service
 from app.domains.workflow.access import require_admin_actor, require_workflow_actor
 from app.domains.workflow.models import StageDetail, StageMaster
 # Re-exported: api_v2 and older code import this from here.
@@ -341,9 +342,109 @@ def create_stage_detail(data: StageDetailCreate, db: Session = Depends(get_db), 
     return crud.create_stage_detail(db, data)
 
 
+def _filter_stage_details_for_viewer(
+    db: Session,
+    viewer,
+    skip: int = 0,
+    limit: int = 500,
+) -> List[StageDetail]:
+    """Scope stage details cleanly by deleted status and logged-in user's customer_access."""
+    from sqlalchemy import false, func, or_, select
+    from app.domains.clients.models import Client
+    from app.domains.projects.models import Project
+
+    deleted_codes = {
+        code for (code,) in db.query(Project.project_code).filter(Project.is_deleted == True).all() if code  # noqa: E712
+    }
+
+    is_admin_viewer = access._is_admin_role(viewer) or any(
+        "admin" in (getattr(r, "name", "") or "").lower()
+        for r in (getattr(viewer, "roles", None) or [])
+    )
+
+    stmt = select(StageDetail)
+    if deleted_codes:
+        stmt = stmt.where(~StageDetail.project.in_(deleted_codes))
+
+    def _attach_titles(rows: List[StageDetail]) -> List[StageDetail]:
+        codes = {r.project for r in rows if r.project}
+        if not codes:
+            return rows
+        title_map = {
+            pcode: ptitle
+            for pcode, ptitle in db.query(Project.project_code, Project.project_title).filter(
+                Project.project_code.in_(codes)
+            ).all()
+            if pcode and ptitle
+        }
+        for r in rows:
+            setattr(r, "project_title", title_map.get(r.project))
+        return rows
+
+    if is_admin_viewer:
+        return _attach_titles(list(db.execute(stmt.offset(skip).limit(limit)).scalars().all()))
+
+    allowed_raw = [
+        c.strip()
+        for c in (getattr(viewer, "customer_access", None) or [])
+        if isinstance(c, str) and c.strip()
+    ]
+    if not allowed_raw:
+        return []
+
+    allowed_tokens = {c.lower() for c in allowed_raw}
+    allowed_client_ids: set[int] = set()
+
+    for client_row in db.query(Client.id, Client.company, Client.division, Client.name_company).all():
+        cid, comp, div, name_comp = client_row
+        row_tokens = {
+            t.strip().lower()
+            for t in (comp, div, name_comp)
+            if isinstance(t, str) and t.strip()
+        }
+        if row_tokens & allowed_tokens:
+            allowed_client_ids.add(cid)
+            allowed_tokens.update(row_tokens)
+
+    known_project_codes: set[str] = set()
+    allowed_project_codes: set[str] = set()
+    for proj_row in db.query(Project.project_code, Project.client_id, Project.client_name, Project.division_code).filter(
+        Project.is_deleted != True  # noqa: E712
+    ).all():
+        pcode, cid, cname, dcode = proj_row
+        if not pcode:
+            continue
+        known_project_codes.add(pcode)
+        if cid in allowed_client_ids:
+            allowed_project_codes.add(pcode)
+            continue
+        if any(isinstance(val, str) and val.strip().lower() in allowed_tokens for val in (cname, dcode)):
+            allowed_project_codes.add(pcode)
+
+    orphan_client_expr = func.lower(func.trim(func.coalesce(StageDetail.client, ""))).in_(allowed_tokens)
+    if known_project_codes:
+        orphan_filter = (~StageDetail.project.in_(known_project_codes)) & orphan_client_expr
+    else:
+        orphan_filter = orphan_client_expr
+
+    if allowed_project_codes:
+        stmt = stmt.where(or_(StageDetail.project.in_(allowed_project_codes), orphan_filter))
+    else:
+        stmt = stmt.where(orphan_filter if allowed_tokens else false())
+
+    return _attach_titles(list(db.execute(stmt.offset(skip).limit(limit)).scalars().all()))
+
+
 @router.get("/stage-details", response_model=List[StageDetailResponse])
-def list_stage_details(skip: int = 0, limit: int = 500, db: Session = Depends(get_db)):
-    return crud.get_stage_details(db, skip=skip, limit=limit)
+def list_stage_details(
+    skip: int = 0,
+    limit: int = 500,
+    db: Session = Depends(get_db),
+    viewer=Depends(get_current_user_from_cookie),
+):
+    if viewer is None:
+        return crud.get_stage_details(db, skip=skip, limit=limit)
+    return _filter_stage_details_for_viewer(db, viewer, skip=skip, limit=limit)
 
 
 @router.get("/stage-details/{detail_id}", response_model=StageDetailResponse)
