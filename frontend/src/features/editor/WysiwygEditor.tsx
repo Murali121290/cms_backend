@@ -72,6 +72,9 @@ import {
   Keyboard,
   Plus,
   History as HistoryIcon,
+  ChevronUp,
+  ChevronDown,
+  MoreHorizontal,
 } from "lucide-react";
 import { diffWords, diffArrays } from "diff";
 import { useState, useEffect, useMemo, useImperativeHandle, forwardRef, useCallback, useRef } from "react";
@@ -642,6 +645,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
     const [savedAt, setSavedAt] = useState<Date | null>(null);
     // Find & Replace state
     const [showFindReplace, setShowFindReplace] = useState(false);
+    // Whether the "More options" panel (case / whole-word / regex /
+    // replace) is revealed in the floating Find popover. Default closed
+    // so the first paint matches Word's compact Find-in-Document card.
+    const [showFindOptions, setShowFindOptions] = useState(false);
     const [findTerm, setFindTerm] = useState("");
     const [replaceTerm, setReplaceTerm] = useState("");
     // Link dialog state
@@ -1049,21 +1056,60 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       }
     }, [editor, occurrences, selectedOccurrenceIndex, onOccurrenceClick, allowedOccurrenceCategories]);
 
-    // Keyboard shortcut: Ctrl+F for Find
+    // Ref to the search panel's input so Ctrl/Cmd+F can focus it even
+    // when the panel is already open (Word's behaviour: the shortcut
+    // opens the Navigation pane on the first press and re-focuses the
+    // input on every subsequent press until Escape closes the panel).
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+    // Keyboard shortcut: Ctrl+F / Cmd+F to open the search panel on the
+    // left side of the document, mirroring Microsoft Word's Ctrl+F
+    // Navigation pane. The window-level listener and
+    // ``e.preventDefault()`` suppress the browser's native Find dialog
+    // so the custom panel always wins. Escape closes the panel and
+    // returns focus to the editor.
     useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
-        if ((e.ctrlKey || e.metaKey) && e.key === "f") {
+        // Use ``e.code`` to match the physical F key regardless of
+        // keyboard layout (prevents misfires on Dvorak / AZERTY).
+        const isFindShortcut =
+          (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
+          && (e.code === "KeyF" || e.key === "f" || e.key === "F");
+        if (isFindShortcut) {
           e.preventDefault();
-          setShowFindReplace((v) => !v);
+          e.stopPropagation();
+          setShowFindReplace(true);
+          // Defer focus / select so React has rendered the input.
+          requestAnimationFrame(() => {
+            const input = searchInputRef.current;
+            if (input) {
+              input.focus();
+              input.select();
+            }
+          });
+          return;
         }
         if (e.key === "Escape" && showFindReplace) {
-          setShowFindReplace(false);
-          setFindTerm("");
+          // Only close if the panel actually owns focus, or if focus
+          // is in the editor — avoids stealing Escape from other
+          // modal dialogs that may be stacked above us.
+          const active = document.activeElement as HTMLElement | null;
+          const panel = searchInputRef.current?.closest("[data-search-panel]");
+          const editorEl = editor?.view.dom as HTMLElement | undefined;
+          const insidePanel = !!(active && panel && panel.contains(active));
+          const insideEditor = !!(active && editorEl && editorEl.contains(active));
+          if (insidePanel || insideEditor || active === document.body) {
+            e.preventDefault();
+            setShowFindReplace(false);
+            setFindTerm("");
+            editor?.commands.setSearchTerm("");
+            editor?.commands.focus();
+          }
         }
       };
-      window.addEventListener("keydown", handleKeyDown);
-      return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [showFindReplace]);
+      window.addEventListener("keydown", handleKeyDown, true);
+      return () => window.removeEventListener("keydown", handleKeyDown, true);
+    }, [showFindReplace, editor]);
 
     // Update comment positions next to their document location
     const updateCommentPositions = useCallback(() => {
@@ -2045,15 +2091,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
             <ToolbarDivider />
 
-            {/* Find & Replace Toggle */}
-            <ToolbarButton
-              active={showFindReplace}
-              onClick={() => setShowFindReplace(!showFindReplace)}
-              title="Find & Replace (Ctrl+F)"
-            >
-              <Search className="w-4 h-4" />
-            </ToolbarButton>
-
             {/* Clear Formatting */}
             <ToolbarButton
               onClick={() => editor?.chain().focus().clearNodes().unsetAllMarks().run()}
@@ -2089,170 +2126,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           </div>
         )}
 
-        {/* â”€â”€ Find & Replace Bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
-        {showFindReplace && (
-          <div className="bg-slate-900 border-b border-slate-700 px-4 py-2 flex flex-col gap-1.5 text-sm">
-            <div className="flex items-center gap-3 flex-wrap">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              <span className="text-slate-400 text-xs font-semibold uppercase tracking-wide shrink-0">Find</span>
-              <input
-                autoFocus
-                type="text"
-                value={findTerm}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setFindTerm(val);
-                  editor?.commands.setSearchTerm(val);
-                }}
-                placeholder={regexMode ? "e.g. \\b(ICU|ER)\\b" : "Search in document..."}
-                className={`flex-1 min-w-0 px-2.5 py-1 bg-slate-800 border rounded-md text-xs text-slate-200 focus:outline-none ${
-                  searchError
-                    ? "border-rose-500 focus:border-rose-400"
-                    : regexMode
-                      ? "border-emerald-700 focus:border-emerald-500 font-mono"
-                      : "border-slate-600 focus:border-amber-500"
-                }`}
-              />
-              {findTerm && !searchError && (
-                <span className="text-[10px] text-slate-400 shrink-0 font-mono">
-                  {searchMatchCount > 0 ? `${currentSearchMatch} of ${searchMatchCount}` : "No matches"}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => editor?.commands.setRegexMode(!regexMode)}
-                title="Regex mode"
-                aria-pressed={regexMode}
-                className={`shrink-0 px-2 py-1 text-[10px] font-bold rounded-md border transition-colors cursor-pointer font-mono ${
-                  regexMode
-                    ? "bg-emerald-500 text-slate-900 border-emerald-400"
-                    : "bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700"
-                }`}
-              >
-                .*
-              </button>
-              <button
-                type="button"
-                onClick={() => editor?.commands.setCaseSensitive(!caseSensitive)}
-                title="Match case"
-                aria-pressed={caseSensitive}
-                className={`shrink-0 px-2 py-1 text-[10px] font-bold rounded-md border transition-colors cursor-pointer ${
-                  caseSensitive
-                    ? "bg-amber-500 text-slate-900 border-amber-400"
-                    : "bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700"
-                }`}
-              >
-                Aa
-              </button>
-              <button
-                type="button"
-                onClick={() => editor?.commands.setWholeWord(!wholeWord)}
-                title="Match whole words only"
-                aria-pressed={wholeWord}
-                className={`shrink-0 px-2 py-1 text-[10px] font-bold rounded-md border transition-colors cursor-pointer ${
-                  wholeWord
-                    ? "bg-amber-500 text-slate-900 border-amber-400"
-                    : "bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700"
-                }`}
-              >
-                Whole word
-              </button>
-            </div>
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              <span className="text-slate-400 text-xs font-semibold uppercase tracking-wide shrink-0">Replace</span>
-              <input
-                type="text"
-                value={replaceTerm}
-                onChange={(e) => setReplaceTerm(e.target.value)}
-                placeholder={regexMode ? "e.g. $1 (backrefs supported)" : "Replacement text..."}
-                className={`flex-1 min-w-0 px-2.5 py-1 bg-slate-800 border border-slate-600 rounded-md text-xs text-slate-200 focus:outline-none focus:border-amber-500 ${regexMode ? "font-mono" : ""}`}
-              />
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                onClick={() => {
-                  editor?.commands.findPrev();
-                }}
-                className="px-2.5 py-1 bg-slate-700 text-slate-200 text-[10px] font-bold rounded-md hover:bg-slate-600 transition-colors cursor-pointer border-none"
-              >
-                Prev
-              </button>
-              <button
-                onClick={() => {
-                  editor?.commands.findNext();
-                }}
-                className="px-2.5 py-1 bg-slate-700 text-slate-200 text-[10px] font-bold rounded-md hover:bg-slate-600 transition-colors cursor-pointer border-none"
-              >
-                Next
-              </button>
-              <button
-                onClick={() => {
-                  if (replaceTerm) {
-                    editor?.commands.replaceCurrent(replaceTerm);
-                  }
-                }}
-                className="px-2.5 py-1 bg-amber-600 text-white text-[10px] font-bold rounded-md hover:bg-amber-700 transition-colors cursor-pointer border-none"
-              >
-                Replace
-              </button>
-              <button
-                onClick={() => {
-                  if (replaceTerm) {
-                    editor?.commands.replaceAll(replaceTerm);
-                  }
-                }}
-                className="px-2.5 py-1 bg-amber-600 text-white text-[10px] font-bold rounded-md hover:bg-amber-700 transition-colors cursor-pointer border-none"
-              >
-                Replace All
-              </button>
-              {onSaveAsRule && regexMode && (
-                <button
-                  onClick={() => {
-                    if (!findTerm || searchError || searchMatchCount === 0) return;
-                    const first = searchResults[0] as { from: number; to: number; groups?: string[] } | undefined;
-                    let firstMatch: string | null = null;
-                    let firstReplacement: string | null = null;
-                    if (first && editor) {
-                      try {
-                        firstMatch = editor.state.doc.textBetween(first.from, first.to, "");
-                        if (replaceTerm) {
-                          const groups = first.groups ?? [];
-                          firstReplacement = replaceTerm.replace(/\$(\d{1,2})/g, (_m: string, k: string) => {
-                            const idx = parseInt(k, 10);
-                            return Number.isNaN(idx) || idx < 1 ? "" : (groups[idx - 1] ?? "");
-                          });
-                        }
-                      } catch { /* ignore */ }
-                    }
-                    onSaveAsRule({
-                      pattern: findTerm,
-                      replacement: replaceTerm,
-                      caseSensitive,
-                      wholeWord,
-                      matchCount: searchMatchCount,
-                      firstMatch,
-                      firstReplacement,
-                    });
-                  }}
-                  disabled={!findTerm || !!searchError || searchMatchCount === 0}
-                  title="Save this regex as a reusable rule for the project"
-                  className="px-2.5 py-1 bg-emerald-600 text-white text-[10px] font-bold rounded-md hover:bg-emerald-700 transition-colors cursor-pointer border-none disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  Save as rule
-                </button>
-              )}
-              <button onClick={() => { setShowFindReplace(false); setFindTerm(""); editor?.commands.setSearchTerm(""); }} className="p-1 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer border-none bg-transparent">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            </div>
-            {searchError && (
-              <div className="text-[10px] text-rose-300 font-mono px-1">
-                {searchError}
-              </div>
-            )}
-          </div>
-        )}
+        {/* Find & Replace bar used to live here as a full-width panel
+            beneath the toolbar. It now renders as a left-docked
+            Navigation pane next to the document — see the
+            ``showFindReplace`` block inside the Document Area below. */}
 
         {/* â”€â”€ Link Dialog â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
         {showLinkDialog && (
@@ -2472,8 +2349,263 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         })()}
 
         {/* â”€â”€ Document Area â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* Non-scrolling flex row that owns the Find popover anchor —
+            ``position: relative`` here, ``overflow-hidden`` on parent.
+            The popover is a SIBLING of the inner scrolling column, so
+            its ``absolute top-3 right-4`` coordinates stay pinned to
+            the top-right of the editor area while the document
+            scrolls. Previously the popover lived INSIDE the scroller
+            and scrolled off-screen with the document. */}
         <div className="flex-1 flex overflow-hidden min-h-0 relative">
           {leftSidebarSlot}
+
+            {/* Find in Document — a Word-style floating popover
+                anchored near the top-right of the document canvas.
+                Opens on Ctrl/Cmd+F, closes on Escape, and reuses the
+                existing SearchReplace Tiptap extension verbatim (same
+                regex / case / whole-word toggles, same highlight
+                decorations, same scroll-to-match behaviour). The
+                popover floats over the document rather than reflowing
+                it, matching Word's compact "Find" card. It lives as a
+                SIBLING of the inner scrolling column (rather than a
+                child) so its ``absolute top-3 right-4`` coordinates
+                are relative to the non-scrolling flex-row parent and
+                the popover STAYS PINNED to the top-right of the
+                editor area while the document scrolls beneath it. All
+                power features (match case / whole word / regex /
+                replace / save as rule) stay reachable via the ⋯ More
+                options reveal so no existing functionality is lost. */}
+            {showFindReplace && (
+              <div
+                data-search-panel
+                className="absolute top-3 right-4 z-30 w-[22rem] max-w-[calc(100%-2rem)] bg-white rounded-md shadow-2xl ring-1 ring-slate-200 text-slate-800"
+                style={{ boxShadow: "0 10px 30px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.12)" }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setShowFindReplace(false);
+                    setFindTerm("");
+                    editor?.commands.setSearchTerm("");
+                    editor?.commands.focus();
+                  }
+                }}
+              >
+                {/* Title bar — "Find in Document" with close affordance. */}
+                <div className="flex items-center justify-between px-3 h-9 border-b border-slate-200 bg-slate-50 rounded-t-md">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500" aria-hidden="true" />
+                    <span className="text-sm font-semibold text-slate-700 truncate">Find in Document</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowFindReplace(false);
+                      setFindTerm("");
+                      editor?.commands.setSearchTerm("");
+                      editor?.commands.focus();
+                    }}
+                    title="Close (Esc)"
+                    aria-label="Close search popover"
+                    className="p-1 rounded text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 transition-colors cursor-pointer border-none bg-transparent"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Body — search input + chevrons + more-options toggle. */}
+                <div className="px-3 py-2.5 flex flex-col gap-1.5">
+                  <div className="flex items-center gap-1">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={findTerm}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFindTerm(val);
+                          editor?.commands.setSearchTerm(val);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            if (e.shiftKey) editor?.commands.findPrev();
+                            else editor?.commands.findNext();
+                          }
+                        }}
+                        placeholder={regexMode ? "\\b(ICU|ER)\\b" : "Search"}
+                        aria-label="Find in document"
+                        className={`w-full pl-8 pr-2 py-1.5 bg-white border rounded-md text-sm text-slate-800 focus:outline-none focus:ring-2 ${
+                          searchError
+                            ? "border-rose-400 focus:border-rose-500 focus:ring-rose-200"
+                            : regexMode
+                              ? "border-emerald-400 focus:border-emerald-500 focus:ring-emerald-200 font-mono"
+                              : "border-slate-300 focus:border-blue-500 focus:ring-blue-200"
+                        }`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => editor?.commands.findPrev()}
+                      disabled={searchMatchCount === 0}
+                      title="Previous match (Shift+Enter)"
+                      aria-label="Previous match"
+                      className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer border-none bg-transparent"
+                    >
+                      <ChevronUp className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editor?.commands.findNext()}
+                      disabled={searchMatchCount === 0}
+                      title="Next match (Enter)"
+                      aria-label="Next match"
+                      className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer border-none bg-transparent"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowFindOptions(v => !v)}
+                      title="More options"
+                      aria-label="More options"
+                      aria-expanded={showFindOptions}
+                      className={`p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer border-none bg-transparent ${showFindOptions ? "text-blue-600" : ""}`}
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Match count / status line — mirrors Word's helper text. */}
+                  <div className="text-[11px] text-slate-500 px-0.5 min-h-[14px]">
+                    {findTerm && !searchError
+                      ? (searchMatchCount > 0
+                          ? <span><span className="font-mono text-slate-700">{currentSearchMatch}</span> of <span className="font-mono text-slate-700">{searchMatchCount}</span> {searchMatchCount === 1 ? "match" : "matches"}</span>
+                          : <span className="text-slate-500">No matches found</span>)
+                      : <span className="text-slate-400">Type to search the document</span>}
+                  </div>
+
+                  {searchError && (
+                    <div className="text-[11px] text-rose-600 font-mono px-0.5">
+                      {searchError}
+                    </div>
+                  )}
+
+                  {/* More options — expanded via the ⋯ button. Keeps every
+                      power feature from the old top-bar panel reachable
+                      without cluttering the default compact view. */}
+                  {showFindOptions && (
+                    <div className="mt-1 pt-2 border-t border-slate-200 flex flex-col gap-2">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => editor?.commands.setCaseSensitive(!caseSensitive)}
+                          title="Match case"
+                          aria-pressed={caseSensitive}
+                          className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                            caseSensitive
+                              ? "bg-blue-600 text-white border-blue-500"
+                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                          }`}
+                        >
+                          Aa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => editor?.commands.setWholeWord(!wholeWord)}
+                          title="Match whole words only"
+                          aria-pressed={wholeWord}
+                          className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                            wholeWord
+                              ? "bg-blue-600 text-white border-blue-500"
+                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                          }`}
+                        >
+                          Whole word
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => editor?.commands.setRegexMode(!regexMode)}
+                          title="Regex mode"
+                          aria-pressed={regexMode}
+                          className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer font-mono ${
+                            regexMode
+                              ? "bg-emerald-600 text-white border-emerald-500"
+                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                          }`}
+                        >
+                          .*
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={replaceTerm}
+                          onChange={(e) => setReplaceTerm(e.target.value)}
+                          placeholder={regexMode ? "$1 (backrefs)" : "Replace with"}
+                          aria-label="Replace with"
+                          className={`flex-1 px-2 py-1 bg-white border border-slate-300 rounded text-sm text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200 ${regexMode ? "font-mono" : ""}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => replaceTerm && editor?.commands.replaceCurrent(replaceTerm)}
+                          disabled={searchMatchCount === 0}
+                          className="px-2 py-1 bg-slate-100 text-slate-800 text-[11px] font-semibold rounded border border-slate-300 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => replaceTerm && editor?.commands.replaceAll(replaceTerm)}
+                          disabled={searchMatchCount === 0}
+                          className="px-2 py-1 bg-blue-600 text-white text-[11px] font-semibold rounded border border-blue-500 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        >
+                          All
+                        </button>
+                      </div>
+                      {onSaveAsRule && regexMode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!findTerm || searchError || searchMatchCount === 0) return;
+                            const first = searchResults[0] as { from: number; to: number; groups?: string[] } | undefined;
+                            let firstMatch: string | null = null;
+                            let firstReplacement: string | null = null;
+                            if (first && editor) {
+                              try {
+                                firstMatch = editor.state.doc.textBetween(first.from, first.to, "");
+                                if (replaceTerm) {
+                                  const groups = first.groups ?? [];
+                                  firstReplacement = replaceTerm.replace(/\$(\d{1,2})/g, (_m: string, k: string) => {
+                                    const idx = parseInt(k, 10);
+                                    return Number.isNaN(idx) || idx < 1 ? "" : (groups[idx - 1] ?? "");
+                                  });
+                                }
+                              } catch { /* ignore */ }
+                            }
+                            onSaveAsRule({
+                              pattern: findTerm,
+                              replacement: replaceTerm,
+                              caseSensitive,
+                              wholeWord,
+                              matchCount: searchMatchCount,
+                              firstMatch,
+                              firstReplacement,
+                            });
+                          }}
+                          disabled={!findTerm || !!searchError || searchMatchCount === 0}
+                          title="Save this regex as a reusable rule for the project"
+                          className="self-start px-2 py-1 bg-emerald-600 text-white text-[11px] font-semibold rounded border border-emerald-500 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        >
+                          Save as rule
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
           <div className="flex-1 overflow-y-auto bg-gradient-to-tr from-slate-200 to-slate-100 px-6 pt-0 pb-20 flex items-start justify-center overflow-x-auto">
             <div className={sidePanel ? "flex gap-6 max-w-[1400px] justify-start lg:justify-center" : "flex justify-center"}>
               {/* Word-style A4 Document Page — fixed width so it looks like a
