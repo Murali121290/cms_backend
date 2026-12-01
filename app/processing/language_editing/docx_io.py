@@ -49,6 +49,73 @@ _PUBLISHER_HEADING_STYLES: frozenset[str] = frozenset({
 # digit, and single-letter + digit combos used by LWW/Elsevier sub-heads.
 _PUBLISHER_HEADING_PATTERN = re.compile(r"^(?:sh\d*|[a-d][1-9])$")
 
+# Publisher list-style suffixes. Paragraphs numbered or bulleted by
+# Word's list engine are rendered without inline bullet / numeral text,
+# so the sentence-shape heuristics can't tell they're list items from
+# the character content alone. Detect via style name: the ``List …``
+# built-ins (Word's default list family) plus the LWW / Elsevier
+# convention of ``…-FIRST`` / ``…-MID`` / ``…-LAST`` on ``BL`` / ``NL``
+# / ``RQNL`` list bodies. Returning True keeps ``role=body`` (so
+# spelling / grammar still runs) but flags the paragraph for the
+# sentence-level rules to skip terminal-period and start-capital
+# suggestions.
+# Publisher list-prefix tokens used by the "bulleted body" / "numbered
+# review-question" conventions. A style whose parts include any of
+# these tokens is treated as a list item. Kept intentionally narrow —
+# ``txt`` / ``dia`` / ``ttl`` / ``head`` / ``h\d+`` are NOT in the set
+# so publisher body / title / heading styles don't get mis-classified.
+_PUBLISHER_LIST_PREFIX_RE = re.compile(r"^(?:bl|nl|rql|rqnl)\d*$")
+
+
+def _is_list_item_style(style_name: str) -> bool:
+    """True when the Word paragraph style indicates a list item whose
+    text was rendered by Word's list engine (no inline bullet / numeral
+    in the text) rather than typed inline. Used by classify_paragraphs
+    to flag the paragraph so SL002 / SL003 skip it even when the
+    sentence content has no leading ``•`` / ``A.`` character."""
+    s = (style_name or "").strip().lower()
+    if not s:
+        return False
+    s_norm = re.sub(r"[\s\-_]+", "", s)
+    # Word built-ins: ``List Paragraph`` / ``List Bullet`` / ``List
+    # Number`` / ``List Continue`` / ``List Bullet 2`` / … all start
+    # with ``list`` once normalised.
+    if s_norm.startswith("list"):
+        return True
+    # Publisher conventions: split on separators and look for a list
+    # prefix + first/mid/last/cont tail pair, OR a bare publisher list
+    # prefix (``BL`` / ``NL`` / ``RQNL`` without a tail).
+    parts = [p for p in re.split(r"[\s\-_]+", s) if p]
+    if not parts:
+        return False
+    # Any component that's a bare publisher-list prefix (BL / NL / RQNL
+    # / CJCNNBL / …) is a strong signal.
+    for p in parts:
+        if _PUBLISHER_LIST_PREFIX_RE.match(p):
+            # If this prefix is paired with a first/mid/last tail
+            # OR stands alone, treat as a list item. Standalone ``BL`` /
+            # ``NL`` matches the plain publisher body-list style.
+            return True
+    return False
+
+
+# Publisher heading-style TAIL conventions. Many manuscripts namespace
+# their heading style with a prefix identifying the feature ("CJC" =
+# clinical judgement case box, "BX1" / "BX2" = Box level 1/2, "CTC" =
+# critical thinking challenge, "REF" = references, "NBX" = numbered
+# box) joined to a tail that names the heading level: ``-TTL`` /
+# ``-TTL2`` / ``-SUBTTL`` for titles and ``-H1`` / ``-H2`` for heads.
+# A hard-coded list of prefixes would need an edit for every new feature
+# box the production team ships — instead we split the style name on
+# word-boundary separators (hyphen / underscore / whitespace) and match
+# the LAST component against the common tail conventions. Styles whose
+# tail doesn't match any pattern (``BL-FIRST``, ``RQ-NL2-MID``,
+# ``CJC-NN-TXT``) remain body so their spelling / grammar / punctuation
+# still gets reviewed.
+_PUBLISHER_HEADING_TAIL_RE = re.compile(
+    r"(?:ttl\d*|subttl\d*|title\d*|subtitle\d*|head\d*|heading\d*|h\d+)"
+)
+
 
 def is_heading_style(style_name: str, text: str) -> bool:
     s = (style_name or "").strip().lower()
@@ -71,6 +138,17 @@ def is_heading_style(style_name: str, text: str) -> bool:
     if s_norm in _PUBLISHER_HEADING_STYLES:
         return True
     if s_norm and _PUBLISHER_HEADING_PATTERN.fullmatch(s_norm):
+        return True
+
+    # Suffix-based recognition for prefixed heading styles
+    # (``CJC-TTL`` / ``CJC-TTL2`` / ``CJC-SUBTTL`` / ``CJC-NN-TTL`` /
+    # ``BX1-H1`` / ``BX2-H1`` / ``CTC-H1`` / ``REF-H1`` / ``NBX-TTL``).
+    # Split on the SAME word-boundary separators the normaliser strips
+    # and inspect the final component — body styles like ``BL-FIRST`` /
+    # ``RQ-NL2-MID`` / ``CJC-NN-TXT`` keep body classification because
+    # their tails (``first``, ``mid``, ``txt``) don't match the pattern.
+    parts = [p for p in re.split(r"[\s\-_]+", s) if p]
+    if parts and _PUBLISHER_HEADING_TAIL_RE.fullmatch(parts[-1]):
         return True
 
     # Check text tag prefix patterns e.g. <H1-INTRO>, <H2-SUB>, <PT>, <CN>, <CT>, <OBJ1>, <FM-TITLE>
@@ -415,6 +493,23 @@ def classify_paragraphs(doc) -> dict[int, dict]:
         in_table_note = bool(in_table and role == "caption")
         in_figure_legend = bool(in_figure and role == "caption")
 
+        # List-item detection. Paragraphs styled as a list item carry
+        # intentionally fragmentary content: no terminal period, and the
+        # first letter may be lowercase when the item continues a stem
+        # defined in the previous paragraph. We keep ``role=body`` so
+        # spelling / grammar / term-matcher still run, but the
+        # sentence-level checks (SL002 terminal_punctuation / SL003
+        # start_capital) consult this flag and skip. Covered conventions:
+        #   * Word's built-in ``List Paragraph`` / ``List Bullet`` /
+        #     ``List Number`` / ``List Continue`` family — authors apply
+        #     these when Word's bullet is injected by paragraph numbering
+        #     rather than by typing a ``•`` into the text run.
+        #   * LWW / Elsevier publisher list conventions whose style name
+        #     tail is ``first`` / ``mid`` / ``last`` combined with a
+        #     ``bl`` / ``nl`` / ``rqnl`` prefix (``BL-FIRST``,
+        #     ``CJC-NN-BL-MID``, ``RQ-NL2-LAST``, …).
+        is_list_item = _is_list_item_style(style)
+
         out[i] = {
             "style": style,
             "role": role,
@@ -429,6 +524,7 @@ def classify_paragraphs(doc) -> dict[int, dict]:
             "in_src": in_src,
             "in_extract": in_extract,
             "in_references": in_references,
+            "is_list_item": is_list_item,
             "text": p.text or "",
         }
 

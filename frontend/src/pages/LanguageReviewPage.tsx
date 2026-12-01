@@ -152,6 +152,23 @@ interface Finding {
     end_offset: number
     text: string
   } | null
+  // AB03 "Definition after use" only: the OTHER side of the pair the
+  // rule proposes to move. Populated server-side via
+  // ``_build_ab03_pair_map`` + ``_related_occurrence_for``. ``role``
+  // tells the renderer which label to attach:
+  //   'first_use'  — the premature bare-abbreviation use (attached to
+  //                  the AB03 finding on the later definition)
+  //   'definition' — the later ``expansion (ABBR)`` definition
+  //                  (attached to the AB03 finding on the first use)
+  // ``null`` / omitted on every non-AB03 row and on AB03 rows whose
+  // pair couldn't be resolved (state mismatch, abbr extract failed).
+  related_occurrence?: {
+    role: 'first_use' | 'definition'
+    para_index: number
+    start_offset: number
+    end_offset: number
+    text: string
+  } | null
   // Populated server-side only when ``status === 'rejected'``. 'once' =
   // Ignore Once (this occurrence only). 'always' = Ignore Always (every
   // sibling with the same rule_id + original_text was cascade-rejected
@@ -2182,6 +2199,58 @@ export function LanguageReviewPage() {
               <div
                 className="text-slate-700 leading-snug"
                 data-testid="flat-ab-reference-text"
+              >
+                {ref.text}
+              </div>
+            </div>
+          )
+        })()}
+
+        {/* AB03 "Definition after use" paired-location reference — shows
+            the OTHER side of the move this finding proposes so the
+            reviewer sees both the premature use AND the later definition
+            on the same card. Rendered for the singleton (flat-card) path;
+            the grouped-card renderer surfaces the same payload. */}
+        {f.rule_id === 'AB03' && f.related_occurrence && (() => {
+          const ref = f.related_occurrence
+          const jumpToRelated = (e: React.MouseEvent | React.KeyboardEvent) => {
+            e.stopPropagation()
+            scrollEditorToParaIndex(ref.para_index, ref.start_offset)
+          }
+          const isFirstUse = ref.role === 'first_use'
+          const label = isFirstUse
+            ? '★ First Use · Before Definition'
+            : '★ Later Definition · Reference'
+          const titleHelp = isFirstUse
+            ? `Jump to the premature first use in paragraph ${ref.para_index + 1}`
+            : `Jump to the later definition in paragraph ${ref.para_index + 1}`
+          return (
+            <div
+              className="mt-2 px-3 py-2 rounded-lg bg-amber-50/60 border border-amber-100 text-xs cursor-pointer"
+              data-testid="flat-ab03-related"
+              data-ref-role={ref.role}
+              onClick={jumpToRelated}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') jumpToRelated(e)
+              }}
+              role="button"
+              tabIndex={0}
+              title={titleHelp}
+            >
+              <div className="flex items-center gap-2 mb-1">
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200">
+                  {label}
+                </span>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-700/80">
+                  Para {ref.para_index + 1}
+                </span>
+                <span className="ml-auto px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-500 border border-slate-200">
+                  View only
+                </span>
+              </div>
+              <div
+                className="text-slate-700 leading-snug"
+                data-testid="flat-ab03-related-text"
               >
                 {ref.text}
               </div>
