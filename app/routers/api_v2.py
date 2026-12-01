@@ -1455,6 +1455,208 @@ def api_v2_view_project_document(
     )
 
 
+def _get_ce_support_dirs(project: Project, db: Session, create_if_missing: bool = False) -> list[str]:
+    """Return existing CE support directories for a project (or create the primary one)."""
+    cand_dirs = _get_project_candidate_dirs(project, db)
+    ce_dirs: list[str] = []
+    for c_dir in cand_dirs:
+        ce_dir = os.path.join(c_dir, "CE support")
+        if os.path.isdir(ce_dir):
+            ce_dirs.append(ce_dir)
+
+    if not ce_dirs and create_if_missing:
+        code = project.project_code or project.code or ""
+        if code:
+            base_dir = cand_dirs[0] if cand_dirs else os.path.join(
+                file_service.UPLOAD_DIR,
+                project.client_name or "unknown",
+                code,
+            )
+            ce_dir = os.path.join(base_dir, "CE support")
+            os.makedirs(os.path.join(ce_dir, "Style sheet template"), exist_ok=True)
+            ce_dirs.append(ce_dir)
+    return ce_dirs
+
+
+def _resolve_ce_support_file_path(project: Project, rel_path: str, db: Session) -> Optional[str]:
+    """Resolve a path strictly inside a project's CE support directory."""
+    clean_rel = (rel_path or "").strip().lstrip("/\\")
+    if not clean_rel:
+        return None
+    upload_root_abs = os.path.abspath(file_service.UPLOAD_DIR)
+    for ce_dir in _get_ce_support_dirs(project, db):
+        ce_dir_abs = os.path.abspath(ce_dir)
+        target_abs = os.path.abspath(os.path.join(ce_dir_abs, clean_rel))
+        try:
+            in_ce = os.path.commonpath([ce_dir_abs, target_abs]) == ce_dir_abs
+            in_uploads = os.path.commonpath([upload_root_abs, target_abs]) == upload_root_abs
+        except ValueError:
+            continue
+        if in_ce and in_uploads and target_abs != ce_dir_abs and os.path.isfile(target_abs):
+            return target_abs
+    return None
+
+
+@router.get("/projects/{project_id}/ce-support/files")
+def api_v2_list_ce_support_files(
+    project_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """List all files inside a project's CE support directory and its subfolders."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    ce_dirs = _get_ce_support_dirs(project, db, create_if_missing=False)
+    seen_rel: set[str] = set()
+    files: list[dict[str, Any]] = []
+    folders: set[str] = {"Style sheet template"}
+
+    for ce_dir in ce_dirs:
+        for root, dirnames, filenames in os.walk(ce_dir):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            rel_root = os.path.relpath(root, ce_dir).replace("\\", "/")
+            if rel_root == ".":
+                rel_root = ""
+            else:
+                folders.add(rel_root)
+
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                fpath = os.path.join(root, fname)
+                if not os.path.isfile(fpath):
+                    continue
+                rel_path = f"{rel_root}/{fname}" if rel_root else fname
+                if rel_path in seen_rel:
+                    continue
+                seen_rel.add(rel_path)
+                sz = os.path.getsize(fpath)
+                mtime = datetime.fromtimestamp(os.path.getmtime(fpath)).isoformat()
+                files.append({
+                    "filename": fname,
+                    "relative_path": rel_path,
+                    "folder": rel_root,
+                    "size_bytes": sz,
+                    "size_formatted": _format_project_doc_size(sz),
+                    "updated_at": mtime,
+                })
+
+    files.sort(key=lambda item: (item["folder"].lower(), item["filename"].lower()))
+    return {"files": files, "folders": sorted(folders, key=str.lower)}
+
+
+@router.post("/projects/{project_id}/ce-support/upload")
+async def api_v2_upload_ce_support_files(
+    project_id: int,
+    files: List[UploadFile] = FastAPIFile(...),
+    folder: str = Form("Style sheet template"),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Upload one or more files directly into the project's CE support folder."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    ce_dirs = _get_ce_support_dirs(project, db, create_if_missing=True)
+    if not ce_dirs:
+        return _error_response(status_code=status.HTTP_400_BAD_REQUEST, code="NO_PROJECT_DIR", message="Project directory could not be resolved.")
+
+    primary_ce_dir = os.path.abspath(ce_dirs[0])
+    # Only Style sheet template is used inside CE support (do not create arbitrary subfolders)
+    safe_folder = "Style sheet template"
+    dest_dir = os.path.abspath(os.path.join(primary_ce_dir, safe_folder))
+
+    os.makedirs(dest_dir, exist_ok=True)
+    uploaded: list[dict[str, Any]] = []
+
+    for upload in files:
+        fname = os.path.basename(upload.filename or "").strip()
+        if not fname or fname.startswith("."):
+            continue
+        dest_path = os.path.join(dest_dir, fname)
+        content = await upload.read()
+        with open(dest_path, "wb") as out_f:
+            out_f.write(content)
+        sz = os.path.getsize(dest_path)
+        rel_path = f"{safe_folder}/{fname}" if safe_folder else fname
+        uploaded.append({
+            "filename": fname,
+            "relative_path": rel_path,
+            "folder": safe_folder,
+            "size_bytes": sz,
+            "size_formatted": _format_project_doc_size(sz),
+            "updated_at": datetime.fromtimestamp(os.path.getmtime(dest_path)).isoformat(),
+        })
+
+    return {"uploaded": uploaded, "count": len(uploaded)}
+
+
+@router.get("/projects/{project_id}/ce-support/download")
+def api_v2_download_ce_support_file(
+    project_id: int,
+    path: str = Query(...),
+    inline: bool = Query(False),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Download or view a file from the project's CE support directory."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    file_path = _resolve_ce_support_file_path(project, path, db)
+    if not file_path:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="FILE_NOT_FOUND", message="CE support file not found.")
+
+    import mimetypes
+    mime, _ = mimetypes.guess_type(file_path)
+    return FileResponse(
+        path=file_path,
+        filename=os.path.basename(file_path),
+        media_type=mime or "application/octet-stream",
+        content_disposition_type="inline" if inline else "attachment",
+    )
+
+
+@router.delete("/projects/{project_id}/ce-support/files")
+def api_v2_delete_ce_support_file(
+    project_id: int,
+    path: str = Query(...),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Delete a file from the project's CE support directory."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    file_path = _resolve_ce_support_file_path(project, path, db)
+    if not file_path:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="FILE_NOT_FOUND", message="CE support file not found.")
+
+    os.remove(file_path)
+    return {"deleted": path}
+
+
 @router.get("/projects/{project_id}/indesign-templates")
 def api_v2_project_indesign_templates(
     project_id: int,

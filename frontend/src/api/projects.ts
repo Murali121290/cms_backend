@@ -255,6 +255,34 @@ export const projectsApi = {
     return `/api/v2/projects/${projectId}/documents/view?path=${encodeURIComponent(relPath)}`
   },
 
+  getCeSupportFiles: async (projectId: number): Promise<CeSupportFilesResponse> => {
+    const r = await api.get<CeSupportFilesResponse>(`/projects/${projectId}/ce-support/files`)
+    return r.data
+  },
+
+  uploadCeSupportFiles: async (projectId: number, files: File[], folder: string = 'Style sheet template'): Promise<{ uploaded: CeSupportFile[]; count: number }> => {
+    const formData = new FormData()
+    formData.append('folder', folder)
+    for (const file of files) {
+      formData.append('files', file)
+    }
+    const r = await api.post<{ uploaded: CeSupportFile[]; count: number }>(`/projects/${projectId}/ce-support/upload`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return r.data
+  },
+
+  getCeSupportDownloadUrl: (projectId: number, relPath: string, inline: boolean = false): string => {
+    return `/api/v2/projects/${projectId}/ce-support/download?path=${encodeURIComponent(relPath)}${inline ? '&inline=true' : ''}`
+  },
+
+  deleteCeSupportFile: async (projectId: number, relPath: string): Promise<{ deleted: string }> => {
+    const r = await api.delete<{ deleted: string }>(`/projects/${projectId}/ce-support/files`, {
+      params: { path: relPath },
+    })
+    return r.data
+  },
+
   getBookmap: async (projectId: number): Promise<{ project_id: number; project_code: string; bookmap: any }> => {
     const r = await api.get<{ project_id: number; project_code: string; bookmap: any }>(`/projects/${projectId}/bookmap`)
     return r.data
@@ -289,6 +317,20 @@ export interface ProjectDocument {
   size_bytes: number
   size_formatted: string
   updated_at: string
+}
+
+export interface CeSupportFile {
+  filename: string
+  relative_path: string
+  folder: string
+  size_bytes: number
+  size_formatted: string
+  updated_at: string
+}
+
+export interface CeSupportFilesResponse {
+  files: CeSupportFile[]
+  folders: string[]
 }
 
 // Named exports for WMS features

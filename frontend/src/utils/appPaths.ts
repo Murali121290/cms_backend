@@ -66,7 +66,7 @@ export const uiPaths = {
   ) => fileId
     ? `/projects/${projectId}/chapters/${chapterId}/files/${fileId}/wysiwyg`
     : `/projects/${projectId}/chapters/${chapterId}/wysiwyg`,
-  projectEditorial: (projectId: number | string, tab?: 'stylesheets' | 'rules' | 'terms') =>
+  projectEditorial: (projectId: number | string, tab?: 'stylesheets' | 'rules' | 'terms' | 'ce-support') =>
     `/projects/${projectId}/editorial${tab ? `?tab=${tab}` : ''}`,
   projectStylesheets: (projectId: number | string) =>
     `/projects/${projectId}/editorial?tab=stylesheets`,
@@ -74,6 +74,8 @@ export const uiPaths = {
     `/projects/${projectId}/editorial?tab=rules`,
   projectTermLists: (projectId: number | string) =>
     `/projects/${projectId}/editorial?tab=terms`,
+  projectCeSupport: (projectId: number | string) =>
+    `/projects/${projectId}/editorial?tab=ce-support`,
   termLibrary: () => '/settings/term-lists',
 } as const;
 
