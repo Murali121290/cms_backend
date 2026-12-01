@@ -359,6 +359,10 @@ const TodaySchedule = () => {
         if ((item.chapters || "").trim().toLowerCase() === "ce support") {
           return false;
         }
+        const projectCodeLow = (item.project || "").trim().toLowerCase();
+        if (projectCodeLow.includes("test") || projectCodeLow.includes("sample")) {
+          return false;
+        }
         const pStart = item.planned_start_date ? item.planned_start_date.split("T")[0] : "";
         const pEnd = item.planned_end_date ? item.planned_end_date.split("T")[0] : "";
         const aStart = item.actual_start_date ? item.actual_start_date.split("T")[0] : "";
