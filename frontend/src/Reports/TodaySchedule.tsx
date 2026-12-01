@@ -21,6 +21,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import api from "@/api/client";
+import { rolesApi, type RolesMaster } from "@/api/workflow";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useRBAC } from "@/hooks/useRBAC";
@@ -56,6 +57,7 @@ export interface StageMasterRecord {
   id: number;
   stage_name: string;
   description?: string;
+  owner_designation?: string | null;
   roles: string[];
 }
 
@@ -101,6 +103,7 @@ const TodaySchedule = () => {
   const [loading, setLoading] = useState(true);
   const [stageDetails, setStageDetails] = useState<StageDetailRecord[]>([]);
   const [stagesMaster, setStagesMaster] = useState<StageMasterRecord[]>([]);
+  const [rolesMaster, setRolesMaster] = useState<RolesMaster[]>([]);
   const [projectsList, setProjectsList] = useState<any[]>([]);
   const [usersLookup, setUsersLookup] = useState<{ id?: number; username: string; full_name: string; role?: string }[]>([]);
 
@@ -125,9 +128,10 @@ const TodaySchedule = () => {
     const fetchOperationsData = async () => {
       try {
         setLoading(true);
-        const [detailsRes, stagesRes, projectsRes, usersRes] = await Promise.all([
+        const [detailsRes, stagesRes, rolesRes, projectsRes, usersRes] = await Promise.all([
           api.get<StageDetailRecord[]>("/api/v1/stage-details?limit=1000000").then((r) => r.data).catch(() => []),
           api.get<StageMasterRecord[]>("/api/v1/stages?limit=100000").then((r) => r.data).catch(() => []),
+          rolesApi.listActive().catch(() => [] as RolesMaster[]),
           api.get<any>("/projects?limit=100000").then((r) => r.data?.projects || r.data || []).catch(() => []),
           api.get<any[]>("/api/v1/users-lookup").then((r) => r.data).catch(() => []),
         ]);
@@ -135,6 +139,7 @@ const TodaySchedule = () => {
         if (isMounted) {
           setStageDetails(detailsRes);
           setStagesMaster(stagesRes);
+          setRolesMaster(Array.isArray(rolesRes) ? rolesRes : []);
           setProjectsList(Array.isArray(projectsRes) ? projectsRes : []);
           setUsersLookup(Array.isArray(usersRes) ? usersRes : []);
         }
@@ -151,33 +156,101 @@ const TodaySchedule = () => {
     };
   }, []);
 
-  // Determine user identity, roles & admin status accurately across auth stores
+  // Normalize helper for role/team matching
+  const normKey = useCallback((v: string | null | undefined) => {
+    return (v || "").toLowerCase().replace(/[\s_-]+/g, " ").trim();
+  }, []);
+
+  // Role -> Team and Team -> Roles maps derived dynamically from RolesMaster
+  const { roleToTeamMap, teamToRolesMap, stageTeamsMap, configuredTeams } = useMemo(() => {
+    const r2t = new Map<string, string>();
+    const t2r = new Map<string, Set<string>>();
+
+    for (const r of rolesMaster) {
+      const roleName = normKey(r.role_name);
+      const teamName = (r.team || "").trim();
+      if (!roleName || !teamName) continue;
+      r2t.set(roleName, teamName);
+      if (!t2r.has(teamName)) t2r.set(teamName, new Set());
+      t2r.get(teamName)!.add(roleName);
+    }
+
+    const s2t = new Map<string, string[]>();
+    const activeOperationalTeams = new Set<string>();
+
+    for (const sm of stagesMaster) {
+      if (!sm.stage_name) continue;
+      const stageRoles = [
+        ...(sm.roles || []),
+        ...(sm.owner_designation ? [sm.owner_designation] : []),
+      ];
+      const mappedTeams = new Set<string>();
+      for (const sr of stageRoles) {
+        const t = r2t.get(normKey(sr));
+        if (t) {
+          mappedTeams.add(t);
+          activeOperationalTeams.add(t);
+        }
+      }
+      s2t.set(sm.stage_name.toLowerCase().trim(), Array.from(mappedTeams));
+    }
+
+    const teamsList = Array.from(activeOperationalTeams).sort((a, b) => a.localeCompare(b));
+    return {
+      roleToTeamMap: r2t,
+      teamToRolesMap: t2r,
+      stageTeamsMap: s2t,
+      configuredTeams: teamsList,
+    };
+  }, [rolesMaster, stagesMaster, normKey]);
+
+  // Determine user identity, roles, teams & Admin/PM scope across auth stores
   const userInfo = useMemo(() => {
-    // 1. Combine roles from both sessionStore and authStore
     const sessionRoles = sessionViewer?.roles || [];
+    const sessionExtraRoles = (sessionViewer as any)?.additional_roles || [];
     const authStoreRoles = (authUser?.roles || []).map((r) =>
       typeof r === "string" ? r : r.name || ""
     );
-    const userRoleStr = (authUser as any)?.role || (sessionViewer as any)?.role || "";
-    const allRoles = Array.from(new Set([...sessionRoles, ...authStoreRoles, userRoleStr])).filter(Boolean);
+    const userRoleStr = (sessionViewer as any)?.role || (authUser as any)?.role || "";
+    const allRoles = Array.from(
+      new Set([userRoleStr, ...sessionRoles, ...sessionExtraRoles, ...authStoreRoles])
+    ).filter((r): r is string => Boolean(r && r.trim()));
 
-    // 2. Check admin / lead permissions
+    // Only Admin and Project Manager (including Senior PM / Asst General Manager) can view all teams
     const isAdmin =
-      rbac.isAdmin ||
-      rbac.isManager ||
-      rbac.isTeamLead ||
+      rbac.accessLevel === "Admin" ||
       allRoles.some((r) => {
-        const low = r.toLowerCase();
-        return (
-          low.includes("admin") ||
-          low.includes("management") ||
-          low.includes("project manager") ||
-          low.includes("senior project manager") ||
-          low.includes("lead")
-        );
+        const n = normKey(r);
+        return n === "admin" || n.includes("admin");
       });
 
-    const userTeamStr = sessionViewer?.team || (authUser as any)?.team || (isAdmin ? "Administration" : "");
+    const isProjectManager = allRoles.some((r) => {
+      const n = normKey(r);
+      return (
+        n === "project manager" ||
+        n === "senior project manager" ||
+        n === "asst general manager"
+      );
+    });
+
+    const canViewAllTeams = isAdmin || isProjectManager;
+
+    // Collect configured user teams from session / auth store, falling back to role -> team mapping
+    const rawTeams = [
+      sessionViewer?.team,
+      ...((sessionViewer as any)?.additional_teams || []),
+      (authUser as any)?.team,
+    ].filter((t): t is string => Boolean(t && t.trim()));
+
+    const userTeamsSet = new Set<string>(rawTeams.map((t) => t.trim()));
+    if (userTeamsSet.size === 0) {
+      for (const r of allRoles) {
+        const mapped = roleToTeamMap.get(normKey(r));
+        if (mapped) userTeamsSet.add(mapped);
+      }
+    }
+    const userTeams = Array.from(userTeamsSet);
+
     const fullName =
       [sessionViewer?.first_name || authUser?.first_name, sessionViewer?.last_name || authUser?.last_name]
         .filter(Boolean)
@@ -191,11 +264,14 @@ const TodaySchedule = () => {
     return {
       name: fullName,
       username,
-      team: userTeamStr || "All Departments",
+      team: userTeams.join(", ") || (canViewAllTeams ? "All Teams" : "Unassigned"),
+      teams: userTeams,
       roles: allRoles,
       isAdmin,
+      isProjectManager,
+      canViewAllTeams,
     };
-  }, [authUser, sessionViewer, rbac]);
+  }, [authUser, sessionViewer, rbac.accessLevel, roleToTeamMap, normKey]);
 
   // User display name helper (First + Last Name)
   const getUserDisplayName = useCallback(
@@ -280,6 +356,9 @@ const TodaySchedule = () => {
 
     return stageDetails
       .filter((item) => {
+        if ((item.chapters || "").trim().toLowerCase() === "ce support") {
+          return false;
+        }
         const pStart = item.planned_start_date ? item.planned_start_date.split("T")[0] : "";
         const pEnd = item.planned_end_date ? item.planned_end_date.split("T")[0] : "";
         const aStart = item.actual_start_date ? item.actual_start_date.split("T")[0] : "";
@@ -377,63 +456,110 @@ const TodaySchedule = () => {
       });
   }, [stageDetails, stageRolesMap, projectTitleMap, currentChapterStageMap, usersLookup, getUserDisplayName]);
 
-  // Match row against user team/role
-  const matchesUserTeamRole = (row: OperationalRow): boolean => {
-    // If specific team filter is chosen
-    if (selectedTeam !== "auto" && selectedTeam !== "--ALL--") {
-      const target = selectedTeam.toLowerCase();
-      const stageMatch = row.stageName.toLowerCase().includes(target);
-      const roleMatch = row.roles.some((r) => r.toLowerCase().includes(target));
-      return stageMatch || roleMatch;
+  const roleMappedStages = useMemo(() => {
+    if (userInfo.canViewAllTeams) return [] as string[];
+    const userRoleNorms = new Set(userInfo.roles.map((r) => normKey(r)).filter(Boolean));
+    if (userRoleNorms.size === 0) return [] as string[];
+
+    const mapped: string[] = [];
+    for (const sm of stagesMaster) {
+      if (!sm.stage_name) continue;
+      const stageRoleNorms = [
+        ...(sm.roles || []).map((r) => normKey(r)),
+        ...(sm.owner_designation ? [normKey(sm.owner_designation)] : []),
+      ].filter(Boolean);
+      if (stageRoleNorms.some((sr) => userRoleNorms.has(sr))) {
+        mapped.push(sm.stage_name);
+      }
     }
+    return Array.from(new Set(mapped)).sort((a, b) => a.localeCompare(b));
+  }, [userInfo.canViewAllTeams, userInfo.roles, stagesMaster, normKey]);
 
-    // Admin / Manager / Lead sees all operational tasks across the organisation
-    if (userInfo.isAdmin) return true;
+  const roleMappedStageSet = useMemo(
+    () => new Set(roleMappedStages.map((s) => s.toLowerCase().trim())),
+    [roleMappedStages]
+  );
 
-    // If user's team or role is not yet known or not assigned, don't blank out everything
-    if (userInfo.roles.length === 0 && (!userInfo.team || userInfo.team === "All Departments" || userInfo.team === "Operations")) {
-      return true;
+  const availableScopeOptions = useMemo(() => {
+    if (userInfo.canViewAllTeams) return configuredTeams;
+    if (roleMappedStages.length > 0) return roleMappedStages;
+    return userInfo.teams;
+  }, [userInfo.canViewAllTeams, configuredTeams, roleMappedStages, userInfo.teams]);
+
+  const canSwitchScope = userInfo.canViewAllTeams || availableScopeOptions.length > 1;
+
+  useEffect(() => {
+    if (selectedTeam === "auto") return;
+    if (!canSwitchScope) {
+      setSelectedTeam("auto");
+      return;
     }
+    if (selectedTeam === "--ALL--" && userInfo.canViewAllTeams) return;
+    if (availableScopeOptions.length > 0 && !availableScopeOptions.includes(selectedTeam)) {
+      setSelectedTeam("auto");
+    }
+  }, [selectedTeam, canSwitchScope, userInfo.canViewAllTeams, availableScopeOptions]);
 
-    // Auto team/role matching for departmental team members
-    const userRoles = userInfo.roles.map((r) => r.toLowerCase());
-    const userTeam = userInfo.team.toLowerCase();
+  // Match row against Admin/PM team scope or logged-in user's role-mapped stages
+  const matchesUserTeamRole = useCallback(
+    (row: OperationalRow): boolean => {
+      const stageLow = row.stageName.toLowerCase().trim();
+      const stageTeams = stageTeamsMap.get(stageLow) || [];
+      const isAssignedToUser =
+        (Boolean(userInfo.username) && row.assignee.toLowerCase() === userInfo.username.toLowerCase()) ||
+        (Boolean(userInfo.name) && row.assignee.toLowerCase() === userInfo.name.toLowerCase());
 
-    // Check if stage roles intersect with user roles
-    const hasRoleMatch = row.roles.some((r) => {
-      const rLow = r.toLowerCase();
-      return userRoles.some((ur) => ur.includes(rLow) || rLow.includes(ur));
-    });
+      const rowMatchesTeams = (teamsToMatch: string[]): boolean => {
+        const targetNorms = new Set(teamsToMatch.map((t) => normKey(t)).filter(Boolean));
+        if (targetNorms.size === 0) return false;
 
-    // Check if stage name matches team or role (e.g. "Pre-editing" matches "Pre Editor" or "Editorial")
-    const stageLow = row.stageName.toLowerCase();
-    const hasStageMatch =
-      userRoles.some((ur) => {
-        if (ur.includes("pre") && stageLow.includes("pre-edit")) return true;
-        if (ur.includes("copy") && stageLow.includes("copyedit")) return true;
-        if (ur.includes("composit") && (stageLow.includes("typeset") || stageLow.includes("correct"))) return true;
-        if (ur.includes("xml") && (stageLow.includes("xml") || stageLow.includes("digital"))) return true;
-        if (ur.includes("art") || ur.includes("graphic")) return stageLow.includes("art");
-        if (ur.includes("quality") || ur.includes("qc")) return stageLow.includes("qc") || stageLow.includes("proof");
-        if (ur.includes("project manager") || ur.includes("initiat") || ur.includes("analysis")) {
-          return stageLow.includes("initiat") || stageLow.includes("analysis") || stageLow.includes("delivery");
+        if (stageTeams.some((st) => targetNorms.has(normKey(st)))) {
+          return true;
         }
-        return false;
-      }) ||
-      (userTeam && userTeam !== "operations" && userTeam !== "all departments" && stageLow.includes(userTeam.replace("team", "").trim()));
 
-    // Assignee match
-    const isAssignedToUser =
-      (Boolean(userInfo.username) && row.assignee.toLowerCase() === userInfo.username.toLowerCase()) ||
-      (Boolean(userInfo.name) && row.assignee.toLowerCase() === userInfo.name.toLowerCase());
+        const allowedRoleNorms = new Set<string>();
+        for (const [teamName, rolesSet] of teamToRolesMap.entries()) {
+          if (targetNorms.has(normKey(teamName))) {
+            rolesSet.forEach((rk) => allowedRoleNorms.add(rk));
+          }
+        }
+        return row.roles.some((r) => allowedRoleNorms.has(normKey(r)));
+      };
 
-    return hasRoleMatch || hasStageMatch || isAssignedToUser;
-  };
+      if (userInfo.canViewAllTeams) {
+        if (selectedTeam === "auto" || selectedTeam === "--ALL--") {
+          return true;
+        }
+        return rowMatchesTeams([selectedTeam]);
+      }
+
+      // Non-Admin / non-PM users see ONLY stages mapped to their role
+      if (roleMappedStageSet.size > 0) {
+        if (selectedTeam !== "auto" && roleMappedStages.includes(selectedTeam)) {
+          return stageLow === selectedTeam.toLowerCase().trim();
+        }
+        return roleMappedStageSet.has(stageLow);
+      }
+
+      // Fallback when a role has no Stage Master mapping yet
+      const allowedTeams =
+        selectedTeam !== "auto" && userInfo.teams.includes(selectedTeam)
+          ? [selectedTeam]
+          : userInfo.teams;
+
+      if (allowedTeams.length > 0) {
+        return rowMatchesTeams(allowedTeams) || isAssignedToUser;
+      }
+
+      return isAssignedToUser;
+    },
+    [stageTeamsMap, teamToRolesMap, userInfo, selectedTeam, normKey, roleMappedStages, roleMappedStageSet]
+  );
 
   // Base rows filtered by team / role context
   const teamScopedRows = useMemo(() => {
     return allOperationalRows.filter(matchesUserTeamRole);
-  }, [allOperationalRows, userInfo, selectedTeam]);
+  }, [allOperationalRows, matchesUserTeamRole]);
 
   // Available unique stages & clients from the user's mapped/scoped workload
   const allUniqueStages = useMemo(() => {
@@ -553,7 +679,7 @@ const TodaySchedule = () => {
       statusFilter !== "--ALL--" ||
       startDateFrom !== "" ||
       startDateTo !== "" ||
-      (selectedTeam !== "auto" && userInfo.isAdmin)
+      (selectedTeam !== "auto" && canSwitchScope)
     );
   }, [
     globalSearch,
@@ -563,7 +689,7 @@ const TodaySchedule = () => {
     startDateFrom,
     startDateTo,
     selectedTeam,
-    userInfo.isAdmin,
+    canSwitchScope,
   ]);
 
   const handleResetFilters = () => {
@@ -644,18 +770,18 @@ const TodaySchedule = () => {
           </div>
         </div>
 
-        {/* User Context & Admin Role Switcher */}
+        {/* User Context & Team Scope Switcher */}
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2 bg-surface border border-border rounded-xl px-3.5 py-2 text-xs shadow-xs">
             <div className="p-1.5 rounded-lg bg-primary/10 text-primary">
-              {userInfo.isAdmin ? <ShieldCheck size={15} /> : <Users size={15} />}
+              {userInfo.canViewAllTeams ? <ShieldCheck size={15} /> : <Users size={15} />}
             </div>
             <div className="flex flex-col">
               <div className="flex items-center gap-1.5">
                 <span className="font-bold text-text">{userInfo.name}</span>
-                {userInfo.isAdmin && (
+                {userInfo.canViewAllTeams && (
                   <span className="text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.2 rounded border border-emerald-500/20">
-                    Admin (All Teams)
+                    {userInfo.isAdmin ? "Admin (All Teams)" : "PM (All Teams)"}
                   </span>
                 )}
               </div>
@@ -665,29 +791,42 @@ const TodaySchedule = () => {
             </div>
           </div>
 
-          {/* Team Scope Switcher - Only visible to Admins/Managers to view other team workloads */}
-          {userInfo.isAdmin && (
+          {/* Scope: Team selector for Admin/PM; Stage selector/badge for role-mapped users */}
+          {canSwitchScope ? (
             <div className="flex items-center gap-1.5 bg-surface border border-border rounded-xl px-3 py-1.5 shadow-xs">
-              <span className="text-[11px] font-semibold text-muted">Team Scope:</span>
+              <span className="text-[11px] font-semibold text-muted">
+                {userInfo.canViewAllTeams || roleMappedStages.length === 0 ? "Team Scope:" : "Stage Scope:"}
+              </span>
               <div className="relative">
                 <select
                   value={selectedTeam}
                   onChange={(e) => setSelectedTeam(e.target.value)}
                   className="appearance-none bg-transparent pr-5 text-xs font-semibold text-text outline-none cursor-pointer"
                 >
-                  <option value="auto">All Teams (Admin Overview)</option>
-                  <option value="--ALL--">Show All Company Stages</option>
-                  <option value="initiat">Job Initiation</option>
-                  <option value="pre-edit">Pre-editing Team</option>
-                  <option value="editorial">Editorial / Copyediting</option>
-                  <option value="typesetting">Typesetting / Composition</option>
-                  <option value="xml">XML Conversion / Digital</option>
-                  <option value="art">Art &amp; Graphics</option>
-                  <option value="proof">Proofreading &amp; QC</option>
-                  <option value="project manager">Project Management</option>
+                  <option value="auto">
+                    {userInfo.canViewAllTeams
+                      ? `All Teams (${configuredTeams.length})`
+                      : roleMappedStages.length > 0
+                        ? `All Role Stages (${roleMappedStages.length})`
+                        : `My Teams (${userInfo.teams.length})`}
+                  </option>
+                  {availableScopeOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
                 </select>
                 <ChevronDown size={12} className="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 text-muted" />
               </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 bg-surface border border-border rounded-xl px-3 py-1.5 shadow-xs">
+              <span className="text-[11px] font-semibold text-muted">
+                {roleMappedStages.length > 0 ? "Stage Scope:" : "Team Scope:"}
+              </span>
+              <span className="text-xs font-semibold text-text">
+                {roleMappedStages.length > 0 ? roleMappedStages.join(", ") : userInfo.team}
+              </span>
             </div>
           )}
 
@@ -1250,7 +1389,18 @@ const TodaySchedule = () => {
               )}
             </div>
             <span className="text-[11px]">
-              Active Team Scope: <strong className="text-text">{selectedTeam === "auto" ? (userInfo.isAdmin ? "All Departments" : userInfo.team) : selectedTeam}</strong>
+              {userInfo.canViewAllTeams || roleMappedStages.length === 0 ? "Active Team Scope: " : "Active Stage Scope: "}
+              <strong className="text-text">
+                {userInfo.canViewAllTeams
+                  ? selectedTeam === "auto" || selectedTeam === "--ALL--"
+                    ? "All Teams"
+                    : selectedTeam
+                  : roleMappedStages.length > 0
+                    ? selectedTeam !== "auto" && roleMappedStages.includes(selectedTeam)
+                      ? selectedTeam
+                      : roleMappedStages.join(", ")
+                    : userInfo.team}
+              </strong>
             </span>
           </div>
         </div>

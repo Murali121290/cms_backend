@@ -20,7 +20,7 @@ export interface Stage {
 
 export interface StagePayload {
   stage_name: string
-  description?: string
+  description?: string | null
   owner_designation?: string | null
   group_email?: string | null
   sla_level1?: number | null
