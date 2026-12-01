@@ -211,6 +211,7 @@ def _serialize_viewer(user: models.User):
         role=role_val or None,
         additional_roles=getattr(user, "additional_roles", None) or [],
         additional_teams=getattr(user, "additional_teams", None) or [],
+        customer_access=getattr(user, "customer_access", None) or [],
         is_active=user.is_active,
         team=user.team,
         designation=user.designation,
@@ -229,6 +230,7 @@ def _get_user_assigned_project_codes(db: Session, user: models.User) -> list[str
     project_codes = set()
 
     from app.domains.workflow import access as wf_access
+    from app.domains.projects.models import Project as _Project
     conds = [ChapterInfo.current_assignee_name == user.username]
     owned = wf_access.visible_stage_names(db, user)
     if owned is None:  # manages every stage -> every project with chapters
@@ -237,6 +239,17 @@ def _get_user_assigned_project_codes(db: Session, user: models.User) -> list[str
         conds.append(ChapterInfo.stage_name.in_(owned))  # stage owners see projects with chapters in their stages
     chapter_projects = db.query(ChapterInfo.project).filter(or_(*conds)).all()
     for (code,) in chapter_projects:
+        if code:
+            project_codes.add(code)
+
+    # Also include projects where user is the project manager or hybrid project manager
+    pm_projects = db.query(_Project.project_code).filter(
+        or_(
+            _Project.project_manager == user.username,
+            _Project.hybrid_project_manager == user.username,
+        )
+    ).all()
+    for (code,) in pm_projects:
         if code:
             project_codes.add(code)
 
@@ -289,8 +302,8 @@ def _serialize_project_summary(project: Project):
                 if due_dt.tzinfo is not None:
                     now = datetime.now(due_dt.tzinfo)
                 else:
-                    now = datetime.now(timezone.utc).replace(tzinfo=None)
-                if due_dt < now:
+                    now = now_ist_naive()
+                if due_dt.date() < now.date():
                     is_delayed = True
                     break
 
@@ -304,7 +317,7 @@ def _serialize_project_summary(project: Project):
         client_name=project.client_name,
         xml_standard=project.xml_standard or "",
         status=project.status,
-        chapter_count=len(project.chapters),
+        chapter_count=chapter_service.count_book_chapters(project.chapters),
         file_count=len(project.files),
         workflow_name=project.workflow_name,
         division_code=getattr(project, "division_code", None),
@@ -313,6 +326,7 @@ def _serialize_project_summary(project: Project):
         composition=getattr(project, "composition", None),
         copyediting_level=getattr(project, "copyediting_level", None),
         project_manager=getattr(project, "project_manager", None),
+        hybrid_project_manager=getattr(project, "hybrid_project_manager", None),
         client_project_manager=getattr(project, "client_project_manager", None),
         sales_person=getattr(project, "sales_person", None),
         priority=getattr(project, "priority", None),
@@ -889,8 +903,8 @@ def api_v2_dashboard(
                     if due_dt.tzinfo is not None:
                         now = _dt.now(due_dt.tzinfo)
                     else:
-                        now = _dt.now()
-                    if due_dt < now:
+                        now = now_ist_naive()
+                    if due_dt.date() < now.date():
                         is_delayed = True
                         break
         if is_delayed:
@@ -1442,6 +1456,208 @@ def api_v2_view_project_document(
     )
 
 
+def _get_ce_support_dirs(project: Project, db: Session, create_if_missing: bool = False) -> list[str]:
+    """Return existing CE support directories for a project (or create the primary one)."""
+    cand_dirs = _get_project_candidate_dirs(project, db)
+    ce_dirs: list[str] = []
+    for c_dir in cand_dirs:
+        ce_dir = os.path.join(c_dir, "CE support")
+        if os.path.isdir(ce_dir):
+            ce_dirs.append(ce_dir)
+
+    if not ce_dirs and create_if_missing:
+        code = project.project_code or project.code or ""
+        if code:
+            base_dir = cand_dirs[0] if cand_dirs else os.path.join(
+                file_service.UPLOAD_DIR,
+                project.client_name or "unknown",
+                code,
+            )
+            ce_dir = os.path.join(base_dir, "CE support")
+            os.makedirs(os.path.join(ce_dir, "Style sheet template"), exist_ok=True)
+            ce_dirs.append(ce_dir)
+    return ce_dirs
+
+
+def _resolve_ce_support_file_path(project: Project, rel_path: str, db: Session) -> Optional[str]:
+    """Resolve a path strictly inside a project's CE support directory."""
+    clean_rel = (rel_path or "").strip().lstrip("/\\")
+    if not clean_rel:
+        return None
+    upload_root_abs = os.path.abspath(file_service.UPLOAD_DIR)
+    for ce_dir in _get_ce_support_dirs(project, db):
+        ce_dir_abs = os.path.abspath(ce_dir)
+        target_abs = os.path.abspath(os.path.join(ce_dir_abs, clean_rel))
+        try:
+            in_ce = os.path.commonpath([ce_dir_abs, target_abs]) == ce_dir_abs
+            in_uploads = os.path.commonpath([upload_root_abs, target_abs]) == upload_root_abs
+        except ValueError:
+            continue
+        if in_ce and in_uploads and target_abs != ce_dir_abs and os.path.isfile(target_abs):
+            return target_abs
+    return None
+
+
+@router.get("/projects/{project_id}/ce-support/files")
+def api_v2_list_ce_support_files(
+    project_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """List all files inside a project's CE support directory and its subfolders."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    ce_dirs = _get_ce_support_dirs(project, db, create_if_missing=False)
+    seen_rel: set[str] = set()
+    files: list[dict[str, Any]] = []
+    folders: set[str] = {"Style sheet template"}
+
+    for ce_dir in ce_dirs:
+        for root, dirnames, filenames in os.walk(ce_dir):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            rel_root = os.path.relpath(root, ce_dir).replace("\\", "/")
+            if rel_root == ".":
+                rel_root = ""
+            else:
+                folders.add(rel_root)
+
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                fpath = os.path.join(root, fname)
+                if not os.path.isfile(fpath):
+                    continue
+                rel_path = f"{rel_root}/{fname}" if rel_root else fname
+                if rel_path in seen_rel:
+                    continue
+                seen_rel.add(rel_path)
+                sz = os.path.getsize(fpath)
+                mtime = datetime.fromtimestamp(os.path.getmtime(fpath)).isoformat()
+                files.append({
+                    "filename": fname,
+                    "relative_path": rel_path,
+                    "folder": rel_root,
+                    "size_bytes": sz,
+                    "size_formatted": _format_project_doc_size(sz),
+                    "updated_at": mtime,
+                })
+
+    files.sort(key=lambda item: (item["folder"].lower(), item["filename"].lower()))
+    return {"files": files, "folders": sorted(folders, key=str.lower)}
+
+
+@router.post("/projects/{project_id}/ce-support/upload")
+async def api_v2_upload_ce_support_files(
+    project_id: int,
+    files: List[UploadFile] = FastAPIFile(...),
+    folder: str = Form("Style sheet template"),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Upload one or more files directly into the project's CE support folder."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    ce_dirs = _get_ce_support_dirs(project, db, create_if_missing=True)
+    if not ce_dirs:
+        return _error_response(status_code=status.HTTP_400_BAD_REQUEST, code="NO_PROJECT_DIR", message="Project directory could not be resolved.")
+
+    primary_ce_dir = os.path.abspath(ce_dirs[0])
+    # Only Style sheet template is used inside CE support (do not create arbitrary subfolders)
+    safe_folder = "Style sheet template"
+    dest_dir = os.path.abspath(os.path.join(primary_ce_dir, safe_folder))
+
+    os.makedirs(dest_dir, exist_ok=True)
+    uploaded: list[dict[str, Any]] = []
+
+    for upload in files:
+        fname = os.path.basename(upload.filename or "").strip()
+        if not fname or fname.startswith("."):
+            continue
+        dest_path = os.path.join(dest_dir, fname)
+        content = await upload.read()
+        with open(dest_path, "wb") as out_f:
+            out_f.write(content)
+        sz = os.path.getsize(dest_path)
+        rel_path = f"{safe_folder}/{fname}" if safe_folder else fname
+        uploaded.append({
+            "filename": fname,
+            "relative_path": rel_path,
+            "folder": safe_folder,
+            "size_bytes": sz,
+            "size_formatted": _format_project_doc_size(sz),
+            "updated_at": datetime.fromtimestamp(os.path.getmtime(dest_path)).isoformat(),
+        })
+
+    return {"uploaded": uploaded, "count": len(uploaded)}
+
+
+@router.get("/projects/{project_id}/ce-support/download")
+def api_v2_download_ce_support_file(
+    project_id: int,
+    path: str = Query(...),
+    inline: bool = Query(False),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Download or view a file from the project's CE support directory."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    file_path = _resolve_ce_support_file_path(project, path, db)
+    if not file_path:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="FILE_NOT_FOUND", message="CE support file not found.")
+
+    import mimetypes
+    mime, _ = mimetypes.guess_type(file_path)
+    return FileResponse(
+        path=file_path,
+        filename=os.path.basename(file_path),
+        media_type=mime or "application/octet-stream",
+        content_disposition_type="inline" if inline else "attachment",
+    )
+
+
+@router.delete("/projects/{project_id}/ce-support/files")
+def api_v2_delete_ce_support_file(
+    project_id: int,
+    path: str = Query(...),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Delete a file from the project's CE support directory."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    file_path = _resolve_ce_support_file_path(project, path, db)
+    if not file_path:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="FILE_NOT_FOUND", message="CE support file not found.")
+
+    os.remove(file_path)
+    return {"deleted": path}
+
+
 @router.get("/projects/{project_id}/indesign-templates")
 def api_v2_project_indesign_templates(
     project_id: int,
@@ -1962,6 +2178,7 @@ def api_v2_project_bootstrap(
     composition: str | None = Form(None),
     copyediting_level: str | None = Form(None),
     project_manager: str | None = Form(None),
+    hybrid_project_manager: str | None = Form(None),
     client_project_manager: str | None = Form(None),
     sales_person: str | None = Form(None),
     priority: str | None = Form(None),
@@ -2070,7 +2287,7 @@ def api_v2_project_bootstrap(
 
     logging.error(f"DEBUG: client_project_manager from form: {locals().get('client_project_manager')}")
     for _f in ("division_code", "customer_contact", "category", "composition", "copyediting_level",
-               "project_manager", "client_project_manager", "sales_person", "priority", "edition", "color",
+               "project_manager", "hybrid_project_manager", "client_project_manager", "sales_person", "priority", "edition", "color",
                "trim_size", "copyright_year", "manuscript_pages", "estimated_pages",
                "actual_pages", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = locals().get(_f)
@@ -2193,12 +2410,19 @@ def api_v2_project_bootstrap(
                 stage_level=1
             ))
     else:
-        # Delete if they exist
+        # Delete Design if disabled
         for row in db.query(_ChapterInfo).filter(
             _ChapterInfo.project == project.code,
-            _ChapterInfo.chapters.in_(["Design", "CE support"])
+            _ChapterInfo.chapters == "Design"
         ).all():
             db.delete(row)
+
+    # CE support is an asset folder (stylesheets/rules), not a workflow or planning chapter
+    for row in db.query(_ChapterInfo).filter(
+        _ChapterInfo.project == project.code,
+        _ChapterInfo.chapters.ilike("ce support")
+    ).all():
+        db.delete(row)
 
     # 2. Update/Setup Manuscript chapters
     _existing_ci = {
@@ -2275,6 +2499,8 @@ def api_v2_project_bootstrap(
         ).all():
             db.delete(row)
 
+    db.flush()
+    chapter_service.sync_project_chapter_count(db, project)
     db.commit()
 
     chapters = (
@@ -2326,12 +2552,12 @@ def api_v2_update_project(
         if c:
             project.client_name = c.company
 
-    if payload.project_manager is not None:
+    if payload.project_manager is not None or payload.hybrid_project_manager is not None:
         from app.domains.auth.rbac_config import has_permission
         if not has_permission(viewer, "edit_assignee"):
             raise HTTPException(status_code=403, detail="Permission denied to edit assignee.")
 
-    for _f in ("project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
+    for _f in ("project_manager", "hybrid_project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
                "color", "trim_size", "copyright_year", "estimated_pages", "actual_pages", "manuscript_pages",
                "division_code", "customer_contact", "sales_person", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = getattr(payload, _f, None)
@@ -4803,7 +5029,7 @@ def api_v2_upload_zip(
             pass
 
         chapters_rows = db.query(models.Chapter).filter(models.Chapter.project == project.project_code).all()
-        final_chapters_count = sum(1 for c in chapters_rows if c.chapters.isdigit())
+        final_chapters_count = chapter_service.count_book_chapters(chapters_rows)
         project.chapter_count = final_chapters_count
         db.commit()
         db.refresh(project)
@@ -9768,7 +9994,7 @@ def api_v2_sync_chapters(project_id: int, db: Session = Depends(database.get_db)
     existing_nums = {ci.chapters for ci in db.query(ChapterInfo).filter(ChapterInfo.project == project.code).all()}
     created = 0
     for ch in cms_chapters:
-        if ch.chapters and ch.chapters not in existing_nums:
+        if ch.chapters and ch.chapters.strip().lower() != "ce support" and ch.chapters not in existing_nums:
             wf_name, start_stage = resolve_track_workflow(db, project, ch.chapters)
             db.add(ChapterInfo(
                 client=project.division_code or "",
@@ -9786,6 +10012,8 @@ def api_v2_sync_chapters(project_id: int, db: Session = Depends(database.get_db)
             ))
             existing_nums.add(ch.chapters)
             created += 1
+    db.flush()
+    chapter_service.sync_project_chapter_count(db, project)
     db.commit()
     return {"synced": created, "total_chapters": len(cms_chapters)}
 
@@ -9941,15 +10169,40 @@ class StageRevertRequest(BaseModel):
     target_stage: Optional[str] = None
     remarks: Optional[str] = None
 
-def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -> Optional[dict]:
+def _get_stage_notification_config(client_name: str, stage_name: str, workflow_name: Optional[str] = None, db=None) -> Optional[dict]:
     import json
     import os
 
-    # 1. Check PostgreSQL DB first for customer override
+    wf_clean = workflow_name.strip() if workflow_name and workflow_name.strip() else None
+
+    # 1. Check PostgreSQL DB first for customer override (matching workflow first, then general)
     if db and client_name:
         try:
             from app.domains.workflow.models import StageTransitionConfig
-            db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == client_name.strip()).first()
+            
+            db_rec = None
+            if wf_clean:
+                db_rec = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == client_name.strip(),
+                        StageTransitionConfig.workflow_name == wf_clean
+                    )
+                    .first()
+                )
+
+            if not db_rec:
+                db_rec = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == client_name.strip(),
+                        (StageTransitionConfig.workflow_name.is_(None) | (StageTransitionConfig.workflow_name == ""))
+                    )
+                    .first()
+                )
+            if not db_rec:
+                db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == client_name.strip()).first()
+
             if db_rec and db_rec.stages_config:
                 if stage_name in db_rec.stages_config:
                     cfg = db_rec.stages_config.get(stage_name)
@@ -9978,33 +10231,32 @@ def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -
         except Exception as e:
             print(f"Error reading DB stage notification config for {client_name}: {e}")
 
-    config_dir = os.path.join(os.path.dirname(__file__), "..", "config", "stage_transition")
-    
-    # 2. Try client config file on disk
-    if client_name:
-        client_file = f"{client_name.strip()}.json"
-        client_config_path = os.path.join(config_dir, client_file)
-        if os.path.exists(client_config_path):
-            try:
-                with open(client_config_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if stage_name in data:
-                    stage_cfg = data.get(stage_name)
-                    # If explicitly disabled for this client, do NOT send email and do NOT fall back to default
-                    if stage_cfg and stage_cfg.get("enabled", True) is False:
-                        return None
-                    return stage_cfg
-                else:
-                    # Client has custom config file and this stage was deleted/removed from it
-                    return None
-            except Exception as e:
-                print(f"Error loading stage notification config for client {client_name}: {e}")
-
-    # 3. Check DB default template
+    # 2. Check DB default template (matching workflow first, then general default)
     if db:
         try:
             from app.domains.workflow.models import StageTransitionConfig
-            db_default = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == "default").first()
+            db_default = None
+            if wf_clean:
+                db_default = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == "default",
+                        StageTransitionConfig.workflow_name == wf_clean
+                    )
+                    .first()
+                )
+            if not db_default:
+                db_default = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == "default",
+                        (StageTransitionConfig.workflow_name.is_(None) | (StageTransitionConfig.workflow_name == ""))
+                    )
+                    .first()
+                )
+            if not db_default:
+                db_default = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == "default").first()
+
             if db_default and db_default.stages_config:
                 stage_cfg = db_default.stages_config.get(stage_name)
                 if stage_cfg and stage_cfg.get("enabled", True) is False:
@@ -10013,20 +10265,7 @@ def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -
                     return stage_cfg
         except Exception as e:
             print(f"Error reading DB default stage notification config: {e}")
-                
-    # 4. Try default config file on disk
-    default_config_path = os.path.join(config_dir, "default.json")
-    if os.path.exists(default_config_path):
-        try:
-            with open(default_config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            stage_cfg = data.get(stage_name)
-            if stage_cfg and stage_cfg.get("enabled", True) is False:
-                return None
-            return stage_cfg
-        except Exception as e:
-            print(f"Error loading default stage notification config: {e}")
-            
+
     return None
 
 def _extract_stage_owner_recipients(stage_cfg: Optional[dict], db=None) -> tuple[list[str], Optional[str], Optional[str], Optional[str]]:
@@ -10089,11 +10328,11 @@ def _resolve_placeholders(text: str, chapter, project, client, current_stage: st
         "{project_code}": getattr(chapter, "project", None) or getattr(project, "project_code", "") or "",
         "{client_name}": client_display,
         "{customer_name}": client_display,
-        "{author_email}": getattr(project, "customer_contact", None) or getattr(client, "email", None) or "author@example.com",
-        "{client_email}": getattr(client, "email", None) or "client@example.com",
-        "{languageediting_team_email}": "languageediting_team@example.com",
-        "{pre_editing_team_email}": "pre_editing_team@example.com",
-        "{next_stage_team_email}": f"{next_stage.lower().replace(' ', '_').replace('-', '_').replace('+', '')}_team@example.com",
+        "{author_email}": getattr(project, "customer_contact", None) or getattr(client, "email", None) or "",
+        "{client_email}": getattr(client, "email", None) or "",
+        "{languageediting_team_email}": "",
+        "{pre_editing_team_email}": "",
+        "{next_stage_team_email}": "",
     }
     if extra_placeholders:
         placeholders.update(extra_placeholders)
@@ -10561,20 +10800,23 @@ def _resolve_transition_extra_vars(
     current_stage: str,
     next_stage: str,
     project,
-    chapter
+    chapter,
+    workflow_name: Optional[str] = None
 ) -> dict:
     from app.domains.auth.models import User
     from sqlalchemy import select
 
+    wf_name = workflow_name or getattr(project, "workflow_name", None) or getattr(chapter, "workflow_name", None)
+
     # Next Stage Owner and Group DL
-    next_stage_cfg = _get_stage_notification_config(client_identifier, next_stage, db=db)
+    next_stage_cfg = _get_stage_notification_config(client_identifier, next_stage, workflow_name=wf_name, db=db)
     next_emails, next_lead_email, next_group_email, next_lead_username = _extract_stage_owner_recipients(next_stage_cfg, db=db)
 
     # Current Stage Owner and Group DL
-    curr_stage_cfg = _get_stage_notification_config(client_identifier, current_stage, db=db)
+    curr_stage_cfg = _get_stage_notification_config(client_identifier, current_stage, workflow_name=wf_name, db=db)
     curr_emails, curr_lead_email, curr_group_email, curr_lead_username = _extract_stage_owner_recipients(curr_stage_cfg, db=db)
 
-    # Resolve Project Manager
+    # Resolve Project Manager & Hybrid Project Manager
     pm_email = None
     pm_name = "Project Manager"
     pm_username = getattr(project, "project_manager", None) or getattr(chapter, "project_manager_name", None)
@@ -10585,11 +10827,25 @@ def _resolve_transition_extra_vars(
             full_n = f"{pm_user.first_name or ''} {pm_user.last_name or ''}".strip()
             pm_name = full_n if full_n else pm_user.username
 
+    hybrid_pm_email = None
+    hybrid_pm_name = ""
+    hybrid_pm_username = getattr(project, "hybrid_project_manager", None)
+    if hybrid_pm_username:
+        h_user = db.execute(select(User).where(User.username == hybrid_pm_username)).scalars().first()
+        if h_user:
+            hybrid_pm_email = h_user.email
+            full_hn = f"{h_user.first_name or ''} {h_user.last_name or ''}".strip()
+            hybrid_pm_name = full_hn if full_hn else h_user.username
+
+    # Combine all PM emails (primary PM + hybrid PM)
+    all_pm_emails = [e for e in [pm_email, hybrid_pm_email] if e]
+    all_pm_emails_str = ", ".join(all_pm_emails) if all_pm_emails else (pm_email or "")
+
     # Fallback team email for next stage
-    def_next_team = f"{next_stage.lower().replace(' ', '_').replace('-', '_').replace('+', '')}_team@example.com" if next_stage else "team@example.com"
+    def_next_team = None
     if not next_emails:
-        next_emails = [def_next_team]
-        next_group_email = def_next_team
+        next_emails = []
+        next_group_email = None
 
     # Resolve display names for stage leads
     curr_owner_display = curr_lead_username or f"{current_stage} Team"
@@ -10607,16 +10863,19 @@ def _resolve_transition_extra_vars(
             next_owner_display = fn if fn else u_obj.username
 
     return {
-        "{next_stage_owner_emails}": ", ".join(next_emails) if next_emails else def_next_team,
-        "{next_stage_owner_email}": next_lead_email or (next_emails[0] if next_emails else def_next_team),
-        "{next_stage_group_email}": next_group_email or (next_emails[-1] if next_emails else def_next_team),
+        "{next_stage_owner_emails}": ", ".join(next_emails) if next_emails else "",
+        "{next_stage_owner_email}": next_lead_email or (next_emails[0] if next_emails else ""),
+        "{next_stage_group_email}": next_group_email or (next_emails[-1] if next_emails else ""),
+        "{next_stage_team_email}": next_group_email or (next_emails[-1] if next_emails else ""),
         "{stage_owner_emails}": ", ".join(curr_emails) if curr_emails else "",
         "{stage_owner_email}": curr_lead_email or (curr_emails[0] if curr_emails else ""),
         "{stage_group_email}": curr_group_email or (curr_emails[-1] if curr_emails else ""),
         "{stage_owner_name}": curr_owner_display,
         "{next_stage_owner_name}": next_owner_display,
-        "{project_manager_email}": pm_email or "",
+        "{project_manager_email}": all_pm_emails_str,
         "{project_manager_name}": pm_name,
+        "{hybrid_project_manager_email}": hybrid_pm_email or "",
+        "{hybrid_project_manager_name}": hybrid_pm_name,
     }
 
 
@@ -10665,12 +10924,13 @@ def api_v2_get_chapter_transition_config(
     client_name = project.client_name if project else chapter.client
     client_identifier = client.division if (client and client.division) else client_name
     current_stage = chapter.stage_name or ""
+    ch_workflow = getattr(project, "workflow_name", None) or getattr(chapter, "workflow_name", None)
     
-    cfg = _get_stage_notification_config(client_identifier, current_stage, db=db)
+    cfg = _get_stage_notification_config(client_identifier, current_stage, workflow_name=ch_workflow, db=db)
     if not cfg:
         return TransitionConfigResponse(has_config=False)
 
-    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage, next_stage, project, chapter)
+    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage, next_stage, project, chapter, workflow_name=ch_workflow)
     raw_to = cfg.get("to", []) or ["{next_stage_owner_emails}"]
     to_resolved = _expand_and_clean_recipients(raw_to, chapter, project, client, current_stage, next_stage, extra_vars)
     raw_cc = cfg.get("cc", [])
@@ -11172,12 +11432,13 @@ def api_v2_bulk_transition_config(
     current_stage_label = first_ch.stage_name or ""
     sample_next_stage = previews[0].next_stage or ""
     sample_due_date = previews[0].next_stage_due_date if previews else None
+    first_wf = previews[0].workflow_name if previews else None
 
-    cfg = _get_stage_notification_config(client_identifier, current_stage_label, db=db)
+    cfg = _get_stage_notification_config(client_identifier, current_stage_label, workflow_name=first_wf, db=db)
     if not cfg:
         return schemas_v2.BulkTransitionConfigResponse(has_config=False, chapters=previews, next_stage_due_date=sample_due_date)
 
-    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch)
+    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch, workflow_name=first_wf)
     raw_to = cfg.get("to", []) or ["{next_stage_owner_emails}"]
     to_resolved = _expand_and_clean_recipients(raw_to, first_ch, first_project, first_client, current_stage_label, sample_next_stage, extra_vars)
     raw_cc = cfg.get("cc", [])
@@ -11341,10 +11602,11 @@ def api_v2_bulk_transition_execute(
             client_identifier = first_client.division if (first_client and first_client.division) else client_name
             current_stage_label = transitioned_chapters[0]["from_stage"] if transitioned_chapters else (first_ch.stage_name or "")
             sample_next_stage = transitioned_chapters[0]["to_stage"] if transitioned_chapters else ""
+            ch_workflow = getattr(first_project, "workflow_name", None) or getattr(first_ch, "workflow_name", None)
 
-            cfg = _get_stage_notification_config(client_identifier, current_stage_label, db=db)
+            cfg = _get_stage_notification_config(client_identifier, current_stage_label, workflow_name=ch_workflow, db=db)
             if cfg:
-                extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch)
+                extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch, workflow_name=ch_workflow)
 
                 raw_to = payload.to_emails if payload.to_emails else (cfg.get("to", []) or ["{next_stage_owner_emails}"])
                 raw_cc = payload.cc_emails if payload.cc_emails else cfg.get("cc", [])
@@ -11829,7 +12091,7 @@ def api_v2_finalize_mapping(
         ci.chapters for ci in db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code).all()
     }
     for _ch in all_cms_chapters:
-        if _ch.chapters and _ch.chapters not in existing_ci_nums:
+        if _ch.chapters and _ch.chapters.strip().lower() != "ce support" and _ch.chapters not in existing_ci_nums:
             wf_name, start_stage = resolve_track_workflow(db, project, _ch.chapters)
             db.add(_ChapterInfo(
                 client=project.division_code or "",
@@ -11846,6 +12108,8 @@ def api_v2_finalize_mapping(
                 project_manager_name=getattr(project, "project_manager", None) or None,
             ))
             existing_ci_nums.add(_ch.chapters)
+    db.flush()
+    total_chapters = chapter_service.sync_project_chapter_count(db, project)
     db.commit()
 
     # Extract word count and manuscript pages from docx files
@@ -11914,9 +12178,7 @@ def api_v2_finalize_mapping(
     except Exception:
         pass
 
-    # Count actual chapters created
-    total_chapters = db.query(models.Chapter).filter(models.Chapter.project == project.project_code).count()
-
+    # Return synced countable chapter count
     return {"message": "Files mapped and chapters created.", "created_chapters": total_chapters}
 
 

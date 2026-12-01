@@ -19,6 +19,7 @@ class Project(Base):
     workflow_name    = Column(String(255), nullable=True)
     status           = Column(String(50),  nullable=True)
     project_manager  = Column(String(150), ForeignKey("users.username", ondelete="SET NULL", onupdate="CASCADE"), nullable=True)
+    hybrid_project_manager = Column(String(150), ForeignKey("users.username", ondelete="SET NULL", onupdate="CASCADE"), nullable=True)
     client_project_manager = Column(String(255), nullable=True)
     sales_person     = Column(String(255), nullable=True)
     priority         = Column(String(50),  nullable=True)

@@ -277,11 +277,10 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
   useEffect(() => {
     if (!project.project_code) { setChLoading(false); return }
     chaptersApi.getByProject(project.project_code)
-      .then(chs => setChapters((chs || []).filter(c =>
-        c.chapters !== 'Design' &&
-        c.chapters !== 'CE support' &&
-        !c.chapters.toLowerCase().includes('art')
-      )))
+      .then(chs => setChapters((chs || []).filter(c => {
+        const name = (c.chapters || '').trim()
+        return /^\d+$/.test(name) && Number(name) > 0
+      })))
       .catch(() => { })
       .finally(() => setChLoading(false))
 
@@ -296,7 +295,8 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
   //      Art Delay: 6 overdue in Manuscript Analysis (14d max)
   const consolidatedDelaysByTrack = useMemo(() => {
     if (!stageDetails || stageDetails.length === 0) return { manuscript: [], art: [] }
-    const todayStr = new Date().toISOString().split('T')[0]
+    const _now = new Date()
+    const todayStr = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`
 
     // Group details by chapter
     const chGroups = new Map<string, StageDetail[]>()
@@ -1012,7 +1012,8 @@ export function ClientProjects() {
                     navigate(`/clients/${clientId}/projects/${project.id}`)
                   }}
                   onOpenPlanning={() => {
-                    if (project.project_manager !== viewer?.username && !canAccess(['admin'])) {
+                    const isPm = project.project_manager === viewer?.username || project.hybrid_project_manager === viewer?.username
+                    if (!isPm && !canAccess(['admin'])) {
                       toast.error('Only the assigned Project Manager can open planning.')
                       return
                     }

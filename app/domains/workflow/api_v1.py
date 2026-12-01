@@ -9,7 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.domains.workflow import crud, stage_service
+from app.domains.auth.security import get_current_user_from_cookie
+from app.domains.workflow import access, crud, stage_service
 from app.domains.workflow.access import require_admin_actor, require_workflow_actor
 from app.domains.workflow.models import StageDetail, StageMaster
 # Re-exported: api_v2 and older code import this from here.
@@ -341,9 +342,109 @@ def create_stage_detail(data: StageDetailCreate, db: Session = Depends(get_db), 
     return crud.create_stage_detail(db, data)
 
 
+def _filter_stage_details_for_viewer(
+    db: Session,
+    viewer,
+    skip: int = 0,
+    limit: int = 500,
+) -> List[StageDetail]:
+    """Scope stage details cleanly by deleted status and logged-in user's customer_access."""
+    from sqlalchemy import false, func, or_, select
+    from app.domains.clients.models import Client
+    from app.domains.projects.models import Project
+
+    deleted_codes = {
+        code for (code,) in db.query(Project.project_code).filter(Project.is_deleted == True).all() if code  # noqa: E712
+    }
+
+    is_admin_viewer = access._is_admin_role(viewer) or any(
+        "admin" in (getattr(r, "name", "") or "").lower()
+        for r in (getattr(viewer, "roles", None) or [])
+    )
+
+    stmt = select(StageDetail)
+    if deleted_codes:
+        stmt = stmt.where(~StageDetail.project.in_(deleted_codes))
+
+    def _attach_titles(rows: List[StageDetail]) -> List[StageDetail]:
+        codes = {r.project for r in rows if r.project}
+        if not codes:
+            return rows
+        title_map = {
+            pcode: ptitle
+            for pcode, ptitle in db.query(Project.project_code, Project.project_title).filter(
+                Project.project_code.in_(codes)
+            ).all()
+            if pcode and ptitle
+        }
+        for r in rows:
+            setattr(r, "project_title", title_map.get(r.project))
+        return rows
+
+    if is_admin_viewer:
+        return _attach_titles(list(db.execute(stmt.offset(skip).limit(limit)).scalars().all()))
+
+    allowed_raw = [
+        c.strip()
+        for c in (getattr(viewer, "customer_access", None) or [])
+        if isinstance(c, str) and c.strip()
+    ]
+    if not allowed_raw:
+        return []
+
+    allowed_tokens = {c.lower() for c in allowed_raw}
+    allowed_client_ids: set[int] = set()
+
+    for client_row in db.query(Client.id, Client.company, Client.division, Client.name_company).all():
+        cid, comp, div, name_comp = client_row
+        row_tokens = {
+            t.strip().lower()
+            for t in (comp, div, name_comp)
+            if isinstance(t, str) and t.strip()
+        }
+        if row_tokens & allowed_tokens:
+            allowed_client_ids.add(cid)
+            allowed_tokens.update(row_tokens)
+
+    known_project_codes: set[str] = set()
+    allowed_project_codes: set[str] = set()
+    for proj_row in db.query(Project.project_code, Project.client_id, Project.client_name, Project.division_code).filter(
+        Project.is_deleted != True  # noqa: E712
+    ).all():
+        pcode, cid, cname, dcode = proj_row
+        if not pcode:
+            continue
+        known_project_codes.add(pcode)
+        if cid in allowed_client_ids:
+            allowed_project_codes.add(pcode)
+            continue
+        if any(isinstance(val, str) and val.strip().lower() in allowed_tokens for val in (cname, dcode)):
+            allowed_project_codes.add(pcode)
+
+    orphan_client_expr = func.lower(func.trim(func.coalesce(StageDetail.client, ""))).in_(allowed_tokens)
+    if known_project_codes:
+        orphan_filter = (~StageDetail.project.in_(known_project_codes)) & orphan_client_expr
+    else:
+        orphan_filter = orphan_client_expr
+
+    if allowed_project_codes:
+        stmt = stmt.where(or_(StageDetail.project.in_(allowed_project_codes), orphan_filter))
+    else:
+        stmt = stmt.where(orphan_filter if allowed_tokens else false())
+
+    return _attach_titles(list(db.execute(stmt.offset(skip).limit(limit)).scalars().all()))
+
+
 @router.get("/stage-details", response_model=List[StageDetailResponse])
-def list_stage_details(skip: int = 0, limit: int = 500, db: Session = Depends(get_db)):
-    return crud.get_stage_details(db, skip=skip, limit=limit)
+def list_stage_details(
+    skip: int = 0,
+    limit: int = 500,
+    db: Session = Depends(get_db),
+    viewer=Depends(get_current_user_from_cookie),
+):
+    if viewer is None:
+        return crud.get_stage_details(db, skip=skip, limit=limit)
+    return _filter_stage_details_for_viewer(db, viewer, skip=skip, limit=limit)
 
 
 @router.get("/stage-details/{detail_id}", response_model=StageDetailResponse)
@@ -396,6 +497,7 @@ def _send_planning_approved_email(
     from app.database import SessionLocal
     from app.domains.projects.models import Project
     from app.domains.clients.models import Client
+    from app.domains.chapters.service import count_book_chapters
     from app.domains.workflow.models import StageDetail, StageMaster, WorkflowMaster
     from app.domains.workflow.transition_settings_api import _get_raw_config_for_client
     from app.domains.auth.models import User
@@ -511,26 +613,45 @@ def _send_planning_approved_email(
         if not pm_name:
             pm_name = pm_ident
 
+        # Resolve Hybrid PM
+        hybrid_pm_email = None
+        hybrid_pm_ident = getattr(project, "hybrid_project_manager", None)
+        if hybrid_pm_ident:
+            h_u = db.query(User).filter(
+                or_(User.username == hybrid_pm_ident, User.email == hybrid_pm_ident)
+            ).first()
+            if h_u and h_u.email:
+                hybrid_pm_email = h_u.email.strip()
+
         configured_cc = planning_cfg.get("cc") or ["{project_manager_email}"]
         for item in configured_cc:
-            if item == "{project_manager_email}" and pm_email:
-                if pm_email.lower() not in seen_cc:
+            if item == "{project_manager_email}":
+                if pm_email and pm_email.lower() not in seen_cc:
                     seen_cc.add(pm_email.lower())
                     final_cc.append(pm_email)
+                if hybrid_pm_email and hybrid_pm_email.lower() not in seen_cc:
+                    seen_cc.add(hybrid_pm_email.lower())
+                    final_cc.append(hybrid_pm_email)
             elif item and "@" in item and "{" not in item:
                 if item.lower() not in seen_cc:
                     seen_cc.add(item.lower())
                     final_cc.append(item.strip())
 
-        # Always ensure Project Manager is added in CC if not already present
+        # Always ensure Project Manager and Hybrid Project Manager are added in CC if not already present
         if pm_email and pm_email.lower() not in seen_cc:
             seen_cc.add(pm_email.lower())
             final_cc.append(pm_email)
+        if hybrid_pm_email and hybrid_pm_email.lower() not in seen_cc:
+            seen_cc.add(hybrid_pm_email.lower())
+            final_cc.append(hybrid_pm_email)
 
-        # 4. Fetch planning schedule details
-        sds = db.query(StageDetail).filter(
-            StageDetail.project == project.project_code
-        ).order_by(StageDetail.chapters.asc(), StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
+        # 4. Fetch planning schedule details (exclude non-chapter virtual folders like CE support)
+        sds = [
+            s for s in db.query(StageDetail).filter(
+                StageDetail.project == project.project_code
+            ).order_by(StageDetail.chapters.asc(), StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
+            if (s.chapters or "").strip().lower() != "ce support"
+        ]
 
         # Format helpers
         def _fmt_date(dt, default: Optional[str] = None):
@@ -569,7 +690,7 @@ def _send_planning_approved_email(
             ("copyright_year", "Copyright Year", project.copyright_year),
             ("manuscript_pages", "Manuscript Pages", project.manuscript_pages),
             ("estimated_pages", "Estimated Pages", project.estimated_pages),
-            ("chapter_count", "Chapter Count", project.chapter_count),
+            ("chapter_count", "Chapter Count", count_book_chapters(project.chapters) if project.chapters else project.chapter_count),
             ("isbn_no", "ISBN No", project.isbn_no),
             ("billing_type", "Billing Type", project.billing_type),
             ("alt_text", "Alt Text", project.alt_text),
@@ -641,26 +762,78 @@ def _send_planning_approved_email(
             trk = _get_track_name(s.chapters)
             track_data[trk][s.stage_name].append(s)
 
-        # Standard display order for tracks
-        track_display_order = ["Manuscripts", "Art Tracks", "Design"]
-        available_tracks = [t for t in track_display_order if t in track_data]
+        # Standard display order for tracks (always include Manuscripts, Design, and Art Tracks)
+        track_display_order = ["Manuscripts", "Design", "Art Tracks"]
+        available_tracks = list(track_display_order)
         for t in track_data.keys():
             if t not in available_tracks:
                 available_tracks.append(t)
+
+        # Track workflow and customization resolution
+        proj_fd = getattr(project, "file_details", None) or {}
+        if not isinstance(proj_fd, dict):
+            proj_fd = {}
+        track_wfs = proj_fd.get("track_workflows") or {}
+        skipped_stages_cfg = proj_fd.get("skipped_stages") or {}
+
+        # Cache workflow stages by workflow_name
+        wf_cache = {}
+        if wf_name:
+            wf_cache[wf_name] = wf_stages
+
+        def _resolve_track_key(trk_name: str) -> str:
+            lower = trk_name.lower()
+            if "art" in lower:
+                return "art"
+            if "design" in lower:
+                return "design"
+            return "manuscript"
+
+        def _order_workflow_stages(stages_list: list) -> list[str]:
+            """Orders workflow stages topologically using previous_stage -> next_stage chain."""
+            if not stages_list:
+                return []
+            by_name = {s.stage_name: s for s in stages_list}
+            first_stage = next((s for s in stages_list if not s.previous_stage), stages_list[0])
+            ordered = []
+            visited = set()
+            curr = first_stage
+            while curr and curr.stage_name not in visited:
+                ordered.append(curr.stage_name)
+                visited.add(curr.stage_name)
+                curr = by_name.get(curr.next_stage) if curr.next_stage else None
+            for s in stages_list:
+                if s.stage_name not in visited:
+                    ordered.append(s.stage_name)
+                    visited.add(s.stage_name)
+            return ordered
+
+        def _get_active_stages_for_track(trk_name: str) -> list[str]:
+            trk_key = _resolve_track_key(trk_name)
+            trk_wf = track_wfs.get(trk_key) or wf_name
+            if not trk_wf:
+                return []
+            if trk_wf not in wf_cache:
+                wf_cache[trk_wf] = db.query(WorkflowMaster).filter(
+                    WorkflowMaster.workflow_name == trk_wf
+                ).all()
+            stages = _order_workflow_stages(wf_cache[trk_wf])
+            # Filter out customized skipped stages for this track
+            skipped = set(skipped_stages_cfg.get(trk_key) or [])
+            return [s for s in stages if s not in skipped]
 
         sched_html_blocks = []
         sched_text_blocks = []
 
         for trk_name in available_tracks:
-            stages_map = track_data[trk_name]
-            if not stages_map:
-                continue
+            stages_map = track_data.get(trk_name, {})
 
-            # Stage ordering
-            stage_order = [w.stage_name for w in wf_stages if w.stage_name in stages_map]
-            for st in stages_map.keys():
-                if st not in stage_order:
-                    stage_order.append(st)
+            # Stage ordering: strictly only include stages that belong to this track's active workflow and not skipped
+            active_track_stages = _get_active_stages_for_track(trk_name)
+            if active_track_stages:
+                stage_order = [s for s in active_track_stages if s in stages_map]
+            else:
+                stage_order = [w.stage_name for w in wf_stages if w.stage_name in stages_map]
 
             trk_html_rows = []
             trk_text_rows = []
@@ -705,8 +878,8 @@ def _send_planning_approved_email(
             # Badge color / icon per track
             track_colors = {
                 "Manuscripts": "#2563eb",
+                "Design": "#d97706",
                 "Art Tracks": "#059669",
-                "Design": "#d97706"
             }
             trk_color = track_colors.get(trk_name, "#4f46e5")
 
@@ -913,6 +1086,8 @@ def create_planning_rows(
 
     details = []
     for item in payload.items:
+        if (item.chapters or "").strip().lower() == "ce support":
+            continue
         existing = db.execute(
             select(StageDetail).where(
                 StageDetail.project == payload.project,
@@ -1123,9 +1298,11 @@ def update_workflow(workflow_name: str, data: WorkflowUpdate, db: Session = Depe
     if not existing:
         raise HTTPException(status_code=404, detail="Workflow not found")
     crud.delete_workflow(db, workflow_name)
+    division_codes = data.division_codes if data.division_codes is not None else (existing[0].division_codes if (existing and hasattr(existing[0], 'division_codes')) else [])
     new_data = WorkflowCreate(
         workflow_name=data.workflow_name or workflow_name,
         description=data.description,
+        division_codes=division_codes,
         active_status=data.active_status if data.active_status is not None else True,
         stages=data.stages
     )

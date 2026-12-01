@@ -10,7 +10,12 @@ import { Dropdown } from '@/components/ui/Dropdown'
 import { toast } from '@/store/useToastStore'
 import api from '@/api/client'
 import { getUserDisplayName as formatUserDisplayName } from '@/utils/userUtils'
-import { formatDateTime, formatDate, parseUtcDate } from '@/utils/dateUtils'
+import { formatDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/utils/dateUtils'
+import {
+  calculateDefaultBodDueDate,
+  getChronologicalStageTimeline as buildChronologicalStageTimeline,
+  resolveBodJobEisbn,
+} from './bodTimelineUtils'
 
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
@@ -77,6 +82,8 @@ export function BodInternalPage() {
 
   // Delete Modal states
   const [showDeleteModal, setShowDeleteModal] = useState<number | null>(null)
+  const [missingCoverDownloadJob, setMissingCoverDownloadJob] = useState<any>(null)
+  const [isDownloadingSourceZip, setIsDownloadingSourceZip] = useState(false)
 
   // Dispatch Confirmation Modal states
   const [confirmDispatchModal, setConfirmDispatchModal] = useState<{
@@ -304,129 +311,7 @@ export function BodInternalPage() {
   // Build chronological sequence of stage events (without artificial grouping, preserving full cycle progression)
   const getChronologicalStageTimeline = (jobObj: any) => {
     if (!jobObj) return []
-    const assigned: any[] = Array.isArray(jobObj.assigned_users) ? jobObj.assigned_users : []
-    const stageHist = jobObj.stage_history || {}
-    const reopens: any[] = Array.isArray(jobObj.reopen_history) ? jobObj.reopen_history : []
-    const isJobDone = isJobCompleted(jobObj)
-
-    // If job has never been reopened, return simple linear stage history
-    if (reopens.length === 0) {
-      const standardOrder = ['Add job', 'Job Analysis', 'Production', 'QC', 'Ready to Dispatch', 'Archive']
-      const items: any[] = []
-      for (const s of standardOrder) {
-        const d = stageHist[s]
-        if (!d && s !== jobObj.current_stage_name) continue
-        items.push({
-          stageName: s,
-          cycleVersion: null,
-          startTime: d?.start_time || null,
-          endTime: d?.end_time || null,
-          assignee: d?.assignee || null,
-          dispatchedBy: d?.dispatched_by || null,
-          isCurrent: s === jobObj.current_stage_name && !isJobDone
-        })
-      }
-      return items
-    }
-
-    // Reopen cycles present: reconstruct exact chronological flow
-    const events: any[] = []
-
-    // 1. Add job
-    const addJobData = stageHist['Add job'] || {}
-    events.push({
-      stageName: 'Add job',
-      cycleVersion: null,
-      startTime: addJobData.start_time || null,
-      endTime: addJobData.end_time || null,
-      assignee: addJobData.assignee || null,
-      dispatchedBy: null,
-      isCurrent: false
-    })
-
-    let currEvent: any = null
-    let currCycleVersion: string | null = null
-
-    for (const entry of assigned) {
-      const st = entry.stage
-      const action = entry.action || ''
-      const user = entry.user_id
-      const t = entry.time
-
-      // Check if entry is a reopen trigger
-      if (action.includes('Reopened to QC')) {
-        const m = action.match(/\((R\d+)\)/)
-        currCycleVersion = m ? m[1] : 'Reopen'
-      }
-
-      if (!currEvent || currEvent.stageName !== st) {
-        if (currEvent) {
-          if (!currEvent.endTime) {
-            currEvent.endTime = t
-          }
-          events.push(currEvent)
-        }
-
-        let startT = t
-        if (currCycleVersion === null) {
-          if (st === 'Production' && stageHist['Production']?.start_time) {
-            startT = stageHist['Production'].start_time
-          } else if (st === 'Job Analysis' && stageHist['Job Analysis']?.start_time) {
-            startT = stageHist['Job Analysis'].start_time
-          } else if (st === 'QC' && stageHist['Production']?.end_time) {
-            startT = stageHist['Production'].end_time
-          }
-        }
-
-        currEvent = {
-          stageName: st,
-          cycleVersion: currCycleVersion,
-          startTime: startT,
-          endTime: null,
-          assignee: user,
-          dispatchedBy: null,
-          isCurrent: false
-        }
-      } else {
-        if (user) {
-          currEvent.assignee = user
-        }
-      }
-
-      if (action.includes('Dispatched to FTP by')) {
-        const dispUser = user || entry.assigned_by
-        currEvent.dispatchedBy = dispUser
-        currEvent.endTime = t
-        events.push(currEvent)
-
-        // Following FTP dispatch, Archive completes
-        events.push({
-          stageName: 'Archive',
-          cycleVersion: currCycleVersion,
-          startTime: t,
-          endTime: t,
-          assignee: dispUser,
-          dispatchedBy: dispUser,
-          isCurrent: false
-        })
-        currEvent = null
-      }
-    }
-
-    if (currEvent) {
-      events.push(currEvent)
-    }
-
-    // Set current active stage
-    for (let idx = 0; idx < events.length; idx++) {
-      const isCur = idx === events.length - 1 && !isJobDone
-      events[idx].isCurrent = isCur
-      if (isCur) {
-        events[idx].endTime = null
-      }
-    }
-
-    return events
+    return buildChronologicalStageTimeline(jobObj, isJobCompleted(jobObj))
   }
 
   const getCompletedDate = (job: any): string | null => {
@@ -811,23 +696,54 @@ export function BodInternalPage() {
     }
   })
 
-  // Quick download PDF handler (starts work if in production)
-  const handleDownloadPdf = async (e: React.MouseEvent, job: any) => {
-    e.stopPropagation()
+  // Download PDF & Cover ZIP handler (starts work if in production)
+  const executeDownloadSourceZip = async (job: any) => {
+    setIsDownloadingSourceZip(true)
     try {
-      const response = await api.get(`/bod/jobs/${job.id}/download-pdf`, { responseType: 'blob' })
+      const eisbn = resolveBodJobEisbn(job) || `job_${job.id}`
+      const response = await api.get(`/bod/jobs/${job.id}/download-source-zip`, { responseType: 'blob' })
       const url = window.URL.createObjectURL(new Blob([response.data]))
       const link = document.createElement('a')
       link.href = url
-      link.setAttribute('download', job.pdf_filename)
+      link.setAttribute('download', `${eisbn}.zip`)
       document.body.appendChild(link)
       link.click()
       link.parentNode?.removeChild(link)
-      toast.success("PDF downloaded. Work in progress.")
+      window.URL.revokeObjectURL(url)
+      toast.success(
+        job.current_stage_name === 'Production'
+          ? `Downloaded ${eisbn}.zip. Work in progress.`
+          : `Downloaded ${eisbn}.zip`
+      )
+      setMissingCoverDownloadJob(null)
       fetchJobs()
-    } catch (err) {
-      toast.error("Failed to download PDF")
+    } catch (err: any) {
+      let errMsg = "Failed to download ZIP"
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text()
+          const parsed = JSON.parse(text)
+          if (parsed?.detail) errMsg = parsed.detail
+        } catch {
+          // keep default
+        }
+      } else if (err?.response?.data?.detail) {
+        errMsg = err.response.data.detail
+      }
+      toast.error(errMsg)
+    } finally {
+      setIsDownloadingSourceZip(false)
     }
+  }
+
+  const handleDownloadPdf = (e: React.MouseEvent, job: any) => {
+    e.stopPropagation()
+    const hasCover = Boolean(job.cover_filename || job.cover_filepath)
+    if (!hasCover) {
+      setMissingCoverDownloadJob(job)
+      return
+    }
+    executeDownloadSourceZip(job)
   }
 
   // Download dispatch package (ZIP containing EPUB, history.csv, ACE, EPUBCheck)
@@ -2538,7 +2454,7 @@ export function BodInternalPage() {
                               if (isManager) {
                                 e.stopPropagation()
                                 setShowEditDueDateModal(job)
-                                setNewDueDate(job.due_date ? (parseUtcDate(job.due_date)?.toISOString().slice(0, 10) || '') : '')
+                                setNewDueDate(job.due_date ? formatLocalYmd(job.due_date) : '')
                                 setDueDateReason('')
                               }
                             }}
@@ -2766,7 +2682,7 @@ export function BodInternalPage() {
                         <button
                           onClick={(e) => handleDownloadPdf(e, job)}
                           className="p-1.5 text-muted hover:text-primary hover:bg-primary/10 rounded transition-colors"
-                          title="Download PDF (Starts Work in Production)"
+                          title="Download PDF & Cover ZIP (Starts Work in Production)"
                         >
                           <Download size={15} />
                         </button>
@@ -2879,7 +2795,7 @@ export function BodInternalPage() {
                           if (isManager) {
                             e.stopPropagation()
                             setShowEditDueDateModal(job)
-                            setNewDueDate(job.due_date ? (parseUtcDate(job.due_date)?.toISOString().slice(0, 10) || '') : '')
+                            setNewDueDate(job.due_date ? formatLocalYmd(job.due_date) : '')
                             setDueDateReason('')
                           }
                         }}
@@ -3184,6 +3100,60 @@ export function BodInternalPage() {
         )
       }
 
+      {/* Missing Cover Confirmation Modal */}
+      {missingCoverDownloadJob && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          onClick={() => !isDownloadingSourceZip && setMissingCoverDownloadJob(null)}
+        >
+          <div
+            className="bg-card w-full max-w-md rounded-xl shadow-2xl border border-border overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-amber-500/5">
+              <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
+                <AlertCircle size={20} />
+                <h3 className="text-base font-bold m-0 text-text">Cover Missing</h3>
+              </div>
+              <button
+                onClick={() => setMissingCoverDownloadJob(null)}
+                className="text-muted hover:text-text p-1 rounded-lg transition-colors"
+                disabled={isDownloadingSourceZip}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-6 space-y-2 text-sm text-text/90">
+              <p className="m-0">
+                Cover image is missing for <span className="font-semibold text-text">{missingCoverDownloadJob.pdf_filename}</span>.
+              </p>
+              <p className="m-0 text-xs text-muted">
+                Only the PDF will be included in <span className="font-mono font-semibold text-text">{resolveBodJobEisbn(missingCoverDownloadJob) || `job_${missingCoverDownloadJob.id}`}.zip</span>. Do you want to download anyway or cancel?
+              </p>
+            </div>
+            <div className="px-6 py-4 border-t border-border flex justify-end gap-3 bg-muted/5">
+              <button
+                type="button"
+                onClick={() => setMissingCoverDownloadJob(null)}
+                disabled={isDownloadingSourceZip}
+                className="px-3.5 py-1.5 bg-background border border-border hover:bg-accent text-text font-semibold rounded-lg transition-colors text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => executeDownloadSourceZip(missingCoverDownloadJob)}
+                disabled={isDownloadingSourceZip}
+                className="px-4 py-1.5 bg-primary text-white font-semibold rounded-lg hover:bg-primary/90 transition-colors flex items-center gap-1.5 text-xs shadow-xs"
+              >
+                {isDownloadingSourceZip ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                {isDownloadingSourceZip ? 'Downloading...' : 'Download Anyway'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit Due Date Modal */}
       {
         showEditDueDateModal && (
@@ -3207,11 +3177,12 @@ export function BodInternalPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          const isImg = (showEditDueDateModal.pdf_type || '').toLowerCase().includes('image')
-                          const days = isImg ? 6 : 3
-                          const base = showEditDueDateModal.created_at ? new Date(showEditDueDateModal.created_at) : new Date()
-                          const result = new Date(base.getTime() + days * 24 * 60 * 60 * 1000)
-                          setNewDueDate(result.toISOString().slice(0, 10))
+                          setNewDueDate(
+                            calculateDefaultBodDueDate(
+                              showEditDueDateModal.pdf_type,
+                              showEditDueDateModal.created_at
+                            )
+                          )
                         }}
                         className="text-[11px] text-primary hover:underline font-semibold"
                         title="Calculate based on: Text (3 days) | Image (6 days)"

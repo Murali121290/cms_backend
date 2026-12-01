@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
   BookOpen,
@@ -10,18 +11,21 @@ import {
   User,
   Shield,
   ExternalLink,
+  FolderOpen,
 } from "lucide-react";
 
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { useProjectDetailQuery } from "@/features/projects/useProjectDetailQuery";
 import { useStylesheetsQuery } from "@/features/stylesheets/useStylesheetsQuery";
+import { projectsApi } from "@/api/projects";
 import { uiPaths } from "@/utils/appPaths";
 
 import { StylesheetsPage } from "./StylesheetsPage";
 import { ProjectRulesPage } from "./ProjectRulesPage";
 import { ProjectTermListsPage } from "./ProjectTermListsPage";
+import { CeSupportFilesPage } from "./CeSupportFilesPage";
 
-export type EditorialTab = "stylesheets" | "rules" | "terms";
+export type EditorialTab = "stylesheets" | "rules" | "terms" | "ce-support";
 
 export function EditorialStandardsPage() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -33,21 +37,30 @@ export function EditorialStandardsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get("tab")?.toLowerCase();
   const activeTab: EditorialTab =
-    rawTab === "rules" || rawTab === "terms" ? rawTab : "stylesheets";
+    rawTab === "rules" || rawTab === "terms" || rawTab === "ce-support" ? rawTab : "stylesheets";
 
   const projectQuery = useProjectDetailQuery(normalizedProjectId);
   const stylesheetsQuery = useStylesheetsQuery(normalizedProjectId);
+  const ceSupportQuery = useQuery({
+    queryKey: ["ce-support-files", normalizedProjectId],
+    queryFn: () => projectsApi.getCeSupportFiles(normalizedProjectId as number),
+    enabled: normalizedProjectId !== null,
+    staleTime: 15_000,
+  });
 
   const project = projectQuery.data?.project;
   const stylesheets = stylesheetsQuery.data?.stylesheets || [];
   const activeStylesheet = stylesheetsQuery.data?.active_stylesheet;
+  const ceSupportFilesCount = ceSupportQuery.data?.files.length ?? 0;
 
   useDocumentTitle(
     `${activeTab === "rules"
       ? "Language Rules"
       : activeTab === "terms"
         ? "Term Lists"
-        : "Stylesheets"
+        : activeTab === "ce-support"
+          ? "CE Support Files"
+          : "Stylesheets"
     } — Editorial Hub`
   );
 
@@ -202,6 +215,27 @@ export function EditorialStandardsPage() {
                 Assigned
               </span>
             </button>
+
+            {/* TAB 4: CE SUPPORT FILES */}
+            <button
+              type="button"
+              onClick={() => handleTabChange("ce-support")}
+              className={`inline-flex items-center gap-2 px-4 py-3 border-b-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${activeTab === "ce-support"
+                ? "border-indigo-600 text-indigo-900 bg-indigo-50/50"
+                : "border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300"
+                }`}
+            >
+              <FolderOpen className={`w-4 h-4 ${activeTab === "ce-support" ? "text-indigo-600" : "text-slate-400"}`} />
+              <span>CE Support Files</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${activeTab === "ce-support"
+                  ? "bg-indigo-200 text-indigo-900"
+                  : "bg-slate-100 text-slate-600"
+                  }`}
+              >
+                {ceSupportFilesCount}
+              </span>
+            </button>
           </div>
         </div>
       </header>
@@ -211,6 +245,7 @@ export function EditorialStandardsPage() {
         {activeTab === "stylesheets" && <StylesheetsPage embedded={true} />}
         {activeTab === "rules" && <ProjectRulesPage embedded={true} />}
         {activeTab === "terms" && <ProjectTermListsPage embedded={true} />}
+        {activeTab === "ce-support" && <CeSupportFilesPage embedded={true} />}
       </div>
     </div>
   );

@@ -13,6 +13,10 @@ export interface Viewer {
   first_name?: string;
   last_name?: string;
   roles: string[];
+  role?: string | null;
+  additional_roles?: string[];
+  additional_teams?: string[];
+  customer_access?: string[];
   is_active: boolean;
   team?: string;
 }

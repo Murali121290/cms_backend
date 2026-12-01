@@ -158,6 +158,7 @@ class WorkflowMaster(Base):
     previous_stage = Column(String(255), nullable=True)
     next_stage     = Column(String(255), nullable=True)
     description    = Column(String(500), nullable=True)
+    division_codes = Column(JSON,        nullable=False, default=list)
     active_status  = Column(Boolean,  nullable=False, default=True)
     created_at     = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at     = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
@@ -448,7 +449,8 @@ class StageTransitionConfig(Base):
     __tablename__ = "stage_transition_configs"
 
     id = Column(Integer, primary_key=True, index=True)
-    client_code = Column(String(100), unique=True, index=True, nullable=False)
+    client_code = Column(String(100), index=True, nullable=False)
+    workflow_name = Column(String(255), index=True, nullable=True)
     stages_config = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -213,7 +213,7 @@ function StageModal({
     try {
       const payload: StagePayload = {
         stage_name:   form.stage_name.trim(),
-        owner_designation: form.owner_designation.trim() || undefined,
+        owner_designation: form.owner_designation.trim() || (initial ? null : undefined),
         group_email:  form.group_email.trim() || (initial ? null : undefined),
         sla_level1:   form.sla_level1 ? Number(form.sla_level1) : (initial ? null : undefined),
         sla_level2:   form.sla_level2 ? Number(form.sla_level2) : (initial ? null : undefined),
@@ -221,7 +221,7 @@ function StageModal({
         pages_level1: form.pages_level1 ? Number(form.pages_level1) : (initial ? null : undefined),
         pages_level2: form.pages_level2 ? Number(form.pages_level2) : (initial ? null : undefined),
         pages_level3: form.pages_level3 ? Number(form.pages_level3) : (initial ? null : undefined),
-        description:  form.description.trim() || undefined,
+        description:  form.description.trim() || (initial ? null : undefined),
         active_status: form.active_status,
         roles: form.role_names,
         processing_actions: form.processing_actions,

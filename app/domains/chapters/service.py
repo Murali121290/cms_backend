@@ -10,6 +10,29 @@ from app.domains.projects.models import Project
 _CHAPTER_CATEGORIES = ["Manuscript", "Art", "InDesign", "Proof", "XML", "Backup"]
 
 
+def is_countable_chapter(chapter_name: str | None) -> bool:
+    """Return True only for numbered chapters (01, 02, ...), excluding Book (00), Appendix (A, B), Art, Design, CE support, FM, and BM."""
+    name = (chapter_name or "").strip()
+    return name.isdigit() and int(name) > 0
+
+
+def count_book_chapters(chapters) -> int:
+    """Count numbered chapters on a project, excluding Book (00), Appendix (A, B), Art, Design, CE support, FM, and BM."""
+    return sum(1 for ch in (chapters or []) if is_countable_chapter(getattr(ch, "chapters", ch)))
+
+
+def sync_project_chapter_count(db: Session, project: Project) -> int:
+    """Recalculate and persist project.chapter_count from ChapterInfo rows."""
+    code = project.project_code or project.code or ""
+    if not code:
+        project.chapter_count = 0
+        return 0
+    rows = db.query(models.ChapterInfo.chapters).filter(models.ChapterInfo.project == code).all()
+    cnt = sum(1 for (ch_name,) in rows if is_countable_chapter(ch_name))
+    project.chapter_count = cnt
+    return cnt
+
+
 def create_chapter(db: Session, *, project_id: int, number: str, title: str, upload_dir: str, status: str = "In-progress", workflow_name: str | None = None):
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
@@ -32,10 +55,11 @@ def create_chapter(db: Session, *, project_id: int, number: str, title: str, upl
     )
     db.add(new_chapter)
 
-    if project.chapter_count is not None:
-        project.chapter_count += 1
-    else:
-        project.chapter_count = 1
+    if is_countable_chapter(number):
+        if project.chapter_count is not None:
+            project.chapter_count += 1
+        else:
+            project.chapter_count = 1
 
     db.commit()
     db.refresh(new_chapter)
@@ -338,8 +362,9 @@ def delete_chapter_primary(db: Session, *, project_id: int, chapter_id: int, upl
     ).delete(synchronize_session=False)
 
     # 4. Delete the chapter (CASCADE will delete File rows, FileVersion, Comments, etc.)
+    deleted_chapter_code = chapter.chapters
     db.delete(chapter)
-    if project.chapter_count is not None and project.chapter_count > 0:
+    if is_countable_chapter(deleted_chapter_code) and project.chapter_count is not None and project.chapter_count > 0:
         project.chapter_count -= 1
 
     # 5. Check if project has any remaining manuscript chapters.

@@ -24,6 +24,7 @@ class Viewer(BaseModel):
     role: str | None = None
     additional_roles: list[str] = []
     additional_teams: list[str] = []
+    customer_access: list[str] = []
     is_active: bool
     team: str | None = None
     designation: str | None = None
@@ -132,6 +133,7 @@ class ProjectSummary(BaseModel):
     composition: str | None = None
     copyediting_level: str | None = None
     project_manager: str | None = None
+    hybrid_project_manager: str | None = None
     client_project_manager: str | None = None
     sales_person: str | None = None
     priority: str | None = None
@@ -1287,6 +1289,7 @@ class ProjectUpdateRequest(BaseModel):
     workflow_name: str | None = None
     client_id: int | None = None
     project_manager: str | None = None
+    hybrid_project_manager: str | None = None
     client_project_manager: str | None = None
     priority: str | None = None
     composition: str | None = None

@@ -50,11 +50,18 @@ export function MultiSelect({ label, options, value, onChange, placeholder = 'Se
         </label>
       )}
       <div className="relative">
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           onClick={() => setOpen(o => !o)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              setOpen(o => !o)
+            }
+          }}
           className={cn(
-            'w-full min-h-[38px] pl-3 pr-8 py-1.5 text-sm bg-background border rounded-lg text-left flex flex-wrap gap-1 items-center',
+            'w-full min-h-[38px] pl-3 pr-8 py-1.5 text-sm bg-background border rounded-lg text-left flex flex-wrap gap-1 items-center cursor-pointer',
             'focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all',
             error ? 'border-danger' : 'border-border'
           )}
@@ -72,7 +79,7 @@ export function MultiSelect({ label, options, value, onChange, placeholder = 'Se
             ))
           )}
           <ChevronDown size={14} className={cn('absolute right-3 top-3 text-muted transition-transform', open && 'rotate-180')} />
-        </button>
+        </div>
 
         {open && (
           <div className="absolute z-50 mt-1 w-full min-w-[140px] bg-card border border-border rounded-xl shadow-lg max-h-60 overflow-y-auto p-2 flex flex-col gap-1">

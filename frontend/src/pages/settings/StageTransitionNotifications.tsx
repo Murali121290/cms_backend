@@ -35,6 +35,8 @@ import {
 } from 'lucide-react'
 import { useUsersStore } from '@/stores/usersStore'
 import { clientsApi, type Client } from '@/api/clients'
+import { workflowsApi, type WorkflowStage } from '@/api/workflows'
+import { stagesApi, type Stage } from '@/api/stages'
 import {
   transitionNotificationsApi,
   type CustomerSummary,
@@ -66,6 +68,8 @@ export function StageTransitionNotifications() {
   const [saving, setSaving] = useState(false)
   const [customers, setCustomers] = useState<CustomerSummary[]>([])
   const [clientsList, setClientsList] = useState<Client[]>([])
+  const [allWorkflowStages, setAllWorkflowStages] = useState<WorkflowStage[]>([])
+  const [stageMasters, setStageMasters] = useState<Stage[]>([])
   const [variables, setVariables] = useState<TemplateVariable[]>([])
 
   // User Lead Searchable Dropdown state
@@ -87,8 +91,9 @@ export function StageTransitionNotifications() {
     }
   }, [isOwnerDropdownOpen])
 
-  // Selected customer
+  // Selected customer & workflow
   const [selectedClientCode, setSelectedClientCode] = useState<string>('default')
+  const [selectedWorkflowName, setSelectedWorkflowName] = useState<string>('')
   const [clientConfig, setClientConfig] = useState<CustomerConfigResponse | null>(null)
   const [configLoading, setConfigLoading] = useState(false)
 
@@ -166,14 +171,18 @@ export function StageTransitionNotifications() {
     async function loadInitial() {
       setLoading(true)
       try {
-        const [custList, vars, cList] = await Promise.all([
+        const [custList, vars, cList, wfList, sMasters] = await Promise.all([
           transitionNotificationsApi.listCustomers(),
           transitionNotificationsApi.getVariables(),
           clientsApi.list().catch(() => [] as Client[]),
+          workflowsApi.getAllStages().catch(() => [] as WorkflowStage[]),
+          stagesApi.list().catch(() => [] as Stage[]),
         ])
         setCustomers(custList)
         setVariables(vars)
         setClientsList(cList)
+        setAllWorkflowStages(wfList)
+        setStageMasters(sMasters)
         if (custList.length > 0) {
           setSelectedClientCode('default')
         }
@@ -186,6 +195,34 @@ export function StageTransitionNotifications() {
     loadInitial()
   }, [])
 
+  // ── Workflows available for selected customer ──────────────────────────────
+  // Show only workflows that have this client/division configured.
+  // If no client is selected or default is selected, only workflows with no division restriction (or none if none configured)
+  const availableWorkflows = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const s of allWorkflowStages) {
+      const divs = s.division_codes ?? []
+
+      // If a specific client is selected: only show workflows where this client is in division_codes
+      // If default is selected: show global workflows (divs.length === 0)
+      const matches = selectedClientCode === 'default'
+        ? divs.length === 0
+        : divs.some(d => d.trim().toLowerCase() === selectedClientCode.trim().toLowerCase())
+
+      if (matches) {
+        const list = map.get(s.workflow_name) ?? []
+        if (!list.includes(s.stage_name)) list.push(s.stage_name)
+        map.set(s.workflow_name, list)
+      }
+    }
+    return Array.from(map.entries()).map(([wfName, stages]) => ({ wfName, stages }))
+  }, [selectedClientCode, allWorkflowStages])
+
+  // When selectedClientCode changes, reset or initialize workflow selection
+  useEffect(() => {
+    setSelectedWorkflowName('')
+  }, [selectedClientCode])
+
   // ── Load Client Config on selection ──────────────────────────────────────────
   useEffect(() => {
     if (!selectedClientCode) return
@@ -194,7 +231,7 @@ export function StageTransitionNotifications() {
     async function loadConfig() {
       setConfigLoading(true)
       try {
-        const res = await transitionNotificationsApi.getCustomerConfig(selectedClientCode)
+        const res = await transitionNotificationsApi.getCustomerConfig(selectedClientCode, selectedWorkflowName || undefined)
         if (!active) return
         setClientConfig(res)
         setWorkingStages(JSON.parse(JSON.stringify(res.stages || {})))
@@ -219,7 +256,7 @@ export function StageTransitionNotifications() {
     return () => {
       active = false
     }
-  }, [selectedClientCode])
+  }, [selectedClientCode, selectedWorkflowName])
 
   // Current stage config for drawer
   const currentStageConfig: StageEmailConfig = useMemo(() => {
@@ -258,9 +295,21 @@ export function StageTransitionNotifications() {
     return map
   }, [clientConfig])
 
+  // Selected workflow's stages (or all configured stages if no workflow selected)
+  const activeWorkflowStages = useMemo(() => {
+    if (!selectedWorkflowName) return null
+    const found = availableWorkflows.find(w => w.wfName === selectedWorkflowName)
+    return found ? new Set(found.stages) : null
+  }, [selectedWorkflowName, availableWorkflows])
+
   // Filtered stages for the table
   const filteredStageList = useMemo(() => {
     return Object.keys(workingStages).filter(stName => {
+      // If a specific workflow is selected, show only that workflow's stages
+      if (activeWorkflowStages && !activeWorkflowStages.has(stName)) {
+        return false
+      }
+
       const cfg = workingStages[stName]
       const isEnabled = cfg?.enabled !== false
 
@@ -280,15 +329,18 @@ export function StageTransitionNotifications() {
 
       return true
     })
-  }, [workingStages, statusFilter, stageSearchQuery, stageDescriptions])
+  }, [workingStages, activeWorkflowStages, statusFilter, stageSearchQuery, stageDescriptions])
 
   // Stage statistics
   const stageStats = useMemo(() => {
-    const all = Object.keys(workingStages)
+    const all = Object.keys(workingStages).filter(stName => {
+      if (activeWorkflowStages && !activeWorkflowStages.has(stName)) return false
+      return true
+    })
     const active = all.filter(k => workingStages[k]?.enabled !== false).length
     const disabled = all.length - active
     return { total: all.length, active, disabled }
-  }, [workingStages])
+  }, [workingStages, activeWorkflowStages])
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   const updateCurrentStage = (field: keyof StageEmailConfig, value: any) => {
@@ -421,13 +473,14 @@ export function StageTransitionNotifications() {
     try {
       const res = await transitionNotificationsApi.saveCustomerConfig(
         selectedClientCode,
-        workingStages
+        workingStages,
+        selectedWorkflowName || undefined
       )
       toast.success(res.message || 'Settings saved successfully.')
       setHasUnsavedChanges(false)
 
       const [updatedConfig, updatedCustList] = await Promise.all([
-        transitionNotificationsApi.getCustomerConfig(selectedClientCode),
+        transitionNotificationsApi.getCustomerConfig(selectedClientCode, selectedWorkflowName || undefined),
         transitionNotificationsApi.listCustomers(),
       ])
       setClientConfig(updatedConfig)
@@ -658,6 +711,69 @@ export function StageTransitionNotifications() {
       return nameA.localeCompare(nameB)
     })
   }, [users, selectedClientCode, clientConfig, customers, clientsList])
+
+  // ── Stage Master configuration for currently open stage in drawer ──────────
+  const currentStageMaster = useMemo(() => {
+    if (!selectedStage) return null
+    return stageMasters.find(
+      s => s.stage_name.toLowerCase().trim() === selectedStage.toLowerCase().trim()
+    ) || null
+  }, [selectedStage, stageMasters])
+
+  // ── Users eligible as Individual Stage Owner for current stage ─────────────
+  // Filtered strictly to users matching the stage's owner role/designation mapped in Stage Management
+  const stageOwnerCandidates = useMemo(() => {
+    if (!currentStageMaster) return eligibleUsers
+
+    const ownerDesig = (currentStageMaster.owner_designation || '').trim()
+    const stageRoles = (currentStageMaster.roles || []).map(r => (r || '').trim()).filter(Boolean)
+
+    // Helper to normalize strings for comparison (lowercase, collapsed spaces, hyphens/underscores to spaces)
+    const norm = (s: string) => s.toLowerCase().replace(/[\s\-_]+/g, ' ').trim()
+    const expand = (s: string) =>
+      norm(s)
+        .replace(/\bprediting\b/g, 'pre editing')
+        .replace(/\bpreediting\b/g, 'pre editing')
+        .replace(/\bleader\b/g, 'lead')
+        .replace(/–/g, '-')
+
+    const matchesTarget = (userValue: string | undefined | null, target: string): boolean => {
+      if (!userValue || !target) return false
+      const uvNorm = norm(userValue)
+      const tgtNorm = norm(target)
+      if (uvNorm === tgtNorm) return true
+
+      const uvExp = expand(userValue)
+      const tgtExp = expand(target)
+      if (uvExp === tgtExp) return true
+      return false
+    }
+
+    const filtered = eligibleUsers.filter(u => {
+      // Gather all user's assigned roles, designations, and additional roles
+      const userAttributes: string[] = [
+        u.role,
+        u.designation,
+        ...(u.additional_roles || [])
+      ].filter((x): x is string => Boolean(x && x.trim()))
+
+      // 1. If stage has an explicit owner designation mapped in Stage Management
+      if (ownerDesig) {
+        return userAttributes.some(attr => matchesTarget(attr, ownerDesig))
+      }
+
+      // 2. If no owner_designation is configured in Stage Master, fall back to mapped stage roles
+      if (stageRoles.length > 0) {
+        return stageRoles.some(stRole =>
+          userAttributes.some(attr => matchesTarget(attr, stRole))
+        )
+      }
+
+      return true
+    })
+
+    return filtered
+  }, [eligibleUsers, currentStageMaster])
   const getOwnerDisplayName = useCallback((stageCfg: StageEmailConfig | undefined): string => {
     if (!stageCfg) return ''
     if (stageCfg.stage_owner_first_name && stageCfg.stage_owner_first_name.trim()) {
@@ -939,16 +1055,16 @@ export function StageTransitionNotifications() {
         </div>
       </div>
 
-      {/* ── Customer Selector Bar ───────────────────────────────────────────── */}
+      {/* ── Customer & Workflow Selector Bar ───────────────────────────────────────────── */}
       <div className="bg-card rounded-xl border border-border shadow-sm p-3.5 sm:p-4">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 sm:gap-4">
-          {/* Customer Dropdown + Indicator */}
+          {/* Customer & Workflow Dropdowns */}
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <span className="text-xs font-bold text-muted uppercase tracking-wider whitespace-nowrap">
-              Select Customer:
+              Customer:
             </span>
 
-            <div className="w-64 sm:w-80">
+            <div className="w-56 sm:w-72">
               <Dropdown
                 value={selectedClientCode}
                 onChange={setSelectedClientCode}
@@ -956,6 +1072,30 @@ export function StageTransitionNotifications() {
                 searchable={true}
                 placeholder="Select a customer..."
                 icon={isDefaultSelected ? <Globe size={15} className="text-indigo-600 shrink-0" /> : <Building2 size={15} className="text-primary shrink-0" />}
+                className="h-9 text-xs font-semibold bg-surface border-border shadow-xs"
+                dropdownClassName="w-80 max-h-72 shadow-xl border-border bg-card"
+              />
+            </div>
+
+            {/* Workflow Dropdown */}
+            <span className="text-xs font-bold text-muted uppercase tracking-wider whitespace-nowrap ml-1">
+              Workflow:
+            </span>
+
+            <div className="w-56 sm:w-72">
+              <Dropdown
+                value={selectedWorkflowName}
+                onChange={setSelectedWorkflowName}
+                options={[
+                  { value: '', label: `All Workflows (${availableWorkflows.length})` },
+                  ...availableWorkflows.map(wf => ({
+                    value: wf.wfName,
+                    label: `${wf.wfName} (${wf.stages.length} stages)`,
+                  })),
+                ]}
+                searchable={true}
+                placeholder="All Workflows..."
+                icon={<SlidersHorizontal size={15} className="text-primary shrink-0" />}
                 className="h-9 text-xs font-semibold bg-surface border-border shadow-xs"
                 dropdownClassName="w-80 max-h-72 shadow-xl border-border bg-card"
               />
@@ -1406,11 +1546,23 @@ export function StageTransitionNotifications() {
                           <label className="text-[11px] font-semibold text-text flex items-center gap-1">
                             <User size={12} className="text-muted" /> Individual Stage Owner (Lead)
                           </label>
-                          {selectedClientCode !== 'default' && (
-                            <span className="text-[10px] text-muted font-normal">
-                              Filtered by customer access ({eligibleUsers.length})
-                            </span>
-                          )}
+                          <span className="text-[10px] text-muted font-normal">
+                            {currentStageMaster?.owner_designation ? (
+                              <span className="text-emerald-700 font-medium">
+                                Mapped: {currentStageMaster.owner_designation} ({stageOwnerCandidates.length})
+                              </span>
+                            ) : currentStageMaster?.roles && currentStageMaster.roles.length > 0 ? (
+                              <span>
+                                Stage roles ({stageOwnerCandidates.length})
+                              </span>
+                            ) : selectedClientCode !== 'default' ? (
+                              <span>
+                                Filtered ({stageOwnerCandidates.length})
+                              </span>
+                            ) : (
+                              <span>({stageOwnerCandidates.length})</span>
+                            )}
+                          </span>
                         </div>
 
                         {/* Searchable Custom Trigger Button */}
@@ -1495,20 +1647,23 @@ export function StageTransitionNotifications() {
 
                               {(() => {
                                 const q = ownerSearchQuery.trim().toLowerCase()
-                                const filtered = eligibleUsers.filter(u => {
+                                const filtered = stageOwnerCandidates.filter(u => {
                                   if (!q) return true
                                   const name = [u.first_name, u.last_name].filter(Boolean).join(' ').toLowerCase()
                                   const username = (u.user_name || '').toLowerCase()
                                   const email = (u.email || '').toLowerCase()
                                   const role = (u.role || '').toLowerCase()
-                                  return name.includes(q) || username.includes(q) || email.includes(q) || role.includes(q)
+                                  const desig = (u.designation || '').toLowerCase()
+                                  return name.includes(q) || username.includes(q) || email.includes(q) || role.includes(q) || desig.includes(q)
                                 })
 
                                 if (filtered.length === 0) {
                                   return (
                                     <div className="px-3 py-4 text-center text-xs text-muted">
-                                      {eligibleUsers.length === 0
-                                        ? 'No users have access configured for this customer.'
+                                      {stageOwnerCandidates.length === 0
+                                        ? currentStageMaster?.owner_designation
+                                          ? `No active users match stage owner role "${currentStageMaster.owner_designation}".`
+                                          : 'No matching users found for this stage.'
                                         : 'No matching users found.'}
                                     </div>
                                   )
@@ -1540,7 +1695,7 @@ export function StageTransitionNotifications() {
                                           <span className="text-[10px] text-muted font-mono">({u.user_name})</span>
                                         </div>
                                         <span className="text-[10px] text-muted truncate">
-                                          {u.email || 'No email'}{u.role ? ` • ${u.role}` : ''}
+                                          {u.email || 'No email'}{u.role ? ` • ${u.role}` : ''}{u.designation && u.designation !== u.role ? ` (${u.designation})` : ''}
                                         </span>
                                       </div>
                                       {isSelected && <Check size={12} className="text-primary shrink-0" />}
@@ -1711,9 +1866,17 @@ export function StageTransitionNotifications() {
                           type="button"
                           onClick={() => handleAddCcEmail('{project_manager_email}')}
                           className="text-primary hover:underline font-mono font-semibold"
-                          title="Assigned Project Manager email from project record"
+                          title="Assigned Project Manager (and Hybrid PM) email from project record"
                         >
                           +ProjectManager
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddCcEmail('{hybrid_project_manager_email}')}
+                          className="text-primary hover:underline font-mono font-semibold"
+                          title="Assigned Hybrid Project Manager email from project record"
+                        >
+                          +HybridPM
                         </button>
                         <button
                           type="button"

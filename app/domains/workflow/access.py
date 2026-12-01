@@ -125,6 +125,29 @@ def project_pm_username(db: Session, project_code: Optional[str]) -> Optional[st
     return (proj.project_manager or None) if proj else None
 
 
+def project_pm_usernames(db: Session, project_code: Optional[str]) -> set[str]:
+    """Returns all PM usernames allowed access to this project (primary PM and hybrid PM)."""
+    if not project_code:
+        return set()
+    from app.domains.projects.models import Project
+    proj = db.query(Project).filter(Project.project_code == project_code).first()
+    if not proj:
+        return set()
+    pms = set()
+    if proj.project_manager:
+        pms.add(proj.project_manager)
+    if getattr(proj, "hybrid_project_manager", None):
+        pms.add(proj.hybrid_project_manager)
+    return pms
+
+
+def is_user_project_pm(db: Session, user: Optional[User], project_code: Optional[str]) -> bool:
+    """Checks whether the user is the project manager or hybrid project manager for the project."""
+    if not user or not user.username or not project_code:
+        return False
+    return user.username in project_pm_usernames(db, project_code)
+
+
 def restricted_to_own_projects(stage: Optional[StageMaster], user: Optional[User]) -> bool:
     """True when the user holds this stage's PM owner role, so they own it only for projects where they are the PM.
     Admins, and managers with another role (e.g. Senior PM / AGM on a "Project Manager" stage), keep every project."""
@@ -137,7 +160,7 @@ def can_manage_row(db: Session, user: Optional[User], stage_name: str, project_c
         return False
     stage = get_stage(db, stage_name)
     if restricted_to_own_projects(stage, user):
-        return project_pm_username(db, project_code) == user.username
+        return is_user_project_pm(db, user, project_code)
     return can_manage_stage(db, user, stage_name)
 
 
@@ -272,7 +295,7 @@ def leads_stage(db: Session, user: User, stage_name: str, project_code: Optional
     if owned_scope(db, user).covers(stage_name):
         stage = get_stage(db, stage_name)
         if restricted_to_own_projects(stage, user) and project_code is not None:
-            return project_pm_username(db, project_code) == user.username
+            return is_user_project_pm(db, user, project_code)
         return True
     if dashboard_role_type(user) == "teamlead" or get_user_access_level(user) == "TeamLead":
         return teamlead_scope(db, user).covers(stage_name)

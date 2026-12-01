@@ -2,6 +2,10 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+import zoneinfo
+
+LOCAL_TZ = zoneinfo.ZoneInfo("Asia/Kolkata")
+
 
 def calculate_bod_due_date(
     pdf_type: Optional[str], 
@@ -9,18 +13,27 @@ def calculate_bod_due_date(
     from_date: Optional[datetime] = None
 ) -> datetime:
     """
-    Calculate BOD Job due date based on PDF type:
-    Text PDF: 3 Days
-    Image PDF: 6 Days
+    Calculate BOD Job due date counting only business days (Monday to Friday):
+    Text PDF: 4 working days
+    Image PDF: 7 working days
     """
     if from_date is None:
-        from_date = datetime.now(timezone.utc)
+        from_date = datetime.now(LOCAL_TZ)
+    elif from_date.tzinfo is not None:
+        from_date = from_date.astimezone(LOCAL_TZ)
 
     is_image = bool(pdf_type and "image" in str(pdf_type).lower())
     # days = 6 if is_image else 3
     days = 7 if is_image else 4
 
-    return from_date + timedelta(days=days)
+    current = from_date
+    added = 0
+    while added < days:
+        current += timedelta(days=1)
+        if current.weekday() < 5:  # 0 = Monday .. 4 = Friday
+            added += 1
+
+    return current
 
 
 def generate_bod_history_csv(job, target_dir: str) -> str:

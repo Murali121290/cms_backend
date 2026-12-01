@@ -79,19 +79,35 @@ function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
 
 type StageInfo = { due: string; sla: number | null }
 
+function getLocalTodayStr(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function extractDueDateStr(due: string | null | undefined): string {
+  if (!due) return ''
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(due.trim())
+  if (isoMatch) return isoMatch[1]
+  const parsed = new Date(due)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`
+}
+
 function isDelayed(ch: Chapter, plannedDueDates?: Map<string, StageInfo>): boolean {
   if (ch.status === 'complete') return false
   const due = (ch.stage_name && plannedDueDates)
     ? (plannedDueDates.get(`${ch.chapters}||${ch.stage_name}`)?.due ?? ch.due_date)
     : ch.due_date
-  return !!due && new Date(due) < new Date()
+  const dueStr = extractDueDateStr(due)
+  return !!dueStr && dueStr < getLocalTodayStr()
 }
 
 // Effective due = planned_end_date for the chapter's current stage (dynamic), falling back to chapter.due_date
 function getEffectiveDue(ch: Chapter, plannedDueDates: Map<string, StageInfo>): { due: string | null; delayed: boolean } {
   const info = ch.stage_name ? plannedDueDates.get(`${ch.chapters}||${ch.stage_name}`) : undefined
   const due = info?.due ?? ch.due_date
-  const delayed = !!due && ch.status !== 'complete' && new Date(due) < new Date()
+  const dueStr = extractDueDateStr(due)
+  const delayed = !!dueStr && ch.status !== 'complete' && dueStr < getLocalTodayStr()
   return { due, delayed }
 }
 
@@ -110,9 +126,9 @@ function statusMeta(status: string): { cls: string; label: string } {
   }
 }
 
-function cardBorderCls(ch: Chapter): string {
+function cardBorderCls(ch: Chapter, plannedDueDates?: Map<string, StageInfo>): string {
   if (ch.status === 'complete') return 'border-l-4 border-l-emerald-500'
-  if (isDelayed(ch)) return 'border-l-4 border-l-red-500'
+  if (isDelayed(ch, plannedDueDates)) return 'border-l-4 border-l-red-500'
   if (ch.priority === 'Fast Track') return 'border-l-4 border-l-purple-500'
   if (ch.status === 'In-progress') return 'border-l-4 border-l-amber-400'
   if (ch.status === 'Hold') return 'border-l-4 border-l-slate-400'
@@ -634,7 +650,7 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
   // Compute delayed stages for this chapter (only previous completed stages and current active stage)
   const delayedStagesList = useMemo(() => {
     if (!stageDetails || stageDetails.length === 0) return []
-    const todayStr = new Date().toISOString().split('T')[0]
+    const todayStr = getLocalTodayStr()
     const chDetails = stageDetails.filter((d: any) => d.chapters === chapter.chapters)
     const sorted = [...chDetails].sort((a: any, b: any) => (a.id || 0) - (b.id || 0))
 
@@ -691,7 +707,7 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
   }
 
   return (
-    <div className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md ${cardBorderCls(chapter)}`}>
+    <div className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md ${cardBorderCls(chapter, plannedDueDates)}`}>
 
       {/* Header */}
       <div className="px-4 pt-3.5 pb-2.5">
@@ -1001,6 +1017,12 @@ export function ProjectWorkflow() {
   const [executingGroupProceed, setExecutingGroupProceed] = useState(false)
   const [sendEmailToggle, setSendEmailToggle] = useState(true)
   const [groupShipmentNotes, setGroupShipmentNotes] = useState('')
+  const [showEmailDetails, setShowEmailDetails] = useState(true)
+  const [groupEmailTo, setGroupEmailTo] = useState<string[]>([])
+  const [groupEmailCc, setGroupEmailCc] = useState<string[]>([])
+  const [groupEmailSubject, setGroupEmailSubject] = useState('')
+  const [groupEmailBody, setGroupEmailBody] = useState('')
+  const [missingOwnerWarningOpen, setMissingOwnerWarningOpen] = useState(false)
 
   const [batchModalType, setBatchModalType] = useState<'word_to_xml' | 'word_to_indesign' | 'style_validation' | 'structuring' | 'xml_to_indesign' | 'indesign_to_xml' | null>(null)
   const [batchSelectedChapterIds, setBatchSelectedChapterIds] = useState<Set<number>>(new Set())
@@ -1022,6 +1044,10 @@ export function ProjectWorkflow() {
     })
       .then(config => {
         setGroupProceedConfig(config)
+        setGroupEmailTo(config.to || [])
+        setGroupEmailCc(config.cc || [])
+        setGroupEmailSubject(config.subject || '')
+        setGroupEmailBody(config.body || '')
       })
       .catch(() => toast.error('Failed to load stage transition configuration'))
       .finally(() => setLoadingGroupProceedConfig(false))
@@ -1141,7 +1167,7 @@ export function ProjectWorkflow() {
     .filter(c => c.chapters === 'Design')
     .sort(sortChapters), [chapters])
   const manuscriptChapters = useMemo(() => chapters
-    .filter(c => c.chapters !== 'Design' && !c.chapters.toLowerCase().includes('art'))
+    .filter(c => c.chapters !== 'Design' && c.chapters.trim().toLowerCase() !== 'ce support' && !c.chapters.toLowerCase().includes('art'))
     .sort(sortChapters), [chapters])
   const artChapters = useMemo(() => chapters
     .filter(c => c.chapters.toLowerCase().includes('art'))
@@ -1368,15 +1394,35 @@ export function ProjectWorkflow() {
     setSelectedBulkChapterIds(new Set())
   }
 
+  function handleGroupProceedClick() {
+    if (!groupProceedStage || selectedGroupProceedChapterIds.size === 0) return
+
+    // If email notification is checked, check if there are valid TO recipient emails
+    if (sendEmailToggle) {
+      const validTo = groupEmailTo.filter(e => e && e.includes('@') && !e.includes('{') && !e.includes('}'))
+      if (validTo.length === 0) {
+        setMissingOwnerWarningOpen(true)
+        return
+      }
+    }
+
+    handleGroupProceedSubmit()
+  }
+
   async function handleGroupProceedSubmit() {
     if (!groupProceedStage || selectedGroupProceedChapterIds.size === 0) return
     setExecutingGroupProceed(true)
+    setMissingOwnerWarningOpen(false)
     try {
       const res = await chaptersApi.bulkTransitionExecute({
         stage_name: groupProceedStage,
         chapter_ids: Array.from(selectedGroupProceedChapterIds),
         send_email: sendEmailToggle,
         shipment_notes: groupShipmentNotes.trim() || undefined,
+        to_emails: groupEmailTo,
+        cc_emails: groupEmailCc,
+        subject: groupEmailSubject,
+        body: groupEmailBody,
       })
       toast.success(`Successfully transitioned ${res.transitioned_count} chapter(s) to their next stage.`)
       setGroupProceedModalOpen(false)
@@ -1764,7 +1810,8 @@ export function ProjectWorkflow() {
                 </button>
                 <button
                   onClick={() => {
-                    if (project.project_manager !== viewer?.username && !canAccess(['admin'])) {
+                    const isPm = project.project_manager === viewer?.username || project.hybrid_project_manager === viewer?.username
+                    if (!isPm && !canAccess(['admin'])) {
                       toast.error('Only the assigned Project Manager can open planning.')
                       return
                     }
@@ -2221,7 +2268,7 @@ export function ProjectWorkflow() {
                   const sm = statusMeta(ch.status)
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
-                    <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch)}`}>
+                    <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch, plannedDueDates)}`}>
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-bold text-primary uppercase">{ch.chapters}</span>
                         <div className="flex items-center gap-1">
@@ -2279,7 +2326,7 @@ export function ProjectWorkflow() {
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
                     <div key={ch.id} onClick={() => openChapter(ch)}
-                      className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch).replace('border-l-4', 'border-l-[3px]')}`}>
+                      className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch, plannedDueDates).replace('border-l-4', 'border-l-[3px]')}`}>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
                         <span className="text-xs font-bold text-primary uppercase w-8">{ch.chapters}</span>
                         {(ch.revision ?? 1) > 1 && (
@@ -2455,7 +2502,7 @@ export function ProjectWorkflow() {
           size="lg"
         >
           {(() => {
-            const todayStr = new Date().toISOString().split('T')[0]
+            const todayStr = getLocalTodayStr()
             const chName = delayModalChapter.chapters
             // Filter all stage details for this specific chapter
             const chDetails = allStageDetails.filter((d: any) => d.chapters === chName)
@@ -2735,6 +2782,7 @@ export function ProjectWorkflow() {
         onClose={() => { if (!executingGroupProceed) setGroupProceedModalOpen(false) }}
         title="Group Proceed Chapters to Next Stage"
         description={`Advance selected chapters from stage "${groupProceedStage}" to their next workflow stage. Email notifications will be sent automatically based on stage configuration.`}
+        size="2xl"
         footer={
           <div className="flex gap-3 justify-end items-center">
             <button
@@ -2745,7 +2793,7 @@ export function ProjectWorkflow() {
               Cancel
             </button>
             <button
-              onClick={handleGroupProceedSubmit}
+              onClick={handleGroupProceedClick}
               disabled={executingGroupProceed || selectedGroupProceedChapterIds.size === 0 || loadingGroupProceedConfig}
               className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
@@ -2903,7 +2951,7 @@ export function ProjectWorkflow() {
           )}
 
           {/* Email Notification Section */}
-          <div className="border border-border rounded-xl p-3 bg-surface/40 space-y-1.5">
+          <div className="border border-border rounded-xl p-3 bg-surface/40 space-y-3">
             <div className="flex items-center justify-between">
               <label className="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-text">
                 <input
@@ -2916,17 +2964,136 @@ export function ProjectWorkflow() {
                 Send Email Notification on Stage Transition
               </label>
               {(groupProceedConfig?.has_config || groupProceedConfig?.has_email_config) && (
-                <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded font-semibold">
-                  Configured via JSON
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded font-semibold">
+                    Configured via Database
+                  </span>
+                  {sendEmailToggle && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEmailDetails(v => !v)}
+                      className="text-[11px] text-emerald-600 hover:text-emerald-700 font-medium underline flex items-center gap-1"
+                    >
+                      {showEmailDetails ? 'Hide Details' : 'Show Details'}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-            {sendEmailToggle && (
+
+            {sendEmailToggle && !showEmailDetails && (
               <p className="text-[11px] text-muted pl-6">
-                Recipients and email template will be automatically fetched from the client stage transition JSON configuration.
+                Recipients and email template will be automatically fetched from the client stage transition configuration.
               </p>
             )}
+
+            {/* Email Recipients & Template Details Preview */}
+            {sendEmailToggle && showEmailDetails && (
+              <div className="space-y-3 pt-2 border-t border-border/60">
+                {/* To & CC recipients */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-muted mb-1">
+                      To Recipients (comma-separated):
+                    </label>
+                    <input
+                      type="text"
+                      value={groupEmailTo.join(', ')}
+                      onChange={e => setGroupEmailTo(e.target.value.split(',').map(s => s.trim()).filter(Boolean))}
+                      placeholder="e.g. next_stage_owner@example.com"
+                      className="w-full text-xs px-2.5 py-1.5 bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-muted mb-1">
+                      CC Recipients (comma-separated):
+                    </label>
+                    <input
+                      type="text"
+                      value={groupEmailCc.join(', ')}
+                      onChange={e => setGroupEmailCc(e.target.value.split(',').map(s => s.trim()).filter(Boolean))}
+                      placeholder="e.g. pm@example.com, lead@example.com"
+                      className="w-full text-xs px-2.5 py-1.5 bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Email Subject */}
+                <div className="text-xs">
+                  <label className="block text-[11px] font-semibold text-muted mb-1">
+                    Subject Template:
+                  </label>
+                  <input
+                    type="text"
+                    value={groupEmailSubject}
+                    onChange={e => setGroupEmailSubject(e.target.value)}
+                    placeholder="Subject line..."
+                    className="w-full text-xs px-2.5 py-1.5 bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-emerald-500 font-medium"
+                  />
+                </div>
+
+                {/* Email Body Template */}
+                <div className="text-xs">
+                  <label className="block text-[11px] font-semibold text-muted mb-1">
+                    Message Body Template:
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={groupEmailBody}
+                    onChange={e => setGroupEmailBody(e.target.value)}
+                    placeholder="Email body text and template placeholders..."
+                    className="w-full text-xs p-2.5 bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono text-[11px] leading-relaxed"
+                  />
+                  <p className="text-[10px] text-muted mt-1">
+                    Tip: The transition table and shipment notes will be automatically resolved and merged into this template upon sending.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
+        </div>
+      </Modal>
+
+      {/* Confirmation Dialog: No Stage Owner / TO Address */}
+      <Modal
+        isOpen={missingOwnerWarningOpen}
+        onClose={() => setMissingOwnerWarningOpen(false)}
+        title="No Next Stage Owner Configured"
+        size="md"
+        footer={
+          <div className="flex gap-3 justify-end items-center">
+            <button
+              onClick={() => setMissingOwnerWarningOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-text bg-background border border-border rounded-lg hover:bg-surface transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleGroupProceedSubmit}
+              disabled={executingGroupProceed}
+              className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors inline-flex items-center gap-1.5 shadow-sm"
+            >
+              {executingGroupProceed && <Spinner size="sm" />}
+              Yes, Proceed to Next Stage
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 py-1">
+          <div className="flex items-start gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-xl">
+            <AlertTriangle className="size-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-xs text-text space-y-1">
+              <p className="font-semibold text-amber-700 dark:text-amber-400">
+                There is no recipient (TO address) configured for the next stage owner.
+              </p>
+              <p className="text-muted leading-relaxed">
+                If you continue, the chapter(s) will be transitioned to the next stage, but no notification email will be dispatched.
+              </p>
+            </div>
+          </div>
+          <p className="text-xs font-medium text-text text-center pt-1">
+            Shall we proceed to the next stage anyway?
+          </p>
         </div>
       </Modal>
 
