@@ -55,6 +55,17 @@ const PROJECT_TYPE_OPTIONS = [
   { value: 'ART', label: 'ART' },
 ]
 
+const KLUPA02_CLIENT_PM_OPTIONS = [
+  'Alicia Jackson',
+  'Bridgett Dougherty',
+  'Catherine Ott',
+  'Frances Gunning',
+  'Jennifer Harper',
+  'Kirstin Johnson',
+  'Matthew West',
+  'Nancy Devaux',
+].map(name => ({ value: name, label: name }))
+
 function humanizeKey(key: string): string {
   return key.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
 }
@@ -602,6 +613,12 @@ export function CreateProjectPage() {
     return ''
   }, [form.division_code, form.client_id, clients])
 
+  const isKlupa02Customer = selectedDivisionCode.trim().toUpperCase() === 'KLUPA02'
+  const currentClientPm = (form.client_project_manager ?? '').trim()
+  const showKlupa02ClientPmSelect =
+    isKlupa02Customer &&
+    (!currentClientPm || KLUPA02_CLIENT_PM_OPTIONS.some(o => o.value === currentClientPm))
+
   // Filter strictly to active workflows mapped to the selected client's division code
   const workflowNames = useMemo(() => {
     const divCode = selectedDivisionCode.toLowerCase()
@@ -1000,12 +1017,22 @@ export function CreateProjectPage() {
             </div>
 
             {/* Project Manager (Client) and Author row */}
-            <Input
-              label="Project Manager (Client)"
-              value={form.client_project_manager ?? ''}
-              onChange={e => set('client_project_manager', e.target.value)}
-              placeholder="Client's project manager"
-            />
+            {showKlupa02ClientPmSelect ? (
+              <Select
+                label="Project Manager (Client)"
+                value={currentClientPm}
+                onChange={e => set('client_project_manager', e.target.value)}
+                options={KLUPA02_CLIENT_PM_OPTIONS}
+                placeholder="Select client's project manager"
+              />
+            ) : (
+              <Input
+                label="Project Manager (Client)"
+                value={form.client_project_manager ?? ''}
+                onChange={e => set('client_project_manager', e.target.value)}
+                placeholder="Client's project manager"
+              />
+            )}
             <Input
               label="Author"
               value={authorName}
