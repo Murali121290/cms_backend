@@ -45,17 +45,20 @@ _HEADINGS = [
     "D-Head",
     # Sub-head variants:
     "Sub-Head", "SubHead", "Subhead", "Subheading", "Sub-Heading",
+    "Sub-section Heading", "Subsection Head", "SubsectionHead", "SubsectionHeading",
     # Section titles / heads:
     "Section Title", "Section Head", "Section Heading", "SectionTitle",
+    "Section Subtitle",
     # Explicit LWW numbered styles:
     "LWW Head 1", "LWW Head 2", "LWW Head 3", "LWWHead1",
+    "LWW_Head_2",
     # Short-form sub-head codes:
     "SH1", "SH-1", "SH 1", "SH2", "SH",
     "A1", "A2", "B1", "C3",
     # Original styles — must still be recognised.
     "Heading 1", "Heading 2", "Heading 6",
     "H1", "H2", "H6",
-    "Head1", "Head 2",
+    "Head1", "Head 2", "Head-B",
     "Title", "Chapter Title", "Chapter Number", "Part Title",
     "PT", "CN", "CT", "OBJ", "OBJ1",
 ]

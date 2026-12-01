@@ -135,3 +135,126 @@ def test_ab14_single_titlecased_neighbour_still_flagged():
     findings = _analyze_case_of_expansion(text, rule_overrides=None)
     assert len(findings) == 1
     assert findings[0].original == "Cancer"
+
+
+# ---------------------------------------------------------------------------
+# Broader generic coverage — unrelated organisation / institution types.
+# Added when QA #3 was re-raised: the user wanted explicit assurance that
+# the fix is not CDC / NCI-specific. Each case uses a proper-noun phrase
+# where at least one internal word happens to match a workbook expansion
+# whose canonical form is lowercase (``cancer``, ``health``, ``disease``,
+# ``treatment``, ``patient``). Every one must round-trip untouched.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,inside_word",
+    [
+        # US federal + major health agencies
+        ("The National Cancer Institute published guidelines.", "Cancer"),
+        ("The National Heart, Lung, and Blood Institute funds research.", "Heart"),
+        ("The Centers for Disease Control and Prevention issued advice.", "Disease"),
+        # International bodies (non-US)
+        ("The World Health Organization confirmed the outbreak.", "Health"),
+        ("The European Centre for Disease Prevention and Control monitors trends.", "Disease"),
+        # Universities & medical schools
+        ("Johns Hopkins University School of Medicine enrolled the cohort.", "Medicine"),
+        ("The Harvard Medical School researchers analysed outcomes.", "Medical"),
+        ("The University of California Cancer Center expanded its clinic.", "Cancer"),
+        # Teaching hospitals / clinical centres
+        ("Memorial Sloan Kettering Cancer Center reported remission rates.", "Cancer"),
+        ("The Mayo Clinic Cancer Center is nationally ranked.", "Cancer"),
+        # Professional societies
+        ("The American Cancer Society board approved funding.", "Cancer"),
+        ("The American Heart Association updated its guidelines.", "Heart"),
+        ("The American Psychological Association released the manual.", "Psychological"),
+        # Journals / publishers
+        ("The New England Journal of Medicine featured the review.", "Journal"),
+        # Pharmaceutical / for-profit
+        ("Johnson and Johnson Consumer Health recalled the lot.", "Health"),
+        # Long name with multiple connectors
+        ("The National Institute of Allergy and Infectious Diseases funded the trial.", "Infectious"),
+    ],
+)
+def test_ab14_generic_proper_noun_phrases_are_protected(text: str, inside_word: str):
+    """AB14 must not lowercase an internal Title-cased word when the whole
+    phrase forms a proper organisation / institution / publication name."""
+    findings = _analyze_case_of_expansion(text, rule_overrides=None)
+    offenders = [
+        f for f in findings
+        if f.original == inside_word and f.suggestion == inside_word.lower()
+    ]
+    assert not offenders, (
+        f"AB14 wrongly lowercased {inside_word!r} inside {text!r}: {offenders}"
+    )
+
+
+def test_ab14_end_to_end_across_all_rule_families():
+    """The guarantee the user actually sees: the full LE engine chain —
+    not just AB14 in isolation — must produce zero case-change
+    suggestions on these proper-noun phrases.
+
+    This covers the case where a future contributor adds a NEW rule in
+    some other module that unintentionally lowercases proper nouns. If
+    any rule family (manuscript_core, UK/US spelling, basic_grammar,
+    abbreviations) proposes a lowercase swap of a proper-noun word,
+    this test fails loudly.
+    """
+    from app.processing.language_editing import basic_grammar, uk_us_spelling
+    from app.processing.language_editing.engine import run_manuscript_core_rules
+
+    phrases = [
+        "The National Cancer Institute published guidelines on screening.",
+        "The Centers for Disease Control and Prevention issued a safety advisory.",
+        "The World Health Organization confirmed the outbreak.",
+        "The Johns Hopkins Hospital admitted the patient to its cardiac unit.",
+        "The American Heart Association released updated CPR guidelines.",
+        "The New England Journal of Medicine featured the cohort review.",
+    ]
+    offenders: list[tuple[str, str, str, str, str]] = []
+    for text in phrases:
+        findings: list = []
+        findings += run_manuscript_core_rules(text)
+        findings += uk_us_spelling.analyze_uk_us_spelling(
+            text, document_variant="en-US", rule_overrides=None,
+        )
+        state = basic_grammar.build_document_state([(0, text)])
+        findings += basic_grammar.analyze_basic_grammar(
+            text, document_state=state, document_variant="en-US", rule_overrides=None,
+        )
+        findings += _analyze_case_of_expansion(text, rule_overrides=None)
+
+        for f in findings:
+            orig = (f.original or "")
+            sug = (f.suggestion or "")
+            # Flag only genuine case-only changes on a Title-cased word.
+            if (
+                orig and sug and orig != sug
+                and orig.lower() == sug.lower()
+                and orig[:1].isupper()
+            ):
+                offenders.append((text, f.rule_id, f.category or "", orig, sug))
+
+    assert not offenders, (
+        "A rule produced a case-only lowercase suggestion on a proper noun:\n  "
+        + "\n  ".join(
+            f"{rid} ({cat}) {orig!r}→{sug!r} in {text!r}"
+            for text, rid, cat, orig, sug in offenders
+        )
+    )
+
+
+def test_ab14_preserves_connector_words_inside_longer_names():
+    """``Centers for Disease Control`` — ``Disease`` is flanked by
+    lowercase connector ``for`` on the left and Title-cased ``Control``
+    on the right. The ``_flanked_by_titlecased_words`` walker must
+    skip past connectors (``for``, ``of``, ``and``, ``the``, …) and
+    find the next real word. If the walker ever stops at the first
+    connector this test fails."""
+    assert _flanked_by_titlecased_words(
+        "Centers for Disease Control", 12, 19  # 'Disease'
+    ) is True
+    assert _flanked_by_titlecased_words(
+        "The World Health Organization confirmed the outbreak.",
+        10, 16,  # 'Health'
+    ) is True

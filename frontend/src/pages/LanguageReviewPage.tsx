@@ -1021,6 +1021,32 @@ export function LanguageReviewPage() {
           // in the ``failed`` list.
         }
       }
+
+      // QA #23: after a single Accept, scroll the editor back to the
+      // affected range and paint it with the reference-highlight so
+      // the user can visually verify the change without having to
+      // scroll or re-locate the spot. Deliberately scoped to single-
+      // target Accepts — batch Accept would scroll chaotically. The
+      // ``requestAnimationFrame`` defers one tick so the editor has
+      // committed its DOM re-render before we compute client rects.
+      if (targets.length === 1 && targets[0]) {
+        const t = targets[0]
+        const sugLen = (t.suggestion || '').length
+        const origLen = (t.original_text || '').length
+        // With Track Changes ON the original stays as <del> and the
+        // suggestion lands as <ins> — visible span covers both halves.
+        // Without TC it's a pure in-place swap of length sugLen.
+        const visibleLen = isTrackChangesEnabled()
+          ? origLen + sugLen
+          : Math.max(sugLen, origLen)
+        requestAnimationFrame(() => {
+          scrollEditorToParaIndex(
+            t.para_index,
+            t.start_offset,
+            t.start_offset + visibleLen,
+          )
+        })
+      }
     }
 
     // Finding state: flip every target to the new status.
@@ -2577,12 +2603,19 @@ export function LanguageReviewPage() {
            specificity (.ProseMirror + 2 attrs) beats the WysiwygEditor base
            [class*=][class*=] rule that would otherwise force a thick green
            border-bottom underline. */
+        /* Detected-text indicator. Green outline only — no background fill.
+           A background fill collides with the user's <mark> highlight and
+           overrides the actual document text colour. The outline alone is
+           enough to signal "detected"; the outline property naturally wraps
+           inline across multiple lines (each visual line gets its own
+           bordered segment). Text color inherits so the document's
+           original colour shows through. */
         .ProseMirror .occurrence-highlight-selected,
         .ProseMirror [class*="occurrence-"][class*="-selected"] {
-          background-color: #bbf7d0 !important;
+          background-color: transparent !important;
           border-bottom: 0 !important;
           box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.6) !important;
-          color: #052e16 !important;
+          color: inherit !important;
           font-weight: 600 !important;
           text-decoration: none !important;
           outline: 2px solid #16a34a !important;

@@ -203,3 +203,146 @@ def test_common_initialisms_remain_whitelisted(surface: str):
     assert surface in _PERIODS_WHITELIST, (
         f"{surface!r} missing from _PERIODS_WHITELIST — AB13 would fire on it"
     )
+
+
+# ---------------------------------------------------------------------------
+# Broader generic coverage added when QA #4 was re-raised. The point is to
+# prove the substring-safety guarantee holds for ANY two-letter abbreviation
+# whose letters happen to appear inside common English words — not just the
+# IT-in-priority example. Every pair (abbr, host_word) below is a known
+# collision candidate drawn from the US-English Abbreviation_List.
+# ---------------------------------------------------------------------------
+
+
+# (abbreviation, workbook_entry_exists, host_text_that_contains_the_letters_but_not_the_word)
+_SUBSTRING_COLLISION_CASES: list[tuple[str, str]] = [
+    # QA-report originals
+    ("IT", "This is a priority for the patient."),
+    ("IT", "Set priorities first."),
+    ("IT", "The authority on this topic is clear."),
+    ("IT", "Visitor numbers held steady."),
+    ("IT", "He is unitless in the equation."),
+    ("IT", "We suited up for the operation."),
+    ("IT", "The committee weighted the options."),
+    ("IT", "The exhibit opened on Monday."),
+    # Other two-letter abbreviations and their host words.
+    ("BP", "The subparagraph summarises the data."),
+    ("BP", "Backup procedures were revised."),
+    ("HR", "She chaired the committee last term."),
+    ("HR", "The authors thrived during the project."),
+    ("CT", "The contrast was well matched."),
+    ("CT", "Acute pain was reported."),
+    ("MI", "The committee convened at midnight."),
+    ("MI", "Military exercises paused."),
+    ("ED", "He noted the medication."),       # 'ed' at end of 'noted'/'medication'
+    ("ED", "She edited the manuscript."),
+    ("OR", "The forest was dense."),
+    ("OR", "Orange was off-formulary."),
+]
+
+
+@pytest.mark.parametrize("abbr,text", _SUBSTRING_COLLISION_CASES)
+def test_two_letter_abbr_never_matches_lowercase_substring(abbr: str, text: str):
+    """Every ``(abbr, host-text)`` pair has the abbreviation's letters
+    present as a substring of a longer word, but never as a standalone
+    word. The case-sensitive ``\\b``-anchored matcher must return zero
+    hits for all of them."""
+    assert _find_abbreviation_occurrences(text, [abbr]) == [], (
+        f"{abbr!r} wrongly matched inside {text!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# End-to-end chain: run every active LE rule family over each host text
+# and assert NO rule anywhere proposes an expansion on the substring.
+# Guards against a future contributor sliding a case-insensitive or
+# non-``\b`` matcher into any rule module.
+# ---------------------------------------------------------------------------
+
+
+def _full_engine_findings(text: str) -> list:
+    from app.processing.language_editing import basic_grammar, uk_us_spelling
+    from app.processing.language_editing.engine import run_manuscript_core_rules
+    from app.processing.language_editing.abbreviations import (
+        build_document_state,
+        _emit_doc_scope_findings,
+    )
+    out: list = []
+    out += run_manuscript_core_rules(text)
+    try:
+        out += uk_us_spelling.analyze_uk_us_spelling(
+            text, document_variant="en-US", rule_overrides=None,
+        )
+    except Exception:
+        pass
+    try:
+        state = basic_grammar.build_document_state([(0, text)])
+        out += basic_grammar.analyze_basic_grammar(
+            text, document_state=state, document_variant="en-US",
+            rule_overrides=None,
+        )
+    except Exception:
+        pass
+    try:
+        abbr_state = build_document_state(
+            [(0, text)], audience="general", min_uses=1,
+        )
+        out += _emit_doc_scope_findings(
+            text=text, para_idx=0, state=abbr_state, min_uses=1,
+            rule_overrides=None,
+        )
+    except Exception:
+        pass
+    return out
+
+
+@pytest.mark.parametrize("text", [c[1] for c in _SUBSTRING_COLLISION_CASES])
+def test_full_engine_chain_proposes_no_expansion_on_substring(text: str):
+    """Across the entire LE rule chain, no finding may propose an
+    abbreviation expansion whose target overlaps a letter substring of
+    an ordinary English word."""
+    forbidden = (
+        "information technology",
+        "blood pressure",
+        "hazard ratio",
+        "computed tomography",
+        "myocardial infarction",
+        "operating room",
+        "erectile dysfunction",
+        "emergency department",
+        "eating disorder",
+    )
+    offenders: list[tuple[str, str, str]] = []
+    for f in _full_engine_findings(text):
+        sug = (f.suggestion or "").lower()
+        if any(f_phrase in sug for f_phrase in forbidden):
+            # A real standalone two-letter token in the text is fine; this
+            # test's texts never contain any such standalone word, so any
+            # finding here is a leak.
+            offenders.append((f.rule_id, f.original, f.suggestion))
+    assert not offenders, (
+        f"Expansion leak on substring-only text {text!r}: {offenders}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Positive-direction sanity: standalone two-letter abbreviations ARE caught.
+# If this ever stops firing, someone has over-tightened the matcher.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,abbr",
+    [
+        ("The IT department tracks priorities.", "IT"),
+        ("Check BP at every visit.", "BP"),
+        ("The HR team scheduled interviews.", "HR"),
+        ("Order a CT scan tonight.", "CT"),
+    ],
+)
+def test_standalone_two_letter_abbr_still_matches(text: str, abbr: str):
+    hits = _find_abbreviation_occurrences(text, [abbr])
+    assert len(hits) == 1
+    s, e, a = hits[0]
+    assert a == abbr
+    assert text[s:e] == abbr

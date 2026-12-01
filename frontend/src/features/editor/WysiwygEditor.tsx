@@ -768,12 +768,41 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
     const prevInitialContentRef = useRef<string | null>(null);
 
+    // Load HTML into the editor WITHOUT triggering the TrackChanges plugin.
+    // TipTap's ``setContent`` dispatches a document-replacing transaction;
+    // the TC plugin's ``appendTransaction`` would otherwise iterate every
+    // step's new range and stamp the entire freshly-loaded document as an
+    // insertion (QA #26 "After saving the document, the document gets
+    // tracked fully"). The plugin reads ``extension.storage.enabled`` fresh
+    // on every transaction, so toggling it off → setContent → on contains
+    // the suppression to exactly the content-load call. User typing,
+    // Accept/Edit/Highlight, and all other real edits go through separate
+    // transactions and remain tracked normally.
+    const loadContentWithoutTracking = useCallback(
+      (html: string, options?: Record<string, unknown>) => {
+        if (!editor) return;
+        const tcStorage = (editor.storage as any)?.trackChanges;
+        const prevEnabled = tcStorage?.enabled;
+        try {
+          if (tcStorage) tcStorage.enabled = false;
+          if (options) {
+            (editor.commands as any).setContent(html, options);
+          } else {
+            editor.commands.setContent(html);
+          }
+        } finally {
+          if (tcStorage) tcStorage.enabled = prevEnabled;
+        }
+      },
+      [editor],
+    );
+
     // Initialize content or update when parent provides new content (e.g. after apply)
     useEffect(() => {
       if (editor && initialContent && initialContent !== prevInitialContentRef.current) {
         prevInitialContentRef.current = initialContent;
         contentInitialised.current = true;
-        editor.commands.setContent(initialContent);
+        loadContentWithoutTracking(initialContent);
         // Snapshot the baseline as plain-text paragraphs straight from the
         // initialContent prop. We deliberately do NOT use editor.getHTML()
         // here — at this moment TipTap has just finished setContent and a
@@ -806,7 +835,9 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
     // Eye toggle: switch between editable current view and read-only diff view.
     // setContent uses { emitUpdate: false } so the toggle never flags the
-    // document as dirty or fires onContentChange.
+    // document as dirty or fires onContentChange. Routed through
+    // ``loadContentWithoutTracking`` so the TC plugin doesn't stamp the
+    // swapped-in HTML as inserted (same mechanism as the initial load).
     const handleToggleReviewMode = useCallback(() => {
       if (!editor) return;
       if (!reviewMode) {
@@ -814,13 +845,16 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         const currentParas = extractParagraphs(preReviewHtmlRef.current);
         const diffHtml = buildReviewHtml(originalParagraphsRef.current, currentParas);
         editor.setEditable(false);
-        editor.commands.setContent(diffHtml, { emitUpdate: false });
+        loadContentWithoutTracking(diffHtml, { emitUpdate: false });
       } else {
-        editor.commands.setContent(preReviewHtmlRef.current || editor.getHTML(), { emitUpdate: false });
+        loadContentWithoutTracking(
+          preReviewHtmlRef.current || editor.getHTML(),
+          { emitUpdate: false },
+        );
         editor.setEditable(true);
       }
       setReviewMode((on) => !on);
-    }, [editor, reviewMode]);
+    }, [editor, reviewMode, loadContentWithoutTracking]);
 
     // Handle track changes. The TrackChanges plugin reads storage via the editor's
     // shared storage map (editor.storage.trackChanges) — that's the live, mutable
