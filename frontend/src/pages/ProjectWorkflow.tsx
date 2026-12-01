@@ -1151,7 +1151,7 @@ export function ProjectWorkflow() {
     .filter(c => c.chapters === 'Design')
     .sort(sortChapters), [chapters])
   const manuscriptChapters = useMemo(() => chapters
-    .filter(c => c.chapters !== 'Design' && !c.chapters.toLowerCase().includes('art'))
+    .filter(c => c.chapters !== 'Design' && c.chapters.trim().toLowerCase() !== 'ce support' && !c.chapters.toLowerCase().includes('art'))
     .sort(sortChapters), [chapters])
   const artChapters = useMemo(() => chapters
     .filter(c => c.chapters.toLowerCase().includes('art'))

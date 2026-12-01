@@ -614,7 +614,7 @@ export function ProjectPlanningPage() {
 
       const [chsRaw, masters, stageDetails, calData] = await Promise.all([
         chaptersApi.getByProject(projectCode)
-          .then(list => list.filter(c => c.chapters !== 'CE support'))
+          .then(list => list.filter(c => (c.chapters || '').trim().toLowerCase() !== 'ce support'))
           .catch(() => [] as Chapter[]),
         stagesApi.list().catch(() => [] as Stage[]),
         projectCode

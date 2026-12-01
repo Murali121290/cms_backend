@@ -2207,12 +2207,19 @@ def api_v2_project_bootstrap(
                 stage_level=1
             ))
     else:
-        # Delete if they exist
+        # Delete Design if disabled
         for row in db.query(_ChapterInfo).filter(
             _ChapterInfo.project == project.code,
-            _ChapterInfo.chapters.in_(["Design", "CE support"])
+            _ChapterInfo.chapters == "Design"
         ).all():
             db.delete(row)
+
+    # CE support is an asset folder (stylesheets/rules), not a workflow or planning chapter
+    for row in db.query(_ChapterInfo).filter(
+        _ChapterInfo.project == project.code,
+        _ChapterInfo.chapters.ilike("ce support")
+    ).all():
+        db.delete(row)
 
     # 2. Update/Setup Manuscript chapters
     _existing_ci = {
@@ -9782,7 +9789,7 @@ def api_v2_sync_chapters(project_id: int, db: Session = Depends(database.get_db)
     existing_nums = {ci.chapters for ci in db.query(ChapterInfo).filter(ChapterInfo.project == project.code).all()}
     created = 0
     for ch in cms_chapters:
-        if ch.chapters and ch.chapters not in existing_nums:
+        if ch.chapters and ch.chapters.strip().lower() != "ce support" and ch.chapters not in existing_nums:
             wf_name, start_stage = resolve_track_workflow(db, project, ch.chapters)
             db.add(ChapterInfo(
                 client=project.division_code or "",

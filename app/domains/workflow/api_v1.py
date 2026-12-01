@@ -543,10 +543,13 @@ def _send_planning_approved_email(
             seen_cc.add(hybrid_pm_email.lower())
             final_cc.append(hybrid_pm_email)
 
-        # 4. Fetch planning schedule details
-        sds = db.query(StageDetail).filter(
-            StageDetail.project == project.project_code
-        ).order_by(StageDetail.chapters.asc(), StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
+        # 4. Fetch planning schedule details (exclude non-chapter virtual folders like CE support)
+        sds = [
+            s for s in db.query(StageDetail).filter(
+                StageDetail.project == project.project_code
+            ).order_by(StageDetail.chapters.asc(), StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
+            if (s.chapters or "").strip().lower() != "ce support"
+        ]
 
         # Format helpers
         def _fmt_date(dt, default: Optional[str] = None):
@@ -981,6 +984,8 @@ def create_planning_rows(
 
     details = []
     for item in payload.items:
+        if (item.chapters or "").strip().lower() == "ce support":
+            continue
         existing = db.execute(
             select(StageDetail).where(
                 StageDetail.project == payload.project,
