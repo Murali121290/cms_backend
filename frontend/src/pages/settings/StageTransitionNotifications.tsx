@@ -36,6 +36,7 @@ import {
 import { useUsersStore } from '@/stores/usersStore'
 import { clientsApi, type Client } from '@/api/clients'
 import { workflowsApi, type WorkflowStage } from '@/api/workflows'
+import { stagesApi, type Stage } from '@/api/stages'
 import {
   transitionNotificationsApi,
   type CustomerSummary,
@@ -68,6 +69,7 @@ export function StageTransitionNotifications() {
   const [customers, setCustomers] = useState<CustomerSummary[]>([])
   const [clientsList, setClientsList] = useState<Client[]>([])
   const [allWorkflowStages, setAllWorkflowStages] = useState<WorkflowStage[]>([])
+  const [stageMasters, setStageMasters] = useState<Stage[]>([])
   const [variables, setVariables] = useState<TemplateVariable[]>([])
 
   // User Lead Searchable Dropdown state
@@ -169,16 +171,18 @@ export function StageTransitionNotifications() {
     async function loadInitial() {
       setLoading(true)
       try {
-        const [custList, vars, cList, wfList] = await Promise.all([
+        const [custList, vars, cList, wfList, sMasters] = await Promise.all([
           transitionNotificationsApi.listCustomers(),
           transitionNotificationsApi.getVariables(),
           clientsApi.list().catch(() => [] as Client[]),
           workflowsApi.getAllStages().catch(() => [] as WorkflowStage[]),
+          stagesApi.list().catch(() => [] as Stage[]),
         ])
         setCustomers(custList)
         setVariables(vars)
         setClientsList(cList)
         setAllWorkflowStages(wfList)
+        setStageMasters(sMasters)
         if (custList.length > 0) {
           setSelectedClientCode('default')
         }
@@ -707,6 +711,69 @@ export function StageTransitionNotifications() {
       return nameA.localeCompare(nameB)
     })
   }, [users, selectedClientCode, clientConfig, customers, clientsList])
+
+  // ── Stage Master configuration for currently open stage in drawer ──────────
+  const currentStageMaster = useMemo(() => {
+    if (!selectedStage) return null
+    return stageMasters.find(
+      s => s.stage_name.toLowerCase().trim() === selectedStage.toLowerCase().trim()
+    ) || null
+  }, [selectedStage, stageMasters])
+
+  // ── Users eligible as Individual Stage Owner for current stage ─────────────
+  // Filtered strictly to users matching the stage's owner role/designation mapped in Stage Management
+  const stageOwnerCandidates = useMemo(() => {
+    if (!currentStageMaster) return eligibleUsers
+
+    const ownerDesig = (currentStageMaster.owner_designation || '').trim()
+    const stageRoles = (currentStageMaster.roles || []).map(r => (r || '').trim()).filter(Boolean)
+
+    // Helper to normalize strings for comparison (lowercase, collapsed spaces, hyphens/underscores to spaces)
+    const norm = (s: string) => s.toLowerCase().replace(/[\s\-_]+/g, ' ').trim()
+    const expand = (s: string) =>
+      norm(s)
+        .replace(/\bprediting\b/g, 'pre editing')
+        .replace(/\bpreediting\b/g, 'pre editing')
+        .replace(/\bleader\b/g, 'lead')
+        .replace(/–/g, '-')
+
+    const matchesTarget = (userValue: string | undefined | null, target: string): boolean => {
+      if (!userValue || !target) return false
+      const uvNorm = norm(userValue)
+      const tgtNorm = norm(target)
+      if (uvNorm === tgtNorm) return true
+
+      const uvExp = expand(userValue)
+      const tgtExp = expand(target)
+      if (uvExp === tgtExp) return true
+      return false
+    }
+
+    const filtered = eligibleUsers.filter(u => {
+      // Gather all user's assigned roles, designations, and additional roles
+      const userAttributes: string[] = [
+        u.role,
+        u.designation,
+        ...(u.additional_roles || [])
+      ].filter((x): x is string => Boolean(x && x.trim()))
+
+      // 1. If stage has an explicit owner designation mapped in Stage Management
+      if (ownerDesig) {
+        return userAttributes.some(attr => matchesTarget(attr, ownerDesig))
+      }
+
+      // 2. If no owner_designation is configured in Stage Master, fall back to mapped stage roles
+      if (stageRoles.length > 0) {
+        return stageRoles.some(stRole =>
+          userAttributes.some(attr => matchesTarget(attr, stRole))
+        )
+      }
+
+      return true
+    })
+
+    return filtered
+  }, [eligibleUsers, currentStageMaster])
   const getOwnerDisplayName = useCallback((stageCfg: StageEmailConfig | undefined): string => {
     if (!stageCfg) return ''
     if (stageCfg.stage_owner_first_name && stageCfg.stage_owner_first_name.trim()) {
@@ -1479,11 +1546,23 @@ export function StageTransitionNotifications() {
                           <label className="text-[11px] font-semibold text-text flex items-center gap-1">
                             <User size={12} className="text-muted" /> Individual Stage Owner (Lead)
                           </label>
-                          {selectedClientCode !== 'default' && (
-                            <span className="text-[10px] text-muted font-normal">
-                              Filtered by customer access ({eligibleUsers.length})
-                            </span>
-                          )}
+                          <span className="text-[10px] text-muted font-normal">
+                            {currentStageMaster?.owner_designation ? (
+                              <span className="text-emerald-700 font-medium">
+                                Mapped: {currentStageMaster.owner_designation} ({stageOwnerCandidates.length})
+                              </span>
+                            ) : currentStageMaster?.roles && currentStageMaster.roles.length > 0 ? (
+                              <span>
+                                Stage roles ({stageOwnerCandidates.length})
+                              </span>
+                            ) : selectedClientCode !== 'default' ? (
+                              <span>
+                                Filtered ({stageOwnerCandidates.length})
+                              </span>
+                            ) : (
+                              <span>({stageOwnerCandidates.length})</span>
+                            )}
+                          </span>
                         </div>
 
                         {/* Searchable Custom Trigger Button */}
@@ -1568,20 +1647,23 @@ export function StageTransitionNotifications() {
 
                               {(() => {
                                 const q = ownerSearchQuery.trim().toLowerCase()
-                                const filtered = eligibleUsers.filter(u => {
+                                const filtered = stageOwnerCandidates.filter(u => {
                                   if (!q) return true
                                   const name = [u.first_name, u.last_name].filter(Boolean).join(' ').toLowerCase()
                                   const username = (u.user_name || '').toLowerCase()
                                   const email = (u.email || '').toLowerCase()
                                   const role = (u.role || '').toLowerCase()
-                                  return name.includes(q) || username.includes(q) || email.includes(q) || role.includes(q)
+                                  const desig = (u.designation || '').toLowerCase()
+                                  return name.includes(q) || username.includes(q) || email.includes(q) || role.includes(q) || desig.includes(q)
                                 })
 
                                 if (filtered.length === 0) {
                                   return (
                                     <div className="px-3 py-4 text-center text-xs text-muted">
-                                      {eligibleUsers.length === 0
-                                        ? 'No users have access configured for this customer.'
+                                      {stageOwnerCandidates.length === 0
+                                        ? currentStageMaster?.owner_designation
+                                          ? `No active users match stage owner role "${currentStageMaster.owner_designation}".`
+                                          : 'No matching users found for this stage.'
                                         : 'No matching users found.'}
                                     </div>
                                   )
@@ -1613,7 +1695,7 @@ export function StageTransitionNotifications() {
                                           <span className="text-[10px] text-muted font-mono">({u.user_name})</span>
                                         </div>
                                         <span className="text-[10px] text-muted truncate">
-                                          {u.email || 'No email'}{u.role ? ` • ${u.role}` : ''}
+                                          {u.email || 'No email'}{u.role ? ` • ${u.role}` : ''}{u.designation && u.designation !== u.role ? ` (${u.designation})` : ''}
                                         </span>
                                       </div>
                                       {isSelected && <Check size={12} className="text-primary shrink-0" />}

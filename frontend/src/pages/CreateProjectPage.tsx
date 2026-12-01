@@ -474,8 +474,12 @@ export function CreateProjectPage() {
     const c = clients.find(x => x.id === id)
     if (c) {
       set('client_name', c.name_company ?? c.company ?? [c.first_name, c.surname].filter(Boolean).join(' ') ?? '')
-      set('division_code', c.division ?? '',)
+      set('division_code', c.division ?? '')
       set('customer_contact', c.email ?? c.phone_main ?? '')
+    } else {
+      set('client_name', '')
+      set('division_code', '')
+      set('customer_contact', '')
     }
   }
 
@@ -588,21 +592,38 @@ export function CreateProjectPage() {
     return map
   }, [allWorkflowStages])
 
-  // Filter workflows available to the selected division code (or all if none restricted)
+  const selectedDivisionCode = useMemo(() => {
+    const fromForm = form.division_code?.trim()
+    if (fromForm) return fromForm
+    if (form.client_id) {
+      const c = clients.find(x => x.id === form.client_id)
+      return c?.division?.trim() ?? ''
+    }
+    return ''
+  }, [form.division_code, form.client_id, clients])
+
+  // Filter strictly to active workflows mapped to the selected client's division code
   const workflowNames = useMemo(() => {
+    const divCode = selectedDivisionCode.toLowerCase()
+    if (!divCode) return []
+
     return Array.from(workflowMap.entries())
       .filter(([_, stages]) => {
-        const divs = stages[0]?.division_codes ?? []
-        // If no division restrictions are set, it is globally available
-        if (divs.length === 0) return true
-
-        // Check matching division_code
-        return form.division_code
-          ? divs.some(d => d.trim().toLowerCase() === form.division_code?.trim().toLowerCase())
-          : true
+        if (stages[0]?.active_status === false) return false
+        const divs = stages.flatMap(s => s.division_codes ?? [])
+        return divs.some(d => d.trim().toLowerCase() === divCode)
       })
       .map(([name]) => name)
-  }, [workflowMap, form.division_code])
+      .sort((a, b) => a.localeCompare(b))
+  }, [workflowMap, selectedDivisionCode])
+
+  // Clear selected track workflows if they are not mapped to the current client
+  useEffect(() => {
+    const allowed = new Set(workflowNames)
+    if (designWfName && !allowed.has(designWfName)) setDesignWfName('')
+    if (msWfName && !allowed.has(msWfName)) setMsWfName('')
+    if (artWfName && !allowed.has(artWfName)) setArtWfName('')
+  }, [workflowNames, designWfName, msWfName, artWfName])
 
   function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
     const hasLinks = stages.some(s => s.previous_stage || s.next_stage)
@@ -1114,6 +1135,15 @@ export function CreateProjectPage() {
               <p className="text-xs text-muted">
                 Configure separate workflows and due dates for each file track (Design, Manuscript, Art). Toggle tracks as needed.
               </p>
+              {!selectedDivisionCode ? (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Select a client above to view workflows mapped to that client.
+                </p>
+              ) : workflowNames.length === 0 ? (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  No workflows are mapped to client division <span className="font-semibold">{selectedDivisionCode}</span>. Map workflows in Settings &rarr; Workflow Management.
+                </p>
+              ) : null}
 
               {/* Design Track */}
               <div className={`p-4 rounded-xl border transition-all ${designWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
