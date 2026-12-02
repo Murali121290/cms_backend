@@ -60,6 +60,125 @@ CAPTION_STYLE_KEYWORDS = (
     "tablecaption",
 )
 REFERENCE_STYLE_KEYWORDS = ("bibliography", "references", "workcited", "literaturecited", "ref-list")
+# Tagged reference styles: REF, REF-U (unnumbered), REF-N (numbered), REF_1, "Ref Text" …
+_REFERENCE_STYLE_RE = re.compile(r"^ref(?:[-_ ]|\d|$)")
+# Invisible characters that split words for regexes (soft hyphen, zero-width space/joiner,
+# word joiner, BOM). They are removed from the analysed text so "b­one" stays "bone".
+_INVISIBLE_RE = re.compile("[­​‌‍⁠﻿]")
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_W = "{%s}" % _W_NS
+
+
+def _on(rpr, name: str) -> bool:
+    el = rpr.find(_W + name) if rpr is not None else None
+    if el is None:
+        return False
+    val = el.get(_W + "val")
+    return val not in ("0", "false", "off", "none")
+
+
+def _style_flags(style) -> str:
+    """Italic / bold flags a character style or paragraph style gives (followed up the base chain)."""
+    flags = ""
+    seen = 0
+    while style is not None and seen < 8:
+        font = getattr(style, "font", None)
+        if font is not None:
+            if font.italic and "i" not in flags:
+                flags += "i"
+            if font.bold and "b" not in flags:
+                flags += "b"
+        style = getattr(style, "base_style", None)
+        seen += 1
+    return flags
+
+
+def paragraph_text_fmt(p) -> tuple[str, list[str]]:
+    """Visible text of a paragraph, as Word shows it with tracked changes, plus per-char formatting.
+
+    python-docx's ``Paragraph.text`` only reads runs that sit directly under the
+    paragraph or a hyperlink, so text inside tracked insertions (w:ins), smart tags,
+    content controls (w:sdt) and simple fields is dropped ("b" inserted before "one"
+    gives "one density"). Deleted text (w:del, w:moveFrom) and text boxes are skipped.
+    Formatting flags per char: "i" italic, "b" bold, "^" superscript, "_" subscript.
+    """
+    chars: list[str] = []
+    fmts: list[str] = []
+    skip_tags = {_W + "del", _W + "moveFrom", _W + "txbxContent"}
+    try:
+        para_flags = _style_flags(p.style) if p.style is not None else ""
+    except Exception:
+        para_flags = ""
+    styles_part = None
+    try:
+        styles_part = p.part.document.styles
+    except Exception:
+        pass
+
+    def run_flags(r) -> str:
+        rpr = r.find(_W + "rPr")
+        flags = para_flags
+        if rpr is not None:
+            rstyle = rpr.find(_W + "rStyle")
+            if rstyle is not None and styles_part is not None:
+                try:
+                    from docx.styles.style import StyleFactory
+                    el = styles_part.element.get_by_id(rstyle.get(_W + "val"))
+                    if el is not None:
+                        flags += _style_flags(StyleFactory(el))
+                except Exception:
+                    pass
+            for tag, flag in (("i", "i"), ("b", "b")):
+                el = rpr.find(_W + tag)
+                if el is not None:
+                    flags = flags.replace(flag, "")
+                    if _on(rpr, tag):
+                        flags += flag
+            va = rpr.find(_W + "vertAlign")
+            if va is not None:
+                v = va.get(_W + "val")
+                flags += "^" if v == "superscript" else "_" if v == "subscript" else ""
+        return "".join(sorted(set(flags)))
+
+    def add(text: str, flags: str) -> None:
+        chars.append(text)
+        fmts.extend([flags] * len(text))
+
+    def walk(el, flags: str) -> None:
+        for child in el:
+            tag = child.tag
+            if not isinstance(tag, str) or tag in skip_tags:
+                continue
+            if tag == _W + "r":
+                walk(child, run_flags(child))
+            elif tag == _W + "t":
+                add(child.text or "", flags)
+            elif tag == _W + "tab":
+                add("\t", flags)
+            elif tag in (_W + "br", _W + "cr"):
+                add("\n", flags)
+            elif tag == _W + "noBreakHyphen":
+                add("-", flags)
+            elif tag in (_W + "p", _W + "rPr", _W + "pPr"):
+                continue  # nested paragraph (text box) / properties: not text
+            else:
+                walk(child, flags)
+
+    try:
+        walk(p._p, para_flags)
+    except Exception:
+        t = p.text or ""
+        return t, []
+    text = "".join(chars)
+    if _INVISIBLE_RE.search(text):
+        keep = [k for k, ch in enumerate(text) if not _INVISIBLE_RE.match(ch)]
+        text = "".join(text[k] for k in keep)
+        fmts = [fmts[k] for k in keep]
+    return text, fmts
+
+
+def paragraph_text(p) -> str:
+    return paragraph_text_fmt(p)[0]
 HEADING_STYLE_PREFIX = "heading"
 
 # Headings that mark the start of a reference list (case-insensitive contains).
@@ -109,6 +228,22 @@ class Segment:
     # quote/extract/caption/ref zone and must NOT be matched.
     mask: list[bool] = field(default_factory=list)
     region: str = "body"
+    # Per-character run formatting into `text`: "i" italic, "b" bold, "^" superscript,
+    # "_" subscript (a string of those flags per char). Empty when unknown (footnotes, tests).
+    fmt: list[str] = field(default_factory=list)
+
+    def is_italic(self, start: int, end: int) -> bool | None:
+        """True / False when every char in [start, end) is / is not italic; None when unknown or mixed."""
+        if not self.fmt or end > len(self.fmt):
+            return None
+        flags = {"i" in self.fmt[k] for k in range(start, end)}
+        return flags.pop() if len(flags) == 1 else None
+
+    def is_bold(self, start: int, end: int) -> bool | None:
+        if not self.fmt or end > len(self.fmt):
+            return None
+        flags = {"b" in self.fmt[k] for k in range(start, end)}
+        return flags.pop() if len(flags) == 1 else None
 
     def to_dict(self) -> dict:
         return {
@@ -231,8 +366,9 @@ _CITATION_PATTERNS = [
         r"\)",
         re.IGNORECASE,
     ),
-    # Short numeric parenthetical (1) (12) (a) (i) â€” only single token inside
-    re.compile(r"\(\d{1,3}\)"),
+    # Year in parentheses after an author outside them: "The CDC (2020)", "AAP (2016, p. 12)".
+    # (Run-in list markers "(1)" "(2)" are NOT masked: rule R117 checks them.)
+    re.compile(r"\(\s?(?:1[89]|20)\d{2}[a-z]?(?:\s*[,;][^()]{0,40})?\)"),
 ]
 
 
@@ -286,7 +422,9 @@ def is_caption_paragraph(text: str, style_name: str = "") -> bool:
     if len(t_norm.splitlines()) > 7:
         return False
 
-    match = re.match(r'(?i)^(figure|fig\.|table|tab\.|box|exhibit|appendix|case\s+study)\s+([0-9]+(?:[.\-][0-9]+)*[a-zA-Z]?)(.*)', t_norm)
+    # The optional part letter ("Figure 3a") must not take the first letter of a caption run
+    # into the number ("Figure 14.2Parental beliefs": label and text merged, still a caption).
+    match = re.match(r'(?i)^(figure|fig\.|table|tab\.|box|exhibit|appendix|case\s+study)\s+([0-9]+(?:[.\-][0-9]+)*(?:[a-zA-Z](?![a-z]))?)(.*)', t_norm)
     if match:
         if has_title_tag or has_type_tag:
             return True
@@ -315,7 +453,7 @@ def _classify_paragraph(style_name: str, text: str) -> tuple[bool, str]:
     style_lower = (style_name or "").lower()
     if any(k in style_lower for k in EXTRACT_STYLE_KEYWORDS):
         return True, "extract"
-    if any(k in style_lower for k in REFERENCE_STYLE_KEYWORDS):
+    if any(k in style_lower for k in REFERENCE_STYLE_KEYWORDS) or _REFERENCE_STYLE_RE.match(style_lower):
         return True, "reference"
         
     if is_caption_paragraph(text, style_name) or any(k in style_lower for k in CAPTION_STYLE_KEYWORDS):
@@ -397,7 +535,7 @@ def extract_segments(
     # Otherwise, chapter files start in "body" by default.
     starts_with_front = False
     for _, p in body_paragraphs[:15]:
-        t_low = (p.text or "").lower()
+        t_low = paragraph_text(p).lower()
         if "<front>" in t_low:
             starts_with_front = True
             break
@@ -408,23 +546,38 @@ def extract_segments(
     current_page = 1
     running_word_count = 0
     in_reference_block = False
+    explicit_ref_block = False  # opened by a <ref-open> tag: ends only at <ref-close>
     in_extract_tag_block = False
     current_region = "front" if starts_with_front else "body"
+    explicit_front = False  # inside an explicit <front> tag block: ends only at <body> / </front>
     para_idx = 0
 
     for source, p in body_paragraphs:
-        text = (p.text or "").rstrip()
+        text, text_fmt = paragraph_text_fmt(p)
+        text = text.rstrip()
+        text_fmt = text_fmt[:len(text)] if len(text_fmt) >= len(text) else []
         text_lower = text.lower()
         style_name = p.style.name if p.style else ""
 
-        # Update region state based on explicitly typed markup tags or chapter headers
+        # Update region state based on explicitly typed markup tags or chapter headers.
+        # An explicit <front> … <body> block (chapter opener, contents list <COUT>) is front
+        # matter up to <body> / </front>: the <CN>, <CT>, <H1> tags inside it do not end it,
+        # so no Technical Edit rule runs on the contents list.
         if "<front>" in text_lower:
             current_region = "front"
-        elif "<body>" in text_lower or "<cn>" in text_lower or "<ct>" in text_lower or "<chapter-open>" in text_lower:
+            explicit_front = True
+        elif "<body>" in text_lower or "</front>" in text_lower:
+            explicit_front = False
+            if not in_reference_block:
+                current_region = "body"
+        elif explicit_front:
+            pass
+        elif "<cn>" in text_lower or "<ct>" in text_lower or "<chapter-open>" in text_lower:
             if not in_reference_block:
                 current_region = "body"
         elif "<ref-open>" in text_lower:
             in_reference_block = True
+            explicit_ref_block = True
             current_region = "references"
         elif current_region == "front" and ("<h1" in text_lower or "<h2" in text_lower):
             if not in_reference_block:
@@ -441,11 +594,16 @@ def extract_segments(
         if breaks:
             current_page += breaks
 
-        # Stop reference block if we hit <ref-close> or a caption-like paragraph
+        # Stop the reference block at <ref-close> (AFTER this paragraph: the last reference
+        # often shares its line with the closing tag) or, for a block opened by a heading,
+        # at a caption-like paragraph / closing box tag / new heading. A block opened with an
+        # explicit <ref-open> tag only ends at <ref-close>.
+        close_ref_after = False
         if in_reference_block:
             if "<ref-close>" in text.lower():
-                in_reference_block = False
-                current_region = "body"
+                close_ref_after = True
+            elif explicit_ref_block:
+                pass
             elif re.match(r"^\s*(?:figure|table|box)\b", text, re.IGNORECASE):
                 in_reference_block = False
             elif _REFERENCE_BLOCK_END_RE.match(text):
@@ -457,6 +615,9 @@ def extract_segments(
 
         if not text.strip():
             para_idx += 1
+            if close_ref_after:
+                in_reference_block = explicit_ref_block = False
+                current_region = "body"
             continue
 
         excluded, reason = _classify_paragraph(style_name, text)
@@ -475,7 +636,10 @@ def extract_segments(
         # Heading paragraphs still get scanned (titles can have issues), but we
         # don't mark them excluded. Footnote markers inside body text stay too.
         # Table cells get their own region ("table") instead of inheriting document region
-        seg_region = "table" if source == "table" else current_region
+        # (a table inside a reference block stays a reference)
+        seg_region = "table" if source == "table" and not in_reference_block else current_region
+        if in_reference_block:
+            seg_region = "references"
 
         seg = Segment(
             chapter_index=chapter_index,
@@ -488,6 +652,7 @@ def extract_segments(
             excluded=excluded,
             exclude_reason=reason,
             region=seg_region,
+            fmt=text_fmt,
         )
 
         # Quote + citation masking overlays the segment even if not fully excluded.
@@ -504,6 +669,9 @@ def extract_segments(
             current_page += running_word_count // WORDS_PER_PAGE_FALLBACK
             running_word_count %= WORDS_PER_PAGE_FALLBACK
 
+        if close_ref_after:
+            in_reference_block = explicit_ref_block = False
+            current_region = "body"
         para_idx += 1
 
     # Footnotes and endnotes â€” these get their own segments, NOT excluded by

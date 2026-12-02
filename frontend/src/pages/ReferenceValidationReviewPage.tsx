@@ -25,6 +25,7 @@ import {
   CornerDownRight,
   RotateCcw,
   ArrowLeftRight,
+  MessageSquare,
 } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -34,7 +35,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { uiPaths } from "@/utils/appPaths";
-import { WysiwygEditor, type WysiwygEditorHandle, ChangesReviewPanel } from "@/features/editor";
+import { WysiwygEditor, type WysiwygEditorHandle, ChangesReviewPanel, CommentsPanel, ReviewStageProvider } from "@/features/editor";
 import { LockBanner, useFileEditLock } from "@/features/fileLocks";
 import { useSessionStore } from "@/stores/sessionStore";
 import {
@@ -92,7 +93,7 @@ export function ReferenceValidationReviewPage() {
   const [appliedFixes, setAppliedFixes] = useState<Set<string>>(new Set());
 
   // Tab
-  const [activeTab, setActiveTab] = useState<"citations" | "structuring" | "logs" | "trackedChanges" | "issues" | "missing">("citations");
+  const [activeTab, setActiveTab] = useState<"citations" | "structuring" | "logs" | "trackedChanges" | "comments" | "issues" | "missing">("citations");
   const viewer = useSessionStore((s) => s.viewer);
 
   // Tab 1 — Citations
@@ -238,7 +239,8 @@ export function ReferenceValidationReviewPage() {
   useEffect(() => {
     pageRootRef.current?.closest(".overflow-y-auto")?.scrollTo({ top: 0 });
   }, [isFullscreen]);
-  const [trackChangesEnabled, setTrackChangesEnabled] = useState(false);
+  // Track Changes is on by default on every review page (the toggle stays)
+  const [trackChangesEnabled, setTrackChangesEnabled] = useState(true);
   const [selectedCitationText, setSelectedCitationText] = useState<string | null>(null);
   const [isRefetching, setIsRefetching] = useState(false);
   const [lastValidatedAt, setLastValidatedAt] = useState<Date | null>(null);
@@ -1396,6 +1398,7 @@ export function ReferenceValidationReviewPage() {
   });
 
   return (
+    <ReviewStageProvider stage="reference">
     <main ref={pageRootRef} className={`page-enter min-h-screen bg-surface-100 flex flex-col ${isFullscreen ? "p-2" : "px-4 pt-3 pb-4"}`}>
       {isFullscreen && (
         <div className="fixed top-4 right-4 z-50">
@@ -1541,6 +1544,7 @@ export function ReferenceValidationReviewPage() {
                 charStyles={review.styles}
                 onActiveCharStyleChange={setActiveStyleUnderCursor}
                 currentUser={viewer?.username}
+                stage="reference"
                 fileId={normalizedFileId?.toString()}
               />
             </div>
@@ -1749,6 +1753,17 @@ export function ReferenceValidationReviewPage() {
                   >
                     <ArrowLeftRight className={iconCls("trackedChanges", "text-accent", "text-navy-500/70")} />
                     <span className="truncate max-w-full leading-none">Changes</span>
+                  </button>
+
+                  <button
+                    role="tab"
+                    aria-selected={activeTab === "comments"}
+                    title="Comments from the Word file and every stage"
+                    onClick={() => setActiveTab("comments")}
+                    className={tabCls("comments")}
+                  >
+                    <MessageSquare className={iconCls("comments", "text-accent", "text-navy-500/70")} />
+                    <span className="truncate max-w-full leading-none">Comments</span>
                   </button>
 
                   {issueCount > 0 && (
@@ -3089,6 +3104,13 @@ export function ReferenceValidationReviewPage() {
                 </div>
               )}
 
+              {/* ─── TAB: COMMENTS (Word comments + every stage's, replies, restore) ─── */}
+              {activeTab === "comments" && (
+                <div className="page-enter h-full overflow-y-auto bg-white">
+                  <CommentsPanel fileId={normalizedFileId} editorRef={editorRef} />
+                </div>
+              )}
+
             </div>
           </div>
         </div>
@@ -3119,7 +3141,7 @@ export function ReferenceValidationReviewPage() {
             originalText={editingEntry.originalText}
             originalHtml={editingEntryHtml}
             detectedStyle={detectedStyle}
-            currentUser={viewer?.username || "Editor"}
+            currentUser="S4c_Reference"
             onClose={() => {
               setIsEditModalOpen(false);
               setEditingEntry(null);
@@ -3139,6 +3161,7 @@ export function ReferenceValidationReviewPage() {
         )}
       </div>
     </main>
+    </ReviewStageProvider>
   );
 }
 

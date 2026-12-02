@@ -43,6 +43,11 @@ class Finding:
     # "error" | "compliant" | "query" | "flag" | "off" (see ce_rules.choose_replacement)
     ce_status: str = ""
     suggestion: str | None = None  # the selected option's form, also for suggest-only rules
+    # Formatting options: {"1": {"italic": True}, …}; current_format = the surface's
+    # formatting when the extractor knew it; replacement_format = the format the fix applies.
+    option_formats: dict = field(default_factory=dict)
+    current_format: dict | None = None
+    replacement_format: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -77,6 +82,9 @@ class Finding:
             "in_checklist": self.in_checklist,
             "ce_status": self.ce_status,
             "suggestion": self.suggestion,
+            "option_formats": self.option_formats,
+            "current_format": self.current_format,
+            "replacement_format": self.replacement_format,
         }
 
 

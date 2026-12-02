@@ -118,10 +118,11 @@ export async function getReferenceReview(fileId: number, style?: string, citatio
   return response.data;
 }
 
-export async function saveReferenceReview(saveEndpoint: string, htmlContent: string) {
+export async function saveReferenceReview(saveEndpoint: string, htmlContent: string, trackChanges?: boolean) {
+  // Reference Validation stage: new tracked changes / comments are signed S4c_Reference
   const response = await apiClient.post<ReferenceSaveResponse>(
     saveEndpoint,
-    { html_content: htmlContent }
+    { html_content: htmlContent, stage: "reference", track_changes: trackChanges ?? null }
   );
   return response.data;
 }

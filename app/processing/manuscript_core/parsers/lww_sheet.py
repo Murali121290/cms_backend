@@ -155,6 +155,7 @@ def _has(v: str, *words: str) -> bool:
 @matcher(r"^(?:year|month|week|day|hour|minute|second)s?$", emits=((4, 1),))
 def _units_tables(v, vl, row, ctx):
     unit = row.label.strip().lower().rstrip("s")
+    # Applied to time units in tables by rules/quantity.py (R4): "12 hrs" -> "12 h"
     ctx.profile.setdefault("unit_style", {}).setdefault("abbreviations", {})[unit] = v.strip()
     return Hit(4, 1, f"{unit} → {v.strip()} in tables")
 
@@ -214,13 +215,21 @@ def _micro(v, vl, row, ctx):
     return None
 
 
-@matcher(r".", section=r"unit preferences", emits=((2, 1),))
+@matcher(r".", section=r"unit preferences", emits=((2, 1), (143, 1), (143, 2)))
 def _unit_preferences(v, vl, row, ctx):
     name = row.label.strip()
+    if re.search(r"micro", name, re.I):
+        # A sheet may type the micro sign as capital Greek Mu ("Μm", U+039C): it means μ
+        v = re.sub(r"^\s*[Μµ]", "μ", v)
+        vl = v.lower()
+    hits = [Hit(2, 1, f"Unit symbols as listed ({name}: {v.strip()})", 0.8)]
     if re.search(r"mm\s?hg", name, re.I):
         ctx.profile.setdefault("unit_style", {})["pressure"] = v.strip()
+        if re.search(r"mm\s+hg", vl):
+            hits.append(Hit(143, 1, "mm Hg (spaced)"))
+        elif "mmhg" in vl:
+            hits.append(Hit(143, 2, "mmHg (closed)"))
     ctx.profile.setdefault("unit_style", {}).setdefault("preferred", {})[name] = v.strip()
-    hits = [Hit(2, 1, f"Unit symbols as listed ({name}: {v.strip()})", 0.8)]
     micro = _micro(v, vl, row, ctx) if re.search(r"micro", name, re.I) else None
     return hits + ([micro] if micro else [])
 
@@ -311,18 +320,28 @@ def _currency(v, vl, row, ctx):
     return Hit(21, 1, "Currency symbol before the amount", 0.9)
 
 
-@matcher(r"statistic|p value|p-value|probability|p/p", emits=((25, 1), (25, 2), (25, 4)))
+def _p_style_hit(upper: bool, vl: str) -> Hit:
+    """R142 P value style. AMA / APA set P values in italics unless the sheet says roman."""
+    italic = not re.search(r"\broman\b|not\s+italic|upright", vl)
+    opt = (1 if upper else 2) if italic else (3 if upper else 4)
+    return Hit(142, opt, f"{'Upper' if upper else 'Lower'} case {'italic' if italic else 'roman'} P value")
+
+
+@matcher(r"statistic|p value|p-value|probability|p/p",
+         emits=((25, 1), (25, 2), (25, 4), (142, 1), (142, 2), (142, 3), (142, 4)))
 def _stats(v, vl, row, ctx):
     m = re.search(r"\b([Pp])\s*[<=>≤≥]\s*(0?)\.\d", v)
     if m:
         upper, zero = m.group(1) == "P", bool(m.group(2))
         if zero:
-            return Hit(25, 4, "p with leading zero") if not upper else Hit(25, 2, "Uppercase P", 0.8)
-        return Hit(25, 2 if upper else 1, "Uppercase P, no leading zero" if upper else "Lowercase p, no leading zero")
+            hit = Hit(25, 4, "p with leading zero") if not upper else Hit(25, 2, "Uppercase P", 0.8)
+        else:
+            hit = Hit(25, 2 if upper else 1, "Uppercase P, no leading zero" if upper else "Lowercase p, no leading zero")
+        return [hit, _p_style_hit(upper, vl)]
     if re.search(r"uppercase\s+[“\"']?p", vl):
-        return Hit(25, 2, "Uppercase P")
+        return [Hit(25, 2, "Uppercase P"), _p_style_hit(True, vl)]
     if re.search(r"lowercase\s+[“\"']?p", vl):
-        return Hit(25, 1, "Lowercase p")
+        return [Hit(25, 1, "Lowercase p"), _p_style_hit(False, vl)]
     return None
 
 
@@ -488,12 +507,17 @@ def _table_footnotes(v, vl, row, ctx):
     return hits
 
 
-@matcher(r"figure parts|part label", emits=((114, 1), (114, 2)))
+@matcher(r"figure parts|part label", emits=((114, 1), (114, 2), (114, 4), (114, 6)))
 def _figure_parts(v, vl, row, ctx):
+    # The "caption style / part label style" row only shows an example caption: weaker evidence
+    conf = 0.7 if "caption" in row.label.lower() else 0.95
     if re.search(r"\b[A-D], [A-D]\b|\([A-D]\)", v):
-        return Hit(114, 1, "Uppercase part labels (A, B)")
+        if "bold" in vl:
+            # "(A) bold" keeps the parentheses; "A, B, C (bold the part labels)" has none
+            return Hit(114, 4 if re.search(r"\([A-D]\)", v) else 6, "Bold uppercase part labels", conf)
+        return Hit(114, 1, "Uppercase part labels (A, B)", conf)
     if re.search(r"\b[a-d], [a-d]\b|\([a-d]\)", v):
-        return Hit(114, 2, "Lowercase part labels (a, b)")
+        return Hit(114, 2, "Lowercase part labels (a, b)", conf)
     return None
 
 

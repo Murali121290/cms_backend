@@ -3,7 +3,7 @@ import { saveFileXhtml } from "@/api/technicalReview";
 import { getApiErrorMessage } from "@/api/client";
 import { useState } from "react";
 
-export function useEditorSave(fileId: number | null) {
+export function useEditorSave(fileId: number | null, stage?: string | null) {
   const queryClient = useQueryClient();
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -11,7 +11,7 @@ export function useEditorSave(fileId: number | null) {
   const mutation = useMutation({
     mutationFn: async (htmlContent: string) => {
       if (!fileId) throw new Error("No file ID");
-      return saveFileXhtml(fileId, htmlContent);
+      return saveFileXhtml(fileId, htmlContent, { stage });
     },
     onSuccess: async () => {
       setStatusMessage("Document saved and converted to DOCX");

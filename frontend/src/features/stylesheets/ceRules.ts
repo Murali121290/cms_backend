@@ -155,6 +155,9 @@ export const HOUSE_STYLE_PRESETS: HouseStylePreset[] = [
       17: { option: 2 }, // October 10, 2026
       19: { option: 3 }, // 3:30 PM / 3:30 pm
       35: { option: 1 }, // e.g.,
+      117: { option: 1 }, // run-in lists (a), (b)
+      142: { option: 1 }, // P value: italic capital P
+      143: { option: 1 }, // mm Hg spaced
     },
   },
   {
@@ -185,6 +188,8 @@ export const HOUSE_STYLE_PRESETS: HouseStylePreset[] = [
       17: { option: 2 }, // October 10, 2026
       19: { option: 1 }, // 3:30 p.m.
       35: { option: 1 }, // e.g.,
+      117: { option: 1 }, // run-in lists (a), (b)
+      142: { option: 2 }, // p value: italic lower case p
     },
   },
   {

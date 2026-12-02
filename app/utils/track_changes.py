@@ -22,7 +22,7 @@ def get_unique_id():
     # Word IDs usually should be unique.
     return str(random.randint(1, 2147483647))
 
-def add_tracked_text(paragraph, text, style=None, author="RefBot", date=None, color=None, doc=None):
+def add_tracked_text(paragraph, text, style=None, author="S4c_Reference", date=None, color=None, doc=None):
     """
     Appends a new run with `text` inside a <w:ins> element to `paragraph`.
     Simulates "Track Changes" insertion.
@@ -101,7 +101,7 @@ def add_tracked_text(paragraph, text, style=None, author="RefBot", date=None, co
     paragraph._element.append(ins)
     return ins
 
-def wrap_paragraph_content_in_del(paragraph, author="RefBot", date=None):
+def wrap_paragraph_content_in_del(paragraph, author="S4c_Reference", date=None):
     """
     Moves ALL existing children (runs, hyperlinks) of a paragraph into a <w:del> tag.
     Excludes pPr (properties).
@@ -139,7 +139,7 @@ def wrap_paragraph_content_in_del(paragraph, author="RefBot", date=None):
     # Append del to p
     p.append(del_tag)
 
-def delete_tracked_run(paragraph, run, author="RefBot", date=None):
+def delete_tracked_run(paragraph, run, author="S4c_Reference", date=None):
     """
     Wraps an existing `run` element in a <w:del> tag.
     Simulates "Track Changes" deletion.
@@ -178,7 +178,7 @@ def delete_tracked_run(paragraph, run, author="RefBot", date=None):
     
     return True
 
-def add_tracked_deletion(paragraph, text, author="RefBot", date=None, doc=None):
+def add_tracked_deletion(paragraph, text, author="S4c_Reference", date=None, doc=None):
     """
     Appends a NEW <w:del> element containing `text` to `paragraph`.
     Useful when reconstructing a paragraph from diffs (inserting 'deleted' history).
@@ -217,5 +217,5 @@ def add_tracked_deletion(paragraph, text, author="RefBot", date=None, doc=None):
     paragraph._element.append(del_tag)
     return del_tag
 
-def add_tracked_run(paragraph, text, style=None, author="RefBot", date=None, color=None, doc=None):
+def add_tracked_run(paragraph, text, style=None, author="S4c_Reference", date=None, color=None, doc=None):
     return add_tracked_text(paragraph, text, style, author, date, color, doc)

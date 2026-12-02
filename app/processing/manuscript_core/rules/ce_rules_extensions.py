@@ -91,6 +91,9 @@ EXTRA_TE_RULE_IDS: dict[int, list[str]] = {
     46: ["product_name"],
     47: ["wordlist_variant", "org_name_variant"],
     70: ["heading_case_check"],
+    # Combined quantity findings (rules/quantity.py); the other rules ride as steps
+    14: ["quantity_range"],  # R133 lists "quantity_per" itself (a rule 92+)
+    4: ["quantity_time"],    # time units in tables: 6 mo, 1 y, 2 wk, 3 d, 12 h, 30 min, 45 sec
 }
 
 # Detector rule_ids moved from a workbook rule to a dedicated rule (the workbook rule's
@@ -186,7 +189,9 @@ NEW_RULES: list[dict] = [
           [("'s", "Rogers's"), ("Apostrophe only", "Rogers'"), ("Query author", "AQ")],
           ["possessive_s"], behaviour="Flag and suggest"),
     _rule(114, "Figure Part Labels", _GROUP_ELEM, "Figure parts in captions as uppercase letters (A), (B).",
-          [("Uppercase", "(A)"), ("Lowercase", "(a)"), ("Query author", "AQ")], ["figure_part_label"]),
+          [("Uppercase", "(A)"), ("Lowercase", "(a)"), ("Query author", "AQ"),
+           ("Bold label and parentheses", "(A) bold"), ("Parentheses, not bold", "(A)"),
+           ("Bold label, no parentheses", "A. bold")], ["figure_part_label"]),
     _rule(115, "Source and Credit Lines", _GROUP_ELEM,
           "Source lines start 'Source:'; 'and' not '&'; no stock-site names (Wikipedia, Shutterstock).",
           [("Source: From/Adapted from", "Source: Adapted from …"), ("Keep", "as supplied"), ("Query author", "AQ")],
@@ -254,8 +259,9 @@ NEW_RULES: list[dict] = [
           ["para_no_full_stop"], behaviour="Flag and suggest", detectable="flag"),
     _rule(133, "'per' and Slash", _GROUP_NUM,
           "Use 'per' in text and slash with units (6 mg/hr).",
-          [("per in text, slash in units", "6 mg/hr"), ("Slash throughout", "6 mg/hr; km/h"), ("Query author", "AQ")],
-          ["per_word", "virgule_slash"]),
+          [("per in text, slash with units", "60 per minute; 80 mL/kg"), ("Slash throughout", "60/min; 80 mL/kg"),
+           ("Query author", "AQ"), ("per throughout", "60 per minute; 80 mL per kg")],
+          ["per_word", "virgule_slash", "quantity_per"]),
     _rule(134, "Spaced Hyphens", _GROUP_TEXT,
           "Replace spaced hyphens with closed em dash or spaced en dash.",
           [("Closed em dash", "word—word"), ("Spaced en dash", "word – word"), ("Query author", "AQ")],
@@ -286,6 +292,14 @@ NEW_RULES: list[dict] = [
     _rule(140, "Circa", _GROUP_NUM, "Abbreviation for circa before a year.",
           [("ca (no period)", "ca 1850"), ("c.", "c. 1850"), ("circa", "circa 1850")],
           ["circa_style"]),
+    _rule(142, "P Value Style", _GROUP_NUM,
+          "Case and italics of the P value letter (AMA: italic capital P; APA: italic lowercase p).",
+          [("P upper case, italic", "P = .03 (italic P)"), ("p lower case, italic", "p = .03 (italic p)"),
+           ("P upper case, roman", "P = .03"), ("p lower case, roman", "p = .03")],
+          ["p_value_style"]),
+    _rule(143, "Pressure Unit", _GROUP_NUM, "Millimetres of mercury: spaced (AMA) or closed.",
+          [("mm Hg (spaced)", "120 mm Hg"), ("mmHg (closed)", "120 mmHg"), ("Query author", "AQ")],
+          ["pressure_unit"]),
     _rule(141, "Era Designations", _GROUP_NUM,
           "AD/BC/CE/BCE without periods (set in small capitals) or with periods.",
           [("No periods (small caps)", "AD 1500; 300 BC"), ("Periods", "A.D. 1500; 300 B.C."), ("Query author", "AQ")],

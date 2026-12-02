@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
+import { TextSelection } from "@tiptap/pm/state";
+import { trackedReplace } from "./trackedReplace";
 import {
   GREEK,
   MATH,
@@ -42,10 +44,33 @@ function writeRecent(list: string[]) {
   }
 }
 
-/** Insert one character as literal text (never parsed as HTML). */
+/**
+ * Insert one character as literal text (never parsed as HTML).
+ *
+ * With Track Changes ON the character is inserted as a tracked insertion carrying the
+ * surrounding formatting (italic, bold, superscript …), and a selection is marked deleted
+ * instead of removed. Plain insertContent took the marks at the cursor, so next to a tracked
+ * deletion the new symbol inherited the deletion mark and looked deleted (only Σ, a math
+ * node, appeared to work).
+ */
 export function insertSpecialChar(editor: Editor | null | undefined, char: string): boolean {
   if (!editor) return false;
-  return editor.chain().focus().insertContent({ type: "text", text: char }).run();
+  const tcOn = !!(editor.storage as any)?.trackChanges?.enabled;
+  if (!tcOn) {
+    return editor.chain().focus().insertContent({ type: "text", text: char }).run();
+  }
+  const { state, view } = editor;
+  const { from, to } = state.selection;
+  const tr = state.tr;
+  const end = trackedReplace(tr, state.schema, from, to, char, {
+    track: true,
+    author: (editor.storage as any)?.trackChanges?.author || "Reviewer",
+    changeId: crypto.randomUUID(),
+  });
+  tr.setSelection(TextSelection.create(tr.doc, end));
+  view.dispatch(tr);
+  view.focus();
+  return true;
 }
 
 export function SpecialCharPicker({

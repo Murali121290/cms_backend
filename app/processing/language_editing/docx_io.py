@@ -1,6 +1,7 @@
 """
 DOCX reader and Word Tracked Changes exporter for Ninja Inkflow Language Editing.
-Writes accepted edits back as Word revision marks (w:ins / w:del) with author="LangQA".
+Writes accepted edits back as Word revision marks (w:ins / w:del) with author="S4c_LE"
+(the Language Review stage name, see app/core/review_stages.py).
 """
 import copy
 import datetime
@@ -458,7 +459,7 @@ def apply_tracked_change(
     start: int,
     end: int,
     new_text: str,
-    author: str = "LangQA",
+    author: str = "S4c_LE",
     date: str | None = None
 ):
     """Replace paragraph text[start:end] with ``new_text`` as a Word tracked change.

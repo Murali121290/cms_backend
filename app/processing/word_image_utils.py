@@ -768,6 +768,8 @@ def snapshot_paragraph_drawings(p_elem: etree._Element) -> dict[str, Any]:
     by_hash: dict[str, etree._Element] = {}
     by_rid: dict[str, etree._Element] = {}
     ordered: list[etree._Element] = []
+    # Run formatting around each drawing (w:rPr of its run: position, size, char style)
+    rpr_by_key: dict[str, etree._Element] = {}
 
     for idx, el in enumerate(iter_paragraph_drawing_elements(p_elem)):
         cloned = copy.deepcopy(el)
@@ -779,8 +781,17 @@ def snapshot_paragraph_drawings(p_elem: etree._Element) -> dict[str, Any]:
         if rid:
             by_rid.setdefault(rid, cloned)
         ordered.append(cloned)
+        parent = el.getparent()
+        if parent is not None and parent.tag == qn("w:r"):
+            rpr = parent.find(qn("w:rPr"))
+            if rpr is not None:
+                rpr_clone = copy.deepcopy(rpr)
+                rpr_by_key.setdefault(drw_id, rpr_clone)
+                rpr_by_key.setdefault("h:" + drw_hash, rpr_clone)
+                if rid:
+                    rpr_by_key.setdefault("r:" + rid, rpr_clone)
 
-    return {"by_id": by_id, "by_hash": by_hash, "by_rid": by_rid, "ordered": ordered}
+    return {"by_id": by_id, "by_hash": by_hash, "by_rid": by_rid, "ordered": ordered, "rpr": rpr_by_key}
 
 
 def snapshot_document_drawings(doc) -> dict[str, Any]:
@@ -975,6 +986,12 @@ def append_image_to_xml_parent(
     if matched_el is not None:
         _update_drawing_dimensions_if_resized(matched_el, width_px, height_px)
         r = OxmlElement("w:r")
+        # Keep the original run formatting around the picture (raised/lowered position,
+        # character style, size) instead of a bare run
+        rpr_map = (para_drawings or {}).get("rpr") or {}
+        rpr = (rpr_map.get(drw_id) if drw_id else None) or rpr_map.get("h:" + drw_hash) or             (rpr_map.get("r:" + embed_rid) if embed_rid else None)
+        if rpr is not None:
+            r.append(copy.deepcopy(rpr))
         r.append(matched_el)
         parent_xml.append(r)
         return True

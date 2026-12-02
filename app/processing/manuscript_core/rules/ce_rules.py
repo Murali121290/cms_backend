@@ -410,10 +410,15 @@ def choose_replacement(
     option_replacements: dict | None,
     resolved: dict[int, dict] | None = None,
     ce_steps: dict | None = None,
+    option_formats: dict | None = None,
+    current_format: dict | None = None,
 ) -> dict:
     """Apply resolved settings to one finding.
 
-    Returns {"enabled", "replacement", "suggestion", "status", "query", "severity", "option"}.
+    Returns {"enabled", "replacement", "suggestion", "status", "query", "severity", "option"},
+    plus "format" ({"italic": bool, "bold": bool}) when the selected option sets formatting.
+    `option_formats` = {"1": {"italic": True}, …} per option; `current_format` = the
+    surface's current formatting ({"italic": False}) or None when unknown.
 
     The selected option is the house style; every other form is an error:
       status "error"     the text differs from the selected option's form. ``suggestion``
@@ -432,7 +437,11 @@ def choose_replacement(
     result = {"enabled": cfg["enabled"], "replacement": None, "suggestion": None, "status": "off",
               "query": False, "severity": cfg["severity"], "option": cfg["option"]}
     if not cfg["enabled"]:
-        return result
+        # A combined finding (quantity, unit) stays active while ANY of its step rules is on:
+        # "6-7%" with R14 off still gets R6's percent form.
+        if not (ce_steps and any((resolved.get(s["sno"]) or {}).get("enabled") for s in ce_steps["steps"])):
+            return result
+        result["enabled"] = True
 
     if ce_steps:
         parts = dict(ce_steps["parts"])
@@ -443,6 +452,8 @@ def choose_replacement(
                 continue
             opt = step_cfg["option"]
             value = step["to"].get(str(opt))
+            if isinstance(value, str) and value.startswith("@") and value[1:] in parts:
+                value = parts[value[1:]]  # copy another part's final form (R139 repeats the unit as R6 left it)
             if value == QUERY or is_query_option(option_text(step["sno"], opt)):
                 result["query"] = True
                 continue
@@ -469,10 +480,23 @@ def choose_replacement(
         result["query"] = True
         result["status"] = "query"
         return result
+    # Formatting options (p value italic/roman, bold part labels): the option names a format;
+    # when the text's current format differs, the fix re-applies the text with that format.
+    want_fmt = (option_formats or {}).get(str(opt)) or None
+    if want_fmt:
+        result["format"] = want_fmt
+        if current_format is not None and any(
+                current_format.get(k) is not None and current_format.get(k) != v for k, v in want_fmt.items()):
+            target = value if value not in (None, QUERY) else surface
+            result["suggestion"] = target
+            result["status"] = "error"
+            if allows_autofix(sno, opt):
+                result["replacement"] = target
+            return result
     if value is None or value == surface:
         has_any = any(v not in (None, QUERY) for v in replacements.values())
         keep_option = option_text(sno, opt).strip().lower().startswith("keep")
-        result["status"] = "compliant" if (value == surface or has_any or keep_option) else "flag"
+        result["status"] = "compliant" if (value == surface or has_any or keep_option or want_fmt) else "flag"
         return result
     result["suggestion"] = value
     result["status"] = "error"

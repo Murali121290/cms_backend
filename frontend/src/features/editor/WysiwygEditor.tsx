@@ -87,10 +87,13 @@ import { ReferenceHighlight } from "./ReferenceHighlight";
 import { RunAnchor } from "./RunAnchor";
 import { Bookmark } from "./Bookmark";
 import { CharStyle } from "./CharStyle";
+import { SmallCaps } from "./SmallCaps";
+import { trackedReplace, hasChange as docHasChange, rejectChange as docRejectChange, type ReplaceFormat } from "./trackedReplace";
 import { FontSize } from "./FontSize";
 import { Comment } from "./Comment";
 import { CommentDialog } from "./CommentDialog";
 import { useCommentsQuery, useCommentMutations } from "./useComments";
+import { stageAuthor, useReviewStage, type ReviewStage } from "./reviewStage";
 import { SearchReplace } from "./SearchReplace";
 import { MathNode } from "./MathNode";
 import { convertMathForSave } from "./convertMathForSave";
@@ -503,6 +506,9 @@ export interface WysiwygEditorProps {
   charStyles?: string[];
   onActiveCharStyleChange?: (cls: string | null) => void;
   currentUser?: string;
+  // Review stage of the hosting page (tagging | reference | te | le). New tracked changes
+  // and comments are signed with its name (S4c_TE …). Defaults to the ReviewStageProvider.
+  stage?: ReviewStage;
   fileId?: string;
   toolbarExtras?: React.ReactNode;
   // When true, the sticky rich-text toolbar is not rendered. Used when the
@@ -570,6 +576,25 @@ const ToolbarButton = ({
 
 const ToolbarDivider = () => <div className="w-px h-5 bg-slate-700 mx-1" />;
 
+export interface AppliedChange {
+  changeId: string;
+  tracked: boolean;
+  from: number;
+  original: string;
+  replacement: string;
+}
+
+export interface ReplaceOccurrenceOptions {
+  asTrackChanges?: boolean;
+  highlightOnly?: boolean;
+  /** Formatting the chosen option sets (p value italic/roman, bold part labels). */
+  format?: ReplaceFormat | null;
+  /** An empty replacement deletes the text (the "Delete" option, e.g. a removed ®). */
+  deleteText?: boolean;
+  /** Called with the change id of the applied fix (for Undo / Revert tracking). */
+  onApplied?: (change: AppliedChange) => void;
+}
+
 export interface WysiwygEditorHandle {
   editor: any; // TipTap Editor instance
   triggerCommentDialog: () => void;
@@ -578,8 +603,16 @@ export interface WysiwygEditorHandle {
   replaceOccurrence: (
     occ: Occurrence,
     replacementText: string,
-    options?: { asTrackChanges?: boolean; highlightOnly?: boolean }
+    options?: ReplaceOccurrenceOptions
   ) => boolean;
+  /** True while the document still holds the tracked change (false after Undo / Reject). */
+  hasChange: (changeId: string) => boolean;
+  /** Reject one tracked change only (Revert), leaving later edits alone. */
+  rejectChange: (changeId: string) => boolean;
+  /** Current text of paragraphs by their data-para-idx (unsaved edits included), for re-check. */
+  getParagraphs: (paraIdxs?: number[]) => { para_index: number; text: string }[];
+  /** Paragraph index at the cursor / selection, for "Re-check paragraph / selection". */
+  getSelectionParagraphs: () => number[];
   // Dirty-state introspection used by the Language Review page to
   // auto-save editor changes before the analyze endpoint is called
   // (the backend cache keys on the DOCX bytes on disk, so unsaved
@@ -619,6 +652,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       charStyles,
       onActiveCharStyleChange,
       currentUser,
+      stage: stageProp,
       fileId,
       toolbarExtras,
       leftSidebarSlot,
@@ -633,6 +667,9 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
     ref
   ) {
     const sidebarCollapsed = useSidebarStore((s) => s.collapsed);
+    const ctxStage = useReviewStage();
+    // Word author for new tracked changes and comments: the review stage name
+    const tcAuthor = stageAuthor(stageProp ?? ctxStage) ?? currentUser ?? "Unknown";
     const [tcEnabled, setTcEnabled] = useState(trackChangesEnabled);
 
     useEffect(() => {
@@ -764,6 +801,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         RunAnchor,
         Bookmark,
         CharStyle,
+        SmallCaps,
         PageBreak,
         Comment,
         SearchReplace,
@@ -958,10 +996,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       if (editor) {
         const store = (editor as any).storage?.trackChanges;
         if (store) {
-          store.author = currentUser || "Unknown";
+          store.author = tcAuthor;
         }
       }
-    }, [currentUser, editor]);
+    }, [tcAuthor, editor]);
 
     // Helpers for routing formatting to a selected math node vs. text ranges.
     // Detects two cases:
@@ -1245,7 +1283,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       (
         occ: Occurrence,
         replacementText: string,
-        options?: { asTrackChanges?: boolean; highlightOnly?: boolean }
+        options?: ReplaceOccurrenceOptions
       ): boolean => {
         if (!editor || editor.isDestroyed || !occ?.surface) return false;
 
@@ -1329,29 +1367,31 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         const schema = editor.schema;
         const asTrack = options?.asTrackChanges ?? false;
         const isHighlightOnly = options?.highlightOnly ?? false;
-        const delMarkType = schema.marks.del;
-        const insMarkType = schema.marks.ins;
         const highlightMarkType = schema.marks.highlight;
+        // An empty replacement only deletes when the caller says so (the "Delete" option);
+        // otherwise an empty value means "no fix" and the text is highlighted for review.
+        const isDelete = !!options?.deleteText && !replacementText;
 
-        if (isHighlightOnly || (!asTrack && !replacementText)) {
+        if (isHighlightOnly || (!replacementText && !isDelete)) {
           // Highlight Only: Apply yellow highlight mark without modifying/deleting the text!
           if (highlightMarkType) {
             tr.addMark(from, to, highlightMarkType.create({ color: "#fef08a" }));
           }
-        } else if (asTrack && delMarkType && insMarkType) {
-          const author = currentUser || "Reviewer";
-          const date = new Date().toISOString();
+          tr.setMeta("preventTrackChanges", true);
+        } else {
+          // The replacement keeps the formatting of the text it replaces (italic, bold,
+          // superscript, small caps …); a format option (p value, part label) changes only its mark.
           const changeId = crypto.randomUUID();
-
-          tr.addMark(from, to, delMarkType.create({ author, date, changeId }));
-          if (replacementText) {
-            tr.insert(to, schema.text(replacementText, [insMarkType.create({ author, date, changeId })]));
-          }
-        } else if (replacementText) {
-          tr.insertText(replacementText, from, to);
+          trackedReplace(tr, schema, from, to, replacementText, {
+            track: asTrack,
+            author: tcAuthor,
+            date: new Date().toISOString(),
+            changeId,
+            format: options?.format ?? null,
+          });
+          options?.onApplied?.({ changeId, tracked: asTrack, from, original: occ.surface, replacement: replacementText });
         }
 
-        tr.setMeta("preventTrackChanges", true);
         editor.view.dispatch(tr);
         setIsDirty(true);
         onContentChange?.();
@@ -1374,7 +1414,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
         return true;
       },
-      [editor, currentUser, onContentChange]
+      [editor, tcAuthor, onContentChange]
     );
 
     const addCommentToSelection = useCallback(
@@ -1432,6 +1472,58 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         addCommentToSelection,
         scrollToComment,
         replaceOccurrence,
+        hasChange: (changeId: string) => !!editor && !editor.isDestroyed && docHasChange(editor.state.doc, changeId),
+        rejectChange: (changeId: string) => {
+          if (!editor || editor.isDestroyed) return false;
+          const tr = editor.state.tr;
+          if (!docRejectChange(tr, editor.schema, changeId)) return false;
+          editor.view.dispatch(tr);
+          setIsDirty(true);
+          onContentChange?.();
+          return true;
+        },
+        getParagraphs: (paraIdxs?: number[]) => {
+          const out: { para_index: number; text: string }[] = [];
+          if (!editor || editor.isDestroyed) return out;
+          const want = paraIdxs ? new Set(paraIdxs) : null;
+          let blockIdx = 0;
+          editor.state.doc.descendants((node) => {
+            if (node.isBlock && (node.type.name === "paragraph" || node.type.name.startsWith("heading"))) {
+              const raw = node.attrs?.paraIdx != null ? parseInt(node.attrs.paraIdx, 10) : NaN;
+              const idx = Number.isFinite(raw) ? raw : blockIdx;
+              blockIdx += 1;
+              if (!want || want.has(idx)) {
+                // Visible text only: tracked deletions are not part of the current text
+                let text = "";
+                node.descendants((child) => {
+                  if (child.isText && !child.marks.some((m) => m.type.name === "del")) text += child.text ?? "";
+                  return true;
+                });
+                out.push({ para_index: idx, text });
+              }
+              return false;
+            }
+            return true;
+          });
+          return out;
+        },
+        getSelectionParagraphs: () => {
+          if (!editor || editor.isDestroyed) return [];
+          const { from, to } = editor.state.selection;
+          const idxs: number[] = [];
+          let blockIdx = 0;
+          editor.state.doc.descendants((node, pos) => {
+            if (node.isBlock && (node.type.name === "paragraph" || node.type.name.startsWith("heading"))) {
+              const raw = node.attrs?.paraIdx != null ? parseInt(node.attrs.paraIdx, 10) : NaN;
+              const idx = Number.isFinite(raw) ? raw : blockIdx;
+              blockIdx += 1;
+              if (pos + node.nodeSize >= from && pos <= to) idxs.push(idx);
+              return false;
+            }
+            return true;
+          });
+          return idxs;
+        },
         getDirty: () => isDirty,
         getHTML: () => {
           try {
@@ -1652,7 +1744,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           <CommentDialog
             open
             mode={commentDialog.mode}
-            author={currentUser}
+            author={tcAuthor}
             quotedText={commentDialog.quotedText}
             initialText={commentDialog.mode === "edit" ? commentDialog.initialText : ""}
             onCancel={() => setCommentDialog(null)}
@@ -3068,6 +3160,14 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         }
         del:hover, .tc-delete:hover {
           background-color: transparent !important;
+        }
+        /* Moves (Word moveFrom / moveTo) and formatting changes (rPrChange) */
+        del[data-move], ins[data-move] {
+          text-decoration-style: double !important;
+        }
+        .tc-format {
+          text-decoration: underline dotted rgb(124, 58, 237) !important;
+          text-underline-offset: 3px;
         }
         mark, .tc-highlight {
           background-color: #fef08a !important;

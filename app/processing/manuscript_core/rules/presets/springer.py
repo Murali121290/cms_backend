@@ -127,6 +127,7 @@ SPRINGER_CE_RULES: Dict[int, Dict[str, Any]] = {
     138: _on(2),        # 0.95, but p = .05 / r = .28: zero only when the statistic can exceed 1
     139: _on(1),        # 10%–20% (repeat %), 10–20 mg
     141: _on(1),        # era without periods; BCE/CE preferred (red flag on BC/AD)
+    142: _on(2),        # p values: lower case italics (p = .05)
 }
 
 # ── 2. IA rows (kept for the IA report and the Stylesheet card) ────────────────
@@ -472,6 +473,8 @@ def springer_style_profile(book_type: str = "standard", list_style: str = "narra
 
 def springer_ce_rules(book_type: str = "standard", list_style: str = "narrative") -> Dict[str, Dict[str, Any]]:
     rules = {str(k): dict(v) for k, v in SPRINGER_CE_RULES.items()}
+    # R143 pressure unit: mmHg closed, except PA/APRN/NP books (mm Hg spaced)
+    rules["143"] = _on(1 if book_type == "pa" else 2)
     if book_type == "qa":
         rules["121"] = _on(1)
     if list_style == "outline":

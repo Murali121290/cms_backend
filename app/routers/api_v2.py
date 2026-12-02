@@ -6523,6 +6523,16 @@ def api_v2_technical_scan(
         stats["rule_off_hidden"] = sum(1 for f in hidden if f.get("ce_status") == "off")
         raw_scan["stats"] = stats
 
+    # Accept / Ignore decisions kept on the server by a stable fingerprint: ignored points stay
+    # hidden and completed ones stay done after saves, re-scans, reloads and on other machines.
+    from app.services import te_decisions_service
+    kept, ignored_hidden = te_decisions_service.annotate(file_id, list(raw_scan.get("findings") or []))
+    raw_scan["findings"] = kept
+    if ignored_hidden:
+        stats = dict(raw_scan.get("stats") or {})
+        stats["ignored_hidden"] = ignored_hidden
+        raw_scan["stats"] = stats
+
     # Ensure inconsistencies is a dict (convert list to dict if needed)
     inconsistencies_data = raw_scan.get("inconsistencies", {})
     if isinstance(inconsistencies_data, list):
@@ -6543,6 +6553,97 @@ def api_v2_technical_scan(
         engine_version=raw_scan.get("engine_version"),
         stylesheet_source=stylesheet_service.stylesheet_source(db, applied_ss) if applied_ss is not None else None,
     )
+
+
+# --- Technical Review decisions (Accept / Ignore) and paragraph re-check ---
+def _te_file_or_error(db: Session, user, file_id: int):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    _processing_check_permission(viewer, "technical")
+    file_record = db.query(models.File).filter(models.File.id == file_id).first()
+    if not file_record:
+        raise HTTPException(status_code=404, detail="File not found")
+    return viewer, file_record
+
+
+@router.get("/files/{file_id}/technical-review/decisions")
+def api_v2_te_decisions_get(file_id: int, db: Session = Depends(database.get_db),
+                            user=Depends(get_current_user_from_cookie)):
+    from app.services import te_decisions_service
+    _te_file_or_error(db, user, file_id)
+    return {"decisions": te_decisions_service.load(file_id)}
+
+
+@router.post("/files/{file_id}/technical-review/decisions")
+def api_v2_te_decisions_record(file_id: int, payload: dict = Body(...), db: Session = Depends(database.get_db),
+                               user=Depends(get_current_user_from_cookie)):
+    """Record decisions: {"items": [{"fingerprint", "action": "ignored"|"applied", "rule_id", "surface", "change_id"}]}."""
+    from app.services import te_decisions_service
+    viewer, _ = _te_file_or_error(db, user, file_id)
+    items = [it for it in (payload.get("items") or []) if isinstance(it, dict)]
+    data = te_decisions_service.record(file_id, items, user=getattr(viewer, "username", "") or "")
+    return {"decisions": data}
+
+
+@router.delete("/files/{file_id}/technical-review/decisions")
+def api_v2_te_decisions_remove(file_id: int, payload: dict | None = Body(None), db: Session = Depends(database.get_db),
+                               user=Depends(get_current_user_from_cookie)):
+    """Remove decisions (Undo / Revert): {"fingerprints": [...]}; no body = remove all (reset)."""
+    from app.services import te_decisions_service
+    _te_file_or_error(db, user, file_id)
+    fps = (payload or {}).get("fingerprints")
+    data = te_decisions_service.remove(file_id, list(fps) if isinstance(fps, list) else None)
+    return {"decisions": data}
+
+
+@router.post("/files/{file_id}/technical-review/recheck")
+def api_v2_te_recheck(file_id: int, payload: dict = Body(...), db: Session = Depends(database.get_db),
+                      user=Depends(get_current_user_from_cookie)):
+    """Re-run the Technical Edit rules on edited paragraphs (current editor text, unsaved edits included).
+
+    Body: {"paragraphs": [{"para_index": int, "text": str, "style": str?}], "stylesheet_id": int?}.
+    Returns the fresh findings for those paragraphs, decided by the stylesheet, with
+    compliant / switched-off / ignored ones left out, exactly like the full review.
+    """
+    from app.services import te_decisions_service
+    _, file_record = _te_file_or_error(db, user, file_id)
+    paragraphs = [p for p in (payload.get("paragraphs") or []) if isinstance(p, dict)][:200]
+    try:
+        from app.processing.manuscript_core.analyzer import _run_all_rules
+        from app.processing.manuscript_core.extractor import Segment, _classify_paragraph, build_segment_mask
+    except ImportError:  # app/processing on sys.path
+        from manuscript_core.analyzer import _run_all_rules  # type: ignore
+        from manuscript_core.extractor import Segment, _classify_paragraph, build_segment_mask  # type: ignore
+
+    findings: list[dict] = []
+    for p in paragraphs:
+        text = str(p.get("text") or "").rstrip()
+        if not text.strip():
+            continue
+        style = str(p.get("style") or "")
+        excluded, reason = _classify_paragraph(style, text)
+        seg = Segment(
+            chapter_index=1, chapter_name=os.path.splitext(file_record.filename or "")[0],
+            source="table" if p.get("in_table") else "body", para_index=int(p.get("para_index") or 0),
+            text=text, style=style, excluded=excluded, exclude_reason=reason,
+            region="references" if reason == "reference" else ("table" if p.get("in_table") else "body"),
+        )
+        seg.mask = [True] * len(text) if excluded else build_segment_mask(text)
+        findings.extend(f.to_dict() for f in _run_all_rules(seg))
+
+    applied_ss = stylesheet_service.ensure_publisher_stylesheet(db, project_id=file_record.project_id) \
+        if file_record.project_id else None
+    sid = payload.get("stylesheet_id")
+    if sid and file_record.project_id:
+        applied_ss = db.query(ProjectStylesheet).filter(
+            ProjectStylesheet.id == int(sid), ProjectStylesheet.project_id == file_record.project_id,
+        ).first() or applied_ss
+    if findings and applied_ss is not None:
+        findings = stylesheet_service.apply_stylesheet_to_findings(findings, applied_ss)
+        findings = [f for f in findings if f.get("ce_status") not in ("compliant", "off")]
+    findings, _hidden = te_decisions_service.annotate(file_id, findings)
+    return {"findings": findings, "para_indexes": [int(p.get("para_index") or 0) for p in paragraphs]}
 
 
 # Excel export endpoints
@@ -7227,6 +7328,20 @@ def api_v2_get_file_xhtml(
     return {"content": content, "filename": file_record.filename}
 
 
+def _save_author(stage, viewer) -> str:
+    """Word author for new tracked changes: the review stage (S4c_TE …), else the login name."""
+    from app.core.review_stages import stage_author
+    return stage_author(stage, default=None) or getattr(viewer, "username", None) or "S4c"
+
+
+def _audit_save(db, viewer, file_id: int, payload) -> None:
+    detail = None if payload.track_changes is not False else "Track Changes OFF"
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=payload.stage, action="save" if detail is None else "edit_tc_off",
+        user=viewer, detail=detail,
+    )
+
+
 @router.post("/files/{file_id}/xhtml/save")
 def api_v2_save_file_xhtml(
     file_id: int,
@@ -7248,10 +7363,15 @@ def api_v2_save_file_xhtml(
             db,
             file_id=file_id,
             html_content=payload.html_content,
-            username=viewer.username,
+            username=_save_author(payload.stage, viewer),
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, result.get("file_id"))
+        _audit_save(db, viewer, file_id, payload)
+        structuring_review_service.invalidate_ref_review_cache(
+            structuring_review_service.resolve_processed_target(db, file_id=file_id)["processed_path"],
+            logger=logger,
+        )
         return {"status": "ok", "file_id": result["file_id"]}
     except HTTPException:
         raise
@@ -7309,10 +7429,11 @@ def api_v2_save_file_xhtml_runs(
             db,
             file_id=file_id,
             html_content=payload.html_content,
-            username=viewer.username,
+            username=_save_author(payload.stage, viewer),
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, result.get("file_id"))
+        _audit_save(db, viewer, file_id, payload)
         # Invalidate the reference review cache so next load is fresh
         structuring_review_service.invalidate_ref_review_cache(
             structuring_review_service.resolve_processed_target(db, file_id=file_id)["processed_path"],
@@ -7323,6 +7444,7 @@ def api_v2_save_file_xhtml_runs(
         raise
     except Exception as exc:
         logger.error(f"Unexpected error in delta save: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
 
 @router.get("/files/{file_id}/asset/{asset_path:path}")
 def api_v2_get_file_asset(
@@ -7471,23 +7593,66 @@ def api_v2_get_file_asset(
 # DOCX export pipeline can pair each highlighted range with its metadata.
 
 def _serialize_comment(c: "models.Comment") -> dict:
+    def _iso(d):
+        if not d:
+            return ""
+        return (d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d).isoformat()
     return {
         "comment_uuid": c.comment_uuid,
         "text": c.text or "",
         "author_id": c.author_id,
         "author_name": c.author_name or "",
-        "created_at": ((c.created_at.replace(tzinfo=timezone.utc).isoformat() if c.created_at.tzinfo is None else c.created_at.isoformat()) if c.created_at else ""),
-        "updated_at": ((c.updated_at.replace(tzinfo=timezone.utc).isoformat() if c.updated_at.tzinfo is None else c.updated_at.isoformat()) if c.updated_at else ""),
+        "created_at": _iso(c.created_at),
+        "updated_at": _iso(c.updated_at),
         "resolved": bool(c.resolved),
+        "parent_uuid": c.parent_uuid,
+        "origin": c.origin,
+        "stage": c.stage,
+        "created_by_name": c.created_by_name,
+        "word_date": c.word_date,
+        "deleted": c.deleted_at is not None,
+        "deleted_by_name": c.deleted_by_name,
+        "deleted_stage": c.deleted_stage,
     }
+
+
+def _comment_viewer(user):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    return viewer
+
+
+def _viewer_name(viewer) -> str:
+    return get_user_full_name(viewer) or getattr(viewer, "username", "") or ""
+
+
+def _comment_author(stage, viewer) -> str:
+    """Word author of a comment written on a review page: the stage name (S4c_TE ...)."""
+    from app.core.review_stages import stage_author
+    return stage_author(stage, default=None) or _viewer_name(viewer)
+
+
+def _get_comment(db, file_id: int, comment_uuid: str):
+    row = (
+        db.query(models.Comment)
+        .filter(models.Comment.file_id == file_id, models.Comment.comment_uuid == comment_uuid)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Comment not found")
+    return row
 
 
 @router.get("/files/{file_id}/comments")
 def api_v2_list_file_comments(
     file_id: int,
+    include_deleted: bool = False,
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
+    """All comments of the file: Word originals, page comments and replies (flat; replies
+    carry parent_uuid). Deleted comments only with include_deleted=1 (to restore them)."""
     viewer = _require_cookie_user(user)
     if not viewer:
         return _error_response(
@@ -7495,12 +7660,10 @@ def api_v2_list_file_comments(
             code="AUTH_REQUIRED",
             message="Not authenticated",
         )
-    rows = (
-        db.query(models.Comment)
-        .filter(models.Comment.file_id == file_id)
-        .order_by(models.Comment.created_at.asc(), models.Comment.id.asc())
-        .all()
-    )
+    q = db.query(models.Comment).filter(models.Comment.file_id == file_id)
+    if not include_deleted:
+        q = q.filter(models.Comment.deleted_at.is_(None))
+    rows = q.order_by(models.Comment.created_at.asc(), models.Comment.id.asc()).all()
     return {"comments": [_serialize_comment(c) for c in rows]}
 
 
@@ -7511,13 +7674,7 @@ def api_v2_create_file_comment(
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
-    viewer = _require_cookie_user(user)
-    if not viewer:
-        return _error_response(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            code="AUTH_REQUIRED",
-            message="Not authenticated",
-        )
+    viewer = _comment_viewer(user)
     if not db.query(models.File).filter(models.File.id == file_id).first():
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -7527,19 +7684,67 @@ def api_v2_create_file_comment(
         .first()
     )
     if existing:
-        # Idempotent create — return what's there. Lets the editor retry safely.
+        # Idempotent create - return what's there. Lets the editor retry safely.
         return _serialize_comment(existing)
 
+    from app.core.review_stages import normalize_stage
+    stage = normalize_stage(payload.stage)
     row = models.Comment(
         file_id=file_id,
         comment_uuid=payload.comment_uuid,
         text=payload.text or "",
         author_id=getattr(viewer, "id", None),
-        author_name=get_user_full_name(viewer) or getattr(viewer, "username", "") or "",
+        author_name=_comment_author(payload.stage, viewer),
+        created_by_name=_viewer_name(viewer),
+        origin=f"page:{stage}" if stage else "page",
+        stage=stage,
     )
     db.add(row)
     db.commit()
     db.refresh(row)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=stage, action="add_comment", user=viewer, comment_uuid=row.comment_uuid)
+    return _serialize_comment(row)
+
+
+@router.post("/files/{file_id}/comments/{comment_uuid}/replies")
+def api_v2_reply_file_comment(
+    file_id: int,
+    comment_uuid: str,
+    payload: schemas_v2.CommentReplyRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Reply to a comment (Word shows it as a reply under the comment)."""
+    viewer = _comment_viewer(user)
+    parent = _get_comment(db, file_id, comment_uuid)
+    if parent.parent_uuid:  # reply to a reply -> same thread
+        parent = _get_comment(db, file_id, parent.parent_uuid)
+    existing = (
+        db.query(models.Comment)
+        .filter(models.Comment.file_id == file_id, models.Comment.comment_uuid == payload.comment_uuid)
+        .first()
+    )
+    if existing:
+        return _serialize_comment(existing)
+    from app.core.review_stages import normalize_stage
+    stage = normalize_stage(payload.stage)
+    row = models.Comment(
+        file_id=file_id,
+        comment_uuid=payload.comment_uuid,
+        text=payload.text or "",
+        author_id=getattr(viewer, "id", None),
+        author_name=_comment_author(payload.stage, viewer),
+        created_by_name=_viewer_name(viewer),
+        origin=f"page:{stage}" if stage else "page",
+        stage=stage,
+        parent_uuid=parent.comment_uuid,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=stage, action="reply", user=viewer, comment_uuid=row.comment_uuid)
     return _serialize_comment(row)
 
 
@@ -7551,26 +7756,18 @@ def api_v2_update_file_comment(
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
-    viewer = _require_cookie_user(user)
-    if not viewer:
-        return _error_response(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            code="AUTH_REQUIRED",
-            message="Not authenticated",
-        )
-    row = (
-        db.query(models.Comment)
-        .filter(models.Comment.file_id == file_id, models.Comment.comment_uuid == comment_uuid)
-        .first()
-    )
-    if not row:
-        raise HTTPException(status_code=404, detail="Comment not found")
+    viewer = _comment_viewer(user)
+    row = _get_comment(db, file_id, comment_uuid)
+    action = "edit_comment"
     if payload.text is not None:
         row.text = payload.text
     if payload.resolved is not None:
         row.resolved = payload.resolved
+        action = "resolve" if payload.resolved else "reopen"
     db.commit()
     db.refresh(row)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=payload.stage, action=action, user=viewer, comment_uuid=comment_uuid)
     return _serialize_comment(row)
 
 
@@ -7578,16 +7775,13 @@ def api_v2_update_file_comment(
 def api_v2_delete_file_comment(
     file_id: int,
     comment_uuid: str,
+    stage: str | None = None,
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
-    viewer = _require_cookie_user(user)
-    if not viewer:
-        return _error_response(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            code="AUTH_REQUIRED",
-            message="Not authenticated",
-        )
+    """Soft delete (any page may delete any comment, also the author's): the comment and its
+    replies leave the Word file on the next save, and can be restored until export."""
+    viewer = _comment_viewer(user)
     row = (
         db.query(models.Comment)
         .filter(models.Comment.file_id == file_id, models.Comment.comment_uuid == comment_uuid)
@@ -7595,9 +7789,116 @@ def api_v2_delete_file_comment(
     )
     if not row:
         return {"status": "ok"}
-    db.delete(row)
+    from app.core.review_stages import normalize_stage
+    now = datetime.now(timezone.utc)
+    who = _viewer_name(viewer)
+    replies = (
+        db.query(models.Comment)
+        .filter(models.Comment.file_id == file_id, models.Comment.parent_uuid == comment_uuid,
+                models.Comment.deleted_at.is_(None))
+        .all()
+    )
+    for r in [row, *replies]:
+        if r.deleted_at is None:
+            r.deleted_at = now
+            r.deleted_by_name = who
+            r.deleted_stage = normalize_stage(stage)
     db.commit()
-    return {"status": "ok"}
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=stage, action="delete_comment", user=viewer, comment_uuid=comment_uuid,
+        detail=f"by {row.author_name}" if row.author_name else None)
+    return {"status": "ok", "deleted": [r.comment_uuid for r in [row, *replies]]}
+
+
+@router.post("/files/{file_id}/comments/{comment_uuid}/restore")
+def api_v2_restore_file_comment(
+    file_id: int,
+    comment_uuid: str,
+    stage: str | None = None,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Undo a delete (until the file is exported): the comment and the replies deleted with it."""
+    viewer = _comment_viewer(user)
+    row = _get_comment(db, file_id, comment_uuid)
+    stamp = row.deleted_at
+    restored = [row]
+    if stamp is not None:
+        restored += (
+            db.query(models.Comment)
+            .filter(models.Comment.file_id == file_id, models.Comment.parent_uuid == comment_uuid,
+                    models.Comment.deleted_at == stamp)
+            .all()
+        )
+    for r in restored:
+        r.deleted_at = None
+        r.deleted_by_name = None
+        r.deleted_stage = None
+    db.commit()
+    db.refresh(row)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=stage, action="restore_comment", user=viewer, comment_uuid=comment_uuid)
+    return _serialize_comment(row)
+
+
+@router.get("/files/{file_id}/review-history")
+def api_v2_review_history(
+    file_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Stage history: who did what on which review page (newest first)."""
+    _comment_viewer(user)
+    from app.core.review_stages import STAGE_AUTHOR, STAGE_LABEL
+
+    def _iso(d):
+        if not d:
+            return ""
+        return (d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d).isoformat()
+
+    rows = (
+        db.query(models.ReviewChangeAudit)
+        .filter(models.ReviewChangeAudit.file_id == file_id)
+        .order_by(models.ReviewChangeAudit.at.desc(), models.ReviewChangeAudit.id.desc())
+        .limit(500)
+        .all()
+    )
+    return {"events": [{
+        "stage": r.stage,
+        "stage_label": STAGE_LABEL.get(r.stage or "", r.stage or ""),
+        "stage_author": STAGE_AUTHOR.get(r.stage or ""),
+        "action": r.action,
+        "comment_uuid": r.comment_uuid,
+        "change_id": r.change_id,
+        "detail": r.detail,
+        "user_name": r.user_name,
+        "at": _iso(r.at),
+    } for r in rows]}
+
+
+@router.post("/files/{file_id}/changes/resolve")
+def api_v2_resolve_tracked_changes(
+    file_id: int,
+    payload: schemas_v2.ChangesResolveRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Accept or reject tracked changes in the saved .docx (for files that are not open in an
+    editor), selected by Word revision id, author or stage. Creates a new file version."""
+    viewer = _comment_viewer(user)
+    _ensure_chapter_writable(db, viewer, file_id=file_id)
+    result = structuring_review_service.resolve_tracked_changes(
+        db, file_id=file_id, action=payload.action, change_ids=payload.change_ids, authors=payload.authors,
+        stages=payload.stages, user=viewer, logger=logger,
+    )
+    detail = f"{result.get('count', 0)} change(s)"
+    if payload.authors:
+        detail += " by " + ", ".join(payload.authors)
+    if payload.stages:
+        detail += " of stage " + ", ".join(payload.stages)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=payload.stage, action=payload.action, user=viewer, detail=detail)
+    return result
 
 
 def _para_to_html(para) -> str:
@@ -7994,10 +8295,14 @@ def api_v2_reference_save(
             db,
             file_id=file_id,
             html_content=payload.html_content,
-            username=viewer.username,
+            # Reference Validation stage: new changes are signed S4c_Reference
+            username=_save_author(payload.stage or "reference", viewer),
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, (save_result or {}).get("file_id"))
+        if payload.stage is None:
+            payload.stage = "reference"
+        _audit_save(db, viewer, file_id, payload)
         # Invalidate the reference review cache so next load is fresh
         structuring_review_service.invalidate_ref_review_cache(
             resolved["processed_path"],
@@ -8132,7 +8437,7 @@ def api_v2_reference_edit(
             resolved["processed_path"],
             ref_number=ref_number,
             new_text=payload.new_text,
-            author=get_user_full_name(viewer) or viewer.username or "reviewer",
+            author="S4c_Reference",  # Reference Validation stage (app/core/review_stages.py)
             track_changes=payload.track_changes,
         )
     except ValueError as exc:

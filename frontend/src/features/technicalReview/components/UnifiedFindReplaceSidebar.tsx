@@ -25,13 +25,48 @@ import {
   Check,
   Pencil,
   Highlighter,
+  Crosshair,
+  EyeOff,
+  Undo2,
+  ScanSearch,
 } from "lucide-react";
 import { FindReplaceMasterCard } from "./FindReplaceMasterCard";
 import { ChangesReviewPanel } from "@/features/editor";
 import type { CommentRecord } from "@/api/comments";
 import type { CERule, StylesheetSummary } from "@/types/api";
 
-export type RightDockTab = "findings" | "inspector" | "queries" | "rules" | "tracked";
+export type RightDockTab = "findings" | "inspector" | "queries" | "rules" | "tracked" | "applied";
+
+/** A fix applied in this session (for the Applied changes tab: Locate / Revert). */
+export interface AppliedChangeEntry {
+  key: string;
+  changeId: string;
+  tracked: boolean;
+  original: string;
+  replacement: string;
+  para_index: number;
+  match_start: number;
+  ruleNo?: number | null;
+  ruleLabel?: string;
+  fingerprint?: string;
+  at: number;
+}
+
+/** The selected option deletes the text (an empty replacement, e.g. a removed ®). */
+export function isDeleteFix(f: any): boolean {
+  return f?.ce_status === "error" && f?.suggestion === "" && !f?.replacement;
+}
+
+/** "italic" / "roman" / "bold" / "not bold" label for a formatting fix. */
+export function formatLabel(fmt: { italic?: boolean; bold?: boolean } | null | undefined): string | null {
+  if (!fmt) return null;
+  const parts: string[] = [];
+  if (fmt.italic === true) parts.push("italic");
+  if (fmt.italic === false) parts.push("roman");
+  if (fmt.bold === true) parts.push("bold");
+  if (fmt.bold === false) parts.push("not bold");
+  return parts.length ? parts.join(", ") : null;
+}
 
 export interface UnifiedFindReplaceSidebarProps {
   findings: any[];
@@ -73,6 +108,8 @@ export interface UnifiedFindReplaceSidebarProps {
   onPostComment?: (customText?: string) => void;
   onToggleResolveComment?: (uuid: string, currentResolved: boolean) => void;
   onDeleteComment?: (uuid: string) => void;
+  /** Shared comments panel (threads, replies, restore, stage history); replaces the list below the composer */
+  commentsPanel?: React.ReactNode;
   filterUnresolved?: boolean;
   onToggleFilterUnresolved?: () => void;
   selectedEditorText?: string;
@@ -90,6 +127,18 @@ export interface UnifiedFindReplaceSidebarProps {
   isReloadingRules?: boolean;
   onRescanChapter?: () => void;
   isRescanning?: boolean;
+  /** Locate: scroll the manuscript to the finding. */
+  onLocateFinding?: (idx: number) => void;
+  /** Delete the finding's text (replace with nothing). */
+  onDeleteFinding?: (finding: any) => void;
+  /** Re-check the paragraph(s) at the cursor / selection on the current text. */
+  onRecheckSelection?: () => void;
+  isRechecking?: boolean;
+  /** Fixes applied in this session, newest first. */
+  appliedChanges?: AppliedChangeEntry[];
+  onLocateApplied?: (entry: AppliedChangeEntry) => void;
+  onRevertApplied?: (entry: AppliedChangeEntry) => void;
+  onRevertRule?: (ruleNo: number) => void;
 }
 
 export function UnifiedFindReplaceSidebar({
@@ -132,6 +181,7 @@ export function UnifiedFindReplaceSidebar({
   onPostComment,
   onToggleResolveComment,
   onDeleteComment,
+  commentsPanel,
   filterUnresolved = false,
   onToggleFilterUnresolved,
   selectedEditorText = "",
@@ -148,6 +198,14 @@ export function UnifiedFindReplaceSidebar({
   isReloadingRules = false,
   onRescanChapter,
   isRescanning = false,
+  onLocateFinding,
+  onDeleteFinding,
+  onRecheckSelection,
+  isRechecking = false,
+  appliedChanges = [],
+  onLocateApplied,
+  onRevertApplied,
+  onRevertRule,
 }: UnifiedFindReplaceSidebarProps) {
   const [internalTab, setInternalTab] = useState<RightDockTab>("findings");
   const activeTab = externalTab ?? internalTab;
@@ -268,7 +326,7 @@ export function UnifiedFindReplaceSidebar({
     <aside className="w-96 md:w-[420px] xl:w-[460px] bg-white border-l border-slate-200 flex flex-col min-h-0 shrink-0 z-20 shadow-md">
       {/* 1. Header with Consolidated 4-Tab Navigation */}
       <div className="p-2 border-b border-slate-200 bg-slate-50/90 flex items-center justify-between gap-1 shrink-0">
-        <nav className="grid grid-cols-4 gap-1 p-1 bg-slate-200/80 rounded-xl text-xs font-semibold text-slate-600 flex-1 mr-1">
+        <nav className="grid grid-cols-5 gap-1 p-1 bg-slate-200/80 rounded-xl text-xs font-semibold text-slate-600 flex-1 mr-1">
           {/* TAB 1: FINDINGS */}
           <button
             type="button"
@@ -350,6 +408,23 @@ export function UnifiedFindReplaceSidebar({
               {rules.length || 106}
             </span>
           </button>
+
+          {/* TAB 5: APPLIED CHANGES (Locate / Revert one fix or all of a rule) */}
+          <button
+            type="button"
+            onClick={() => handleTabChange("applied")}
+            className={`py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all text-center cursor-pointer ${
+              activeTab === "applied"
+                ? "bg-white text-slate-900 shadow-xs font-bold"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+            title="Fixes applied in this session: locate or revert one, or all of a rule"
+          >
+            <span className="truncate text-[11px]">Applied</span>
+            <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-900">
+              {appliedChanges.length}
+            </span>
+          </button>
         </nav>
 
         <button
@@ -392,6 +467,17 @@ export function UnifiedFindReplaceSidebar({
                   title="Reload updated rules from active stylesheet"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isReloadingRules ? "animate-spin text-emerald-600" : ""}`} />
+                </button>
+              )}
+              {onRecheckSelection && (
+                <button
+                  type="button"
+                  onClick={onRecheckSelection}
+                  disabled={isRechecking}
+                  className="p-1.5 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 text-slate-500 hover:text-indigo-700 rounded-lg transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  title="Re-check the paragraph at the cursor (or the selected paragraphs) on the current text"
+                >
+                  <ScanSearch className={`w-3.5 h-3.5 ${isRechecking ? "animate-pulse text-indigo-600" : ""}`} />
                 </button>
               )}
             </div>
@@ -561,8 +647,13 @@ export function UnifiedFindReplaceSidebar({
                             {problemLabel}
                           </span>
                         )}
-                        <span className="font-mono text-[9.5px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 font-semibold">
-                          {f.ce_rule_no ? `R${f.ce_rule_no}` : f.rule_id || "R"}
+                        <span
+                          className="font-mono text-[9.5px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 font-semibold"
+                          title={(f.ce_rule_nos?.length ?? 0) > 1 ? "One combined fix covering every rule on this text" : undefined}
+                        >
+                          {(f.ce_rule_nos?.length ?? 0) > 1
+                            ? f.ce_rule_nos.map((n: number) => `R${n}`).join(" · ")
+                            : f.ce_rule_no ? `R${f.ce_rule_no}` : f.rule_id || "R"}
                         </span>
                       </div>
 
@@ -579,10 +670,27 @@ export function UnifiedFindReplaceSidebar({
                       {(f.replacement || f.suggestion) && (
                         <>
                           <span className="text-slate-400 font-normal">→</span>
-                          <span className="font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60 truncate max-w-[180px]">
+                          <span
+                            className={`font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60 truncate max-w-[180px] ${
+                              f.replacement_format?.italic ? "italic" : ""
+                            } ${f.replacement_format?.bold ? "font-extrabold" : ""}`}
+                          >
                             {f.replacement || f.suggestion}
                           </span>
                         </>
+                      )}
+                      {isDeleteFix(f) && (
+                        <>
+                          <span className="text-slate-400 font-normal">→</span>
+                          <span className="font-semibold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200/60">
+                            (deleted)
+                          </span>
+                        </>
+                      )}
+                      {formatLabel(f.replacement_format) && (
+                        <span className="text-[10px] font-sans font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                          {formatLabel(f.replacement_format)}
+                        </span>
                       )}
                     </div>
 
@@ -593,7 +701,7 @@ export function UnifiedFindReplaceSidebar({
                       </p>
                     )}
 
-                    {/* Action Buttons Bar: Accept | Edit | Highlight | Ignore | Inspect */}
+                    {/* Action Buttons Bar: Accept / Delete | Locate | Ignore | Edit | Delete text | Highlight | Inspect */}
                     <div className="flex items-center gap-1.5 pt-2 border-t border-slate-100 flex-wrap">
                       {(f.replacement || f.suggestion) && !isRedFlag && (
                         <button
@@ -611,6 +719,50 @@ export function UnifiedFindReplaceSidebar({
                           <span>Accept</span>
                         </button>
                       )}
+                      {isDeleteFix(f) && !isRedFlag && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectIndex(idx);
+                            onQuickFixFinding?.(f);
+                          }}
+                          className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                          title="Delete this text (the house style removes it)"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectIndex(idx);
+                          onLocateFinding?.(idx);
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg border border-indigo-200 bg-indigo-50/60 hover:bg-indigo-100 text-indigo-800 flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Locate: scroll the manuscript to this text"
+                      >
+                        <Crosshair className="w-3 h-3 text-indigo-600" />
+                        <span>Locate</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectIndex(idx);
+                          if (onIgnoreFinding) onIgnoreFinding(f);
+                          else onSkipNext();
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Ignore this finding (kept ignored after save and re-scan)"
+                      >
+                        <EyeOff className="w-3 h-3 text-slate-500" />
+                        <span>Ignore</span>
+                      </button>
 
                       <button
                         type="button"
@@ -625,6 +777,22 @@ export function UnifiedFindReplaceSidebar({
                         <Pencil className="w-3 h-3 text-slate-500" />
                         <span>Edit</span>
                       </button>
+
+                      {onDeleteFinding && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectIndex(idx);
+                            onDeleteFinding(f);
+                          }}
+                          className="px-2 py-1 text-xs font-medium rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Delete this text (replace with nothing)"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete text</span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -641,19 +809,6 @@ export function UnifiedFindReplaceSidebar({
                         <span>Highlight</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectIndex(idx);
-                          if (onIgnoreFinding) onIgnoreFinding(f);
-                          else onSkipNext();
-                        }}
-                        className="px-2 py-1 text-xs font-medium text-slate-400 hover:text-slate-600 ml-auto transition-colors cursor-pointer"
-                        title="Ignore / skip this finding"
-                      >
-                        Ignore
-                      </button>
 
                       <button
                         type="button"
@@ -815,6 +970,9 @@ export function UnifiedFindReplaceSidebar({
             </div>
           </div>
 
+          {commentsPanel ? (
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">{commentsPanel}</div>
+          ) : (<>
           {/* Filter Header */}
           <div className="flex items-center justify-between px-1 text-xs text-slate-500">
             <span>
@@ -914,6 +1072,7 @@ export function UnifiedFindReplaceSidebar({
                 </div>
               ))
           )}
+          </>)}
         </div>
       )}
 
@@ -1047,11 +1206,101 @@ export function UnifiedFindReplaceSidebar({
       {/* ----------------------------------------------------------------- */}
       {/* PANE 5: TRACKED CHANGES REVIEW TAB                               */}
       {/* ----------------------------------------------------------------- */}
+      {activeTab === "applied" && (
+        <AppliedChangesPane
+          entries={appliedChanges}
+          onLocate={onLocateApplied}
+          onRevert={onRevertApplied}
+          onRevertRule={onRevertRule}
+        />
+      )}
+
       {activeTab === "tracked" && (
         <div className="flex-1 min-h-0 overflow-y-auto p-3">
           <ChangesReviewPanel editor={editorRef.current?.editor} />
         </div>
       )}
     </aside>
+  );
+}
+
+/** Fixes applied in this session: Locate, Revert one (without undoing later edits), or Revert all of a rule. */
+function AppliedChangesPane({
+  entries,
+  onLocate,
+  onRevert,
+  onRevertRule,
+}: {
+  entries: AppliedChangeEntry[];
+  onLocate?: (e: AppliedChangeEntry) => void;
+  onRevert?: (e: AppliedChangeEntry) => void;
+  onRevertRule?: (ruleNo: number) => void;
+}) {
+  const byRule = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const e of entries) if (e.ruleNo) m.set(e.ruleNo, (m.get(e.ruleNo) ?? 0) + 1);
+    return Array.from(m.entries()).sort((a, b) => b[1] - a[1]);
+  }, [entries]);
+
+  if (!entries.length) {
+    return (
+      <div className="flex-1 p-6 text-center text-xs text-slate-500">
+        No fixes applied yet. Fixes you accept appear here; you can locate or revert any one of them.
+      </div>
+    );
+  }
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+      {byRule.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pb-2 border-b border-slate-200">
+          {byRule.map(([no, count]) => (
+            <button
+              key={no}
+              type="button"
+              onClick={() => onRevertRule?.(no)}
+              className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 flex items-center gap-1 cursor-pointer"
+              title={`Revert all ${count} fix(es) of R${no} (e.g. applied with the wrong option)`}
+            >
+              <Undo2 className="w-3 h-3" /> Revert all R{no} ({count})
+            </button>
+          ))}
+        </div>
+      )}
+      {entries.map((e) => (
+        <div key={`${e.key}-${e.changeId}`} className="p-3 rounded-xl border border-slate-200 bg-white">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+              {e.ruleNo ? `R${e.ruleNo}` : "Edit"} {e.ruleLabel ? `· ${e.ruleLabel}` : ""}
+            </span>
+            <span className="text-[10.5px] text-slate-400 font-mono">Para {e.para_index + 1}</span>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap font-mono text-xs mb-2">
+            <span className="text-rose-600 line-through bg-rose-50 px-1.5 py-0.5 rounded">{e.original}</span>
+            <span className="text-slate-400">→</span>
+            <span className="text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded font-bold">
+              {e.replacement === "" ? "(deleted)" : e.replacement}
+            </span>
+            {!e.tracked && <span className="text-[10px] font-sans text-slate-500">(Track Changes off)</span>}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onLocate?.(e)}
+              className="px-2.5 py-1 text-xs font-medium rounded-lg border border-indigo-200 bg-indigo-50/60 hover:bg-indigo-100 text-indigo-800 flex items-center gap-1 cursor-pointer"
+            >
+              <Crosshair className="w-3 h-3" /> Locate
+            </button>
+            <button
+              type="button"
+              onClick={() => onRevert?.(e)}
+              className="px-2.5 py-1 text-xs font-medium rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 flex items-center gap-1 cursor-pointer"
+              title="Take back only this fix; later edits stay. The finding is offered again."
+            >
+              <Undo2 className="w-3 h-3" /> Revert
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }

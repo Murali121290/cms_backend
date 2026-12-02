@@ -97,9 +97,44 @@ class Comment(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
     resolved = Column(Boolean, default=False, nullable=False)
+    # --- Word round-trip (comments carried through every review stage) ---
+    # Reply: the parent comment's uuid (Word: commentsExtended w15:paraIdParent)
+    parent_uuid = Column(String(64), nullable=True, index=True)
+    # w:id of this comment in word/comments.xml (kept stable across saves)
+    word_comment_id = Column(Integer, nullable=True)
+    # "word" (came with the uploaded file) or "page:<stage>" (added in a review page)
+    origin = Column(String(32), nullable=True)
+    # Review stage that added it: tagging | reference | te | le (None for Word comments)
+    stage = Column(String(16), nullable=True)
+    # Who actually wrote it (author_name is the Word author: S4c_TE or the original author)
+    created_by_name = Column(String(150), nullable=True)
+    initials = Column(String(16), nullable=True)
+    # Date as written in Word (w:date), kept verbatim for original comments
+    word_date = Column(String(40), nullable=True)
+    # Soft delete: restorable until export
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by_name = Column(String(150), nullable=True)
+    deleted_stage = Column(String(16), nullable=True)
 
     file = relationship("File")
     author = relationship("User")
+
+
+class ReviewChangeAudit(Base):
+    """Who did what on a review page: the Word file only carries the stage name (S4c_TE)."""
+    __tablename__ = "review_change_audit"
+    id = Column(Integer, primary_key=True, index=True)
+    file_id = Column(Integer, ForeignKey("files.id", ondelete="CASCADE"), nullable=False, index=True)
+    stage = Column(String(16), nullable=True, index=True)
+    # add_comment | reply | resolve | reopen | delete_comment | restore_comment |
+    # save | accept | reject | edit_tc_off
+    action = Column(String(32), nullable=False)
+    comment_uuid = Column(String(64), nullable=True)
+    change_id = Column(String(64), nullable=True)
+    detail = Column(Text, nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    user_name = Column(String(150), nullable=True)
+    at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class WebDAVLock(Base):

@@ -4,7 +4,7 @@ import { getApiErrorMessage } from "@/api/client";
 import { useState } from "react";
 
 /** Save hook that uses the delta-patch xhtml-runs/save endpoint. */
-export function useEditorSaveRuns(fileId: number | null) {
+export function useEditorSaveRuns(fileId: number | null, stage?: string | null) {
   const queryClient = useQueryClient();
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -12,7 +12,7 @@ export function useEditorSaveRuns(fileId: number | null) {
   const mutation = useMutation({
     mutationFn: async (htmlContent: string) => {
       if (!fileId) throw new Error("No file ID");
-      return saveFileXhtmlRuns(fileId, htmlContent);
+      return saveFileXhtmlRuns(fileId, htmlContent, { stage });
     },
     onSuccess: async () => {
       setStatusMessage("Document saved and converted to DOCX");

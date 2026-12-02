@@ -167,6 +167,21 @@ def _get_run_track_change_info(run):
     return None
 
 
+def _tc_attrs(tc_elem) -> str:
+    """data-author / data-date / data-change-id of a w:ins / w:del / w:moveFrom / w:moveTo."""
+    out = ""
+    author = tc_elem.get(qn("w:author"))
+    date = tc_elem.get(qn("w:date"))
+    wid = tc_elem.get(qn("w:id"))
+    if author:
+        out += f' data-author="{html.escape(author, quote=True)}"'
+    if date:
+        out += f' data-date="{html.escape(date, quote=True)}"'
+    if wid is not None:
+        out += f' data-change-id="w{html.escape(wid, quote=True)}"'
+    return out
+
+
 def _get_all_paragraph_runs(para):
     """
     Get all runs from a paragraph, including those inside w:ins, w:del, and w:sdt elements.
@@ -428,13 +443,16 @@ def _get_run_formatting(run) -> dict:
         "size_pt": None,
         "font_name": None,
         "color_rgb": None,
-        "highlight": None
+        "highlight": None,
+        "small_caps": False,
     }
     if rpr is None:
         return res
 
     for child in rpr:
         tag = child.tag
+        if tag == qn("w:smallCaps"):
+            res["small_caps"] = child.get(qn("w:val")) not in ("false", "0", "off")
         if tag == qn("w:vertAlign"):
             val = child.get(qn("w:val"))
             if val == "superscript":
@@ -536,12 +554,12 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
             return drawing_html
         tc_tag = track_change_element.tag
         if tc_tag == qn('w:ins'):
-            author_attr = f' data-author="{html.escape(track_change_element.get(qn("w:author"), ""))}"'
-            date_attr = f' data-date="{html.escape(track_change_element.get(qn("w:date"), ""))}"'
+            author_attr = _tc_attrs(track_change_element)
+            date_attr = ""
             return f'<ins class="tc-insert"{author_attr}{date_attr}>{drawing_html}</ins>'
         elif tc_tag == qn('w:del'):
-            author_attr = f' data-author="{html.escape(track_change_element.get(qn("w:author"), ""))}"'
-            date_attr = f' data-date="{html.escape(track_change_element.get(qn("w:date"), ""))}"'
+            author_attr = _tc_attrs(track_change_element)
+            date_attr = ""
             return f'<del class="tc-delete"{author_attr}{date_attr}>{drawing_html}</del>'
         return drawing_html
 
@@ -564,6 +582,8 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
         inner = f"<em>{inner}</em>"
     if fmt["bold"]:
         inner = f"<strong>{inner}</strong>"
+    if fmt.get("small_caps"):
+        inner = f'<span style="font-variant: small-caps">{inner}</span>'
     if fmt["highlight"]:
         hl_color = fmt["highlight"]
         inner = f'<mark class="tc-highlight" data-color="{html.escape(hl_color, quote=True)}">{inner}</mark>'
@@ -628,6 +648,17 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
 
     span_html = f"{drawing_html}<span{attrs}>{inner}</span>" if drawing_html else f"<span{attrs}>{inner}</span>"
 
+    # Tracked formatting change (w:rPrChange): keep it as a tc-format span holding the
+    # old formatting, so Word still shows "Formatted: …" after the round-trip.
+    rpr_chg = rpr_elem.find(qn("w:rPrChange")) if rpr_elem is not None else None
+    if rpr_chg is not None:
+        old_rpr = rpr_chg.find(qn("w:rPr"))
+        old_b64 = ""
+        if old_rpr is not None:
+            old_b64 = base64.b64encode(etree.tostring(old_rpr)).decode("ascii")
+        span_html = (f'<span class="tc-format"{_tc_attrs(rpr_chg)} data-old-rpr="{old_b64}">'
+                     f'{span_html}</span>')
+
     # If the run is already inside an enclosing <ins> or <del> block, don't duplicate tags
     if inside_track_change:
         return span_html
@@ -637,12 +668,12 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
     if track_change_element is not None:
         tc_tag = track_change_element.tag
         if tc_tag == qn('w:ins'):
-            author_attr = f' data-author="{html.escape(track_change_element.get(qn("w:author"), ""))}"'
-            date_attr = f' data-date="{html.escape(track_change_element.get(qn("w:date"), ""))}"'
+            author_attr = _tc_attrs(track_change_element)
+            date_attr = ""
             return f'<ins class="tc-insert"{author_attr}{date_attr}>{span_html}</ins>'
         elif tc_tag == qn('w:del'):
-            author_attr = f' data-author="{html.escape(track_change_element.get(qn("w:author"), ""))}"'
-            date_attr = f' data-date="{html.escape(track_change_element.get(qn("w:date"), ""))}"'
+            author_attr = _tc_attrs(track_change_element)
+            date_attr = ""
             return f'<del class="tc-delete"{author_attr}{date_attr}>{span_html}</del>'
 
     # Fall back to checking the run's parent hierarchy
@@ -791,6 +822,16 @@ def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_id
                 _close_bookmark(bm_id)
             continue
 
+        # Word comment ranges: empty markers carrying the Word id. The review service
+        # (import_word_comments_into_xhtml) turns them into comment spans around the
+        # exact runs in between, across paragraphs, then removes the markers.
+        if tag_local in ("commentRangeStart", "commentRangeEnd"):
+            cid = child.get(qn("w:id"))
+            if cid is not None:
+                kind = "start" if tag_local == "commentRangeStart" else "end"
+                parts.append(f'<span data-word-comment-{kind}="{html.escape(cid, quote=True)}"></span>')
+            continue
+
         # Office Math (OMML): m:oMath (inline) or m:oMathPara (block).
         # Serialize raw OMML for lossless round-trip; render MathML for display.
         if ns_uri == _M_NS_URI and tag_local in ("oMath", "oMathPara"):
@@ -826,17 +867,22 @@ def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_id
                 )
             )
 
-        elif tag_local == 'ins':
-            author_attr = f' data-author="{html.escape(child.get(qn("w:author"), ""))}"' if child.get(qn("w:author")) else ""
-            date_attr = f' data-date="{html.escape(child.get(qn("w:date"), ""))}"' if child.get(qn("w:date")) else ""
+        elif tag_local in ('ins', 'del', 'moveTo', 'moveFrom'):
+            # Tracked insertion / deletion, and moves (moveFrom = the text's old place,
+            # shown struck; moveTo = its new place, shown inserted). The Word revision
+            # id travels as data-change-id ("w<id>") so the review panels can accept /
+            # reject each original change; moves are written back as moves on save.
+            attrs = _tc_attrs(child)
+            if tag_local in ('moveTo', 'moveFrom'):
+                attrs += f' data-move="{"to" if tag_local == "moveTo" else "from"}"'
             inner_html = _paragraph_content_to_html(child, para, doc, findings_by_para, para_idx, inside_track_change=True, drawing_counter=drawing_counter)
-            parts.append(f'<ins class="tc-insert"{author_attr}{date_attr}>{inner_html}</ins>')
-            
-        elif tag_local == 'del':
-            author_attr = f' data-author="{html.escape(child.get(qn("w:author"), ""))}"' if child.get(qn("w:author")) else ""
-            date_attr = f' data-date="{html.escape(child.get(qn("w:date"), ""))}"' if child.get(qn("w:date")) else ""
-            inner_html = _paragraph_content_to_html(child, para, doc, findings_by_para, para_idx, inside_track_change=True, drawing_counter=drawing_counter)
-            parts.append(f'<del class="tc-delete"{author_attr}{date_attr}>{inner_html}</del>')
+            if tag_local in ('ins', 'moveTo'):
+                parts.append(f'<ins class="tc-insert"{attrs}>{inner_html}</ins>')
+            else:
+                parts.append(f'<del class="tc-delete"{attrs}>{inner_html}</del>')
+
+        elif tag_local in ('moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd'):
+            continue  # recreated around the move on save
 
             
         elif tag_local == 'sdt':
@@ -1165,8 +1211,8 @@ def _footnote_endnote_to_html(doc, findings_by_para=None) -> str:
                     para = docx.text.paragraph.Paragraph(p_elem, doc)
                     p_style = para.style.name if para.style else "FootnoteText"
                     para_idx = 10000 + int(ftn_id)
-                    all_items = _get_all_paragraph_runs(para)
-                    runs = _render_runs_with_sdt(all_items, para, doc, findings_by_para, para_idx) or html.escape(para.text)
+                    # Full renderer: keeps equations (OMML), comment ranges and bookmarks in notes
+                    runs = _paragraph_content_to_html(para._p, para, doc, findings_by_para, para_idx) or html.escape(para.text)
                     if not runs:
                         runs = "<br>"
                     p_bm = _get_or_create_para_bookmark(para, doc, prefix="fnpara_bm_")
@@ -1201,8 +1247,8 @@ def _footnote_endnote_to_html(doc, findings_by_para=None) -> str:
                     para = docx.text.paragraph.Paragraph(p_elem, doc)
                     p_style = para.style.name if para.style else "EndnoteText"
                     para_idx = 20000 + int(etn_id)
-                    all_items = _get_all_paragraph_runs(para)
-                    runs = _render_runs_with_sdt(all_items, para, doc, findings_by_para, para_idx) or html.escape(para.text)
+                    # Full renderer: keeps equations (OMML), comment ranges and bookmarks in notes
+                    runs = _paragraph_content_to_html(para._p, para, doc, findings_by_para, para_idx) or html.escape(para.text)
                     if not runs:
                         runs = "<br>"
                     p_bm = _get_or_create_para_bookmark(para, doc, prefix="enpara_bm_")
@@ -1409,8 +1455,9 @@ def _nested_list_to_html(list_items, doc, findings_by_para=None) -> str:
         label = _safe_escape(style_name, quote=True)
         bm_name = _get_or_create_para_bookmark(para, doc)
         
-        all_items = _get_all_paragraph_runs(para)
-        runs_html = _render_runs_with_sdt(all_items, para, doc, findings_by_para, para_idx)
+        # Full renderer (same as body paragraphs): equations in list items were skipped by
+        # the run-only renderer, so they vanished from the editor and the next save deleted them.
+        runs_html = _paragraph_content_to_html(para._p, para, doc, findings_by_para, para_idx)
         if not runs_html:
             runs_html = "<br/>"
 

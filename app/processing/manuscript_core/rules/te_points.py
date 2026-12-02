@@ -25,7 +25,8 @@ PERCENT_PATTERNS = [
     (re.compile(r"\b\d+(?:\.\d+)?\s*%"), "percent_symbol"),
     (re.compile(r"(?:\b\d+(?:\.\d+)?\s*)?\bpercent\b", re.IGNORECASE), "percent_word"),
     (re.compile(r"(?:\b\d+(?:\.\d+)?\s*)?\bper\s+cent\b", re.IGNORECASE), "per_cent_word"),
-    (re.compile(r"\bpercentage\b", re.IGNORECASE), "percent_percentage"),
+    # "percentage" alone ("a smaller percentage") is plain English: only "25 percentage" is checked
+    (re.compile(r"\b\d+(?:\.\d+)?\s*percentage\b(?!\s+points?\b)", re.IGNORECASE), "percent_percentage"),
 ]
 def detect_percent(seg: Segment) -> Iterable[Finding]:
     for pat, rule_id in PERCENT_PATTERNS:
@@ -286,12 +287,34 @@ _CHAPTER_PATTERNS = [
     (re.compile(r"\bChapters?\s+\d+\u2013\d+\b",         re.IGNORECASE), "ref_chapters_endash"),
     (re.compile(r"\bChapters?\s+\d+-\d+\b",              re.IGNORECASE), "ref_chapters_dash"),
     (re.compile(r"\bChapter\s+\d+\b",                    re.IGNORECASE), "ref_chapter_single"),
+    # Abbreviated chapter references: "see Ch 9", "Ch. 9", "Chap. 9" -> "Chapter 9"
+    (re.compile(r"\bCh(?:ap)?\.?\s?\d+\b(?![.\-–]\d)"),                  "ref_chapter_abbr"),
     (re.compile(r"\bchapters?\s+\d+\b"),                                  "ref_chapter_lc"),
 ]
+# Caption label run into its text: "Figure 14.2Parental beliefs", "Table 3.1Rates of …"
+_CAPTION_NOSPACE_RE = re.compile(
+    r"^\s*(?:<[^>]+>\s*)*((Figure|Fig\.?|Table|Tab\.?|Box)\s+\d+(?:[.\-]\d+)*)(?=[A-Z][a-z]|\()")
+_CAPTION_KIND = {"figure": "figure", "fig": "fig", "table": "table", "tab": "tab", "box": "box"}
+
+
+def detect_caption_label_spacing(seg: Segment) -> Iterable[Finding]:
+    """CE R75 / R76 / R126: a space must separate the caption label and the caption text."""
+    m = _CAPTION_NOSPACE_RE.match(seg.text)
+    if not m:
+        return
+    kind = _CAPTION_KIND[m.group(2).rstrip(".").lower()]
+    label = m.group(1)
+    fixed = f"{label} "
+    yield build_finding(seg, m.start(1), m.end(1), f"cap_{kind}_nospace",
+                        "Caption label and text run together", "reference_style",
+                        option_replacements={str(i): fixed for i in range(1, 7)})
+
+
 def detect_caption_labels(seg: Segment) -> Iterable[Finding]:
     """Extract figure/table/box labels from segments identified as captions."""
     if seg.exclude_reason != "caption":
         return
+    yield from detect_caption_label_spacing(seg)
     for group, label in [
         (_FIGURE_PATTERNS,  "Figure reference style"),
         (_TABLE_PATTERNS,   "Table reference style"),
@@ -353,7 +376,7 @@ DIGIT_SPELL_PATTERNS = [
 _CITATION_LABEL_PREFIX = re.compile(
     r'(?:'
     r'\b(?:Fig(?:ure)?s?|Figs?|Tables?|Tab(?:le)?s?|Box(?:es)?|'
-    r'Chapters?|CHAPTER|Sections?|Eq(?:uation)?s?|'
+    r'Chapters?|CHAPTER|Ch(?:ap)?|Sections?|Eq(?:uation)?s?|'
     r'App(?:endix)?(?:endices)?|Ref(?:erence)?s?|p\.?|pp\.?|para\.?)\s*\.?\s*|'
     r'\d+\.\s*'  # matches "3." in "Fig. 3.[1]"
     r')$',
@@ -372,9 +395,10 @@ _UNIT_OR_COMPOUND_SUFFIX_RE = re.compile(
     r')\b',
     re.IGNORECASE
 )
+# Whole, upper-case statistics abbreviations only: case-insensitive "se" / "ci" / "sd" matched
+# inside ordinary words ("see", "since", "social") and silenced the number style near them.
 _STATISTICAL_CONTEXT_RE = re.compile(
-    r'(?:[pPnN]\s*[=<>]|\u00b1|CI|SD|SE|ratio\s*\d|\b\d+:\d+\b)',
-    re.IGNORECASE
+    r'(?:\b[pPnN]\s*[=<>]|\u00b1|\b(?:CI|SD|SE|SEM|IQR|OR|HR|RR)\b|(?i:\bratio)\s*\d|\b\d+:\d+\b)'
 )
 def is_number_exception(text: str, start: int, end: int, rule_id: str) -> bool:
     """Returns True if a number match at [start, end] is a standard publishing exception."""
@@ -423,8 +447,14 @@ def is_number_exception(text: str, start: int, end: int, rule_id: str) -> bool:
     if (start > 0 and text[start - 1] == "-") or (end < len(text) and text[end] == "-"):
         return True
 
-    # 8. List numbering at the start of a paragraph ("1.<tab>", "<NL>2) ")
-    if _LIST_NUMBER_RE.match(text[:start]) and re.match(r"[.)]?(?:\s|$)", text[end:end + 2]):
+    # 8. List numbering at the start of a paragraph ("1.<tab>", "2) ", "3<tab>"). A plain
+    # number that opens a sentence ("4 patients were …") is NOT list numbering.
+    if _LIST_NUMBER_RE.match(text[:start]) and (
+            re.match(r"(?:[.)](?:\s|$)|\t)", text[end:end + 2]) or not text[end:].strip()):
+        return True
+
+    # 8b. Run-in list markers "1) …", "(1) …": R117 checks these, never the number style
+    if end < len(text) and text[end] == ")" and (start == 0 or not text[start - 1].isalnum()):
         return True
 
     # 9. After a comparison sign ("< 1", "> 65")
@@ -558,18 +588,37 @@ LIST_MARKER_PATTERNS = [
     (re.compile(r"(?<![^\s:;,])\([IVX]{1,4}\)(?=\s|\w)"), "list_paren_roman_uc"),
     (re.compile(r"(?<![^\s:;,])\([ivx]{1,4}\)(?=\s|\w)"), "list_paren_roman_lc"),
     (re.compile(r"(?<![^\s:;,])\([1-9]\d?\)(?=\s|\w)"), "list_paren_num"),
-    (re.compile(r"(?<![^\s:;,])[A-Z]\)(?=\s|\w)"), "list_alpha_close_uc"),
-    (re.compile(r"(?<![^\s:;,])[a-z]\)(?=\s|\w)"), "list_alpha_close_lc"),
+    # Closing-parenthesis markers also after a dash, slash or quote ("play—a) solitary").
+    # A year or locator in parentheses ("(2016, p. 12)") is masked by the extractor.
+    (re.compile(r"(?<![\w.)(])[A-Z]\)(?=\s|\w)"), "list_alpha_close_uc"),
+    (re.compile(r"(?<![\w.)(])[a-z]\)(?=\s|\w)"), "list_alpha_close_lc"),
     (re.compile(r"(?<![^\s:;,])[IVX]{1,4}\)(?=\s|\w)"), "list_roman_close_uc"),
     (re.compile(r"(?<![^\s:;,])[ivx]{1,4}\)(?=\s|\w)"), "list_roman_close_lc"),
-    (re.compile(r"(?<![^\s:;,])[1-9]\d?\)"), "list_num_close"),
+    (re.compile(r"(?<![\w.)(/\-–])[1-9]\d?\)(?=\s+[A-Za-z])"), "list_num_close"),
 ]
+# A year, page or locator inside the parentheses that end at a marker: "(2016, 2)" is a citation
+_CITATION_PARENS_RE = re.compile(r"\((?:[^()]*\b(?:1[89]|20)\d{2}\b[^()]*|\s*pp?\.\s*\d+[^()]*)$")
+_SPACED_OPEN_PAREN_RE = re.compile(r"\(\s+$")
 def detect_list_marker(seg: Segment) -> Iterable[Finding]:
     if seg.region in ("references", "front") or seg.source == "references":
         return
+    seen: set[int] = set()
     for pat, rule_id in LIST_MARKER_PATTERNS:
         for m in iter_unmasked_matches(pat, seg.text, seg.mask):
-            yield _f(seg, m, "te_point", rule_id, "Inline list marker style", "list_marker_style", pat=pat)
+            before = seg.text[:m.start()]
+            if _CITATION_PARENS_RE.search(before[-80:]):
+                continue  # "Jones (2009, 2)": a locator, not a list marker
+            start = m.start()
+            # "( a)" with a space after the opening parenthesis: replace the whole marker,
+            # so the fix gives "(a)" and never "( (a)".
+            sp = _SPACED_OPEN_PAREN_RE.search(before)
+            if sp and not m.group(0).startswith("("):
+                start = sp.start()
+            if start in seen:
+                continue
+            seen.add(start)
+            yield build_finding(seg, start, m.end(), rule_id, "Inline list marker style", "list_marker_style",
+                                m=m, category="te_point")
 # ---------------------------------------------------------------------------
 # Rule 20: positional cross-references
 # ---------------------------------------------------------------------------
@@ -629,12 +678,14 @@ TEMP_PATTERNS = [
     # degree spelled out with C/F
     (re.compile(r"\bdeg(?:rees?)?\s+C\b", re.IGNORECASE), "degree_deg_c"),
     (re.compile(r"\bdeg(?:rees?)?\s+F\b", re.IGNORECASE), "degree_deg_f"),
-    (re.compile(r"\bCelsius\b", re.IGNORECASE), "degree_celsius_spelled"),
-    (re.compile(r"\bFahrenheit\b", re.IGNORECASE), "degree_fahrenheit_spelled"),
+    # Spelled scales and degrees only with a number ("37 degrees Celsius", "45 degrees");
+    # "the Celsius scale" or "the degree of" are not measurements.
+    (re.compile(r"\b\d+(?:\.\d+)?\s*(?:deg(?:rees?)?\.?\s+)?Celsius\b", re.IGNORECASE), "degree_celsius_spelled"),
+    (re.compile(r"\b\d+(?:\.\d+)?\s*(?:deg(?:rees?)?\.?\s+)?Fahrenheit\b", re.IGNORECASE), "degree_fahrenheit_spelled"),
     # bare degree symbol (not followed by C/F)
     (re.compile(r"\u00b0(?![CF])"), "degree_symbol_alone"),
-    # degrees spelled without unit
-    (re.compile(r"\bdeg(?:rees?)\b(?!\s+[CF])", re.IGNORECASE), "degree_spelled"),
+    # degrees spelled without unit, after a number
+    (re.compile(r"\b\d+(?:\.\d+)?\s*deg(?:rees?)\b(?!\s+[CF])", re.IGNORECASE), "degree_spelled"),
 ]
 def detect_temp(seg: Segment) -> Iterable[Finding]:
     for pat, rule_id in TEMP_PATTERNS:
@@ -646,12 +697,14 @@ def detect_temp(seg: Segment) -> Iterable[Finding]:
 COMPARISON_PATTERNS = [
     (re.compile(r"\u2265|>="), "cmp_gte_sym"),
     (re.compile(r"\u2264|<="), "cmp_lte_sym"),
-    (re.compile(r"\bgreater\s+than\s+or\s+equal\b", re.IGNORECASE), "cmp_gte_words"),
-    (re.compile(r"\bless\s+than\s+or\s+equal\b", re.IGNORECASE), "cmp_lte_words"),
-    (re.compile(r"\bgreater\s+than\b", re.IGNORECASE), "cmp_gt_words"),
-    (re.compile(r"\bless\s+than\b", re.IGNORECASE), "cmp_lt_words"),
-    (re.compile(r"\bmore\s+than\b", re.IGNORECASE), "cmp_more_words"),
-    (re.compile(r"\bapproximately\b", re.IGNORECASE), "cmp_approx_words"),
+    # Comparison WORDS only with a number after them ("more than 5", "approximately 10 mg");
+    # "more than their peers" / "in the degree of" are plain English and never flagged.
+    (re.compile(r"\bgreater\s+than\s+or\s+equal(?:\s+to)?(?=\s+[\d.])", re.IGNORECASE), "cmp_gte_words"),
+    (re.compile(r"\bless\s+than\s+or\s+equal(?:\s+to)?(?=\s+[\d.])", re.IGNORECASE), "cmp_lte_words"),
+    (re.compile(r"\bgreater\s+than(?=\s+[\d.])", re.IGNORECASE), "cmp_gt_words"),
+    (re.compile(r"\bless\s+than(?=\s+[\d.])", re.IGNORECASE), "cmp_lt_words"),
+    (re.compile(r"\bmore\s+than(?=\s+[\d.])", re.IGNORECASE), "cmp_more_words"),
+    (re.compile(r"\bapproximately(?=\s+[\d.])", re.IGNORECASE), "cmp_approx_words"),
     (re.compile(r"(?<![=<>!])>(?!=)"), "cmp_gt_sym"),
     (re.compile(r"(?<![=<>!])<(?!=)"), "cmp_lt_sym"),
     (re.compile(r"~"), "cmp_tilde"),
@@ -701,15 +754,15 @@ SI_PATTERNS = [
     (re.compile(r"\bkg\b"), "unit_kg_abbr"),
     (re.compile(r"\bkilograms?\b", re.IGNORECASE), "unit_kg_spelled"),
     (re.compile(r"\bmL\b|\bml\b"), "unit_ml_abbr"),
-    (re.compile(r"\bmillilitr(?:es?|ers?)\b", re.IGNORECASE), "unit_ml_spelled"),
+    (re.compile(r"\bmillilit(?:er|re)s?\b", re.IGNORECASE), "unit_ml_spelled"),
     (re.compile(r"\b\u03bcg\b|\bmcg\b"), "unit_mcg_abbr"),
     (re.compile(r"\bmicrograms?\b", re.IGNORECASE), "unit_mcg_spelled"),
     (re.compile(r"\bmm\b"), "unit_mm_abbr"),
-    (re.compile(r"\bmillimetr(?:es?|ers?)\b", re.IGNORECASE), "unit_mm_spelled"),
+    (re.compile(r"\bmillimet(?:er|re)s?\b", re.IGNORECASE), "unit_mm_spelled"),
     (re.compile(r"\bcm\b"), "unit_cm_abbr"),
-    (re.compile(r"\bcentimetr(?:es?|ers?)\b", re.IGNORECASE), "unit_cm_spelled"),
+    (re.compile(r"\bcentimet(?:er|re)s?\b", re.IGNORECASE), "unit_cm_spelled"),
     (re.compile(r"\bkm\b"), "unit_km_abbr"),
-    (re.compile(r"\bkilometr(?:es?|ers?)\b", re.IGNORECASE), "unit_km_spelled"),
+    (re.compile(r"\bkilomet(?:er|re)s?\b", re.IGNORECASE), "unit_km_spelled"),
     (re.compile(r"\bh\b(?=\s)"), "unit_hour_h"),
     (re.compile(r"\bhr\b"), "unit_hour_hr"),
     (re.compile(r"\bhours?\b", re.IGNORECASE), "unit_hour_spelled"),
@@ -1255,3 +1308,8 @@ TE_DETECTORS.extend([
 from manuscript_core.rules.house_style import HOUSE_STYLE_DETECTORS  # noqa: E402
 
 TE_DETECTORS.extend(HOUSE_STYLE_DETECTORS)
+
+# Quantity expressions (ranges, %, units, per): one combined finding per expression (quantity.py)
+from manuscript_core.rules.quantity import detect_quantities  # noqa: E402
+
+TE_DETECTORS.append(detect_quantities)

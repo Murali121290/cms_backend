@@ -12,7 +12,7 @@ from app.processing.manuscript_core.fixer import apply_fixes_targeted, apply_te_
 # Cache directory inside the app workspace
 RESULTS_DIR = Path(__file__).parent.parent.parent / "processing" / "results"
 # Bump when detectors change so cached scans made by older rule code are re-run.
-SCAN_ENGINE_VERSION = "2026.11-house-style-8"  # R138-R141, R7 opt 5, R35 opt 6
+SCAN_ENGINE_VERSION = "2026.12-ninja-3"  # front block until <body> skipped
 
 def _map_findings_to_legacy_issues(findings: list[dict]) -> list[dict]:
     """Maps rich occurrences back to legacy issues schema for backward compatibility."""
@@ -247,7 +247,7 @@ def apply_edits(
             # Fallback to legacy rule-level replace
             logger.info("Applying legacy rule-level edits via TechnicalEditor...")
             editor = technical_editor_cls()
-            editor.process(file_path, output_path, replacements or {}, author=username)
+            editor.process(file_path, output_path, replacements or {}, author="S4c_TE")  # Technical Review stage
 
         if os.path.exists(output_path):
             # 2. Overwrite original file in-place and increment version

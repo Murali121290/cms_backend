@@ -786,6 +786,9 @@ export function MathNodeView({ node, updateAttributes, selected, editor, getPos 
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
+          // A read-only page (no edit lock) must not open the equation editor: an edit
+          // there would drop the original Word equation on the next save
+          if (editor && !editor.isEditable) return;
           setIsEditing(true);
         }}
         style={{

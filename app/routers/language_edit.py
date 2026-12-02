@@ -2651,7 +2651,7 @@ def export_redlined_docx(
                     start=f.start_offset,
                     end=f.end_offset,
                     new_text=target_text,
-                    author="LangQA"
+                    author="S4c_LE"
                 )
 
     # 1. Archive previous file version in Archive/ folder before overwriting

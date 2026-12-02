@@ -43,6 +43,13 @@ export const Ins = Mark.create({
         parseHTML: element => element.getAttribute("data-change-id"),
         renderHTML: attributes => attributes.changeId ? { "data-change-id": attributes.changeId } : {},
       },
+      // Word move: "from" (old place, shown struck) / "to" (new place); saved back as
+      // w:moveFrom / w:moveTo instead of a plain deletion / insertion
+      move: {
+        default: null,
+        parseHTML: element => element.getAttribute("data-move"),
+        renderHTML: attributes => attributes.move ? { "data-move": attributes.move } : {},
+      },
     };
   },
   parseHTML() {
@@ -82,6 +89,13 @@ export const Del = Mark.create({
         parseHTML: element => element.getAttribute("data-change-id"),
         renderHTML: attributes => attributes.changeId ? { "data-change-id": attributes.changeId } : {},
       },
+      // Word move: "from" (old place, shown struck) / "to" (new place); saved back as
+      // w:moveFrom / w:moveTo instead of a plain deletion / insertion
+      move: {
+        default: null,
+        parseHTML: element => element.getAttribute("data-move"),
+        renderHTML: attributes => attributes.move ? { "data-move": attributes.move } : {},
+      },
     };
   },
   parseHTML() {
@@ -92,6 +106,35 @@ export const Del = Mark.create({
   },
   renderHTML({ HTMLAttributes }) {
     return ["del", mergeAttributes(HTMLAttributes, { class: "tc-delete" }), 0];
+  },
+});
+
+// ── Formatting change (Word w:rPrChange) ─────────────────────────────────────
+// Imported as <span class="tc-format" data-author data-date data-change-id
+// data-old-rpr="base64 of the old w:rPr">; kept as a mark so the save writes the
+// w:rPrChange back and Word still shows "Formatted: …" by the original reviewer.
+export const FormatChange = Mark.create({
+  name: "formatChange",
+  inclusive: false,
+  excludes: "",
+  addAttributes() {
+    return {
+      author: { default: null, parseHTML: el => el.getAttribute("data-author"),
+        renderHTML: a => a.author ? { "data-author": a.author } : {} },
+      date: { default: null, parseHTML: el => el.getAttribute("data-date"),
+        renderHTML: a => a.date ? { "data-date": a.date } : {} },
+      changeId: { default: null, parseHTML: el => el.getAttribute("data-change-id"),
+        renderHTML: a => a.changeId ? { "data-change-id": a.changeId } : {} },
+      oldRpr: { default: "", parseHTML: el => el.getAttribute("data-old-rpr") || "",
+        renderHTML: a => ({ "data-old-rpr": a.oldRpr || "" }) },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span.tc-format", priority: 60 }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    const title = `Formatted${HTMLAttributes["data-author"] ? ` by ${HTMLAttributes["data-author"]}` : ""}`;
+    return ["span", mergeAttributes(HTMLAttributes, { class: "tc-format", title }), 0];
   },
 });
 
@@ -150,6 +193,7 @@ export function collectChanges(doc: any) {
     author: string;
     date: string;
     changeId: string;
+    move?: string | null;
   }[] = [];
 
   doc.descendants((node: any, pos: number) => {
@@ -161,7 +205,7 @@ export function collectChanges(doc: any) {
 
     if (activeMark) {
       const type = insMark ? "ins" : "del";
-      const { author, date, changeId } = activeMark.attrs;
+      const { author, date, changeId, move } = activeMark.attrs;
       const text = node.text || "";
 
       changes.push({
@@ -172,6 +216,7 @@ export function collectChanges(doc: any) {
         author: author || "Unknown",
         date: date || "",
         changeId: changeId || "",
+        move: move || null,
       });
     }
     return false;
@@ -208,7 +253,7 @@ export const TrackChanges = Extension.create({
   },
 
   addExtensions() {
-    return [Ins, Del];
+    return [Ins, Del, FormatChange];
   },
 
   addCommands() {

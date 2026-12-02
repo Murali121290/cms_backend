@@ -116,7 +116,7 @@ def test_book_specific_column_overrides_the_manual():
     ce = res["matched_ce_rules"]
     assert ce["6"]["option"] == 3 and ce["6"]["source_label"].endswith("(book specific)")
     assert ce["99"]["option"] == 1  # empty book-specific cell: the manual's column applies
-    assert ce["114"]["option"] == 1  # "book specific" inside a value is not the column marker
+    assert ce["114"]["option"] == 6  # "book specific" inside a value is not the column marker (bold, no parentheses)
 
 
 def test_one_row_can_set_several_rules():
@@ -137,10 +137,11 @@ def _decide(text: str, sno: int, option: int) -> list[tuple[str, str, str | None
     out = []
     for f in resolve_finding_overlaps(list(_run_all_rules(seg))):
         d = f.to_dict()
-        if d.get("ce_rule_no") != sno:
-            continue
-        c = ce_rules.choose_replacement(d["surface"], sno, d["option_replacements"], resolved=resolved,
-                                        ce_steps=d.get("ce_steps"))
+        if sno not in (d.get("ce_rule_nos") or [d.get("ce_rule_no")]):
+            continue  # a combined finding (quantity) carries every rule on its span
+        c = ce_rules.choose_replacement(d["surface"], d["ce_rule_no"], d["option_replacements"], resolved=resolved,
+                                        ce_steps=d.get("ce_steps"), option_formats=d.get("option_formats"),
+                                        current_format=d.get("current_format"))
         out.append((d["surface"], c["status"], c["suggestion"]))
     return out
 
@@ -148,7 +149,7 @@ def _decide(text: str, sno: int, option: int) -> list[tuple[str, str, str | None
 @pytest.mark.parametrize("sno,option,text,expect", [
     (138, 1, "A dose of .5 mg; r = .45.", [(".5", "error", "0.5"), (".45", "error", "0.45")]),
     (138, 2, "A dose of .5 mg; r = 0.45.", [(".5", "error", "0.5"), ("0.45", "error", ".45")]),
-    (139, 1, "Rates of 25-30% and 10 mg-20 mg.", [("25-30%", "error", "25%-30%"), ("10 mg-20 mg", "error", "10-20 mg")]),
+    (139, 1, "Rates of 25-30% and 10 mg-20 mg.", [("25-30%", "error", "25%–30%"), ("10 mg-20 mg", "error", "10–20 mg")]),
     (139, 2, "Doses of 10–20 mg.", [("10–20 mg", "error", "10 mg–20 mg")]),
     (140, 1, "Built c. 1850 or circa 1900; ca 1700.", [("c. ", "error", "ca "), ("circa ", "error", "ca "), ("ca ", "compliant", None)]),
     (141, 1, "In 300 B.C. and AD 200.", [("B.C.", "error", "BC"), ("AD", "compliant", None)]),

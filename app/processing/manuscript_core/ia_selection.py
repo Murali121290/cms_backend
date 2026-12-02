@@ -37,7 +37,9 @@ def apply_ce_settings(findings: List[dict], selected_rows: Iterable[dict] = (), 
         choice = ce.choose_replacement(
             f.get("surface", ""), sno, f.get("option_replacements") or {},
             resolved=resolved, ce_steps=f.get("ce_steps"),
+            option_formats=f.get("option_formats") or None, current_format=f.get("current_format"),
         )
+        f["replacement_format"] = choice.get("format") if choice["status"] == "error" else None
         f["ce_enabled"] = choice["enabled"]
         f["ce_option"] = choice["option"]
         f["ce_severity"] = choice["severity"]

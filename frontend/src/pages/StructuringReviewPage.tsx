@@ -28,7 +28,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { useStructuringReviewQuery } from "@/features/structuringReview/useStructuringReviewQuery";
-import { WysiwygEditor, useEditorSaveRuns, type WysiwygEditorHandle, OnlyOfficeEditor, OnlyOfficeSidePanel, type OnlyOfficeEditorHandle, CollaboraSidePanel, ChangesReviewPanel } from "@/features/editor";
+import { WysiwygEditor, useEditorSaveRuns, type WysiwygEditorHandle, OnlyOfficeEditor, OnlyOfficeSidePanel, type OnlyOfficeEditorHandle, CollaboraSidePanel, ChangesReviewPanel, ReviewStageProvider } from "@/features/editor";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useFileXhtmlRunsQuery } from "@/features/technicalReview/useFileXhtmlRunsQuery";
 import { LeftStructuringSidebar } from "@/features/structuringReview/components/LeftStructuringSidebar";
@@ -173,7 +173,8 @@ export function StructuringReviewPage() {
   const editorRef = useRef<WysiwygEditorHandle>(null);
   const reviewQuery = useStructuringReviewQuery(normalizedFileId);
   const xhtmlQuery = useFileXhtmlRunsQuery(normalizedFileId);
-  const editorSave = useEditorSaveRuns(normalizedFileId);
+  // Structuring stage: new tracked changes and comments are signed S4c_tagging
+  const editorSave = useEditorSaveRuns(normalizedFileId, "tagging");
   const stylesQuery = useParagraphStyles(normalizedFileId);
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -204,7 +205,9 @@ export function StructuringReviewPage() {
     [setSearchParams],
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [trackChangesEnabled, setTrackChangesEnabled] = useState(false);
+  // Track Changes is on by default on every review page (the toggle stays)
+  const [trackChangesEnabled, setTrackChangesEnabled] = useState(true);
+  const [showChangesPanel, setShowChangesPanel] = useState(false);
   const [sidePanelTab, setSidePanelTab] = useState<"styles" | "changes">("styles");
   const [showReferencePanel, setShowReferencePanel] = useState(false);
   const [isDesignSplitActive, setIsDesignSplitActive] = useState(false);
@@ -475,6 +478,7 @@ export function StructuringReviewPage() {
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
+    <ReviewStageProvider stage="tagging">
     <main className={`page-enter min-h-screen bg-surface-100 flex flex-col ${isFullscreen ? "p-2" : "px-6 pt-3 pb-6"}`}>
       <div className={`w-full flex-1 flex flex-col ${
         isFullscreen
@@ -757,6 +761,7 @@ export function StructuringReviewPage() {
               styles={allStyles}
               onAddStyle={handleAddStyle}
               currentUser={currentUser}
+              stage="tagging"
               fileId={normalizedFileId?.toString()}
               leftSidebarSlot={
                 <LeftStructuringSidebar
@@ -812,6 +817,19 @@ export function StructuringReviewPage() {
                     <Library className="w-3.5 h-3.5" />
                     Reference Review
                   </button>
+                  <button
+                    type="button"
+                    aria-pressed={showChangesPanel}
+                    onClick={() => setShowChangesPanel((prev) => !prev)}
+                    title="Tracked changes from every stage: accept / reject by change or by author"
+                    className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded-md border shrink-0 inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
+                      showChangesPanel
+                        ? "bg-emerald-700 text-white border-emerald-600"
+                        : "bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800 hover:text-slate-100"
+                    }`}
+                  >
+                    Tracked Changes
+                  </button>
                 </div>
               }
             />
@@ -830,6 +848,14 @@ export function StructuringReviewPage() {
                 style={{ height: "calc(100vh - 160px)" }}
               >
                 <ReferenceReviewSidePanel fileId={normalizedFileId} editorRef={editorRef} />
+              </div>
+            )}
+            {!isFullscreen && showChangesPanel && (
+              <div
+                className="w-[340px] shrink-0 flex flex-col sticky top-3 self-start"
+                style={{ height: "calc(100vh - 160px)" }}
+              >
+                <ChangesReviewPanel editor={editorRef.current?.editor ?? null} />
               </div>
             )}
           </div>
@@ -937,5 +963,6 @@ export function StructuringReviewPage() {
         activeClientKey={clientKey}
       />
     </main>
+    </ReviewStageProvider>
   );
 }

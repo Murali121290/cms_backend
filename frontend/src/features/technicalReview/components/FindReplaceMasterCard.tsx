@@ -1,3 +1,4 @@
+import { DELETE_REPLACEMENT, isDeleteReplacement } from "@/features/technicalReview/deleteToken";
 import React, { useState } from "react";
 import {
   ChevronLeft,
@@ -54,7 +55,12 @@ export function FindReplaceMasterCard({
 
   const surface = activeOccurrence?.surface || "";
   const suggestion = activeOccurrence?.suggestion || activeOccurrence?.replacement || "";
-  const defaultReplacement = activeOccurrence?.replacement || activeOccurrence?.suggestion || "";
+  // The selected option deletes the text (empty replacement, e.g. a removed ®)
+  const optionDeletes =
+    activeOccurrence?.ce_status === "error" && activeOccurrence?.suggestion === "" && !activeOccurrence?.replacement;
+  const defaultReplacement = optionDeletes
+    ? DELETE_REPLACEMENT
+    : activeOccurrence?.replacement || activeOccurrence?.suggestion || "";
   const effectiveReplacement =
     customReplacement !== "" ? customReplacement : defaultReplacement;
   const ruleLabel = activeOccurrence?.rule_label || activeOccurrence?.rule_id || "Technical Rule";
@@ -286,7 +292,7 @@ export function FindReplaceMasterCard({
           <div className="relative">
             <input
               type="text"
-              value={effectiveReplacement}
+              value={isDeleteReplacement(effectiveReplacement) ? "" : effectiveReplacement}
               onChange={(e) => {
                 const val = e.target.value;
                 onCustomReplacementChange(val);
@@ -305,7 +311,9 @@ export function FindReplaceMasterCard({
                 }
               }}
               placeholder={
-                actionType === "highlight"
+                isDeleteReplacement(effectiveReplacement)
+                  ? "(delete: the text is removed)"
+                  : actionType === "highlight"
                   ? "Type replacement or use options below..."
                   : "Enter replacement text..."
               }
@@ -313,8 +321,8 @@ export function FindReplaceMasterCard({
             />
           </div>
 
-          {/* Quick Dropdown / Options Chips */}
-          {replacementOptions.length > 0 && (
+          {/* Quick Dropdown / Options Chips (plus "Delete": replace with nothing) */}
+          {activeOccurrence && (
             <div className="flex flex-wrap gap-1.5 pt-0.5">
               <span className="text-[10px] font-semibold text-slate-400 self-center">Options:</span>
               {replacementOptions.map((opt, i) => (
@@ -334,6 +342,21 @@ export function FindReplaceMasterCard({
                   {opt || "(empty)"}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => {
+                  onCustomReplacementChange(DELETE_REPLACEMENT);
+                  onActionTypeChange("fix");
+                }}
+                title="Replace with nothing: delete this text"
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer border ${
+                  isDeleteReplacement(effectiveReplacement)
+                    ? "bg-rose-100 text-rose-900 border-rose-300"
+                    : "bg-white hover:bg-rose-50 text-rose-700 border-rose-200"
+                }`}
+              >
+                Delete
+              </button>
             </div>
           )}
 
@@ -371,6 +394,7 @@ export function FindReplaceMasterCard({
                 const isQuery = literal === "QUERY";
                 const isKeep = literal === null || literal === undefined || literal === surface;
                 const usable = typeof literal === "string" && !isQuery && literal !== surface;
+                const isDeleteOpt = literal === "";
                 const isHouseStyle = Number(activeOccurrence?.ce_option) === i + 1;
                 return (
                   <button
@@ -379,7 +403,7 @@ export function FindReplaceMasterCard({
                     disabled={isQuery}
                     onClick={() => {
                       if (usable) {
-                        onCustomReplacementChange(literal as string);
+                        onCustomReplacementChange(isDeleteOpt ? DELETE_REPLACEMENT : (literal as string));
                         onActionTypeChange("fix");
                       } else if (isKeep) {
                         onCustomReplacementChange(surface);
@@ -398,7 +422,8 @@ export function FindReplaceMasterCard({
                     } ${isHouseStyle ? "ring-1 ring-amber-400" : ""}`}
                   >
                     {i + 1}. {text}
-                    {usable && <span className="font-mono font-semibold"> → "{literal}"</span>}
+                    {usable && !isDeleteOpt && <span className="font-mono font-semibold"> → "{literal}"</span>}
+                    {isDeleteOpt && <span className="font-semibold text-rose-700"> → delete</span>}
                     {isKeep && !isQuery && <span className="italic text-slate-500"> (leave as is)</span>}
                     {isQuery && <span className="italic"> (adds an author query)</span>}
                     {isHouseStyle && (
@@ -425,7 +450,9 @@ export function FindReplaceMasterCard({
                 {surface}
               </span>
               <span className="text-slate-400">→</span>
-              {actionType === "fix" && effectiveReplacement ? (
+              {actionType === "fix" && isDeleteReplacement(effectiveReplacement) ? (
+                <span className="bg-rose-100 text-rose-900 font-bold px-1.5 py-0.5 rounded">(deleted)</span>
+              ) : actionType === "fix" && effectiveReplacement ? (
                 <span className="bg-emerald-100 text-emerald-900 font-bold px-1.5 py-0.5 rounded">
                   {effectiveReplacement}
                 </span>

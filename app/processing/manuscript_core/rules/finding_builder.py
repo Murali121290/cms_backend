@@ -15,8 +15,10 @@ def surface_pattern(surface: str) -> str:
 
 
 def _ce_fields(meta: dict, surface: str, option_replacements: dict | None, ce_steps: dict | None,
-               extra_rule_nos: list[int] | None) -> tuple[dict, dict]:
-    choice = choose_replacement(surface, meta["sno"], option_replacements, ce_steps=ce_steps)
+               extra_rule_nos: list[int] | None, option_formats: dict | None = None,
+               current_format: dict | None = None) -> tuple[dict, dict]:
+    choice = choose_replacement(surface, meta["sno"], option_replacements, ce_steps=ce_steps,
+                                option_formats=option_formats, current_format=current_format)
     nos = [meta["sno"]] + [n for n in (extra_rule_nos or []) if n != meta["sno"]]
     ce = {
         "ce_rule_no": meta["sno"],
@@ -32,6 +34,9 @@ def _ce_fields(meta: dict, surface: str, option_replacements: dict | None, ce_st
         "in_checklist": True,
         "ce_status": choice["status"],
         "suggestion": choice["suggestion"],
+        "option_formats": option_formats or {},
+        "current_format": current_format,
+        "replacement_format": choice.get("format") if choice["status"] == "error" else None,
     }
     return ce, choice
 
@@ -50,6 +55,8 @@ def build_finding(
     option_replacements: dict | None = None,
     ce_steps: dict | None = None,
     extra_rule_nos: list[int] | None = None,
+    option_formats: dict | None = None,
+    current_format: dict | None = None,
 ) -> Finding:
     from manuscript_core.rules.house_style import contextualize
     from manuscript_core.rules.te_options import get_te_replacements_by_option
@@ -66,7 +73,8 @@ def build_finding(
             option_replacements = get_te_replacements_by_option(rule_id, m)
         if option_replacements:
             option_replacements = contextualize(rule_id, dict(option_replacements), seg, start, end)
-        ce, choice = _ce_fields(meta, surface, option_replacements, ce_steps, extra_rule_nos)
+        ce, choice = _ce_fields(meta, surface, option_replacements, ce_steps, extra_rule_nos,
+                                option_formats, current_format)
         replacement = choice["replacement"]
         if not rep_opts and option_replacements:
             rep_opts = [v for v in option_replacements.values() if v and v != "QUERY" and v != surface]

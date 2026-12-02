@@ -12,7 +12,26 @@ from manuscript_core.rules.te_point_replacements import get_te_replacement
 
 QUERY = "QUERY"
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
-_SENTENCE_START_RE = re.compile(r"(?:^|[.!?]\s+|\n)\s*$")
+# Start of a sentence or paragraph: nothing before, or end punctuation (with closing quotes /
+# brackets) then space, or a line break; leading structure tags (<P>, <TXT>) are skipped.
+_SENTENCE_START_RE = re.compile(r"(?:\A|[.!?][\"”’)\]]*\s+|\n)\s*(?:<[^>]+>\s*)*\Z")
+_TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+_TEENS = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+
+
+def _num_words(n: int) -> str | None:
+    """English words for 0–99 ("forty-two"); None above."""
+    if 0 <= n <= 9:
+        return _ONES[n]
+    if 10 <= n <= 19:
+        return _TEENS[n - 10]
+    if 20 <= n <= 99:
+        return _TENS[n // 10] + (f"-{_ONES[n % 10]}" if n % 10 else "")
+    return None
+
+
+def _at_sentence_start(m: re.Match) -> bool:
+    return bool(_SENTENCE_START_RE.search(m.string[:m.start()]))
 _ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
 _SUP = str.maketrans("0123456789-+", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺")
 _SUB = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
@@ -116,7 +135,7 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
     nums = _NUM_RE.findall(s)
 
     # R6 percentage: 25% / 25 % / 25 percent / 25 per cent / 25 percentage points / percentage
-    sentence_start = bool(_SENTENCE_START_RE.search(_before(m, 80)))
+    sentence_start = _at_sentence_start(m)
     if rule_id in ("percent_symbol", "percent_word", "per_cent_word", "percent_number_word"):
         w_us = "Percent" if sentence_start else "percent"
         w_uk = "Per cent" if sentence_start else "per cent"
@@ -179,16 +198,26 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
 
     # R13 number style: one to nine spelled out, numerals for 10 and above,
     # Option 3 spells out a number that begins a sentence.
-    sentence_start = bool(_SENTENCE_START_RE.search(_before(m, 80)))
+    sentence_start = _at_sentence_start(m)
     if rule_id in ("num_single_numeral", "num_double_numeral") and s.isdigit():
         n = int(s)
+        if sentence_start and re.match(r"\s+[A-Za-z]", m.string[m.end():]):
+            # A number never opens a sentence: spelled out and capitalised ("Four patients").
+            # (A number standing alone, "8", is a list or page number: left as is.)
+            word = _num_words(n)
+            cap = word[0].upper() + word[1:] if word else None
+            return _opts(cap, None, cap)
         if 1 <= n <= 9:
-            return _opts(_ONES[n], None, _ONES[n] if sentence_start else None)
+            return _opts(_ONES[n], None, None)
         return _opts()
     if rule_id in ("num_single_spelled", "num_double_spelled"):
         n = _words_to_int(s)
-        if n is None or sentence_start:
+        if n is None:
             return _opts()
+        if sentence_start:
+            # Spelled at a sentence start is right for every option; only the capital is checked.
+            cap = s[0].upper() + s[1:]
+            return _opts(cap, cap, cap)  # equal to the surface = compliant
         return _opts(str(n) if n >= 10 else None, str(n), None)
     if rule_id in ("num_zero_numeral", "num_zero_spelled"):
         return _opts()
@@ -593,6 +622,10 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
     if rule_id.startswith("quote_"):
         inside = s.strip('\"\'\u201c\u201d\u2018\u2019')
         return _unless_same(_opts(f"“{inside}”", f'\"{inside}\"', f"‘{inside}’"), s)
+
+    # R126: "Ch 9" / "Ch. 9" / "Chap. 9" -> "Chapter 9" (option 1) / "chapter 9" (option 2)
+    if rule_id == "ref_chapter_abbr" and nums:
+        return _opts(f"Chapter {nums[0]}", f"chapter {nums[0]}", QUERY)
 
     # R126 Other Element References
     if any(rule_id.startswith(p) for p in ("ref_box_", "cap_box_", "ref_chart", "cap_chart", "ref_section", "ref_chapter", "ref_diagram", "ref_image", "ref_illustration")):

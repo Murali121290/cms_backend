@@ -733,18 +733,57 @@ def detect_structure(seg: Segment) -> Iterable[Finding]:
 # ---------------------------------------------------------------------------
 # Captions and source lines (caption segments are excluded from the TE pass)
 # ---------------------------------------------------------------------------
-_FIG_PART = re.compile(r"\(([a-h])\)")
+_FIG_PART = re.compile(r"\(([a-hA-H])\)")
+_FIG_PART_BARE = re.compile(r"(?<=[.;:]\s)([A-H])(\.)?(?=\s+[A-Z][a-z])")
+# R142 p values: the letter before "= .03", "< .001", or "P value"
+_P_VALUE = re.compile(r"(?<![\w.])([pP])(?=\s*[=<>≤≥]\s*[0-9.]|\s+values?\b)")
+# R143 pressure unit
+_MMHG = re.compile(r"\bmm\s?Hg\b")
+
+
+def detect_p_value_style(seg: Segment) -> Iterable[Finding]:
+    """R142: P/p, italic/roman. Options: 1 P italic, 2 p italic, 3 P roman, 4 p roman."""
+    for m in _matches(_P_VALUE, seg):
+        s = m.group(1)
+        opts = _same_none(_o("P", "p", "P", "p"), s)
+        fmts = {"1": {"italic": True}, "2": {"italic": True}, "3": {"italic": False}, "4": {"italic": False}}
+        italic = seg.is_italic(m.start(), m.end()) if hasattr(seg, "is_italic") else None
+        yield build_finding(seg, m.start(), m.end(), "p_value_style", "P value style", "p_value_style",
+                            option_replacements=opts, option_formats=fmts,
+                            current_format={"italic": italic} if italic is not None else None)
+
+
+def detect_pressure_unit(seg: Segment) -> Iterable[Finding]:
+    """R143: mm Hg (AMA, spaced) / mmHg (closed)."""
+    for m in _matches(_MMHG, seg):
+        yield _emit(seg, m.start(), m.end(), "pressure_unit", "mm Hg / mmHg",
+                    _same_none(_o("mm Hg", "mmHg", QUERY), m.group(0)), "pressure_unit")
 _SOURCE_LEAD = re.compile(r"^\s*(?:Source\s*[-–:]\s*|Sources?:\s*)?(Reproduced from|Reprinted from|Adapted from|Modified from|"
                           r"Courtesy of|Data from|From)\b[:\s]", re.IGNORECASE)
 _SOURCE_STOCK = re.compile(r"\b(?:Wikipedia|Wikimedia(?: Commons)?|Shutterstock|iStock(?:photo)?|Getty Images|Adobe Stock)\b")
 _CONTINUED = re.compile(r"\((?:Cont(?:inued)?\.?|cont\.|Cont['’]d|cont['’]d|CONTINUED|Continued)\)|\bcont['’]d\b")
 
 
+def _part_label_finding(seg: Segment, start: int, end: int, letter: str, period: str = "") -> Finding:
+    """R114 options: 1 (A), 2 (a), 3 query, 4 bold (A), 5 (A) not bold, 6 bold A without parentheses."""
+    surface = seg.text[start:end]
+    up, low = f"({letter.upper()})", f"({letter.lower()})"
+    bare = f"{letter.upper()}{period}"
+    opts = _same_none(_o(up, low, QUERY, up, up, bare), surface)
+    fmts = {"4": {"bold": True}, "5": {"bold": False}, "6": {"bold": True}}
+    bold = seg.is_bold(start, end) if hasattr(seg, "is_bold") else None
+    return build_finding(seg, start, end, "figure_part_label", "Figure part label", "figure_part",
+                         option_replacements=opts, option_formats=fmts,
+                         current_format={"bold": bold} if bold is not None else None)
+
+
 def detect_caption_house_style(seg: Segment) -> Iterable[Finding]:
     text = seg.text
     for m in _FIG_PART.finditer(text):
-        yield _emit(seg, m.start(), m.end(), "figure_part_label", "Figure part label",
-                    _o(f"({m.group(1).upper()})", None, QUERY), "figure_part")
+        yield _part_label_finding(seg, m.start(), m.end(), m.group(1))
+    # Bare part labels after a sentence in the caption: "… block. A. Two-to-one …"
+    for m in _FIG_PART_BARE.finditer(text):
+        yield _part_label_finding(seg, m.start(1), m.end(2) if m.group(2) else m.end(1), m.group(1), m.group(2) or "")
     m = _SOURCE_LEAD.match(text)
     if m:
         lead = m.group(1)
@@ -905,4 +944,6 @@ HOUSE_STYLE_DETECTORS = [
     detect_text_house_style,
     detect_structure,
     detect_number_extras,
+    detect_p_value_style,
+    detect_pressure_unit,
 ]
