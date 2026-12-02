@@ -25,9 +25,10 @@ export interface CustodyMeta {
 }
 
 export const CUSTODY: Record<CustodyStatus, CustodyMeta> = {
-  unassigned: { label: "Inbound", short: "Inbound", tone: "warn", hint: "Arrived from the previous stage. Assign someone." },
+  unassigned: { label: "Unassigned", short: "Unassigned", tone: "warn", hint: "Arrived from the previous stage. Assign someone." },
   in_progress: { label: "In progress", short: "In progress", tone: "accent", hint: "Being worked on by your team." },
-  returned_for_review: { label: "Returned for review", short: "In review", tone: "violet", hint: "Handed back. Approve or send back for rework." },
+  // Internal value stays returned_for_review; the chapter is with its QA person (or the stage owner when none is set).
+  returned_for_review: { label: "Assigned to QA", short: "With QA", tone: "violet", hint: "Handed back — with the QA person. Approve or send back." },
   qa_approved: { label: "Ready to move", short: "Ready", tone: "ok", hint: "QA approved. Move to the next stage." },
   transitioned: { label: "Completed", short: "Completed", tone: "muted", hint: "" },
 };
@@ -52,8 +53,13 @@ export type StatusFilter = "all" | CustodyStatus | "delayed" | "done";
 export const HANDBACK_MIN_NOTES = 15;
 export const REWORK_MIN_NOTES = 5;
 
+/** Generic hand-back checklist (stages without their own list in Stage Management). Mirrors the server. */
 export const HANDBACK_CHECKLIST = [
   "Track changes reviewed and clean",
   "Author queries inserted and numbered",
   "Style sheet updated with new decisions",
 ] as const;
+export const GENERIC_CHECKLIST_KEYS = ["track_changes", "author_queries", "style_sheet"] as const;
+
+/** A "Yes" answer must say what it is. */
+export const CHECKLIST_DETAIL_MIN = 3;

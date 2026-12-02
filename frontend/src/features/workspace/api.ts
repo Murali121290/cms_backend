@@ -9,6 +9,7 @@ import type {
   HandbackRequest,
   MoveNextPreview,
   MoveNextRequest,
+  ProjectTasks,
   ReviewRequest,
   ScheduleResponse,
   WorkspaceDashboardResponse,
@@ -26,6 +27,9 @@ export const workspaceApi = {
   assign: (id: number, body: AssignRequest) =>
     api.post<WorkspaceItem>(`${task(id)}/assign`, body).then((r) => r.data),
 
+  setQa: (id: number, qa_assignee: string, notify = true) =>
+    api.post<WorkspaceItem>(`${task(id)}/qa`, { qa_assignee, notify }).then((r) => r.data),
+
   handback: (id: number, body: HandbackRequest) =>
     api.post<WorkspaceItem>(`${task(id)}/handback`, body).then((r) => r.data),
 
@@ -37,6 +41,9 @@ export const workspaceApi = {
 
   moveNext: (id: number, body: MoveNextRequest) =>
     api.post<WorkspaceItem>(`${task(id)}/move-next`, body).then((r) => r.data),
+
+  projectTasks: (projectId: number) =>
+    api.get<ProjectTasks>(`/workspace/projects/${encodeURIComponent(String(projectId))}/tasks`).then((r) => r.data),
 
   chapterTask: (chapterId: number) =>
     api.get<ChapterTask>(`/workspace/chapters/${encodeURIComponent(String(chapterId))}/task`).then((r) => r.data),

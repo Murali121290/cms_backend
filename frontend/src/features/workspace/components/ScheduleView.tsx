@@ -137,7 +137,7 @@ export function ScheduleView({ stage, people }: { stage: string; people: string[
               {manage && <Button size="sm" variant="secondary" className="ml-auto" onClick={() => ui.open.assignWork(u as string)}>Assign work</Button>}
             </>
           ) : (
-            <span className="text-xs font-normal text-muted">{rs.length} waiting in Inbound</span>
+            <span className="text-xs font-normal text-muted">{rs.length} waiting to be assigned</span>
           )}
         </div>,
         ...(rs.length
@@ -216,7 +216,7 @@ export function ScheduleView({ stage, people }: { stage: string; people: string[
           <div className="mt-2.5 flex flex-wrap gap-3.5 text-xs text-muted">
             <span className="inline-flex items-center gap-1.5"><i className="inline-block h-3 w-[18px] rounded border-[1.5px] border-dashed border-slate-400" />Planned window</span>
             <span className="inline-flex items-center gap-1.5"><i className="inline-block h-2.5 w-[18px] rounded bg-blue-600" />In progress</span>
-            <span className="inline-flex items-center gap-1.5"><i className="inline-block h-2.5 w-[18px] rounded bg-violet-600" />In review</span>
+            <span className="inline-flex items-center gap-1.5"><i className="inline-block h-2.5 w-[18px] rounded bg-violet-600" />With QA</span>
             <span className="inline-flex items-center gap-1.5"><i className="inline-block h-2.5 w-[18px] rounded bg-emerald-600" />Approved / completed on time</span>
             <span className="inline-flex items-center gap-1.5"><i className="inline-block h-2.5 w-[18px] rounded bg-red-600" />Late</span>
             <span className="inline-flex items-center gap-1.5"><i className="inline-block h-3.5 w-0.5 bg-blue-500" />Today</span>

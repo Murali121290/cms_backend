@@ -5,6 +5,7 @@ import type { NameOf } from "./utils/items";
 
 export interface WorkspaceOpeners {
   assign: (item: WorkspaceItem) => void;
+  changeQa: (item: WorkspaceItem) => void;
   handback: (item: WorkspaceItem) => void;
   review: (item: WorkspaceItem, preset?: "approve" | "rework") => void;
   moveNext: (item: WorkspaceItem) => void;

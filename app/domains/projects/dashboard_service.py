@@ -47,6 +47,7 @@ class WorkspaceContext:
         self._client_by_code: dict[str, str] = {}      # client division code -> company name
         self._pm_names: dict[str, str] = {}            # username -> first name
         self._project_ids: dict[str, int] = {}         # project code -> Project.id (for links to the chapter page)
+        self._stage_rows: dict[str, Optional[StageMaster]] = {}  # stage name -> StageMaster (hand-back checklist)
         # Per-project stages where the viewer may act only on their own projects (see access.can_manage_row).
         self.viewer: Optional[User] = None
         self.own_projects_only: set[str] = set()
@@ -98,6 +99,12 @@ class WorkspaceContext:
         if pms:
             for u in self.db.query(User).filter(User.username.in_(pms)).all():
                 self._pm_names[u.username] = (u.first_name or "").strip() or u.username
+        stage_names = {r.stage_name for r in rows if r.stage_name} - set(self._stage_rows)
+        if stage_names:
+            for st in self.db.query(StageMaster).filter(StageMaster.stage_name.in_(stage_names)).all():
+                self._stage_rows[st.stage_name] = st
+            for s in stage_names:
+                self._stage_rows.setdefault(s, None)
         workflows = {r.workflow for r in rows if r.workflow} - self._loaded_workflows
         if workflows:
             for wf in self.db.query(WorkflowMaster).filter(WorkflowMaster.workflow_name.in_(workflows)).all():
@@ -135,6 +142,7 @@ class WorkspaceContext:
             "stage_name": sd.stage_name,
             "planned_start_date": sd.planned_start_date,
             "planned_end_date": sd.planned_end_date,
+            "stage_due_date": stage_service.stage_due_date(sd),
             "actual_start_date": sd.actual_start_date,
             "actual_end_date": sd.actual_end_date,
             "stage_status": sd.stage_status,
@@ -148,6 +156,7 @@ class WorkspaceContext:
             "client_name": self.client_name(sd),
             "project_manager_display": self.pm_display(sd),
             "assignee_name": sd.assignee_name,
+            "qa_assignee": sd.qa_assignee,
             "workflow": sd.workflow,
             "next_stage": self._next_stage.get((sd.workflow, sd.stage_name)),
             "custody_status": custody.effective_custody(sd),
@@ -156,6 +165,9 @@ class WorkspaceContext:
             "assignment_notes": sd.assignment_notes,
             "handback_notes": sd.handback_notes,
             "handback_at": sd.handback_at,
+            "handback_checklist": stage_service.handback_checklist(self._stage_rows.get(sd.stage_name)),
+            "direct_move": bool(getattr(self._stage_rows.get(sd.stage_name), "direct_move", False)),
+            "handback_checklist_answers": stage_service.last_handback_checklist(sd),
             "qa_approved_by": sd.qa_approved_by,
             "qa_approved_at": sd.qa_approved_at,
             "rework_notes": sd.rework_notes,
@@ -281,6 +293,7 @@ def _stage_infos(db: Session, stages: list[StageMaster], stage_names: set[str], 
             "owner_per_project": per_project,
             "group_email": st.group_email,
             "sla_days": st.sla_level1,
+            "direct_move": bool(getattr(st, "direct_move", False)),
             "can_manage": manage_scope.covers(st.stage_name),
             "next_stage": nexts[st.stage_name].most_common(1)[0][0] if st.stage_name in nexts else None,
             "previous_stage": prevs[st.stage_name].most_common(1)[0][0] if st.stage_name in prevs else None,
@@ -395,8 +408,12 @@ def get_workspace_dashboard_data(db: Session, user: User, completed_days: int = 
 
     if role_type == "user":
         sds = _rows(db, cutoff, StageDetail.assignee_name == user.username)
-        ctx.preload(sds)
-        response["user_workspace"] = {"stats": ctx.stats(sds), "assignments": [ctx.item(sd) for sd in sds]}
+        # Chapters handed back to me as their QA person ("To QA"); my own stats stay on the work I do.
+        qa_rows = [r for r in _rows(db, cutoff, and_(StageDetail.qa_assignee == user.username,
+                                                     StageDetail.custody_status == custody.RETURNED))
+                   if r.assignee_name != user.username]
+        ctx.preload(sds + qa_rows)
+        response["user_workspace"] = {"stats": ctx.stats(sds), "assignments": [ctx.item(sd) for sd in sds + qa_rows]}
         # Employees who are configured stage owners still get the board for the stages they own.
         own_scope = access.managed_scope(db, user, stages)
         if own_scope.stage_names:

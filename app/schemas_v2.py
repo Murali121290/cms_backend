@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -1371,6 +1371,27 @@ class ChapterZipUploadResponse(BaseModel):
 CustodyStatus = Literal["unassigned", "in_progress", "returned_for_review", "qa_approved", "transitioned"]
 
 
+class HandbackChecklistItem(BaseModel):
+    key: str
+    label: str
+    kind: Literal["confirm", "question"] = "confirm"
+
+
+class HandbackChecklistResult(BaseModel):
+    """One answered checklist line, as recorded at hand-back (shown to the reviewer)."""
+    key: str
+    label: str
+    kind: Literal["confirm", "question"] = "confirm"
+    answer: Literal["yes", "no"] | bool | None = None
+    detail: str | None = None
+
+
+class HandbackChecklistAnswer(BaseModel):
+    key: str = Field(max_length=60)
+    answer: Literal["yes", "no"] | bool
+    detail: str | None = Field(default=None, max_length=1000)
+
+
 class WorkspaceItem(BaseModel):
     id: int
     client: str
@@ -1379,6 +1400,7 @@ class WorkspaceItem(BaseModel):
     stage_name: str
     planned_start_date: datetime | None = None
     planned_end_date: datetime | None = None
+    stage_due_date: date | None = None          # planner's stage due day; assignee due dates may not go past it
     actual_start_date: datetime | None = None
     actual_end_date: datetime | None = None
     stage_status: str
@@ -1393,6 +1415,7 @@ class WorkspaceItem(BaseModel):
     project_manager_display: str | None = None  # PM first name (falls back to username)
     # Added for the workspace redesign (all optional so older clients keep working)
     assignee_name: str | None = None
+    qa_assignee: str | None = None     # QA person: gets the chapter at hand-back ("Assigned to QA") and reviews it
     workflow: str | None = None
     next_stage: str | None = None
     custody_status: CustodyStatus = "unassigned"
@@ -1401,6 +1424,9 @@ class WorkspaceItem(BaseModel):
     assignment_notes: str | None = None
     handback_notes: str | None = None
     handback_at: datetime | None = None
+    handback_checklist: list[HandbackChecklistItem] = []           # the stage's hand-back checklist (or generic)
+    direct_move: bool = False          # single-person stage: no assign / QA, the owner just moves it on
+    handback_checklist_answers: list[HandbackChecklistResult] = []  # answers at the latest hand-back
     qa_approved_by: str | None = None
     qa_approved_at: datetime | None = None
     rework_notes: str | None = None
@@ -1427,9 +1453,26 @@ class ChapterTaskResponse(BaseModel):
     item: WorkspaceItem | None = None     # None when the stage has no stages_details row yet
     can_manage: bool = False              # stage owner / lead / Admin: assign, review, move
     is_assignee: bool = False
+    is_qa: bool = False                   # viewer is the chapter's QA person (may review)
     can_write: bool = False               # may change the chapter's files: assignee / stage owner or lead / Admin
     owner_name: str | None = None
     people: list[ChapterTaskPerson] = []  # who can be assigned in this stage (roles + Admin), lightest load first
+
+
+class ProjectTaskRow(BaseModel):
+    chapter_id: int                       # ChapterInfo.id
+    item: WorkspaceItem                   # the chapter's task in its current stage
+    can_manage: bool = False
+    is_assignee: bool = False
+    is_qa: bool = False
+
+
+class ProjectTasksResponse(BaseModel):
+    """Current-stage tasks for every chapter of a project: drives group moves on the chapter page."""
+    project_id: int
+    tasks: list[ProjectTaskRow] = []
+    people: dict[str, list[ChapterTaskPerson]] = {}   # stage -> assignable people (only stages the viewer manages)
+    owners: dict[str, str | None] = {}                # stage -> stage owner display name
 
 
 class WorkspaceStats(BaseModel):
@@ -1483,6 +1526,7 @@ class WorkspaceStageInfo(BaseModel):
     owner_per_project: bool = False    # owner = each chapter's project PM (stage owner is a PM role)
     group_email: str | None = None
     sla_days: int | None = None
+    direct_move: bool = False          # single-person stage (Stage Management → Direct move)
     can_manage: bool = False
     next_stage: str | None = None      # most common next stage across workflows (items carry their own)
     previous_stage: str | None = None
@@ -1527,6 +1571,7 @@ class WorkspaceDashboardResponse(BaseModel):
 
 class WorkspaceAssignRequest(BaseModel):
     assignee: str | None = None
+    qa_assignee: str | None = None    # required when assigning from Unassigned; kept on reassign when omitted
     priority: Literal["Normal", "High", "Urgent"] | None = None
     planned_end_date: datetime | None = None
     notes: str | None = Field(default=None, max_length=2000)
@@ -1536,7 +1581,9 @@ class WorkspaceAssignRequest(BaseModel):
 
 class WorkspaceHandbackRequest(BaseModel):
     notes: str = Field(min_length=5, max_length=4000)
-    checklist_confirmed: bool
+    checklist_confirmed: bool = False
+    # Answers to the stage's checklist. Older clients send only checklist_confirmed (generic-list stages only).
+    checklist: list[HandbackChecklistAnswer] | None = Field(default=None, max_length=30)
     expected_custody_status: CustodyStatus | None = None
 
 
@@ -1546,16 +1593,41 @@ class WorkspaceReviewRequest(BaseModel):
     expected_custody_status: CustodyStatus | None = None
 
 
+class WorkspaceSetQaRequest(BaseModel):
+    qa_assignee: str = Field(min_length=1, max_length=150)
+    notify: bool = True
+
+
 class WorkspaceMoveNextRequest(BaseModel):
     notify: bool = True
     expected_custody_status: CustodyStatus | None = None
 
 
+class WorkspaceMoveEmail(BaseModel):
+    """Edited hand-off email for a group 'Move to next stage' (defaults come from /chapters/bulk-transition-config)."""
+    to: list[str] = Field(default_factory=list, max_length=50)
+    cc: list[str] = Field(default_factory=list, max_length=50)
+    subject: str = Field(default="", max_length=500)
+    body: str = Field(default="", max_length=20000)
+    shipment_notes: str | None = Field(default=None, max_length=500)
+
+
 class WorkspaceBulkRequest(BaseModel):
-    action: Literal["assign", "approve", "move_next"]
+    action: Literal["assign", "handback", "approve", "rework", "move_next"]
     task_ids: list[int] = Field(min_length=1, max_length=500)
     assignee: str | None = None
+    qa_assignee: str | None = None    # assign: QA person for every chapter (required for Unassigned ones)
     notify: bool = True
+    # assign: optional due date for every chapter (capped at each row's stage due date)
+    planned_end_date: datetime | None = None
+    # handback: shared note + checklist, plus an optional extra note per task id; rework: the shared note
+    notes: str | None = Field(default=None, max_length=4000)
+    checklist_confirmed: bool = False
+    item_notes: dict[int, str] | None = None
+    # move_next: one edited hand-off email for all moved chapters instead of one per chapter
+    email: WorkspaceMoveEmail | None = None
+    # handback: checklist answers per stage (selected chapters may span stages)
+    checklist_by_stage: dict[str, list[HandbackChecklistAnswer]] | None = None
 
 
 class WorkspaceBulkResultItem(BaseModel):

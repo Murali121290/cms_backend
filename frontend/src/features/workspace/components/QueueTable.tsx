@@ -34,7 +34,7 @@ interface Props {
 }
 
 const CHIPS: [StatusFilter, string][] = [
-  ["all", "All"], ["unassigned", "Inbound"], ["in_progress", "In progress"], ["returned_for_review", "In review"],
+  ["all", "All"], ["unassigned", "Unassigned"], ["in_progress", "In progress"], ["returned_for_review", "With QA"],
   ["qa_approved", "Ready"], ["delayed", "Delayed"], ["done", "Completed"],
 ];
 

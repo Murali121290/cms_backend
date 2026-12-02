@@ -39,7 +39,9 @@ export function ToneBadge({ tone, children, className }: { tone: Tone; children:
   );
 }
 
-export function CustodyBadge({ status, short = true }: { status: CustodyStatus; short?: boolean }) {
+export function CustodyBadge({ status, short = true, direct = false }: { status: CustodyStatus; short?: boolean; direct?: boolean }) {
+  // Direct-move (single-person) stages have no worker/QA steps: an open chapter is simply "In stage".
+  if (direct && status !== "transitioned") return <ToneBadge tone="muted">In stage</ToneBadge>;
   const m = CUSTODY[status];
   return <ToneBadge tone={m.tone}>{short ? m.short : m.label}</ToneBadge>;
 }

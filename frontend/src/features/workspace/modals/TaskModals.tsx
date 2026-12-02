@@ -10,7 +10,8 @@ import { cn } from "@/utils/cn";
 import { workspaceApi } from "../api";
 import { Avatar, CustodyBadge, LoadBar, Skeleton, ToneBadge } from "../components/Primitives";
 import type { PickerPerson } from "../components/AssigneePicker";
-import { HANDBACK_CHECKLIST, HANDBACK_MIN_NOTES, PRIORITIES, REWORK_MIN_NOTES, WORKLOAD_CAPACITY } from "../constants";
+import { ChecklistAnswers, checklistOf, emptyChecklistState, HandbackChecklist, openItems, toAnswers, type ChecklistState } from "../components/HandbackChecklist";
+import { HANDBACK_MIN_NOTES, PRIORITIES, REWORK_MIN_NOTES, WORKLOAD_CAPACITY } from "../constants";
 import type { AssignRequest, CustodyConflict, HandbackRequest, Priority, ReviewRequest, WorkspaceItem } from "../types";
 import { dayKeyOf, dueInfo, fmtDateTime } from "../utils/dates";
 import { chapterOf, pagesOf, type NameOf } from "../utils/items";
@@ -22,6 +23,8 @@ const input = "rounded-lg border border-border bg-card px-2.5 py-2 text-sm font-
 
 interface AssignProps {
   item: WorkspaceItem;
+  /** Worker pre-picked from a quick-assign dropdown. */
+  initialWorker?: string | null;
   people: PickerPerson[];
   nameOf: NameOf;
   todayKey: string;
@@ -29,18 +32,60 @@ interface AssignProps {
   onClose: () => void;
 }
 
-export function AssignTaskModal({ item, people, nameOf, todayKey, onSubmit, onClose }: AssignProps) {
-  const [who, setWho] = useState<string | null>(item.assignee_name);
+/** Compact QA person picker: everyone allowed in the stage except the worker, lightest load first. */
+export function QaPicker({ people, worker, value, onChange, nameOf, legend = "QA person" }: {
+  people: PickerPerson[];
+  worker: string | null;
+  value: string | null;
+  onChange: (u: string) => void;
+  nameOf: NameOf;
+  legend?: string;
+}) {
+  const options = people.filter((p) => p.username !== worker);
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-[13px] font-semibold text-text">
+        {legend} <span className="font-normal text-muted">— required · gets the chapter automatically when the worker hands back</span>
+      </legend>
+      {options.length === 0 ? (
+        <p className="text-sm text-muted">No one else is mapped to this stage.</p>
+      ) : (
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+          {options.map((p) => (
+            <label key={p.username} className={cn("flex cursor-pointer items-center gap-2 rounded-lg border border-border px-2 py-1.5 text-[13px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary", value === p.username && "border-violet-500 bg-violet-50 dark:bg-violet-950/30")}>
+              <input type="radio" name="qa" value={p.username} checked={value === p.username} onChange={() => onChange(p.username)} className="sr-only" />
+              <Avatar username={p.username} name={nameOf(p.username)} />
+              <span className="min-w-0 flex-1 truncate">{nameOf(p.username)}</span>
+              <small className="text-[11px] text-muted">{p.open}</small>
+            </label>
+          ))}
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+export function AssignTaskModal({ item, initialWorker, people, nameOf, todayKey, onSubmit, onClose }: AssignProps) {
+  const [who, setWho] = useState<string | null>(initialWorker ?? item.assignee_name);
+  const [qa, setQa] = useState<string | null>(item.qa_assignee && item.qa_assignee !== (initialWorker ?? item.assignee_name) ? item.qa_assignee : null);
+  // The worker can't be their own QA: picking them as worker clears the QA choice.
+  const pickWorker = (u: string) => { setWho(u); if (qa === u) setQa(null); };
+  const qaMissing = !qa;
   const [priority, setPriority] = useState<Priority>((PRIORITIES as string[]).includes(item.priority) ? (item.priority as Priority) : "Normal");
   const [due, setDue] = useState(dayKeyOf(item.planned_end_date) ?? "");
   const [notes, setNotes] = useState(item.assignment_notes ?? "");
   const [notify, setNotify] = useState(true);
   const originalDue = dayKeyOf(item.planned_end_date) ?? "";
+  // The assignee's due date may not pass the stage due (the stage's day budget); an overdue stage allows today only.
+  const maxDue = item.stage_due_date ? (item.stage_due_date < todayKey ? todayKey : item.stage_due_date) : undefined;
+  const dueChanged = Boolean(due) && due !== originalDue;
+  const dueBad = dueChanged && (due < todayKey || Boolean(maxDue && due > maxDue));
 
   const submit = () => {
-    if (!who) return;
+    if (!who || dueBad || qaMissing) return;
     onSubmit({
       assignee: who,
+      qa_assignee: qa,
       priority,
       planned_end_date: due && due !== originalDue ? `${due}T23:59:59` : undefined,
       notes: notes.trim() || null,
@@ -57,22 +102,24 @@ export function AssignTaskModal({ item, people, nameOf, todayKey, onSubmit, onCl
       description={`${item.stage_name} · ${item.project} · ${pagesOf(item)} pages`}
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
-          <span className="mr-auto text-xs text-muted">You can undo from the confirmation message.</span>
+          <span className={cn("mr-auto text-xs", who && qaMissing ? "text-red-600" : "text-muted")}>
+            {!who ? "Pick a worker" : qaMissing ? "Pick a QA person" : "You can undo from the confirmation message."}
+          </span>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={!who}>{item.assignee_name ? "Save" : "Assign"}</Button>
+          <Button onClick={submit} disabled={!who || dueBad || qaMissing}>{item.assignee_name ? "Save" : "Assign"}</Button>
         </div>
       }
     >
       <form id="ws-assign" onSubmit={(e) => { e.preventDefault(); submit(); }} className="flex flex-col gap-4">
         <fieldset>
-          <legend className="mb-1.5 text-[13px] font-semibold text-text">Assign to</legend>
+          <legend className="mb-1.5 text-[13px] font-semibold text-text">Worker</legend>
           {people.length === 0 ? (
             <p className="text-sm text-muted">No team members are mapped to this stage.</p>
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {people.map((p, i) => (
                 <label key={p.username} className={cn("relative flex cursor-pointer items-center gap-2.5 rounded-xl border border-border px-2.5 py-2 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary", who === p.username && "border-blue-500 bg-blue-50 dark:bg-blue-950/30")}>
-                  <input type="radio" name="who" value={p.username} checked={who === p.username} onChange={() => setWho(p.username)} className="sr-only" />
+                  <input type="radio" name="who" value={p.username} checked={who === p.username} onChange={() => pickWorker(p.username)} className="sr-only" />
                   <Avatar username={p.username} name={nameOf(p.username)} size="lg" />
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
                     <b className="truncate text-[13px] text-text">{nameOf(p.username)}</b>
@@ -85,6 +132,7 @@ export function AssignTaskModal({ item, people, nameOf, todayKey, onSubmit, onCl
             </div>
           )}
         </fieldset>
+        <QaPicker people={people} worker={who} value={qa} onChange={setQa} nameOf={nameOf} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <fieldset>
             <legend className="mb-1.5 text-[13px] font-semibold text-text">Priority</legend>
@@ -99,8 +147,13 @@ export function AssignTaskModal({ item, people, nameOf, todayKey, onSubmit, onCl
           </fieldset>
           <label className={field}>
             Due date
-            <input type="date" value={due} min={todayKey} onChange={(e) => setDue(e.target.value)} className={input} />
+            <input type="date" value={due} min={todayKey} max={maxDue} onChange={(e) => setDue(e.target.value)} className={input} aria-invalid={dueBad || undefined} aria-describedby={maxDue ? "assign-due-hint" : undefined} />
           </label>
+          {maxDue && (
+            <span id="assign-due-hint" className={cn("-mt-1.5 text-[11.5px] sm:col-start-2", dueBad ? "text-red-600" : "text-muted")} aria-live="polite">
+              {dueBad ? "Must be between today and the stage due date" : "Stage due"}: {new Date(`${maxDue}T00:00:00`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}
+            </span>
+          )}
         </div>
         <label className={field}>
           <span>Instructions <span className="font-normal text-muted">— optional, shown on the person&apos;s task</span></span>
@@ -114,6 +167,38 @@ export function AssignTaskModal({ item, people, nameOf, todayKey, onSubmit, onCl
   );
 }
 
+// ── Change the QA person (stage owner) ───────────────────────────────────────
+
+export function ChangeQaModal({ item, people, nameOf, onSubmit, onClose }: { item: WorkspaceItem; people: PickerPerson[]; nameOf: NameOf; onSubmit: (qa: string) => void; onClose: () => void }) {
+  const [qa, setQa] = useState<string | null>(item.qa_assignee ?? null);
+  const changed = Boolean(qa) && qa !== item.qa_assignee;
+  const withQa = item.custody_status === "returned_for_review";
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      size="lg"
+      title={`Change QA for “${chapterOf(item)}”`}
+      description={`Worker: ${nameOf(item.assignee_name)} · current QA: ${item.qa_assignee ? nameOf(item.qa_assignee) : "none"}`}
+      footer={
+        <div className="flex w-full justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button disabled={!changed} onClick={() => qa && onSubmit(qa)}>Save</Button>
+        </div>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        {withQa && (
+          <p className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900 dark:bg-violet-950/30 dark:text-violet-200">
+            This chapter is waiting for QA now — it moves to the new QA person straight away and they get an email.
+          </p>
+        )}
+        <QaPicker people={people} worker={item.assignee_name} value={qa} onChange={setQa} nameOf={nameOf} legend="New QA person" />
+      </div>
+    </Modal>
+  );
+}
+
 // ── Person-first: assign inbound chapters to one employee ───────────────────
 
 interface AssignWorkProps {
@@ -123,13 +208,16 @@ interface AssignWorkProps {
   inbound: WorkspaceItem[];
   load: { open: number; pages: number };
   todayKey: string;
-  onSubmit: (ids: number[], notify: boolean) => void;
+  /** QA candidates for these stages (the worker is filtered out). */
+  qaPeople: PickerPerson[];
+  onSubmit: (ids: number[], notify: boolean, qa: string) => void;
   onClose: () => void;
 }
 
-export function AssignWorkModal({ username, nameOf, stageNames, inbound, load, todayKey, onSubmit, onClose }: AssignWorkProps) {
+export function AssignWorkModal({ username, nameOf, stageNames, inbound, load, todayKey, qaPeople, onSubmit, onClose }: AssignWorkProps) {
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const [notify, setNotify] = useState(true);
+  const [qa, setQa] = useState<string | null>(null);
   const first = nameOf(username).split(" ")[0];
   const n = picked.size;
   const addPages = inbound.filter((i) => picked.has(i.id)).reduce((a, i) => a + pagesOf(i), 0);
@@ -152,7 +240,8 @@ export function AssignWorkModal({ username, nameOf, stageNames, inbound, load, t
       footer={
         <div className="flex w-full justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button disabled={!n} onClick={() => onSubmit([...picked], notify)}>{n ? `Assign ${n} chapter${n > 1 ? "s" : ""}` : "Assign"}</Button>
+          {n > 0 && !qa && <span className="mr-auto self-center text-xs text-red-600">Pick a QA person</span>}
+          <Button disabled={!n || !qa} onClick={() => qa && onSubmit([...picked], notify, qa)}>{n ? `Assign ${n} chapter${n > 1 ? "s" : ""}` : "Assign"}</Button>
         </div>
       }
     >
@@ -163,11 +252,11 @@ export function AssignWorkModal({ username, nameOf, stageNames, inbound, load, t
         </div>
         {inbound.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border px-3 py-5 text-center text-sm text-muted">
-            No chapters are waiting in Inbound. To move work from someone else, use the assignee picker in the Queue or Team tab.
+            No chapters are waiting to be assigned. To move work from someone else, use the assignee picker in the Queue or Team tab.
           </p>
         ) : (
           <fieldset>
-            <legend className="mb-1.5 text-[13px] font-semibold text-text">Inbound chapters waiting</legend>
+            <legend className="mb-1.5 text-[13px] font-semibold text-text">Unassigned chapters waiting</legend>
             <div className="flex max-h-72 flex-col gap-1.5 overflow-auto">
               {inbound.map((i) => {
                 const d = dueInfo(i, todayKey);
@@ -185,6 +274,7 @@ export function AssignWorkModal({ username, nameOf, stageNames, inbound, load, t
             </div>
           </fieldset>
         )}
+        {inbound.length > 0 && <QaPicker people={qaPeople} worker={username} value={qa} onChange={setQa} nameOf={nameOf} />}
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="size-4 accent-primary" /> Email {first} the list
         </label>
@@ -196,21 +286,24 @@ export function AssignWorkModal({ username, nameOf, stageNames, inbound, load, t
 // ── Employee hand-back ───────────────────────────────────────────────────────
 
 export function HandbackModal({ item, ownerName, onSubmit, onClose }: { item: WorkspaceItem; ownerName: string; onSubmit: (b: Omit<HandbackRequest, "expected_custody_status">) => void; onClose: () => void }) {
-  const [checks, setChecks] = useState<boolean[]>(HANDBACK_CHECKLIST.map(() => false));
+  const items = checklistOf(item);
+  const [checks, setChecks] = useState<ChecklistState>(() => emptyChecklistState(items));
   const [notes, setNotes] = useState("");
   const len = notes.trim().length;
-  const valid = checks.every(Boolean) && len >= HANDBACK_MIN_NOTES;
+  const open = openItems(items, checks);
+  const valid = open === 0 && len >= HANDBACK_MIN_NOTES;
   return (
     <Modal
       isOpen
       onClose={onClose}
       size="lg"
       title={`Hand back “${chapterOf(item)}”`}
-      description={`${item.stage_name} · back to ${ownerName} for review`}
+      description={`${item.stage_name} · goes to ${ownerName} for QA`}
       footer={
-        <div className="flex w-full justify-end gap-2">
+        <div className="flex w-full items-center justify-end gap-2">
+          {open > 0 && <span className="mr-auto text-xs text-red-600">{open} checklist item{open > 1 ? "s" : ""} to complete</span>}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button disabled={!valid} onClick={() => onSubmit({ notes: notes.trim(), checklist_confirmed: true })}>Hand back for review</Button>
+          <Button disabled={!valid} onClick={() => onSubmit({ notes: notes.trim(), checklist_confirmed: true, checklist: toAnswers(items, checks) })}>Hand back for review</Button>
         </div>
       }
     >
@@ -218,15 +311,8 @@ export function HandbackModal({ item, ownerName, onSubmit, onClose }: { item: Wo
         {item.rework_count > 0 && item.rework_notes && (
           <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"><b>Rework requested:</b> {item.rework_notes}</p>
         )}
-        <fieldset className="flex flex-col gap-2 rounded-xl bg-background p-3">
-          <legend className="mb-1 text-[13px] font-semibold text-text">Before you hand back</legend>
-          {HANDBACK_CHECKLIST.map((label, i) => (
-            <label key={label} className="flex items-start gap-2 text-sm">
-              <input type="checkbox" checked={checks[i]} onChange={(e) => setChecks((c) => c.map((v, j) => (j === i ? e.target.checked : v)))} className="mt-0.5 size-4 accent-primary" />
-              {label}
-            </label>
-          ))}
-        </fieldset>
+        <HandbackChecklist items={items} state={checks} onChange={setChecks} title="Before you hand back" />
+
         <label className={field}>
           Notes for {ownerName.split(" ")[0]}
           <textarea rows={4} value={notes} maxLength={4000} onChange={(e) => setNotes(e.target.value)} placeholder="What you did, open queries, anything the reviewer should check." className={input} />
@@ -252,8 +338,8 @@ export function ReviewModal({ item, preset, nameOf, onSubmit, onClose }: { item:
       isOpen
       onClose={onClose}
       size="lg"
-      title={`Review “${chapterOf(item)}”`}
-      description={`${item.stage_name} · QA sign-off`}
+      title={`QA review “${chapterOf(item)}”`}
+      description={`${item.stage_name} · worker ${who}${item.qa_assignee ? ` · QA ${nameOf(item.qa_assignee)}` : ""}`}
       footer={
         <div className="flex w-full justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -262,10 +348,11 @@ export function ReviewModal({ item, preset, nameOf, onSubmit, onClose }: { item:
       }
     >
       <div className="flex flex-col gap-3.5">
-        <blockquote className="rounded-lg border-l-[3px] border-l-violet-500 bg-violet-50 px-3 py-2.5 text-sm dark:bg-violet-950/30">
+        <blockquote className="whitespace-pre-line rounded-lg border-l-[3px] border-l-violet-500 bg-violet-50 px-3 py-2.5 text-sm dark:bg-violet-950/30">
           {item.handback_notes || "No notes provided."}
           <small className="mt-1 block text-muted">{who} · handed back {fmtDateTime(item.handback_at)}{item.rework_count ? ` · reworked ${item.rework_count}×` : ""}</small>
         </blockquote>
+        <ChecklistAnswers answers={item.handback_checklist_answers ?? []} />
         <fieldset>
           <legend className="mb-1.5 text-[13px] font-semibold text-text">Decision</legend>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -324,7 +411,7 @@ export function MoveNextModal({ item, onConfirm, onClose }: { item: WorkspaceIte
             <div className="rounded-xl border border-blue-500 bg-blue-50 px-3 py-2.5 dark:bg-blue-950/30">
               <p className="text-[11px] font-semibold tracking-wider text-muted uppercase">To</p>
               <b className="text-text">{p.next_stage ?? "Complete"}</b>
-              <div className="text-xs text-muted">{p.next_stage ? `Lands in Inbound · owner ${p.next_owner_name ?? "not set"}` : "Final stage of the workflow"}</div>
+              <div className="text-xs text-muted">{p.next_stage ? `Lands as Unassigned · owner ${p.next_owner_name ?? "not set"}` : "Final stage of the workflow"}</div>
             </div>
           </div>
           {p.late_days > 0 && (

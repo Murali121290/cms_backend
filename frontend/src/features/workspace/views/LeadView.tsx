@@ -13,7 +13,7 @@ import { StageOverview } from "../components/StageOverview";
 import { stagePeople, TeamTable } from "../components/TeamTable";
 import { BOARD_COLUMNS, CUSTODY, TONE_CLASSES, type StatusFilter, type WorkspaceTab } from "../constants";
 import { useWorkspaceUi } from "../WorkspaceContext";
-import type { WorkspaceDashboardResponse, WorkspaceItem, WorkspacePipeline, WorkspaceStageInfo } from "../types";
+import type { BulkAction, WorkspaceDashboardResponse, WorkspaceItem, WorkspacePipeline, WorkspaceStageInfo } from "../types";
 import { isLate, isOpen } from "../utils/dates";
 import { baseMatch, EMPTY_FILTERS, type QueueFilters } from "../utils/items";
 
@@ -31,6 +31,8 @@ interface Props {
   onClearFilters: () => void;
   onJump: (status: StatusFilter, stage: string) => void;
   onSelected: (next: Set<number>) => void;
+  /** Open the group dialog for the current selection (board drag of a selected card). */
+  onGroupAction: (action: BulkAction) => void;
   onExport: (rows: WorkspaceItem[], filtered: boolean) => void;
 }
 
@@ -103,10 +105,14 @@ export function LeadView(p: Props) {
       <StageBanner stages={pipeline.stages} stage={stage} onStage={p.onStage} nextStageHint={nextStage} counts={openCounts} />
 
       <StatCards
-        cards={[
-          { key: "in", value: count("unassigned"), label: "Inbound", hint: "Waiting to be assigned", tone: "warn", onClick: () => p.onJump("unassigned", stage.stage_name) },
+        cards={stage.direct_move ? [
+          { key: "stage", value: stageOpen.length, label: "In stage", hint: nextStage ? `Moves to ${nextStage}` : "Direct move · no QA", tone: "accent", onClick: () => p.onJump("all", stage.stage_name) },
+          { key: "late", value: stageOpen.filter(isLate).length, label: "Delayed", hint: "Past due date", tone: stageOpen.some(isLate) ? "bad" : undefined, onClick: () => p.onJump("delayed", stage.stage_name) },
+          { key: "done", value: stageDone.length, label: "Completed", hint: `${stageDone.length ? Math.round((100 * onTimeDone) / stageDone.length) : 100}% on time · ${pipeline.completed_window_days}d`, onClick: () => p.onJump("done", stage.stage_name) },
+        ] : [
+          { key: "in", value: count("unassigned"), label: "Unassigned", hint: "Waiting to be assigned", tone: "warn", onClick: () => p.onJump("unassigned", stage.stage_name) },
           { key: "wip", value: count("in_progress"), label: "In progress", hint: (() => { const r = stageOpen.filter((i) => i.custody_status === "in_progress" && i.rework_count > 0).length; return r ? `${r} in rework` : "With your team"; })(), tone: "accent", onClick: () => p.onJump("in_progress", stage.stage_name) },
-          { key: "rev", value: count("returned_for_review"), label: "Returned for review", hint: "Needs sign-off", tone: "violet", onClick: () => p.onJump("returned_for_review", stage.stage_name) },
+          { key: "rev", value: count("returned_for_review"), label: "Assigned to QA", hint: "With the QA person", tone: "violet", onClick: () => p.onJump("returned_for_review", stage.stage_name) },
           { key: "ready", value: count("qa_approved"), label: "Ready to move", hint: nextStage ? `Next: ${nextStage}` : undefined, tone: "ok", onClick: () => p.onJump("qa_approved", stage.stage_name) },
           { key: "late", value: stageOpen.filter(isLate).length, label: "Delayed", hint: "Past due date", tone: stageOpen.some(isLate) ? "bad" : undefined, onClick: () => p.onJump("delayed", stage.stage_name) },
           { key: "done", value: stageDone.length, label: "Completed", hint: `${stageDone.length ? Math.round((100 * onTimeDone) / stageDone.length) : 100}% on time · ${pipeline.completed_window_days}d`, onClick: () => p.onJump("done", stage.stage_name) },
@@ -133,7 +139,16 @@ export function LeadView(p: Props) {
                 <option>Urgent</option><option>High</option><option>Normal</option>
               </select>
             </div>
-            <PipelineBoard items={boardItems} filtered={boardFiltered} readOnly={!stage.can_manage} />
+            <PipelineBoard
+              items={boardItems}
+              filtered={boardFiltered}
+              readOnly={!stage.can_manage}
+              direct={Boolean(stage.direct_move)}
+              nextStage={nextStage}
+              selected={p.selected}
+              onSelected={p.onSelected}
+              onGroupAction={p.onGroupAction}
+            />
             <CompletedStrip stage={stage.stage_name} items={boardItems.filter((i) => !isOpen(i))} windowDays={pipeline.completed_window_days} />
           </>
         )}

@@ -5,7 +5,8 @@ import { patchDashboard } from "../utils/cache";
 import { daysBetween, dueInfo } from "../utils/dates";
 import { parseConflict } from "../utils/errors";
 import { applyFilters, EMPTY_FILTERS, sortItems, statusCounts, workloadOf } from "../utils/items";
-import { availableActions, boardMove } from "../utils/moves";
+import { maxDueFor } from "../modals/BulkModals";
+import { availableActions, boardMove, bulkActionsFor } from "../utils/moves";
 import { barGeometry, dayCells, makeRange, plannedWindow } from "../utils/schedule";
 import { leadDashboard, makeItem } from "./fixtures";
 
@@ -63,9 +64,37 @@ describe("board moves and actions", () => {
     expect(availableActions(wip, { viewer: "priya.nair", canManage: false })).toEqual(["handback"]);
     expect(availableActions(wip, { viewer: "someone", canManage: false })).toEqual([]);
     // Leads reassign; only the assignee hands back.
-    expect(availableActions(wip, { viewer: "emily", canManage: true })).toEqual(["reassign"]);
-    expect(availableActions(wip, { viewer: "priya.nair", canManage: true })).toEqual(["handback", "reassign"]);
+    expect(availableActions(wip, { viewer: "emily", canManage: true })).toEqual(["reassign", "change_qa"]);
+    expect(availableActions(wip, { viewer: "priya.nair", canManage: true })).toEqual(["handback", "reassign", "change_qa"]);
     expect(availableActions(makeItem({ custody_status: "qa_approved" }), { viewer: "x", canManage: true })).toEqual(["move_next"]);
+  });
+
+  it("group moves: owners move every column, assignees only hand back their own work", () => {
+    const owner = { viewer: "emily", canManage: true };
+    const priya = { viewer: "priya.nair", canManage: false };
+    const wip = makeItem({ custody_status: "in_progress", assignee_name: "priya.nair" });
+    expect(bulkActionsFor(makeItem({ custody_status: "unassigned" }), owner)).toEqual(["assign"]);
+    expect(bulkActionsFor(wip, owner)).toEqual(["assign", "handback"]);
+    expect(bulkActionsFor(makeItem({ custody_status: "returned_for_review" }), owner)).toEqual(["approve", "rework"]);
+    expect(bulkActionsFor(makeItem({ custody_status: "qa_approved" }), owner)).toEqual(["move_next"]);
+    expect(bulkActionsFor(wip, priya)).toEqual(["handback"]);
+    expect(bulkActionsFor(wip, { viewer: "someone", canManage: false })).toEqual([]);
+    expect(bulkActionsFor(makeItem({ custody_status: "returned_for_review", assignee_name: "priya.nair" }), priya)).toEqual([]);
+    expect(bulkActionsFor(makeItem({ custody_status: "unassigned", live: false }), owner)).toEqual([]);
+    // the chapter's QA person reviews it (approve / send back), but can't move it on
+    const withQa = makeItem({ custody_status: "returned_for_review", assignee_name: "priya.nair", qa_assignee: "david.miller" });
+    expect(bulkActionsFor(withQa, { viewer: "david.miller", canManage: false })).toEqual(["approve", "rework"]);
+    expect(bulkActionsFor(withQa, priya)).toEqual([]);
+    expect(availableActions(withQa, { viewer: "david.miller", canManage: false })).toEqual(["review"]);
+    expect(bulkActionsFor(makeItem({ custody_status: "qa_approved", qa_assignee: "david.miller" }), { viewer: "david.miller", canManage: false })).toEqual([]);
+  });
+
+  it("caps a group due date at the earliest stage due, never before today", () => {
+    const a = makeItem({ stage_due_date: "2026-12-02" });
+    const b = makeItem({ stage_due_date: "2026-12-05" });
+    expect(maxDueFor([a, b], "2026-11-30")).toBe("2026-12-02");
+    expect(maxDueFor([a], "2026-12-04")).toBe("2026-12-04");
+    expect(maxDueFor([makeItem({ stage_due_date: null })], "2026-11-30")).toBeUndefined();
   });
 });
 

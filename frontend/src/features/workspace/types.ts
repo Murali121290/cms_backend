@@ -21,6 +21,8 @@ export interface WorkspaceItem {
   stage_name: string;
   planned_start_date: string | null;
   planned_end_date: string | null;
+  /** Planner's stage due day (YYYY-MM-DD). An assignee's due date may not go past it. Optional for older backends. */
+  stage_due_date?: string | null;
   actual_start_date: string | null;
   actual_end_date: string | null;
   stage_status: string;
@@ -37,6 +39,8 @@ export interface WorkspaceItem {
   /** PM first name (falls back to username). */
   project_manager_display?: string | null;
   assignee_name: string | null;
+  /** QA person: gets the chapter at hand-back ("Assigned to QA") and reviews it. Optional for older backends. */
+  qa_assignee?: string | null;
   workflow: string | null;
   next_stage: string | null;
   custody_status: CustodyStatus;
@@ -45,6 +49,12 @@ export interface WorkspaceItem {
   assignment_notes: string | null;
   handback_notes: string | null;
   handback_at: string | null;
+  /** The stage's hand-back checklist (generic list when the stage has none). Optional for older backends. */
+  handback_checklist?: ChecklistItem[];
+  /** Single-person stage: no assign / hand back / QA — the stage owner just moves it to the next stage. */
+  direct_move?: boolean;
+  /** What was confirmed/answered at the latest hand-back — shown to the reviewer. */
+  handback_checklist_answers?: ChecklistResult[];
   qa_approved_by: string | null;
   qa_approved_at: string | null;
   rework_notes: string | null;
@@ -113,6 +123,8 @@ export interface WorkspaceStageInfo {
   owner_per_project?: boolean;
   group_email: string | null;
   sla_days: number | null;
+  /** Single-person stage (Stage Management → Direct move). */
+  direct_move?: boolean;
   can_manage: boolean;
   /** Most common next/previous stage across workflows; individual items carry their own `next_stage`. */
   next_stage?: string | null;
@@ -169,6 +181,8 @@ export interface WorkspaceDashboardResponse {
 
 export interface AssignRequest {
   assignee: string | null;
+  /** Required when assigning from Unassigned; kept on reassign when omitted. */
+  qa_assignee?: string | null;
   priority?: Priority;
   planned_end_date?: string | null;
   notes?: string | null;
@@ -176,9 +190,30 @@ export interface AssignRequest {
   expected_custody_status?: CustodyStatus;
 }
 
+export type ChecklistKind = "confirm" | "question";
+
+/** One line of a stage's hand-back checklist: confirm = tick box; question = Yes/No (Yes needs a detail). */
+export interface ChecklistItem {
+  key: string;
+  label: string;
+  kind: ChecklistKind;
+}
+
+export interface ChecklistAnswer {
+  key: string;
+  answer: boolean | "yes" | "no";
+  detail?: string | null;
+}
+
+export interface ChecklistResult extends ChecklistItem {
+  answer: boolean | "yes" | "no" | null;
+  detail: string | null;
+}
+
 export interface HandbackRequest {
   notes: string;
   checklist_confirmed: boolean;
+  checklist?: ChecklistAnswer[];
   expected_custody_status?: CustodyStatus;
 }
 
@@ -193,13 +228,34 @@ export interface MoveNextRequest {
   expected_custody_status?: CustodyStatus;
 }
 
-export type BulkAction = "assign" | "approve" | "move_next";
+export interface MoveEmail {
+  to: string[];
+  cc: string[];
+  subject: string;
+  body: string;
+  shipment_notes?: string | null;
+}
+
+export type BulkAction = "assign" | "handback" | "approve" | "rework" | "move_next";
 
 export interface BulkRequest {
   action: BulkAction;
   task_ids: number[];
   assignee?: string | null;
+  /** assign: QA person for every chapter (required for Unassigned ones). */
+  qa_assignee?: string | null;
   notify: boolean;
+  /** assign: one due date for every chapter (server caps it at each chapter's stage due). */
+  planned_end_date?: string | null;
+  /** handback: shared note (+ checklist); rework: what needs fixing. */
+  notes?: string | null;
+  checklist_confirmed?: boolean;
+  /** handback: extra note for individual chapters, keyed by task id. */
+  item_notes?: Record<number, string> | null;
+  /** move_next: one edited hand-off email for all moved chapters (else one automatic mail per chapter). */
+  email?: MoveEmail | null;
+  /** handback: checklist answers per stage (selected chapters may span stages). */
+  checklist_by_stage?: Record<string, ChecklistAnswer[]> | null;
 }
 
 export type BulkResultStatus = "ok" | "skipped" | "conflict" | "forbidden" | "error";
@@ -267,10 +323,27 @@ export interface ChapterTask {
   item: WorkspaceItem | null;
   can_manage: boolean;
   is_assignee: boolean;
+  /** Viewer is the chapter's QA person (may review). */
+  is_qa?: boolean;
   /** May change the chapter's files (assignee / stage owner or lead / Admin) — same rule the server enforces. */
   can_write: boolean;
   owner_name: string | null;
   people: ChapterTaskPerson[];
+}
+
+/** GET /workspace/projects/{id}/tasks — every chapter's current-stage task (project chapter page). */
+export interface ProjectTaskRow {
+  chapter_id: number;
+  item: WorkspaceItem;
+  can_manage: boolean;
+  is_assignee: boolean;
+  is_qa?: boolean;
+}
+export interface ProjectTasks {
+  project_id: number;
+  tasks: ProjectTaskRow[];
+  people: Record<string, ChapterTaskPerson[]>;
+  owners: Record<string, string | null>;
 }
 
 export interface CustodyConflict {

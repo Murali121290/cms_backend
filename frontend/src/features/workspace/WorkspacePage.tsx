@@ -16,9 +16,11 @@ import { useTaskActions } from "./hooks/useTaskActions";
 import { dashboardQueryKey, useWorkspaceDashboard } from "./hooks/useWorkspaceDashboard";
 import { useWorkspaceUrlState } from "./hooks/useWorkspaceUrlState";
 import { ActivityDrawer } from "./modals/ActivityDrawer";
-import { BulkConfirmModal, BulkResultsModal } from "./modals/BulkModals";
-import { AssignTaskModal, AssignWorkModal, ConflictModal, HandbackModal, MoveNextModal, ReviewModal, ShortcutsModal } from "./modals/TaskModals";
-import type { BulkAction, BulkResultItem, CustodyConflict, WorkspaceItem } from "./types";
+import { BulkConfirmModal, BulkHandbackModal, BulkResultsModal, BulkReworkModal } from "./modals/BulkModals";
+import { BulkMoveModal } from "./modals/BulkMoveModal";
+import { AssignTaskModal, AssignWorkModal, ChangeQaModal, ConflictModal, HandbackModal, MoveNextModal, ReviewModal, ShortcutsModal } from "./modals/TaskModals";
+import type { BulkAction, BulkRequest, BulkResultItem, CustodyConflict, WorkspaceItem } from "./types";
+import { bulkActionsFor } from "./utils/moves";
 import { itemsOf } from "./utils/cache";
 import { isOpen, toDayKey } from "./utils/dates";
 import { exportQueueToExcel } from "./utils/exportQueue";
@@ -28,13 +30,16 @@ import { LeadView } from "./views/LeadView";
 import { WorkspaceUiContext, type WorkspaceUi } from "./WorkspaceContext";
 
 type Dialog =
-  | { kind: "assign"; item: WorkspaceItem }
+  | { kind: "assign"; item: WorkspaceItem; worker?: string | null }
+  | { kind: "changeQa"; item: WorkspaceItem }
   | { kind: "assignWork"; username: string }
   | { kind: "handback"; item: WorkspaceItem }
   | { kind: "review"; item: WorkspaceItem; preset?: "approve" | "rework" }
   | { kind: "moveNext"; item: WorkspaceItem }
   | { kind: "activity"; item: WorkspaceItem }
   | { kind: "bulkConfirm"; action: BulkAction; ids: number[]; assignee: string | null }
+  | { kind: "bulkHandback"; ids: number[] }
+  | { kind: "bulkRework"; ids: number[] }
   | { kind: "bulkResults"; results: BulkResultItem[] }
   | { kind: "conflict"; seen: WorkspaceItem; conflict: CustodyConflict }
   | { kind: "help" }
@@ -105,6 +110,11 @@ export function WorkspacePage() {
   const quickAssign = useCallback(
     async (item: WorkspaceItem, username: string | null) => {
       if ((item.assignee_name ?? null) === username) return;
+      // A first assignment needs a QA person too (and the QA can't become the worker): use the full dialog.
+      if (username && (item.custody_status === "unassigned" || !item.qa_assignee || item.qa_assignee === username)) {
+        setDialog({ kind: "assign", item, worker: username });
+        return;
+      }
       const prev = item.assignee_name;
       const updated = await actions.assign(item, { assignee: username, notify: true });
       if (!updated) return;
@@ -135,6 +145,7 @@ export function WorkspacePage() {
         quickAssign: (i, u) => void quickAssign(i, u),
         open: {
           assign: (item) => setDialog({ kind: "assign", item }),
+          changeQa: (item) => setDialog({ kind: "changeQa", item }),
           handback: (item) => setDialog({ kind: "handback", item }),
           review: (item, preset) => setDialog({ kind: "review", item, preset }),
           moveNext: (item) => setDialog({ kind: "moveNext", item }),
@@ -173,12 +184,22 @@ export function WorkspacePage() {
   const selectedItems = items.filter((i) => selected.has(i.id));
   const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
 
-  const runBulk = async (action: BulkAction, ids: number[], assignee: string | null) => {
+  const runBulk = async (action: BulkAction, ids: number[], assignee: string | null, extra?: Partial<BulkRequest>) => {
     close();
-    const res = await actions.bulk({ action, task_ids: ids, assignee, notify: true });
+    const res = await actions.bulk({ action, task_ids: ids, assignee, notify: true, ...extra });
     if (!res) return;
     setSelected(new Set());
     setDialog({ kind: "bulkResults", results: res.results });
+  };
+
+  const isEligible = (action: BulkAction, item: WorkspaceItem) =>
+    bulkActionsFor(item, { viewer, canManage: canManage(item.stage_name, item) }).includes(action);
+  const itemsOfIds = (ids: number[]) => ids.map((id) => byId.get(id)).filter((i): i is WorkspaceItem => Boolean(i));
+  const onBulkAction = (action: BulkAction, assignee?: string | null) => {
+    const ids = [...selected];
+    if (action === "handback") setDialog({ kind: "bulkHandback", ids });
+    else if (action === "rework") setDialog({ kind: "bulkRework", ids });
+    else setDialog({ kind: "bulkConfirm", action, ids, assignee: assignee ?? null });
   };
 
   const onJump = (status: StatusFilter, stage: string) =>
@@ -191,6 +212,7 @@ export function WorkspacePage() {
         return (
           <AssignTaskModal
             item={dialog.item}
+            initialWorker={dialog.worker}
             people={rankPeople(peopleFor([dialog.item.stage_name]), items)}
             nameOf={nameOf}
             todayKey={todayKey}
@@ -201,10 +223,25 @@ export function WorkspacePage() {
               close();
               const updated = await actions.assign(item, body);
               if (updated) {
-                toast.success(`${chapterOf(item)} assigned to ${nameOf(body.assignee)}${body.notify ? " · email sent" : ""}.`, {
+                toast.success(`${chapterOf(item)}: worker ${nameOf(body.assignee)}, QA ${nameOf(body.qa_assignee)}${body.notify ? " · emails sent" : ""}.`, {
                   action: { label: "Undo", onClick: () => void actions.assign(updated, { assignee: prev, notify: false }).then((r) => r && toast.info("Change undone.")) },
                 });
               }
+            }}
+          />
+        );
+      case "changeQa":
+        return (
+          <ChangeQaModal
+            item={dialog.item}
+            people={rankPeople(peopleFor([dialog.item.stage_name]), items)}
+            nameOf={nameOf}
+            onClose={close}
+            onSubmit={async (qa) => {
+              const item = dialog.item;
+              close();
+              const r = await actions.setQa(item, qa);
+              if (r) toast.success(`${chapterOf(item)}: QA is now ${nameOf(qa)} · email sent.`);
             }}
           />
         );
@@ -220,11 +257,12 @@ export function WorkspacePage() {
             inbound={inbound}
             load={workloadOf(items, dialog.username)}
             todayKey={todayKey}
+            qaPeople={rankPeople(peopleFor(stageNames), items)}
             onClose={close}
-            onSubmit={async (ids, notify) => {
+            onSubmit={async (ids, notify, qa) => {
               const who = dialog.username;
               close();
-              const res = await actions.bulk({ action: "assign", task_ids: ids, assignee: who, notify });
+              const res = await actions.bulk({ action: "assign", task_ids: ids, assignee: who, qa_assignee: qa, notify });
               if (!res) return;
               const ok = res.results.filter((r) => r.status === "ok").length;
               const failed = res.results.length - ok;
@@ -236,16 +274,17 @@ export function WorkspacePage() {
       }
       case "handback": {
         const owner = stages.find((s) => s.stage_name === dialog.item.stage_name);
+        const reviewer = dialog.item.qa_assignee ? nameOf(dialog.item.qa_assignee) : owner?.owner_name ?? owner?.owner_username ?? "the stage owner";
         return (
           <HandbackModal
             item={dialog.item}
-            ownerName={owner?.owner_name ?? owner?.owner_username ?? "the stage owner"}
+            ownerName={reviewer}
             onClose={close}
             onSubmit={async (body) => {
               const item = dialog.item;
               close();
               const r = await actions.handback(item, body);
-              if (r) toast.success(`${chapterOf(item)} handed back for review.`);
+              if (r) toast.success(`${chapterOf(item)} assigned to QA ${reviewer}.`);
             }}
           />
         );
@@ -283,15 +322,53 @@ export function WorkspacePage() {
       case "activity":
         return <ActivityDrawer item={dialog.item} nameOf={nameOf} todayKey={todayKey} onClose={close} />;
       case "bulkConfirm":
+        if (dialog.action === "move_next") {
+          return (
+            <BulkMoveModal
+              items={itemsOfIds(dialog.ids)}
+              nameOf={nameOf}
+              isEligible={isEligible}
+              onClose={close}
+              onConfirm={(extra) => void runBulk("move_next", dialog.ids, null, extra)}
+            />
+          );
+        }
         return (
           <BulkConfirmModal
             action={dialog.action}
-            items={dialog.ids.map((id) => byId.get(id)).filter((i): i is WorkspaceItem => Boolean(i))}
+            items={itemsOfIds(dialog.ids)}
             assignee={dialog.assignee}
             assigneeLoad={dialog.assignee ? workloadOf(items, dialog.assignee) : undefined}
             nameOf={nameOf}
+            todayKey={todayKey}
+            isEligible={isEligible}
+            qaPeople={dialog.action === "assign" ? rankPeople(peopleFor([...new Set(itemsOfIds(dialog.ids).map((i) => i.stage_name))]), items) : undefined}
             onClose={close}
-            onConfirm={() => void runBulk(dialog.action, dialog.ids, dialog.assignee)}
+            onConfirm={(extra) => void runBulk(dialog.action, dialog.ids, dialog.assignee, extra)}
+          />
+        );
+      case "bulkHandback": {
+        const chosen = itemsOfIds(dialog.ids);
+        const owners = [...new Set(chosen.map((i) => stages.find((s) => s.stage_name === i.stage_name)?.owner_name).filter(Boolean))];
+        return (
+          <BulkHandbackModal
+            items={chosen}
+            ownerName={owners.length === 1 ? String(owners[0]) : "the stage owner"}
+            nameOf={nameOf}
+            isEligible={isEligible}
+            onClose={close}
+            onSubmit={(body) => void runBulk("handback", dialog.ids, null, { notes: body.notes, item_notes: body.item_notes, checklist_by_stage: body.checklist_by_stage })}
+          />
+        );
+      }
+      case "bulkRework":
+        return (
+          <BulkReworkModal
+            items={itemsOfIds(dialog.ids)}
+            nameOf={nameOf}
+            isEligible={isEligible}
+            onClose={close}
+            onSubmit={(notes) => void runBulk("rework", dialog.ids, null, { notes })}
           />
         );
       case "bulkResults":
@@ -317,12 +394,13 @@ export function WorkspacePage() {
         filters={url.filters}
         viewerName={nameOf(viewer)}
         selected={selected}
-        onTab={(t) => url.update({ tab: t })}
+        onTab={(t) => { setSelected(new Set()); url.update({ tab: t }); }}
         onStage={(s) => { setSelected(new Set()); url.update({ stage: s }); }}
         onFilters={(f) => url.update({ filters: f })}
         onClearFilters={url.clearFilters}
         onJump={onJump}
         onSelected={setSelected}
+        onGroupAction={(a) => onBulkAction(a)}
         onExport={(rows, filtered) => {
           try {
             exportQueueToExcel(rows, nameOf, filtered);
@@ -350,14 +428,8 @@ export function WorkspacePage() {
         {data && <Freshness updatedAt={query.dataUpdatedAt} nowMs={nowMs} fetching={query.isFetching} onRefresh={() => void query.refetch()} onHelp={() => setDialog({ kind: "help" })} />}
       </div>
       {ui ? <WorkspaceUiContext.Provider value={ui}>{body}{renderDialog()}
-        {isLead && url.tab === "queue" && (
-          <BulkActionBar
-            selected={selectedItems}
-            onClear={() => setSelected(new Set())}
-            onAssign={(u) => setDialog({ kind: "bulkConfirm", action: "assign", ids: [...selected], assignee: u })}
-            onApprove={() => setDialog({ kind: "bulkConfirm", action: "approve", ids: [...selected], assignee: null })}
-            onMoveNext={() => setDialog({ kind: "bulkConfirm", action: "move_next", ids: [...selected], assignee: null })}
-          />
+        {isLead && (url.tab === "queue" || url.tab === "board") && (
+          <BulkActionBar selected={selectedItems} onClear={() => setSelected(new Set())} onAction={onBulkAction} />
         )}
       </WorkspaceUiContext.Provider> : body}
     </div>

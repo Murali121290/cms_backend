@@ -9,6 +9,8 @@ import { TONE_CLASSES, type Tone } from "../constants";
 import type { UserWorkspaceData } from "../types";
 import { isLate, isOpen } from "../utils/dates";
 import { byUrgency, pagesOf, uniqueSorted } from "../utils/items";
+import { isQaOf } from "../utils/moves";
+import { useWorkspaceUi } from "../WorkspaceContext";
 
 interface Props {
   data: UserWorkspaceData;
@@ -34,7 +36,10 @@ export function EmployeeView({ data, viewerName, subtitle }: Props) {
   const stages = useMemo(() => uniqueSorted(data.assignments.map((a) => a.stage_name)), [data.assignments]);
   const mine = useMemo(() => data.assignments.filter((a) => stage === "all" || a.stage_name === stage), [data.assignments, stage]);
 
-  const open = mine.filter(isOpen);
+  const ui = useWorkspaceUi();
+  // Chapters handed to me as their QA person come in the same list; my own work is where I'm the worker.
+  const toQa = mine.filter((i) => isOpen(i) && i.custody_status === "returned_for_review" && isQaOf(i, ui.viewer) && i.assignee_name !== ui.viewer).sort(byUrgency);
+  const open = mine.filter((i) => isOpen(i) && !toQa.includes(i));
   const rework = open.filter((i) => i.custody_status === "in_progress" && i.rework_count > 0).sort(byUrgency);
   const wip = open.filter((i) => i.custody_status === "in_progress" && i.rework_count === 0).sort(byUrgency);
   const review = open.filter((i) => i.custody_status === "returned_for_review");
@@ -52,7 +57,8 @@ export function EmployeeView({ data, viewerName, subtitle }: Props) {
         cards={[
           { key: "desk", value: wip.length + rework.length, label: "On my desk", hint: `${[...wip, ...rework].reduce((a, i) => a + pagesOf(i), 0)} pages`, tone: "accent" },
           { key: "rework", value: rework.length, label: "Needs rework", hint: "Sent back by your owner", tone: rework.length ? "warn" : undefined },
-          { key: "review", value: review.length, label: "Waiting for review", hint: "Handed back", tone: "violet" },
+          { key: "qa", value: toQa.length, label: "To QA", hint: "Handed to me for QA", tone: toQa.length ? "violet" : undefined },
+          { key: "review", value: review.length, label: "With QA", hint: "My hand-backs", tone: "violet" },
           { key: "late", value: open.filter(isLate).length, label: "Delayed", hint: "Past due", tone: open.some(isLate) ? "bad" : undefined },
           { key: "today", value: data.stats.today_assigned, label: "Assigned today", hint: `${data.stats.yesterday_assigned} yesterday` },
           { key: "done", value: data.stats.completed_count, label: "Completed", hint: "Recent window" },
@@ -67,10 +73,11 @@ export function EmployeeView({ data, viewerName, subtitle }: Props) {
           ))}
         </div>
       )}
+      {toQa.length > 0 && <Section title="To QA" tone="violet" count={toQa.length}>{cards(toQa, "")}</Section>}
       {rework.length > 0 && <Section title="Needs rework" tone="warn" count={rework.length}>{cards(rework, "")}</Section>}
       <Section title="In progress" tone="accent" count={wip.length}>{cards(wip, "Nothing on your desk. New work appears here when your stage owner assigns it.")}</Section>
       {inbound.length > 0 && <Section title="Held for you (not started)" tone="warn" count={inbound.length}>{cards(inbound, "")}</Section>}
-      <Section title="Waiting for owner review" tone="violet" count={review.length}>{cards(review, "Nothing waiting for review.")}</Section>
+      <Section title="With QA" tone="violet" count={review.length}>{cards(review, "Nothing waiting for QA.")}</Section>
       <Section title="Approved" tone="ok" count={approved.length}>{cards(approved, "Nothing approved yet.")}</Section>
       <Section title="Completed recently" tone="muted" count={done.length}>{cards(done, "Nothing completed yet.")}</Section>
     </>

@@ -243,12 +243,49 @@ def init_data():
                 # File lock sessions (alembic 0074); the table itself comes from create_all below.
                 "ALTER TABLE files ADD COLUMN IF NOT EXISTS lock_kind VARCHAR(30)",
                 "ALTER TABLE files ADD COLUMN IF NOT EXISTS active_lock_session_id INTEGER",
+                # QA person per stage row (alembic 0077)
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS qa_assignee VARCHAR(150)",
+                "CREATE INDEX IF NOT EXISTS ix_stages_details_qa_assignee ON stages_details (qa_assignee)",
             ]:
                 try:
                     db.execute(text(stmt))
                     db.commit()
                 except Exception:
                     db.rollback()
+
+            # Direct-move stages (alembic 0082): seeded only when the column is first created.
+            try:
+                has_direct = db.execute(text(
+                    "SELECT 1 FROM information_schema.columns WHERE table_name = 'stage_master' AND column_name = 'direct_move'"
+                )).first()
+                if not has_direct:
+                    db.execute(text("ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS direct_move BOOLEAN NOT NULL DEFAULT false"))
+                    db.execute(text("UPDATE stage_master SET direct_move = true "
+                                    "WHERE LOWER(stage_name) IN ('job initiation', 'manuscript analysis')"))
+                    db.commit()
+            except Exception as e:
+                db.rollback()
+                logging.getLogger(__name__).warning("direct_move column setup failed: %s", e)
+
+            # Per-stage hand-back checklist (alembic 0076). Defaults are seeded only when the column is first
+            # added, so a stage an admin later sets back to the generic list stays that way.
+            try:
+                exists = db.execute(text(
+                    "SELECT 1 FROM information_schema.columns WHERE table_name = 'stage_master' AND column_name = 'handback_checklist'"
+                )).first()
+                if not exists:
+                    import json as _json
+                    from app.domains.workflow.stage_service import DEFAULT_HANDBACK_CHECKLISTS
+                    db.execute(text("ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS handback_checklist JSON NOT NULL DEFAULT '[]'"))
+                    for stage_name, items in DEFAULT_HANDBACK_CHECKLISTS.items():
+                        db.execute(
+                            text("UPDATE stage_master SET handback_checklist = CAST(:items AS JSON) WHERE LOWER(stage_name) = LOWER(:name)"),
+                            {"items": _json.dumps(items), "name": stage_name},
+                        )
+                    db.commit()
+            except Exception as e:
+                db.rollback()
+                logging.getLogger(__name__).warning("handback_checklist column setup failed: %s", e)
 
         try:
             Base.metadata.create_all(bind=engine)

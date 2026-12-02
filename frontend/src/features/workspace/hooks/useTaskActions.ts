@@ -102,6 +102,12 @@ export function useTaskActions({ queryKey, onConflict }: Options) {
     [run],
   );
 
+  const setQa = useCallback(
+    (item: WorkspaceItem, qa: string) =>
+      run({ item, optimistic: { qa_assignee: qa }, call: () => workspaceApi.setQa(item.id, qa) }),
+    [run],
+  );
+
   const handback = useCallback(
     (item: WorkspaceItem, body: Omit<HandbackRequest, "expected_custody_status">) =>
       run({
@@ -151,7 +157,7 @@ export function useTaskActions({ queryKey, onConflict }: Options) {
     [mark, refresh],
   );
 
-  return { pending, assign, handback, review, moveNext, bulk, refresh };
+  return { pending, assign, setQa, handback, review, moveNext, bulk, refresh };
 }
 
 export type TaskActions = ReturnType<typeof useTaskActions>;

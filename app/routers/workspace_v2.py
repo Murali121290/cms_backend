@@ -23,15 +23,27 @@ def assign_task(task_id: int, payload: schemas_v2.WorkspaceAssignRequest, backgr
     sd = workspace_tasks.assign_task(
         db, actor, task_id, assignee=payload.assignee, priority=payload.priority, planned_end_date=payload.planned_end_date,
         notes=payload.notes, notify=payload.notify, expected=payload.expected_custody_status, background=background,
+        qa_assignee=payload.qa_assignee,
     )
+    return workspace_tasks.serialize(db, sd)
+
+
+@router.post("/tasks/{task_id}/qa", response_model=schemas_v2.WorkspaceItem)
+def set_qa(task_id: int, payload: schemas_v2.WorkspaceSetQaRequest, background: BackgroundTasks,
+           db: Session = Depends(database.get_db), actor: User = Depends(require_workflow_actor)):
+    """Stage owner changes the chapter's QA person (In progress / Assigned to QA)."""
+    sd = workspace_tasks.set_qa_task(db, actor, task_id, qa_assignee=payload.qa_assignee, notify=payload.notify, background=background)
     return workspace_tasks.serialize(db, sd)
 
 
 @router.post("/tasks/{task_id}/handback", response_model=schemas_v2.WorkspaceItem)
 def handback_task(task_id: int, payload: schemas_v2.WorkspaceHandbackRequest, background: BackgroundTasks,
                   db: Session = Depends(database.get_db), actor: User = Depends(require_workflow_actor)):
-    sd = workspace_tasks.handback_task(db, actor, task_id, notes=payload.notes, checklist_confirmed=payload.checklist_confirmed,
-                                       expected=payload.expected_custody_status, background=background)
+    sd = workspace_tasks.handback_task(
+        db, actor, task_id, notes=payload.notes, checklist_confirmed=payload.checklist_confirmed,
+        checklist=[a.model_dump() for a in payload.checklist] if payload.checklist is not None else None,
+        expected=payload.expected_custody_status, background=background,
+    )
     return workspace_tasks.serialize(db, sd)
 
 
@@ -65,8 +77,19 @@ def task_activity(task_id: int, db: Session = Depends(database.get_db), actor: U
 def bulk_action(payload: schemas_v2.WorkspaceBulkRequest, background: BackgroundTasks,
                 db: Session = Depends(database.get_db), actor: User = Depends(require_workflow_actor)):
     results = workspace_tasks.bulk(db, actor, action=payload.action, task_ids=payload.task_ids, assignee=payload.assignee,
-                                   notify=payload.notify, background=background)
+                                   notify=payload.notify, background=background, notes=payload.notes,
+                                   checklist_confirmed=payload.checklist_confirmed, item_notes=payload.item_notes,
+                                   planned_end_date=payload.planned_end_date, qa_assignee=payload.qa_assignee,
+                                   email=payload.email.model_dump() if payload.email else None,
+                                   checklist_by_stage=({s: [a.model_dump() for a in ans] for s, ans in payload.checklist_by_stage.items()}
+                                                       if payload.checklist_by_stage is not None else None))
     return {"results": results}
+
+
+@router.get("/projects/{project_id}/tasks", response_model=schemas_v2.ProjectTasksResponse)
+def project_tasks(project_id: int, db: Session = Depends(database.get_db), actor: User = Depends(require_workflow_actor)):
+    """Each chapter's task in its current stage + the viewer's rights — group moves on the project chapter page."""
+    return workspace_tasks.project_tasks(db, actor, project_id)
 
 
 @router.get("/chapters/{chapter_id}/task", response_model=schemas_v2.ChapterTaskResponse)

@@ -51,6 +51,114 @@ def today_local() -> date:
     return datetime.now(get_app_timezone()).date()
 
 
+def _iso_day(value) -> Optional[date]:
+    if not value:
+        return None
+    try:
+        return local_date(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
+    except ValueError:
+        try:
+            return date.fromisoformat(str(value)[:10])
+        except ValueError:
+            return None
+
+
+def stage_due_date(sd) -> Optional[date]:
+    """The stage's planned due day (the budget the planner set), independent of later assignment edits.
+
+    Assigning a chapter may pull its working due date in; the stage due stays the planner's value:
+    the latest planning change in history, else the due recorded before the first assignment edit,
+    else the current planned end, else planned start + SLA days.
+    """
+    baseline: Optional[date] = None
+    from_assign: Optional[date] = None
+    for ev in sd.history or []:
+        if not isinstance(ev, dict):
+            continue
+        after = ev.get("after")
+        if isinstance(after, dict) and "planned_end_date" in after:  # planning adjustment
+            baseline = _iso_day(after.get("planned_end_date"))
+            from_assign = None
+        elif ev.get("type") == "custody" and ev.get("stage_due") and from_assign is None and baseline is None:
+            from_assign = _iso_day(ev.get("stage_due"))
+    due = baseline or from_assign or local_date(sd.planned_end_date)
+    if due is None and sd.sla is not None:
+        start = local_date(sd.planned_start_date) or local_date(sd.actual_start_date)
+        if start:
+            due = start + timedelta(days=int(sd.sla))
+    return due
+
+
+GENERIC_HANDBACK_CHECKLIST = [
+    {"key": "track_changes", "label": "Track changes reviewed and clean", "kind": "confirm"},
+    {"key": "author_queries", "label": "Author queries inserted and numbered", "kind": "confirm"},
+    {"key": "style_sheet", "label": "Style sheet updated with new decisions", "kind": "confirm"},
+]
+
+
+def _c(key: str, label: str) -> dict:
+    return {"key": key, "label": label, "kind": "confirm"}
+
+
+def _q(key: str, label: str) -> dict:
+    return {"key": key, "label": label, "kind": "question"}
+
+
+_EDITING_CHECKLIST = [
+    _c("track_changes", "Track changes reviewed and clean"),
+    _c("author_queries", "Author queries inserted and numbered"),
+    _c("style_sheet", "Style sheet updated"),
+    _q("query", "Any query for the stage owner?"),
+]
+
+# Seeded when the column is created (startup DDL in app.main; alembic 0076 keeps its own frozen copy).
+DEFAULT_HANDBACK_CHECKLISTS = {
+    "Pre-editing": [
+        _c("qa_ran", "Pre-editing QA ran"),
+        _c("figures_tagged", "Figures tagged"),
+        _c("tables_tagged", "Tables tagged"),
+        _c("references_validated", "References validated"),
+        _q("missing_item", "Any missing item?"),
+        _q("query", "Any query?"),
+    ],
+    "Copyediting": _EDITING_CHECKLIST,
+    "Language Editing": _EDITING_CHECKLIST,
+    "Technical Editing": _EDITING_CHECKLIST,
+}
+
+
+def is_direct_move(db: Session, stage_name: Optional[str]) -> bool:
+    """Single-person stage (Stage Management → Direct move): no assign / hand back / QA, just move on."""
+    if not stage_name:
+        return False
+    st = db.execute(select(StageMaster).where(StageMaster.stage_name == stage_name)).scalars().first()
+    return bool(getattr(st, "direct_move", False))
+
+
+def handback_checklist(stage_row) -> list[dict]:
+    """The stage's hand-back checklist, or the generic one when the stage has none."""
+    items = [i for i in (getattr(stage_row, "handback_checklist", None) or []) if isinstance(i, dict) and i.get("label")]
+    return items or [dict(i) for i in GENERIC_HANDBACK_CHECKLIST]
+
+
+def is_generic_checklist(stage_row) -> bool:
+    return not any(isinstance(i, dict) and i.get("label") for i in (getattr(stage_row, "handback_checklist", None) or []))
+
+
+def last_handback_checklist(sd) -> list[dict]:
+    """Answers given at the latest hand-back (label/kind/answer/detail), for the reviewer."""
+    for ev in reversed(sd.history or []):
+        if isinstance(ev, dict) and ev.get("type") == "custody" and ev.get("action") == "handback":
+            return list(ev.get("checklist") or [])
+    return []
+
+
+def max_assign_due(sd) -> Optional[date]:
+    """Latest due date an assignee may be given: the stage due, but never before today (overdue stages → today)."""
+    due = stage_due_date(sd)
+    return max(due, today_local()) if due else None
+
+
 def parse_client_dt(value: Optional[str]) -> Optional[datetime]:
     """ISO timestamp from the client. Invalid input is a 422, not silently 'now' (old behaviour)."""
     if not value:
@@ -288,9 +396,10 @@ def resolve_stage_owner_by_designation(db: Session, stage_name: str, project_cod
     if project_code:
         from app.domains.projects.models import Project
         proj = db.execute(select(Project).where(Project.project_code == project_code)).scalars().first()
-        if proj and proj.team:
+        team = getattr(proj, "team", None) if proj else None  # Project has no team column today
+        if team:
             for u in users:
-                if u.team and u.team.lower() == proj.team.lower():
+                if u.team and u.team.lower() == team.lower():
                     return u
     return users[0]
 

@@ -10,7 +10,7 @@ import { useWorkspaceUi } from "../WorkspaceContext";
 import type { WorkspaceItem } from "../types";
 import { dueInfo, isLate, isOpen } from "../utils/dates";
 import { chapterOf, clientOf, pagesOf } from "../utils/items";
-import { availableActions } from "../utils/moves";
+import { availableActions, isQaOf } from "../utils/moves";
 import { Avatar, DueLabel, PriorityBadge, ToneBadge } from "./Primitives";
 
 interface Props {
@@ -18,9 +18,12 @@ interface Props {
   showStage?: boolean;
   onDragStart?: (e: DragEvent<HTMLElement>, item: WorkspaceItem) => void;
   onDragEnd?: () => void;
+  /** Group selection: undefined = no checkbox (the viewer has no group move on this card). */
+  selected?: boolean;
+  onToggle?: (on: boolean) => void;
 }
 
-export function TaskCard({ item, showStage, onDragStart, onDragEnd }: Props) {
+export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, onToggle }: Props) {
   const ui = useWorkspaceUi();
   const canManage = ui.canManage(item.stage_name, item);
   const pending = ui.pending.has(item.id);
@@ -28,6 +31,7 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd }: Props) {
   const draggable = canManage && isOpen(item) && !pending && Boolean(onDragStart);
   const needsRework = item.custody_status === "in_progress" && item.rework_count > 0 && item.rework_notes;
   const mine = item.assignee_name === ui.viewer;
+  const isQa = isQaOf(item, ui.viewer);
 
   return (
     <article
@@ -39,12 +43,26 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd }: Props) {
       className={cn(
         "relative rounded-xl border border-border bg-card p-3 shadow-sm",
         draggable && "cursor-grab",
+        selected && "ring-2 ring-primary",
         isLate(item) && "border-l-[3px] border-l-red-500",
         pending && "pointer-events-none opacity-60",
       )}
     >
       {pending && <span className="absolute top-3 right-3 size-3.5 animate-spin rounded-full border-2 border-blue-500 border-r-transparent motion-reduce:animate-none" aria-hidden="true" />}
-      <div className="pr-5 font-semibold text-text">{chapterOf(item)}</div>
+      <div className="flex items-center gap-2 pr-5 font-semibold text-text">
+        {selected !== undefined && (
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={(e) => onToggle?.(e.target.checked)}
+            onMouseDown={(e) => e.stopPropagation()}
+            draggable={false}
+            aria-label={`Select ${chapterOf(item)}`}
+            className="size-4 cursor-pointer accent-primary"
+          />
+        )}
+        {chapterOf(item)}
+      </div>
       <div className="text-xs text-muted">
         {item.project} · {clientOf(item)}
         {showStage ? ` · ${item.stage_name}` : ""}
@@ -56,9 +74,21 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd }: Props) {
         <span className="text-xs text-muted">· {pagesOf(item)} pp</span>
       </div>
       {item.assignee_name && (
-        <div className="mt-2 flex items-center gap-1.5 text-xs text-muted">
-          <Avatar username={item.assignee_name} name={ui.nameOf(item.assignee_name)} />
-          {ui.nameOf(item.assignee_name)}
+        <div className="mt-2 flex flex-col gap-1 text-xs text-muted">
+          <span className="flex items-center gap-1.5">
+            <Avatar username={item.assignee_name} name={ui.nameOf(item.assignee_name)} />
+            {item.qa_assignee && <span className="text-[11px]">Worker:</span>}
+            {ui.nameOf(item.assignee_name)}
+            {mine && item.qa_assignee && <span className="rounded-full bg-primary/10 px-1.5 text-[10px] font-semibold text-primary">you</span>}
+          </span>
+          {item.qa_assignee && (
+            <span className="flex items-center gap-1.5">
+              <Avatar username={item.qa_assignee} name={ui.nameOf(item.qa_assignee)} />
+              <span className="text-[11px]">QA:</span>
+              {ui.nameOf(item.qa_assignee)}
+              {isQa && <span className="rounded-full bg-primary/10 px-1.5 text-[10px] font-semibold text-primary">you</span>}
+            </span>
+          )}
         </div>
       )}
       {needsRework && (
@@ -79,12 +109,20 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd }: Props) {
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
         {actions.includes("assign") && <Button size="sm" onClick={() => ui.open.assign(item)}>Assign</Button>}
         {actions.includes("handback") && (
-          <Button size="sm" variant={mine ? "primary" : "secondary"} onClick={() => ui.open.handback(item)}>Hand back</Button>
+          <Button size="sm" variant={mine ? "primary" : "secondary"} onClick={() => ui.open.handback(item)}>
+            {item.qa_assignee ? "Hand back to QA" : "Hand back"}
+          </Button>
         )}
         {actions.includes("reassign") && <Button size="sm" variant="ghost" onClick={() => ui.open.assign(item)}>Reassign</Button>}
-        {actions.includes("review") && <Button size="sm" onClick={() => ui.open.review(item)}>Review</Button>}
-        {item.custody_status === "returned_for_review" && !canManage && (
-          <span className="text-xs text-muted">Waiting for the stage owner&apos;s review</span>
+        {actions.includes("review") && <Button size="sm" onClick={() => ui.open.review(item)}>{isQa ? "QA review" : "Review"}</Button>}
+        {actions.includes("change_qa") && <Button size="sm" variant="ghost" onClick={() => ui.open.changeQa(item)}>Change QA</Button>}
+        {item.custody_status === "returned_for_review" && !item.direct_move && !actions.includes("review") && (
+          <span className="text-xs text-muted">
+            {item.qa_assignee ? `With QA · ${ui.nameOf(item.qa_assignee)}` : "Waiting for the stage owner's review"}
+          </span>
+        )}
+        {(item.custody_status === "qa_approved" || item.direct_move) && isOpen(item) && !canManage && (
+          <span className="text-xs text-muted">Waiting for the stage owner to move it</span>
         )}
         {actions.includes("move_next") && (
           <Button size="sm" onClick={() => ui.open.moveNext(item)}>

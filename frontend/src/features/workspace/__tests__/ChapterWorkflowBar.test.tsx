@@ -44,7 +44,7 @@ describe("ChapterWorkflowBar (chapter folder page)", () => {
     const loaded = vi.fn();
     render(loaded);
     expect(await screen.findByRole("button", { name: "Hand back to lead" })).toBeInTheDocument();
-    expect(screen.getByText("With employee")).toHaveAttribute("aria-current", "step");
+    expect(screen.getByText("With worker")).toHaveAttribute("aria-current", "step");
     expect(screen.queryByRole("button", { name: /Move to/ })).not.toBeInTheDocument();
     await waitFor(() => expect(loaded).toHaveBeenCalledWith(true));
   });

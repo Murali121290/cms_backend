@@ -12,7 +12,7 @@ import { getUserDisplayName } from "@/utils/userUtils";
 import { workspaceApi } from "../api";
 import { DASHBOARD_QUERY_KEY, SCHEDULE_QUERY_KEY } from "../constants";
 import { ActivityDrawer } from "../modals/ActivityDrawer";
-import { AssignTaskModal, HandbackModal, MoveNextModal, ReviewModal } from "../modals/TaskModals";
+import { AssignTaskModal, ChangeQaModal, HandbackModal, MoveNextModal, ReviewModal } from "../modals/TaskModals";
 import type { ChapterTask, CustodyStatus, WorkspaceItem } from "../types";
 import { toDayKey } from "../utils/dates";
 import { chapterOf } from "../utils/items";
@@ -21,14 +21,14 @@ import { availableActions } from "../utils/moves";
 export const chapterTaskQueryKey = (chapterId: number) => ["workspace-chapter-task", chapterId] as const;
 
 const STEPS: { key: CustodyStatus; label: string }[] = [
-  { key: "unassigned", label: "Inbound" },
-  { key: "in_progress", label: "With employee" },
-  { key: "returned_for_review", label: "Lead review" },
+  { key: "unassigned", label: "Unassigned" },
+  { key: "in_progress", label: "With worker" },
+  { key: "returned_for_review", label: "With QA" },
   { key: "qa_approved", label: "Ready to move" },
   { key: "transitioned", label: "Moved to next stage" },
 ];
 
-/** Inbound ─ With employee ─ Lead review ─ Ready to move ─ Moved: compact dots, current step highlighted. */
+/** Unassigned ─ With worker ─ With QA ─ Ready to move ─ Moved: compact dots, current step highlighted. */
 export function WorkflowStepper({ status }: { status: CustodyStatus }) {
   const at = STEPS.findIndex((s) => s.key === status);
   return (
@@ -58,13 +58,16 @@ export function WorkflowStepper({ status }: { status: CustodyStatus }) {
 }
 
 function waitingText(item: WorkspaceItem, task: ChapterTask, nameOf: (u: string | null | undefined) => string): string {
+  if (item.direct_move && item.custody_status !== "transitioned") {
+    return `In stage — ${task.owner_name ?? "the stage owner"} moves it to ${item.next_stage ?? "completion"}.`;
+  }
   switch (item.custody_status) {
     case "unassigned":
       return `Waiting for ${task.owner_name ?? "the team lead"} to assign it`;
     case "in_progress":
       return task.can_manage ? `${nameOf(item.assignee_name)} is working on it` : `Waiting for ${nameOf(item.assignee_name)} to hand back`;
     case "returned_for_review":
-      return `Waiting for ${task.owner_name ?? "the team lead"}'s review`;
+      return item.qa_assignee ? `With QA · waiting for ${nameOf(item.qa_assignee)}` : `Waiting for ${task.owner_name ?? "the team lead"}'s review`;
     case "qa_approved":
       return `Approved — ${task.owner_name ?? "the team lead"} moves it to ${item.next_stage ?? "completion"}.`;
     default:
@@ -72,7 +75,7 @@ function waitingText(item: WorkspaceItem, task: ChapterTask, nameOf: (u: string 
   }
 }
 
-type Dialog = "assign" | "handback" | "approve" | "rework" | "move" | "activity" | null;
+type Dialog = "assign" | "changeqa" | "handback" | "approve" | "rework" | "move" | "activity" | null;
 
 interface Props {
   chapterId: number;
@@ -137,8 +140,11 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
   if (query.isLoading) return <div className="h-11 animate-pulse border-b border-border bg-surface" aria-hidden="true" />;
   if (query.isError || !task || !item || item.live === false) return null;
 
-  // Hand back is only ever the assignee's button (availableActions checks viewer === assignee).
-  const actions = availableActions(item, { viewer: task.is_assignee ? item.assignee_name ?? "" : "", canManage: task.can_manage });
+  // Hand back is only ever the assignee's button; QA review is the QA person's (availableActions checks the viewer).
+  const viewer = task.is_assignee ? item.assignee_name ?? "" : task.is_qa ? item.qa_assignee ?? "" : "";
+  const actions = availableActions(item, { viewer, canManage: task.can_manage });
+  const people = task.people.map((p) => ({ username: p.username, open: p.open, pages: p.pages }));
+  const reviewer = item.qa_assignee ? nameOf(item.qa_assignee) : task.owner_name ?? "the team lead";
   const expected = item.custody_status;
   const todayKey = toDayKey(new Date());
   const wait = item.custody_status === "in_progress" || !actions.length ? waitingText(item, task, nameOf) : null;
@@ -151,10 +157,22 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
 
   return (
     <section aria-label="Chapter workflow" className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-surface px-4 py-2">
-      <WorkflowStepper status={item.custody_status} />
-      <span className="text-xs text-muted">
-        Assignee: <b className="text-text">{item.assignee_name ? nameOf(item.assignee_name) : "—"}</b>
+      {item.direct_move ? (
+        <span className="text-[11.5px] text-muted">
+          <b className="text-primary">In stage</b> → Moved to next stage <span className="ml-1 rounded-full border border-border px-1.5 text-[10px]">Direct move · no QA</span>
+        </span>
+      ) : (
+        <WorkflowStepper status={item.custody_status} />
+      )}
+      <span className={cn("text-xs text-muted", item.direct_move && "hidden")}>
+        Worker: <b className="text-text">{item.assignee_name ? nameOf(item.assignee_name) : "—"}</b>
         {task.is_assignee ? " (you)" : ""}
+        {item.qa_assignee && (
+          <>
+            {" · "}QA: <b className="text-text">{nameOf(item.qa_assignee)}</b>
+            {task.is_qa ? " (you)" : ""}
+          </>
+        )}
       </span>
       {note && (
         <span title={note.text} className={cn("max-w-md truncate rounded border-l-[3px] bg-card px-2 py-0.5 text-xs text-muted", note.tone)}>
@@ -164,8 +182,11 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
       <div className="ml-auto flex flex-wrap items-center gap-2" aria-busy={busy || undefined}>
         {wait && !(actions.includes("handback")) && <span className="text-xs text-muted italic">{wait}</span>}
         {actions.includes("assign") && <Button size="sm" disabled={busy} onClick={() => setDialog("assign")}>Assign</Button>}
-        {actions.includes("handback") && <Button size="sm" disabled={busy} onClick={() => setDialog("handback")}>Hand back to lead</Button>}
+        {actions.includes("handback") && (
+          <Button size="sm" disabled={busy} onClick={() => setDialog("handback")}>{item.qa_assignee ? "Hand back to QA" : "Hand back to lead"}</Button>
+        )}
         {actions.includes("reassign") && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setDialog("assign")}>Reassign</Button>}
+        {actions.includes("change_qa") && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setDialog("changeqa")}>Change QA</Button>}
         {actions.includes("review") && (
           <>
             <Button size="sm" disabled={busy} onClick={() => setDialog("approve")}>Approve</Button>
@@ -191,19 +212,32 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
       {dialog === "assign" && (
         <AssignTaskModal
           item={item}
-          people={task.people.map((p) => ({ username: p.username, open: p.open, pages: p.pages }))}
+          people={people}
           nameOf={nameOf}
           todayKey={todayKey}
           onClose={() => setDialog(null)}
-          onSubmit={(body) => void run(`${chapterOf(item)} assigned to ${nameOf(body.assignee)}.`, (it) => workspaceApi.assign(it.id, { ...body, expected_custody_status: expected }))}
+          onSubmit={(body) =>
+            void run(`${chapterOf(item)}: worker ${nameOf(body.assignee)}, QA ${nameOf(body.qa_assignee)}.`, (it) =>
+              workspaceApi.assign(it.id, { ...body, expected_custody_status: expected }),
+            )
+          }
+        />
+      )}
+      {dialog === "changeqa" && (
+        <ChangeQaModal
+          item={item}
+          people={people}
+          nameOf={nameOf}
+          onClose={() => setDialog(null)}
+          onSubmit={(qa) => void run(`${chapterOf(item)}: QA is now ${nameOf(qa)}.`, (it) => workspaceApi.setQa(it.id, qa))}
         />
       )}
       {dialog === "handback" && (
         <HandbackModal
           item={item}
-          ownerName={task.owner_name ?? "the team lead"}
+          ownerName={reviewer}
           onClose={() => setDialog(null)}
-          onSubmit={(body) => void run(`${chapterOf(item)} handed back for review.`, (it) => workspaceApi.handback(it.id, { ...body, expected_custody_status: expected }))}
+          onSubmit={(body) => void run(`${chapterOf(item)} assigned to QA ${reviewer}.`, (it) => workspaceApi.handback(it.id, { ...body, expected_custody_status: expected }))}
         />
       )}
       {(dialog === "approve" || dialog === "rework") && (

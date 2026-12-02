@@ -1,3 +1,4 @@
+import type { ChecklistItem } from '@/features/workspace/types'
 import api from './client'
 
 export interface Stage {
@@ -14,6 +15,8 @@ export interface Stage {
   pages_level3: number | null
   roles: string[]
   processing_actions: string[]
+  handback_checklist?: ChecklistItem[]
+  direct_move?: boolean
   active_status: boolean
   created_at: string
 }
@@ -31,6 +34,8 @@ export interface StagePayload {
   pages_level3?: number | null
   roles?: string[]
   processing_actions?: string[]
+  handback_checklist?: ChecklistItem[]
+  direct_move?: boolean
   active_status?: boolean
 }
 

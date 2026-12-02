@@ -1,5 +1,6 @@
+import re
 from datetime import datetime, date
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, model_validator, field_validator
 
 from app.domains.workflow.models import (
@@ -35,6 +36,44 @@ class RolesMasterResponse(RolesMasterBase):
 
 
 # StageMaster Schemas
+MAX_CHECKLIST_ITEMS = 15
+
+
+class ChecklistItem(BaseModel):
+    """One hand-back checklist line: `confirm` = tick box; `question` = Yes/No (Yes needs a detail)."""
+    key: str = ""
+    label: str
+    kind: Literal["confirm", "question"] = "confirm"
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("Checklist item label can't be empty.")
+        if len(v) > 200:
+            raise ValueError("Checklist item label is too long (200 characters max).")
+        return v
+
+
+def normalize_checklist(items: Optional[List[ChecklistItem]]) -> Optional[List[ChecklistItem]]:
+    """Fill missing keys from the label (slug), keep keys unique, cap the length."""
+    if items is None:
+        return None
+    if len(items) > MAX_CHECKLIST_ITEMS:
+        raise ValueError(f"A checklist can have at most {MAX_CHECKLIST_ITEMS} items.")
+    seen: set[str] = set()
+    out: List[ChecklistItem] = []
+    for it in items:
+        base = re.sub(r"[^a-z0-9]+", "_", (it.key or it.label).lower()).strip("_")[:40] or "item"
+        key, n = base, 2
+        while key in seen:
+            key, n = f"{base[:36]}_{n}", n + 1
+        seen.add(key)
+        out.append(ChecklistItem(key=key, label=it.label, kind=it.kind))
+    return out
+
+
 class StageMasterBase(BaseModel):
     stage_name: str
     description: Optional[str] = None
@@ -48,7 +87,21 @@ class StageMasterBase(BaseModel):
     pages_level3: Optional[int] = None
     roles: List[str] = []
     processing_actions: List[str] = []
+    # Hand-back checklist for this stage; empty = the generic list (stage_service.GENERIC_HANDBACK_CHECKLIST)
+    handback_checklist: List[ChecklistItem] = []
+    # Single-person stage: no assign / hand back / QA, the stage owner just moves chapters to the next stage
+    direct_move: bool = False
     active_status: bool = True
+
+    @field_validator("handback_checklist", mode="before")
+    @classmethod
+    def _none_is_empty(cls, v: Any) -> Any:
+        return v or []
+
+    @field_validator("handback_checklist")
+    @classmethod
+    def _checklist(cls, v: List[ChecklistItem]) -> List[ChecklistItem]:
+        return normalize_checklist(v) or []
 
 
 class StageMasterCreate(StageMasterBase):
@@ -68,7 +121,14 @@ class StageMasterUpdate(BaseModel):
     pages_level3: Optional[int] = None
     roles: Optional[List[str]] = None
     processing_actions: Optional[List[str]] = None
+    handback_checklist: Optional[List[ChecklistItem]] = None
+    direct_move: Optional[bool] = None
     active_status: Optional[bool] = None
+
+    @field_validator("handback_checklist")
+    @classmethod
+    def _checklist(cls, v: Optional[List[ChecklistItem]]) -> Optional[List[ChecklistItem]]:
+        return normalize_checklist(v)
 
 
 class ProcessingActionDefinition(BaseModel):

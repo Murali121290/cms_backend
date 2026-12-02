@@ -12,6 +12,7 @@ import { Settings } from '@/pages/Settings'
 import { UserManagement } from '@/pages/settings/UserManagement'
 import { CustomerManagement } from '@/pages/settings/CustomerManagement'
 import { StageManagement } from '@/pages/settings/StageManagement'
+import { HandbackChecklistSettings } from '@/pages/settings/HandbackChecklistSettings'
 import { RolesManagement } from '@/pages/settings/RolesManagement'
 import { WorkflowManagement } from '@/pages/settings/WorkflowManagement'
 import { QueueManagement } from '@/pages/settings/QueueManagement'
@@ -260,6 +261,7 @@ const router = createBrowserRouter([
       { path: 'settings/users', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><UserManagement /></RoleGuard> },
       { path: 'settings/customers', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><CustomerManagement /></RoleGuard> },
       { path: 'settings/stages', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><StageManagement /></RoleGuard> },
+      { path: 'settings/handback-checklists', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><HandbackChecklistSettings /></RoleGuard> },
       { path: 'settings/transition-notifications', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><StageTransitionNotifications /></RoleGuard> },
       { path: 'settings/roles', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><RolesManagement /></RoleGuard> },
       { path: 'settings/workflow', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><WorkflowManagement /></RoleGuard> },

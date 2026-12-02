@@ -1,7 +1,7 @@
 import enum
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
-    Index, Integer, JSON, String, Text, UniqueConstraint
+    Index, Integer, JSON, String, Text, UniqueConstraint, false
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.compiler import compiles
@@ -92,6 +92,10 @@ class StageMaster(Base):
     pages_level3     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 3
     roles            = Column(ARRAY(String),     nullable=False, server_default="{}")  # array of role names
     processing_actions = Column(ARRAY(String),   nullable=False, server_default="{}")  # array of processing action keys
+    # [{key, label, kind: confirm|question}] shown when handing a chapter back in this stage; [] = generic list
+    handback_checklist = Column(JSON,            nullable=False, default=list, server_default="[]")
+    # Single-person stage: no assign / hand back / QA — the stage owner moves chapters straight on (alembic 0082)
+    direct_move      = Column(Boolean,           nullable=False, default=False, server_default=false())
     active_status    = Column(Boolean,           nullable=False, default=True)
     created_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -110,6 +114,7 @@ class StageDetail(Base):
         Index("ix_stages_details_project_chapter", "project", "chapters"),
         Index("ix_stages_details_stage_end", "stage_name", "actual_end_date"),
         Index("ix_stages_details_stage_custody", "stage_name", "custody_status"),
+        Index("ix_stages_details_qa_assignee", "qa_assignee"),
     )
 
     id                    = Column(BigInteger,  primary_key=True, autoincrement=True)
@@ -137,6 +142,8 @@ class StageDetail(Base):
     # migration; app.domains.workflow.custody.effective_custody() derives it from the legacy fields.
     custody_status        = Column(String(30),  nullable=True, default="unassigned")
     assigned_by           = Column(String(150), nullable=True)
+    # QA person for this stage row: gets the chapter automatically at hand-back and reviews it (alembic 0077).
+    qa_assignee           = Column(String(150), ForeignKey("users.username", ondelete="SET NULL", onupdate="CASCADE"), nullable=True)
     assignment_notes      = Column(Text,        nullable=True)
     handback_notes        = Column(Text,        nullable=True)
     handback_at           = Column(DateTime(timezone=True), nullable=True)

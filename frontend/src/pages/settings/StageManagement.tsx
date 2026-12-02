@@ -16,6 +16,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { toast } from '@/store/useToastStore'
 import { useStageActionsStore } from '@/store/useStageActionsStore'
 import { ProcessingActionsManager } from './ProcessingActionsManager'
+import { HandbackChecklistEditor } from './HandbackChecklistEditor'
+import type { ChecklistItem } from '@/features/workspace/types'
 
 const PRESET_DESIGNATIONS = [
   'Team Lead - LE',
@@ -118,12 +120,14 @@ interface StageForm {
   active_status: boolean
   role_names: string[]
   processing_actions: string[]
+  handback_checklist: ChecklistItem[]
+  direct_move: boolean
 }
 
 const EMPTY_FORM: StageForm = {
   stage_name: '', owner_designation: '', group_email: '', sla_level1: '', sla_level2: '', sla_level3: '',
   pages_level1: '', pages_level2: '', pages_level3: '',
-  description: '', active_status: true, role_names: [], processing_actions: [],
+  description: '', active_status: true, role_names: [], processing_actions: [], handback_checklist: [], direct_move: false,
 }
 
 function StageModal({
@@ -170,6 +174,8 @@ function StageModal({
         active_status: initial.active_status,
         role_names:   initial.roles ?? [],
         processing_actions: initial.processing_actions ?? [],
+        handback_checklist: initial.handback_checklist ?? [],
+        direct_move: Boolean(initial.direct_move),
       })
     } else {
       setForm(EMPTY_FORM)
@@ -225,6 +231,11 @@ function StageModal({
         active_status: form.active_status,
         roles: form.role_names,
         processing_actions: form.processing_actions,
+        // Empty rows are dropped; keys are filled from the label on the server.
+        handback_checklist: form.handback_checklist
+          .map(it => ({ ...it, label: it.label.trim() }))
+          .filter(it => it.label),
+        direct_move: form.direct_move,
       }
       if (initial) {
         await stagesApi.update(initial.stage_name, payload)
@@ -236,7 +247,9 @@ function StageModal({
       onSaved()
       onClose()
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      const detail = (err as { response?: { data?: { detail?: string | { msg?: string }[] } } })?.response?.data?.detail
+      // 422 validation errors come back as a list (e.g. too many checklist items)
+      const msg = Array.isArray(detail) ? detail.map(d => (d.msg ?? '').replace(/^Value error, /, '')).filter(Boolean).join(' ') : detail
       if (msg?.includes('already exists')) setErrors({ stage_name: 'Stage name already exists' })
       else toast.error(msg ?? 'Failed to save stage')
     } finally {
@@ -757,6 +770,28 @@ function StageModal({
                 })}
               </div>
             </div>
+
+            {/* ── Direct move (single-person stage) ── */}
+            <div className="pt-2 border-t border-border/50 flex items-start justify-between gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-text uppercase tracking-wider">Direct move — single person, no QA</label>
+                <p className="text-[11px] text-muted mt-0.5">
+                  On: no assign / hand back / QA in this stage — the stage owner just moves chapters to the next stage (like Group Proceed).
+                  Off: worker + QA flow.
+                </p>
+              </div>
+              <Toggle checked={form.direct_move} onChange={checked => setForm(f => ({ ...f, direct_move: checked }))} />
+            </div>
+
+            {/* ── Hand-back checklist (not used in direct-move stages) ── */}
+            {form.direct_move ? (
+              <p className="pt-2 border-t border-border/50 text-[11px] text-muted">Hand-back checklist isn&apos;t used in a direct-move stage.</p>
+            ) : (
+              <HandbackChecklistEditor
+                value={form.handback_checklist}
+                onChange={next => setForm(f => ({ ...f, handback_checklist: next }))}
+              />
+            )}
           </form>
 
           <div className="px-6 py-4 border-t border-border flex justify-end gap-2 flex-shrink-0 bg-background/50">
@@ -1196,6 +1231,11 @@ export function StageManagement() {
                               <div>
                                 <p className="font-medium text-text">{stage.stage_name}</p>
                                 {stage.description && <p className="text-xs text-muted truncate max-w-[160px]">{stage.description}</p>}
+                                <p className="text-[10.5px] text-muted">
+                                  {stage.direct_move
+                                    ? <span className="rounded border border-slate-300 bg-slate-50 px-1 font-semibold text-slate-700">Direct move · no QA</span>
+                                    : <>Hand-back checklist: {stage.handback_checklist?.length ? `${stage.handback_checklist.length} items` : 'generic'}</>}
+                                </p>
                               </div>
                             </div>
                           </td>

@@ -103,7 +103,7 @@ export function AssigneePicker({ people, current, nameOf, onChoose, trigger, tri
                 <Avatar username={null} />
                 <span>
                   <span className="block text-[13px] font-semibold text-text">Unassigned</span>
-                  <span className="text-[11.5px] text-muted">Send back to Inbound</span>
+                  <span className="text-[11.5px] text-muted">Send back to Unassigned</span>
                 </span>
               </DropdownMenu.Item>
             )}

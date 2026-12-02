@@ -22,6 +22,8 @@ vi.mock("../api", () => ({ workspaceApi: api }));
 const exporter = vi.hoisted(() => ({ exportQueueToExcel: vi.fn() }));
 vi.mock("../utils/exportQueue", () => exporter);
 vi.mock("@/api/users", () => ({ usersApi: { list: vi.fn().mockResolvedValue([]) } }));
+const chaptersMock = vi.hoisted(() => ({ getBulkTransitionConfig: vi.fn() }));
+vi.mock("@/api/chapters", () => ({ chaptersApi: chaptersMock }));
 
 import { WorkspacePage } from "../WorkspacePage";
 
@@ -49,7 +51,7 @@ describe("WorkspacePage", () => {
     renderAt();
 
     expect(await screen.findByRole("heading", { name: /Needs rework/ })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /Waiting for owner review/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /With QA/ })).toBeInTheDocument();
     expect(screen.getByText("Fix refs")).toBeInTheDocument();
 
     const card = screen.getByRole("article", { name: "Ch03 Vector Spaces" });
@@ -76,8 +78,8 @@ describe("WorkspacePage", () => {
       ]),
     );
     renderAt();
-    expect(await screen.findByRole("region", { name: /Inbound, 1 items/ })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: /Returned for review, 1 items/ })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: /Unassigned, 1 items/ })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /Assigned to QA, 1 items/ })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: /Ready to move, 0 items/ })).toBeInTheDocument();
     expect(screen.getByText("2 AQs")).toBeInTheDocument();
   });
@@ -235,6 +237,231 @@ describe("WorkspacePage", () => {
 
     await waitFor(() => expect(api.bulk).toHaveBeenCalledWith({ action: "approve", task_ids: [a.id, b.id], assignee: null, notify: true }));
     expect(await screen.findByText("1 done")).toBeInTheDocument();
+  });
+
+  it("hands back several In-progress cards from the board as a group", async () => {
+    const a = makeItem({ chapters: "Ch01 Introduction", custody_status: "in_progress", assignee_name: "priya.nair" });
+    const b = makeItem({ chapters: "Ch02 Linear Maps", custody_status: "in_progress", assignee_name: "priya.nair" });
+    api.getDashboard.mockResolvedValue(leadDashboard([a, b]));
+    api.bulk.mockResolvedValue({
+      results: [a, b].map((x) => ({ task_id: x.id, status: "ok", message: null, item: { ...x, custody_status: "returned_for_review" } })),
+    });
+    renderAt();
+
+    const column = await screen.findByRole("region", { name: /In progress, 2 items/ });
+    await userEvent.click(within(column).getByRole("button", { name: "Select all (2)" }));
+    await userEvent.click(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Hand back \(2\)/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    const submit = within(dialog).getByRole("button", { name: "Hand back for review" });
+    expect(submit).toBeDisabled();
+    for (const box of within(dialog).getAllByRole("checkbox")) await userEvent.click(box);
+    await userEvent.type(within(dialog).getByRole("textbox"), "Pre-edit done, AQs in file");
+    await userEvent.click(within(dialog).getByRole("button", { name: /\+ Note for Ch01/ }));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: /Extra note for Ch01/ }), "Fig 3 missing");
+    expect(submit).toBeEnabled();
+    await userEvent.click(submit);
+
+    await waitFor(() =>
+      expect(api.bulk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "handback",
+          task_ids: expect.arrayContaining([a.id, b.id]),
+          notes: "Pre-edit done, AQs in file",
+          checklist_by_stage: { Copyediting: expect.arrayContaining([expect.objectContaining({ key: "track_changes", answer: true })]) },
+          item_notes: { [a.id]: "Fig 3 missing" },
+        }),
+      ),
+    );
+    expect(await screen.findByText("2 done")).toBeInTheDocument();
+  });
+
+  it("uses the stage's own checklist: tick boxes plus Yes/No questions that need a detail", async () => {
+    const preEdit = [
+      { key: "qa_ran", label: "Pre-editing QA ran", kind: "confirm" as const },
+      { key: "figures", label: "Figures tagged", kind: "confirm" as const },
+      { key: "missing_item", label: "Any missing item?", kind: "question" as const },
+    ];
+    const wip = makeItem({ chapters: "Ch03 Vector Spaces", stage_name: "Pre-editing", custody_status: "in_progress", assignee_name: "priya.nair", handback_checklist: preEdit });
+    api.getDashboard.mockResolvedValue(employeeDashboard([wip]));
+    api.handback.mockResolvedValue({ ...wip, custody_status: "returned_for_review" });
+    renderAt();
+
+    await userEvent.click(within(await screen.findByRole("article", { name: "Ch03 Vector Spaces" })).getByRole("button", { name: "Hand back" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Pre-editing QA ran")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Track changes reviewed and clean")).not.toBeInTheDocument();
+    const submit = within(dialog).getByRole("button", { name: "Hand back for review" });
+
+    for (const box of within(dialog).getAllByRole("checkbox")) await userEvent.click(box);
+    await userEvent.type(within(dialog).getByPlaceholderText(/What you did/), "Pre-edit done, see the notes");
+    expect(within(dialog).getByText("1 checklist item to complete")).toBeInTheDocument();
+    await userEvent.click(within(within(dialog).getByRole("group", { name: "Any missing item?" })).getByRole("button", { name: "Yes" }));
+    expect(submit).toBeDisabled(); // Yes needs a detail
+    await userEvent.type(within(dialog).getByRole("textbox", { name: /Any missing item\? — details/ }), "Fig 3 missing");
+    expect(submit).toBeEnabled();
+    await userEvent.click(submit);
+
+    await waitFor(() =>
+      expect(api.handback).toHaveBeenCalledWith(wip.id, expect.objectContaining({
+        checklist: [
+          { key: "qa_ran", answer: true },
+          { key: "figures", answer: true },
+          { key: "missing_item", answer: "yes", detail: "Fig 3 missing" },
+        ],
+      })),
+    );
+  });
+
+  it("shows the stage owner every checklist answer when reviewing", async () => {
+    const item = makeItem({
+      chapters: "Ch03 Vector Spaces",
+      custody_status: "returned_for_review",
+      assignee_name: "priya.nair",
+      handback_notes: "Testing process",
+      handback_checklist_answers: [
+        { key: "qa_ran", label: "Pre-editing QA ran", kind: "confirm", answer: true, detail: null },
+        { key: "missing_item", label: "Any missing item?", kind: "question", answer: "yes", detail: "Fig 3 missing" },
+        { key: "query", label: "Any query?", kind: "question", answer: "no", detail: null },
+      ],
+    });
+    api.getDashboard.mockResolvedValue(leadDashboard([item]));
+    renderAt();
+    await userEvent.click(within(await screen.findByRole("article", { name: "Ch03 Vector Spaces" })).getByRole("button", { name: "Review" }));
+    const list = within(await screen.findByRole("dialog")).getByRole("region", { name: "Hand-back checklist" });
+    expect(within(list).getByText("Pre-editing QA ran")).toBeInTheDocument();
+    expect(within(list).getByText("Fig 3 missing")).toBeInTheDocument();
+    expect(within(list).getByText("Any query?")).toBeInTheDocument();
+  });
+
+  it("group approve flags chapters whose hand-back checklist has a Yes", async () => {
+    const flagged = makeItem({
+      chapters: "Ch05 Eigenvalues",
+      custody_status: "returned_for_review",
+      assignee_name: "priya.nair",
+      handback_checklist_answers: [{ key: "missing_item", label: "Any missing item?", kind: "question", answer: "yes", detail: "Fig 3 missing" }],
+    });
+    api.getDashboard.mockResolvedValue(leadDashboard([flagged]));
+    renderAt("/workspace?tab=queue");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Select Ch05 Eigenvalues" }));
+    await userEvent.click(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Approve \(1\)/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/1 chapter has a “Yes” on the hand-back checklist/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Fig 3 missing/)).toBeInTheDocument();
+  });
+
+  it("assigning asks for a worker and a different QA person", async () => {
+    const a = makeItem({ chapters: "Ch01 Introduction" });
+    api.getDashboard.mockResolvedValue(leadDashboard([a]));
+    api.assign.mockResolvedValue({ ...a, custody_status: "in_progress", assignee_name: "priya.nair", qa_assignee: "david.miller" });
+    renderAt();
+    await userEvent.click(within(await screen.findByRole("article", { name: "Ch01 Introduction" })).getByRole("button", { name: "Assign" }));
+    const dialog = await screen.findByRole("dialog");
+    const assign = within(dialog).getByRole("button", { name: "Assign" });
+    await userEvent.click(within(within(dialog).getByRole("group", { name: /^Worker/ })).getByRole("radio", { name: /Priya Nair/ }));
+    expect(assign).toBeDisabled();
+    expect(within(dialog).getByText("Pick a QA person")).toBeInTheDocument();
+    // the worker isn't offered as QA
+    const qaGroup = within(dialog).getByRole("group", { name: /QA person/ });
+    expect(within(qaGroup).queryByText("Priya Nair")).not.toBeInTheDocument();
+    await userEvent.click(within(qaGroup).getByRole("radio", { name: /David Miller/ }));
+    await userEvent.click(assign);
+    await waitFor(() =>
+      expect(api.assign).toHaveBeenCalledWith(a.id, expect.objectContaining({ assignee: "priya.nair", qa_assignee: "david.miller" })),
+    );
+  });
+
+  it("the QA person sees handed-back chapters under To QA and can review them", async () => {
+    const qaItem = makeItem({
+      chapters: "Ch04 Matrices", custody_status: "returned_for_review", assignee_name: "priya.nair", qa_assignee: "david.miller",
+      handback_notes: "LE done, 2 AQs added.",
+    });
+    api.getDashboard.mockResolvedValue(employeeDashboard([qaItem], "david.miller"));
+    renderAt();
+    const section = (await screen.findByRole("heading", { name: /To QA/ })).closest("section") as HTMLElement;
+    const card = within(section).getByRole("article", { name: "Ch04 Matrices" });
+    expect(within(card).getByText("QA:")).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "QA review" }));
+    expect(await screen.findByText(/QA review “Ch04 Matrices”/)).toBeInTheDocument();
+  });
+
+  it("the worker sees their hand-back as With QA and can't review it", async () => {
+    const mine = makeItem({ chapters: "Ch04 Matrices", custody_status: "returned_for_review", assignee_name: "priya.nair", qa_assignee: "david.miller" });
+    api.getDashboard.mockResolvedValue(employeeDashboard([mine]));
+    renderAt();
+    const card = await screen.findByRole("article", { name: "Ch04 Matrices" });
+    expect(within(card).getByText(/With QA · David Miller|With QA · david\.miller/)).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: /review/i })).not.toBeInTheDocument();
+  });
+
+  it("group move lets the owner edit the hand-off email", async () => {
+    const a = makeItem({ chapters: "Ch06 Tables", custody_status: "qa_approved", chapter_id: 601, assignee_name: "priya.nair" });
+    api.getDashboard.mockResolvedValue(leadDashboard([a]));
+    api.bulk.mockResolvedValue({ results: [{ task_id: a.id, status: "ok", message: null, item: { ...a, custody_status: "transitioned" } }] });
+    chaptersMock.getBulkTransitionConfig.mockResolvedValue({
+      has_config: true, to: ["ts-owner@example.com"], cc: ["pm@example.com"], subject: "Ch06 ready for Typesetting", body: "Hi,\n{chapter_table}",
+      chapters: [{ chapter_id: 601, workflow_name: "WF", current_stage: "Copyediting", next_stage: "Typesetting", next_stage_due_date: "2026-12-09" }],
+    });
+    renderAt("/workspace?tab=queue");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Select Ch06 Tables" }));
+    await userEvent.click(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Move to next stage \(1\)/ }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByLabelText("To")).toHaveValue("ts-owner@example.com"));
+    expect(within(dialog).getByText("Typesetting")).toBeInTheDocument();
+    const subject = within(dialog).getByLabelText("Subject");
+    await userEvent.clear(subject);
+    await userEvent.type(subject, "Edited subject");
+    await userEvent.type(within(dialog).getByLabelText(/Shipment notes/), "Batch 1");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Move 1 chapter" }));
+    await waitFor(() =>
+      expect(api.bulk).toHaveBeenCalledWith(expect.objectContaining({
+        action: "move_next",
+        notify: true,
+        email: expect.objectContaining({ to: ["ts-owner@example.com"], cc: ["pm@example.com"], subject: "Edited subject", shipment_notes: "Batch 1" }),
+      })),
+    );
+  });
+
+  it("group move warns when the next stage has no owner email and can move without email", async () => {
+    const a = makeItem({ chapters: "Ch07 Graphs", custody_status: "qa_approved", chapter_id: 701 });
+    api.getDashboard.mockResolvedValue(leadDashboard([a]));
+    api.bulk.mockResolvedValue({ results: [{ task_id: a.id, status: "ok", message: null, item: { ...a, custody_status: "transitioned" } }] });
+    chaptersMock.getBulkTransitionConfig.mockResolvedValue({ has_config: true, to: ["{next_stage_owner_emails}"], cc: [], subject: "s", body: "b", chapters: [] });
+    renderAt("/workspace?tab=queue");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Select Ch07 Graphs" }));
+    await userEvent.click(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Move to next stage \(1\)/ }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByLabelText("To")).toHaveValue("{next_stage_owner_emails}"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Move 1 chapter" }));
+    expect(await screen.findByText("No next stage owner configured")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Move without email" }));
+    await waitFor(() => expect(api.bulk).toHaveBeenCalledWith(expect.objectContaining({ action: "move_next", notify: false })));
+  });
+
+  it("caps the group assign due date at the stage due", async () => {
+    const a = makeItem({ chapters: "Ch01 Introduction", stage_due_date: "2099-01-02" });
+    api.getDashboard.mockResolvedValue(leadDashboard([a]));
+    api.bulk.mockResolvedValue({ results: [{ task_id: a.id, status: "ok", message: null, item: { ...a, custody_status: "in_progress" } }] });
+    renderAt("/workspace?tab=queue");
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Select Ch01 Introduction" }));
+    await userEvent.click(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Assign to/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Priya Nair|priya\.nair/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    const due = within(dialog).getByLabelText("Due date") as HTMLInputElement;
+    expect(due).toHaveAttribute("max", "2099-01-02");
+    fireEvent.change(due, { target: { value: "2099-01-09" } });
+    expect(within(dialog).getByRole("button", { name: "Confirm" })).toBeDisabled();
+    fireEvent.change(due, { target: { value: "2099-01-01" } });
+    // a QA person is required (and the worker isn't offered as QA)
+    expect(within(dialog).getByRole("button", { name: "Confirm" })).toBeDisabled();
+    expect(within(dialog).queryByRole("radio", { name: /Priya Nair/ })).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("radio", { name: /David Miller/ }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(api.bulk).toHaveBeenCalledWith(expect.objectContaining({ action: "assign", planned_end_date: "2099-01-01T23:59:59", qa_assignee: "david.miller" })),
+    );
   });
 
   it("shows the conflict dialog when the task changed on the server (409)", async () => {
