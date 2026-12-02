@@ -1,9 +1,14 @@
 import os
 import ssl
+import stat
 import socket
 import logging
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from ftplib import FTP, FTP_TLS, error_perm, error_temp, error_reply, error_proto, parse150
-from typing import List, Optional
+from typing import Dict, List, Optional
+
+KOLKATA_TZ = ZoneInfo("Asia/Kolkata")
 
 logger = logging.getLogger("app.ftp")
 
@@ -349,6 +354,71 @@ class BodFtpService:
             logger.error(f"Failed to list files on {self.host}: {str(e)}")
             return []
         return files
+
+    def list_files_with_mtime(self, server_timezone: str = "UTC") -> Dict[str, Optional[datetime]]:
+        """
+        Return a mapping of filename -> Asia/Kolkata modification datetime (when available)
+        for all files in the current remote directory.
+        Converts remote MLSD/MDTM timestamps from `server_timezone` (default UTC per RFC 3659)
+        and SFTP epoch timestamps into Asia/Kolkata.
+        """
+        try:
+            ftp_tz = ZoneInfo(server_timezone) if server_timezone else timezone.utc
+        except Exception:
+            ftp_tz = timezone.utc
+
+        def _to_kolkata(raw_mod: str | None) -> Optional[datetime]:
+            if not raw_mod or len(raw_mod) < 14 or not raw_mod[:14].isdigit():
+                return None
+            try:
+                return (
+                    datetime.strptime(raw_mod[:14], "%Y%m%d%H%M%S")
+                    .replace(tzinfo=ftp_tz)
+                    .astimezone(KOLKATA_TZ)
+                )
+            except ValueError:
+                return None
+
+        result: Dict[str, Optional[datetime]] = {}
+        if self.sftp:
+            try:
+                for attr in self.sftp.listdir_attr("."):
+                    if attr.st_mode is not None and stat.S_ISDIR(attr.st_mode):
+                        continue
+                    mtime = (
+                        datetime.fromtimestamp(attr.st_mtime, tz=timezone.utc).astimezone(KOLKATA_TZ)
+                        if attr.st_mtime is not None
+                        else None
+                    )
+                    result[attr.filename] = mtime
+                return result
+            except Exception as e:
+                logger.error(f"Failed to list SFTP files with mtime on {self.host}: {str(e)}")
+                return {}
+
+        # Prefer RFC 3659 MLSD (returns 'modify=YYYYMMDDHHMMSS' in one round trip)
+        try:
+            for name, facts in self.ftp.mlsd("."):
+                ftype = (facts.get("type") or "").lower()
+                if ftype and ftype != "file":
+                    continue
+                result[name] = _to_kolkata(facts.get("modify"))
+            return result
+        except Exception:
+            pass
+
+        # Fallback: NLST + MDTM
+        for name in self.list_files():
+            mtime = None
+            try:
+                resp = self.ftp.voidcmd(f"MDTM {name}")
+                parts = resp.strip().split()
+                if len(parts) >= 2:
+                    mtime = _to_kolkata(parts[1])
+            except Exception:
+                mtime = None
+            result[name] = mtime
+        return result
 
     def list_pdfs(self) -> List[str]:
         """List all .pdf files in the current directory"""
