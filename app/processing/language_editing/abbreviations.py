@@ -101,6 +101,7 @@ def clear_cache() -> None:
     _compiled_context_rules.cache_clear()
     _preferred_abbr_for_expansion.cache_clear()
     _title_case_expansion_map.cache_clear()
+    _expansion_to_abbreviations.cache_clear()
 
 
 # ---------------------------------------------------------------------------
@@ -1037,6 +1038,102 @@ _CITATION_SQUARE_RE = re.compile(
     r"(?:,\s*(?:(?:19|20)\d{2}[a-z]?|n\.?d\.?))+\]"
 )
 
+# ---------------------------------------------------------------------------
+# Glossary / abbreviation-list paragraph detection
+# ---------------------------------------------------------------------------
+#
+# Publisher manuscripts routinely attach an abbreviation key to tables and
+# figures: ``CT, computed tomography; MRI, magnetic resonance imaging.``
+# These paragraphs are reference material, NOT prose. Their abbreviations
+# are listed for the reader's convenience and must not contribute to:
+#
+#   * ``first_abbr_position`` — treating a glossary entry as "the first
+#     time the author used the abbreviation" causes AB03 to flag the
+#     real main-text definition as "comes after the use".
+#   * ``first_def_position`` — treating a glossary entry as a definition
+#     would make the genuine body definition look like a "repeated
+#     definition" and AB04 would try to compress it.
+#   * ``abbr_occurrences`` / ``exp_occurrences`` more generally —
+#     glossaries don't count as prose use.
+#
+# Detection signals (purely content-based, no style dependency):
+#
+#   * Leading publisher markup tag identifying reference content
+#     (``<TFN>`` table footnote, ``<TSN>`` table source note,
+#     ``<GLOS>`` / ``<GLOSSARY>`` / ``<KEY>`` / ``<LEGEND>`` /
+#     ``<ABBR>`` / ``<ABBRS>``) AND the paragraph contains at least
+#     one ``ABBR, expansion`` entry.
+#   * OR two-or-more ``ABBR, expansion`` entries separated by ``;``
+#     spanning the whole paragraph (very high-confidence shape —
+#     prose almost never strings two such pairs together).
+#
+# Single-entry glossaries without a ``<TFN>``-style tag are
+# intentionally NOT caught: a lone sentence like ``However, patients
+# improved`` would look superficially similar and we don't want to
+# silently drop its abbreviations from analysis.
+_GLOSSARY_HINT_TAGS = frozenset({
+    "tfn", "tsn", "glos", "glossary", "key", "legend",
+    "abbr", "abbrs", "abbreviation", "abbreviations",
+    "note", "notes", "footnote",
+})
+_GLOSSARY_LEADING_TAG_RE = re.compile(r"^\s*<\s*([A-Za-z][A-Za-z0-9\-]*)\b[^>]*>")
+# Single glossary ENTRY — ABBR token, comma, space, lowercase expansion.
+# ABBR is a short uppercase-initial token (letters / digits / slashes /
+# hyphens) up to 10 chars so ordinary capitalised English words
+# (``However``, ``Sometimes``, ``Nevertheless``) don't match.
+_GLOSSARY_ENTRY_RE = re.compile(
+    r"[A-Z][A-Za-z0-9/\-]{0,9}"              # ABBR (up to 10 chars)
+    r",\s+"                                   # comma separator
+    r"[a-z][A-Za-z0-9 \-/'().,]+?"           # lowercase expansion body
+)
+# Full-paragraph shape: two-or-more entries joined by `;`. Covers the
+# user-reported ``CT, computed tomography; MRI, magnetic resonance
+# imaging.`` and any similar legend listing.
+_GLOSSARY_MULTI_PARA_RE = re.compile(
+    r"^\s*(?:<[^>]+>\s*)*"
+    r"[A-Z][A-Za-z0-9/\-]{0,9},\s+[a-z][^;]+?"
+    r"(?:\s*;\s+[A-Z][A-Za-z0-9/\-]{0,9},\s+[a-z][^;]+?)+"
+    r"\s*\.?\s*$"
+)
+
+
+def _is_glossary_paragraph(text: str) -> bool:
+    """True when the paragraph is an abbreviation-key / glossary / table-
+    footnote listing (``CT, computed tomography; MRI, magnetic
+    resonance imaging.``) rather than prose. Reference material of
+    this shape should not contribute to any abbreviation's
+    ``first_abbr`` / ``first_def`` position or occurrence lists —
+    treating glossary tokens as real prose uses was the root cause of
+    AB03 flagging a correctly-defined main-text abbreviation whose
+    glossary entry happened to come earlier in document order.
+
+    Two independent signals qualify a paragraph:
+
+      1. Two or more ``ABBR, expansion`` entries separated by ``;`` —
+         the full-paragraph shape of a legend listing.
+      2. A leading publisher markup tag that identifies reference
+         content (``<TFN>`` / ``<TSN>`` / ``<GLOS>`` / ``<KEY>`` /
+         ``<LEGEND>`` / ``<ABBR>`` / ``<NOTE>``) AND at least one
+         ``ABBR, expansion`` entry inside.
+
+    The signal set stays deliberately narrow so prose like
+    ``However, patients improved`` does not get mis-classified and
+    silently dropped from the document state.
+    """
+    if not text:
+        return False
+    t = text.strip()
+    if not t:
+        return False
+    if _GLOSSARY_MULTI_PARA_RE.match(t):
+        return True
+    m = _GLOSSARY_LEADING_TAG_RE.match(t)
+    if m and m.group(1).lower() in _GLOSSARY_HINT_TAGS:
+        remainder = t[m.end():]
+        if _GLOSSARY_ENTRY_RE.search(remainder):
+            return True
+    return False
+
 # Match the trailing proper-name phrase immediately before an
 # acronym parenthetical. CASE-SENSITIVE — the pattern distinguishes
 # capitalized words (contentful name components) from lowercase
@@ -1528,6 +1625,16 @@ def build_document_state(
     for para_idx, text in paragraphs:
         if not text:
             continue
+        # Glossary / abbreviation-key / table-footnote paragraphs
+        # (``CT, computed tomography; MRI, magnetic resonance imaging.``)
+        # are reference material, not prose. Skip them entirely —
+        # their abbreviations, expansions, and definitions must not
+        # pollute the document state. Otherwise AB03 can fire on a
+        # correctly-defined main-text abbreviation whose glossary
+        # entry happens to appear earlier in document order (tables
+        # at the top of a chapter, legend box in a sidebar, etc.).
+        if _is_glossary_paragraph(text):
+            continue
         abbr_hits = _find_abbreviation_occurrences(text, chosen_by_abbr.keys())
         exp_hits = _find_expansion_occurrences(text, expansion_variants)
         definitions = _detect_definitions(
@@ -1830,19 +1937,86 @@ def _rule_label(rule_id: str) -> str:
 
 _SENTENCE_END_CHARS = frozenset(".!?")
 
+# Bullet / dingbat glyphs that mark a list-item paragraph. A position
+# whose only predecessor text is one of these glyphs (plus whitespace)
+# is logically at a sentence start — the author opened a new bullet
+# and the first visible content is the sentence's subject.
+_SENTENCE_INITIAL_BULLET_CHARS = frozenset("•■☐☒○●▪▫□◆◇►▶⁃‣⦁*·")
+
+# Enumerated list prefix (A.<TAB> / 1.<TAB> / IV. ). Same role as a
+# bullet glyph — the ``.`` belongs to the list marker, not to a
+# preceding sentence, so a word after the marker is sentence-initial.
+_ENUM_LIST_PREFIX_INITIAL_RE = re.compile(
+    r"^\s*(?:[A-Za-z]|\d{1,3}|[IVXLCDM]+)\.(?=[\s\t])"
+)
+
+# Leading publisher markup tag (``<H1>``, ``<BXP-H1>``, ``<CJC-TTL>``,
+# ``<Icon Here>``). Everything up to and including the final ``>`` is
+# scaffolding; the first word after it is sentence-initial.
+_LEADING_MARKUP_TAG_INITIAL_RE = re.compile(r"^\s*<[^>]+>")
+
 
 def _is_sentence_initial(text: str, pos: int) -> bool:
     """True if ``pos`` is at the start of a sentence in ``text``.
 
-    "Start of sentence" means: text begins at ``pos`` (ignoring whitespace),
-    OR the first non-whitespace character to the left is ``.``/``!``/``?``.
+    "Start of sentence" means any of:
+      * text begins at ``pos`` (ignoring whitespace), or
+      * the first non-whitespace character to the left is ``.`` / ``!``
+        / ``?``, or
+      * the only content to the left of ``pos`` is paragraph scaffolding
+        — leading markup tags (``<H1>``, ``<CJC-TTL>``), bullet glyphs
+        (``•``, ``■``, …), or an enumerated list marker
+        (``A.<TAB>``, ``1.<TAB>``). These signals mean the paragraph
+        is a list item / titled block whose first visible word is the
+        sentence subject, not a mid-sentence occurrence.
+
+    The scaffolding check protects rules like AB14 from firing on a
+    perfectly ordinary sentence-leading capital (``• Identification of
+    risk factors …``) just because the token happens to match a
+    workbook abbreviation's Title-cased expansion.
     """
     i = pos - 1
     while i >= 0 and text[i].isspace():
         i -= 1
     if i < 0:
         return True
-    return text[i] in _SENTENCE_END_CHARS
+    if text[i] in _SENTENCE_END_CHARS:
+        return True
+    # Scaffolding check — look at the prefix of ``text`` up to ``pos``.
+    prefix = text[:pos]
+    scaffolding = _strip_sentence_scaffolding(prefix)
+    if scaffolding is not None and scaffolding == "":
+        return True
+    return False
+
+
+def _strip_sentence_scaffolding(prefix: str) -> Optional[str]:
+    """Peel leading markup tags, bullet glyphs, and enumerated list
+    markers from ``prefix`` and return whatever remains (empty string if
+    everything was scaffolding). Returns ``None`` when no scaffolding
+    was recognised at all — lets the caller distinguish "clean prefix,
+    stripped to nothing" from "ordinary text prefix I couldn't peel"."""
+    t = prefix
+    changed = False
+    while True:
+        tag = _LEADING_MARKUP_TAG_INITIAL_RE.match(t)
+        if tag:
+            t = t[tag.end():].lstrip()
+            changed = True
+            continue
+        if t and t[0] in _SENTENCE_INITIAL_BULLET_CHARS:
+            t = t[1:].lstrip()
+            changed = True
+            continue
+        enum = _ENUM_LIST_PREFIX_INITIAL_RE.match(t)
+        if enum:
+            t = t[enum.end():].lstrip()
+            changed = True
+            continue
+        break
+    if not changed:
+        return None
+    return t
 
 
 def _expansion_cased(text: str, pos: int, expansion: str) -> str:
@@ -2553,6 +2727,27 @@ def _title_case_expansion_map() -> dict[str, str]:
     return out
 
 
+@lru_cache(maxsize=1)
+def _expansion_to_abbreviations() -> dict[str, frozenset[str]]:
+    """Reverse lookup ``lowercased_expansion → {abbr, …}``. Used by
+    AB14's semantic gate: only flag a Title-cased expansion when at
+    least one of the abbreviations that produce it actually appears in
+    the document. Covers common words whose workbook expansion makes
+    them look like abbreviation expansions (``identification`` → ``ID``,
+    ``history`` → ``Hx``, ``diagnosis`` → ``Dx``, ``cancer`` → ``CA``,
+    …) — they must stay unflagged unless the document is genuinely
+    using the short form.
+    """
+    out: dict[str, set[str]] = {}
+    for abbr, entries in _abbr_entries_by_abbr().items():
+        for e in entries:
+            exp = e.expansion
+            if not exp:
+                continue
+            out.setdefault(exp.lower(), set()).add(abbr)
+    return {k: frozenset(v) for k, v in out.items()}
+
+
 def _flanked_by_titlecased_words(text: str, start: int, end: int) -> bool:
     """True when the token at ``[start:end]`` is embedded in a proper-noun
     phrase — i.e., a Title-cased word on each side, possibly with
@@ -2620,13 +2815,29 @@ def _analyze_case_of_expansion(
     text: str,
     *,
     rule_overrides: Optional[dict[str, dict[str, Any]]],
+    document_state: Optional[dict[str, _AbbrState]] = None,
 ) -> list[Finding]:
     """AB14: Title-cased common-term expansion mid-sentence → lowercase.
 
-    Pure regex pass, no document state needed. The lookup is built from
-    the Abbreviation_List at import time; proper-noun / organization
-    expansions (first word capitalised in the workbook) are excluded so
-    legitimate caps stay untouched.
+    Scans for Title-cased variants of lowercase workbook expansions.
+    The lookup is built from the Abbreviation_List at import time;
+    proper-noun / organization expansions (first word capitalised in
+    the workbook) are excluded so legitimate caps stay untouched.
+
+    ``document_state`` enables a semantic gate: a Title-cased hit is
+    only flagged when at least one abbreviation that produces this
+    expansion ACTUALLY APPEARS in the document. Many workbook
+    expansions (``identification`` ← ID, ``history`` ← Hx,
+    ``diagnosis`` ← Dx, ``hemoglobin`` ← Hgb, …) are ordinary English
+    nouns that reviewers routinely capitalise at sentence start, in
+    bullet items, or as titles. Firing AB14 on them without evidence
+    that the author is using the abbreviation form is a false
+    positive — AB14's purpose is to catch a mis-capitalised EXPANSION
+    (introduced alongside an abbreviation), not to lowercase every
+    common noun that happens to be on the workbook. When
+    ``document_state`` is omitted (legacy callers, isolated unit
+    tests), the check degrades to the pre-gate behaviour so no
+    existing coverage silently loses flags.
     """
     if not text:
         return []
@@ -2635,6 +2846,19 @@ def _analyze_case_of_expansion(
     lookup = _title_case_expansion_map()
     if not lookup:
         return []
+    # Build "abbreviations actually used in this document" from the
+    # pre-computed state — a chosen entry with at least one abbr
+    # occurrence counts. A bare definition without any later use is
+    # also enough (the author committed to the abbreviation by
+    # defining it). Fall back to the pre-gate behaviour when no state
+    # is threaded so tests + legacy callers keep their coverage.
+    used_abbrs: Optional[set[str]] = None
+    if document_state is not None:
+        used_abbrs = set()
+        for abbr, s_state in document_state.items():
+            if s_state.abbr_occurrences or s_state.definitions:
+                used_abbrs.add(abbr)
+    exp_to_abbrs = _expansion_to_abbreviations()
     out: list[Finding] = []
     # Reuse the generic proper-name parenthetical detector so a
     # Title-Cased workbook expansion appearing INSIDE a larger
@@ -2652,6 +2876,14 @@ def _analyze_case_of_expansion(
         + _find_citation_parenthetical_spans(text)
     )
     for title_form, lower_form in lookup.items():
+        # Semantic gate: if we know which abbreviations are actually
+        # used in the document, require at least one of them to be
+        # present before considering the Title-cased match as an
+        # expansion mis-capitalisation.
+        if used_abbrs is not None:
+            candidates = exp_to_abbrs.get(lower_form.lower()) or frozenset()
+            if not (candidates & used_abbrs):
+                continue
         esc = re.escape(title_form)
         try:
             rx = re.compile(r"\b" + esc + r"\b")
@@ -2826,7 +3058,11 @@ def analyze_abbreviations(
     out.extend(analyze_do_not_use(text, rule_overrides=rule_overrides))
     out.extend(_analyze_periods_in_initialism(text, rule_overrides=rule_overrides))
     out.extend(_analyze_apostrophe_plural(text, rule_overrides=rule_overrides))
-    out.extend(_analyze_case_of_expansion(text, rule_overrides=rule_overrides))
+    out.extend(_analyze_case_of_expansion(
+        text,
+        rule_overrides=rule_overrides,
+        document_state=document_state,
+    ))
     if document_state is not None:
         out.extend(_emit_doc_scope_findings(
             text, para_idx, document_state,

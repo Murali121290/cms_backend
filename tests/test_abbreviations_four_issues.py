@@ -148,17 +148,38 @@ def test_issue3_variety_of_citation_parentheticals_protected():
         )
 
 
-def test_issue3_ordinary_title_case_expansion_still_flagged():
-    """Guard: AB14 must continue to flag a legitimately mis-cased
-    workbook expansion in body text. ``Intensive Care Unit`` in the
-    middle of a sentence should still fire — it's the common term
-    workbook expansion, not a proper-name citation."""
+def test_issue3_ordinary_title_case_expansion_only_flagged_when_abbr_used():
+    """AB14 must only flag a mis-capitalised expansion when the
+    corresponding abbreviation actually appears in the document. A
+    standalone sentence that Title-cases ``Intensive Care Unit`` with
+    no ``ICU`` in sight is ordinary English prose — treating it as a
+    mis-cased expansion was a documented class of false positive (see
+    ``Identification of risk factors …`` which flagged against the
+    workbook ``ID``). The new semantic gate suppresses those; once the
+    author actually uses ``ICU`` the flag returns."""
+    # No ``ICU`` in the document → no flag (gate kicks in).
     findings = _run(
         "The Intensive Care Unit admitted the patient after surgery."
     )
-    assert any(f[0] == "AB14" and "Intensive Care Unit" in f[1] for f in findings), (
-        f"AB14 should still fire on body-text Title Case common-term "
-        f"expansion; got: {findings}"
+    offenders = [f for f in findings
+                 if f[0] == "AB14" and "Intensive Care Unit" in f[1]]
+    assert offenders == [], (
+        f"AB14 fired on an ordinary Title-cased workbook expansion with "
+        f"no abbreviation present in the document: {offenders}"
+    )
+
+    # Same Title-cased phrase, this time with ``ICU`` used elsewhere →
+    # AB14 fires because the author clearly intends the abbreviation.
+    paragraphs = [
+        (0, "The ICU admitted the patient after surgery."),
+        (1, "Later the Intensive Care Unit ran out of beds."),
+    ]
+    findings = _run("", paragraphs)
+    hits = [f for f in findings
+            if f[0] == "AB14" and "Intensive Care Unit" in f[1]]
+    assert hits, (
+        f"AB14 should flag the Title-cased expansion once the abbreviation "
+        f"is present in the document; got: {findings}"
     )
 
 
