@@ -980,7 +980,10 @@ export function PostProdEpubValidatorFiles() {
     }
   }, [fromSource, bodJobId]);
 
-  const isProductionStage = bodJob?.current_stage_name === 'Production';
+  const bodStage = bodJob?.current_stage_name;
+  const isProductionStage = bodStage === 'Production';
+  const canCompleteBodStage = bodStage === 'Production' || bodStage === 'QC';
+  const isCheckQcOnly = Boolean(bodStage && !canCompleteBodStage);
 
   // Trigger sequential stage evaluation when modal opens
   useEffect(() => {
@@ -1018,9 +1021,19 @@ export function PostProdEpubValidatorFiles() {
   }, [showBodCompleteModal, folderName]);
 
   const completeBodQC = async () => {
-    if (!bodJobId) return;
+    if (!bodJobId || (!canCompleteBodStage && !isCheckQcOnly)) return;
     setIsCompletingBod(true);
     try {
+      if (isCheckQcOnly) {
+        if (bodStage === 'Ready to Dispatch') {
+          const res = await api.post(`/bod/jobs/${bodJobId}/sync-qc-reports-and-complete?advance=false`);
+          toast.success(res.data?.message || "QC stages verified! Returned to BOD without moving stage.");
+        } else {
+          toast.success("All QC stages verified!");
+        }
+        navigate(`/bod/internal/${bodJobId}`);
+        return;
+      }
       const res = await api.post(`/bod/jobs/${bodJobId}/sync-qc-reports-and-complete`);
       const msg = res.data?.message || (isProductionStage 
         ? "Production completed! Job moved to QC." 
@@ -1293,7 +1306,7 @@ export function PostProdEpubValidatorFiles() {
 
       {/* ── BOD Complete QC Confirmation Modal ────────────────────────────── */}
       <AnimatePresence>
-        {showBodCompleteModal && (
+        {showBodCompleteModal && (canCompleteBodStage || isCheckQcOnly) && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
             <motion.div
               className="bg-card rounded-2xl shadow-2xl border border-border w-full max-w-lg overflow-hidden"
@@ -1309,12 +1322,16 @@ export function PostProdEpubValidatorFiles() {
                   </div>
                   <div>
                     <h3 className="text-base font-bold text-foreground m-0">
-                      {isProductionStage ? "Complete Production (Books on Demand)" : "Quality Control (Books on Demand)"}
+                      {isCheckQcOnly
+                        ? "Check QC Verification (Books on Demand)"
+                        : (isProductionStage ? "Complete Production (Books on Demand)" : "Quality Control (Books on Demand)")}
                     </h3>
                     <p className="text-xs text-muted-foreground m-0 mt-0.5">
-                      {isProductionStage 
-                        ? "Verify validations and advance job from Production to QC" 
-                        : "Final verification before advancing to Ready to Dispatch"}
+                      {isCheckQcOnly
+                        ? `Verify all QC stages and return to BOD (${bodStage}) without moving stage`
+                        : (isProductionStage
+                          ? "Verify validations and advance job from Production to QC"
+                          : "Final verification before advancing to Ready to Dispatch")}
                     </p>
                   </div>
                 </div>
@@ -1544,7 +1561,19 @@ export function PostProdEpubValidatorFiles() {
                   </div>
 
                   <p className="text-[11px] text-muted-foreground mt-3 italic">
-                    Clicking "{isProductionStage ? 'Yes, Complete Production' : 'Yes, Complete QC'}" will save validated reports & EPUB to BOD folder, create backup, and move the job to <span className="font-semibold text-emerald-600 dark:text-emerald-400">{isProductionStage ? 'QC' : 'Ready to Dispatch'}</span>.
+                    {isCheckQcOnly ? (
+                      <>
+                        Clicking &quot;Verified &amp; Back to BOD&quot; will{' '}
+                        {bodStage === 'Ready to Dispatch'
+                          ? 'sync latest validated reports & EPUB to the BOD folder and '
+                          : ''}
+                        return to the BOD internal page without moving to the next stage or dispatching.
+                      </>
+                    ) : (
+                      <>
+                        Clicking &quot;{isProductionStage ? 'Yes, Complete Production' : 'Yes, Complete QC'}&quot; will save validated reports &amp; EPUB to BOD folder, create backup, and move the job to <span className="font-semibold text-emerald-600 dark:text-emerald-400">{isProductionStage ? 'QC' : 'Ready to Dispatch'}</span>.
+                      </>
+                    )}
                   </p>
                 </div>
 
@@ -1572,9 +1601,9 @@ export function PostProdEpubValidatorFiles() {
                     disabled={isCompletingBod || isCheckingQc || !qcReadiness?.all_passed || !manualVerified}
                     leftIcon={isCompletingBod ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
                   >
-                    {isCompletingBod 
-                      ? (isProductionStage ? 'Completing Production…' : 'Completing QC…') 
-                      : (isProductionStage ? 'Yes, Complete Production' : 'Yes, Complete QC')}
+                    {isCompletingBod
+                      ? (isCheckQcOnly ? 'Returning to BOD…' : (isProductionStage ? 'Completing Production…' : 'Completing QC…'))
+                      : (isCheckQcOnly ? 'Verified & Back to BOD' : (isProductionStage ? 'Yes, Complete Production' : 'Yes, Complete QC'))}
                   </Button>
                 </div>
               </div>
@@ -1789,14 +1818,18 @@ export function PostProdEpubValidatorFiles() {
                   </button>
                 )}
 
-                {fromSource === 'bod' && bodJobId && (
+                {fromSource === 'bod' && bodJobId && (canCompleteBodStage || isCheckQcOnly) && (
                   <button
                     onClick={() => setShowBodCompleteModal(true)}
                     disabled={isCompletingBod || isValidating || isAceRunning || isEpubCheckRunning}
-                    className="inline-flex flex-row items-center justify-center gap-2 px-3.5 py-1.5 h-8 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed shrink-0 whitespace-nowrap"
-                    title={isProductionStage 
-                      ? "Complete production checks, save validated EPUB to BOD folder, and move job to QC" 
-                      : "Update latest EPUB, ACE report, and EPUBCheck to BOD folder, archive previous files to _before, and move job to Dispatch"}
+                    className={`inline-flex flex-row items-center justify-center gap-2 px-3.5 py-1.5 h-8 text-xs font-semibold rounded-lg text-white transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed shrink-0 whitespace-nowrap ${
+                      isCheckQcOnly ? 'bg-primary hover:bg-primary/90' : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
+                    title={isCheckQcOnly
+                      ? "Check all QC stages and return to BOD internal page without moving stage"
+                      : (isProductionStage
+                        ? "Complete production checks, save validated EPUB to BOD folder, and move job to QC"
+                        : "Update latest EPUB, ACE report, and EPUBCheck to BOD folder, archive previous files to _before, and move job to Dispatch")}
                   >
                     {isCompletingBod ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -1804,9 +1837,11 @@ export function PostProdEpubValidatorFiles() {
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     )}
                     <span className="whitespace-nowrap">
-                      {isCompletingBod 
-                        ? (isProductionStage ? 'Completing Production…' : 'Completing QC…') 
-                        : (isProductionStage ? 'Complete Production' : 'Completed QC')}
+                      {isCheckQcOnly
+                        ? (isCompletingBod ? 'Returning to BOD…' : 'Check QC')
+                        : (isCompletingBod
+                          ? (isProductionStage ? 'Completing Production…' : 'Completing QC…')
+                          : (isProductionStage ? 'Complete Production' : 'Completed QC'))}
                     </span>
                   </button>
                 )}

@@ -443,6 +443,26 @@ export function BodInternalJobPage() {
     }
   }
 
+  const downloadCssReport = async () => {
+    try {
+      const response = await api.get(`/bod/jobs/${jobId}/download-css-report`, { responseType: 'blob' })
+      const url = window.URL.createObjectURL(new Blob([response.data], { type: 'text/html' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', job.css_report_filename || `${job.pdf_filename.replace('.pdf', '')}_css_report.html`)
+      document.body.appendChild(link)
+      link.click()
+      link.parentNode?.removeChild(link)
+    } catch (err) {
+      toast.error("Failed to download CSS report")
+    }
+  }
+
+  const openInlineReport = (path: string) => {
+    const base = (api.defaults.baseURL || '/api/v2').replace(/\/$/, '')
+    window.open(`${base}${path}?inline=true`, '_blank', 'noopener,noreferrer')
+  }
+
   const [historyCsvContent, setHistoryCsvContent] = useState<string | null>(null)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(false)
@@ -762,16 +782,6 @@ export function BodInternalJobPage() {
                 <p className="text-xs text-muted m-0">QC reports verified. Click Dispatch to package deliverables into a ZIP and upload to FTP delivery server.</p>
               </div>
             </div>
-
-            <Button
-              variant="primary"
-              onClick={dispatchJob}
-              disabled={isDispatching}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs px-4 py-2"
-              leftIcon={isDispatching ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-            >
-              {isDispatching ? 'Uploading to FTP...' : 'Dispatch & Deliver to FTP'}
-            </Button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4">
@@ -809,9 +819,45 @@ export function BodInternalJobPage() {
                 </p>
               </div>
               {job.epubcheck_report_filepath && (
-                <Button size="sm" variant="ghost" onClick={downloadEpubcheck} className="h-7 px-2 text-xs text-emerald-600" title="Download Epubcheck Log">
-                  <Download size={13} />
-                </Button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => openInlineReport(`/bod/jobs/${jobId}/download-epubcheck`)}
+                    className="h-7 px-2 text-xs text-primary"
+                    title="View Epubcheck Log in New Tab"
+                  >
+                    <Eye size={13} />
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={downloadEpubcheck} className="h-7 px-2 text-xs text-emerald-600" title="Download Epubcheck Log">
+                    <Download size={13} />
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="p-3 bg-background/70 border border-border/60 rounded-lg flex items-center justify-between">
+              <div className="min-w-0 pr-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted block mb-0.5">CSS Report</span>
+                <p className="text-xs font-semibold text-text truncate m-0">
+                  {job.css_report_filename || (job.css_report_filepath ? 'Synced' : 'Pending')}
+                </p>
+              </div>
+              {job.css_report_filepath && (
+                <div className="flex items-center gap-1 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => openInlineReport(`/bod/jobs/${jobId}/download-css-report`)}
+                    className="h-7 px-2 text-xs text-primary"
+                    title="View CSS HTML Report in New Tab"
+                  >
+                    <Eye size={13} />
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={downloadCssReport} className="h-7 px-2 text-xs text-emerald-600" title="Download CSS HTML Report">
+                    <Download size={13} />
+                  </Button>
+                </div>
               )}
             </div>
 
@@ -1175,9 +1221,41 @@ export function BodInternalJobPage() {
                   <p className="text-[10px] font-bold text-muted uppercase tracking-wider mb-0.5">Epubcheck Validation Report</p>
                   <p className="text-sm font-semibold truncate">{job.epubcheck_report_filename || 'Epubcheck Log'}</p>
                 </div>
-                <Button size="sm" variant="outline" onClick={downloadEpubcheck} leftIcon={<Download size={14} />}>
-                  Download
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openInlineReport(`/bod/jobs/${jobId}/download-epubcheck`)}
+                    leftIcon={<Eye size={14} />}
+                  >
+                    View
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={downloadEpubcheck} leftIcon={<Download size={14} />}>
+                    Download
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {job.css_report_filepath && (
+              <div className="bg-background border border-border rounded-lg p-3 flex items-center justify-between">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold text-muted uppercase tracking-wider mb-0.5">CSS Match HTML Report</p>
+                  <p className="text-sm font-semibold truncate">{job.css_report_filename || 'CSS Report'}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openInlineReport(`/bod/jobs/${jobId}/download-css-report`)}
+                    leftIcon={<Eye size={14} />}
+                  >
+                    View
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={downloadCssReport} leftIcon={<Download size={14} />}>
+                    Download
+                  </Button>
+                </div>
               </div>
             )}
 
