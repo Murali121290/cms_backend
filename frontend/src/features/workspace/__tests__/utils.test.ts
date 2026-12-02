@@ -89,6 +89,17 @@ describe("board moves and actions", () => {
     expect(bulkActionsFor(makeItem({ custody_status: "qa_approved", qa_assignee: "david.miller" }), { viewer: "david.miller", canManage: false })).toEqual([]);
   });
 
+  it("direct-move stages: the owner can only move on, from any open status; nobody else does anything", () => {
+    const owner = { viewer: "emily", canManage: true };
+    for (const s of ["unassigned", "in_progress", "returned_for_review", "qa_approved"] as const) {
+      const it = makeItem({ custody_status: s, direct_move: true, assignee_name: "priya.nair" });
+      expect(availableActions(it, owner)).toEqual(["move_next"]);
+      expect(bulkActionsFor(it, owner)).toEqual(["move_next"]);
+      expect(availableActions(it, { viewer: "priya.nair", canManage: false })).toEqual([]);
+    }
+    expect(availableActions(makeItem({ custody_status: "transitioned", direct_move: true }), owner)).toEqual([]);
+  });
+
   it("caps a group due date at the earliest stage due, never before today", () => {
     const a = makeItem({ stage_due_date: "2026-12-02" });
     const b = makeItem({ stage_due_date: "2026-12-05" });

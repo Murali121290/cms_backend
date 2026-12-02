@@ -438,6 +438,20 @@ describe("WorkspacePage", () => {
     await waitFor(() => expect(api.bulk).toHaveBeenCalledWith(expect.objectContaining({ action: "move_next", notify: false })));
   });
 
+  it("a direct-move stage shows one In stage column with Move to next stage", async () => {
+    const a = makeItem({ chapters: "Ch01 Intro", custody_status: "unassigned", direct_move: true, next_stage: "Manuscript Analysis" });
+    const b = makeItem({ chapters: "Ch02 Body", custody_status: "unassigned", direct_move: true, next_stage: "Manuscript Analysis" });
+    api.getDashboard.mockResolvedValue(leadDashboard([a, b], { stages: [stage("Copyediting", { direct_move: true })] }));
+    renderAt();
+    const col = await screen.findByRole("region", { name: /In stage, 2 items/ });
+    expect(screen.queryByRole("region", { name: /Assigned to QA/ })).not.toBeInTheDocument();
+    const card = within(col).getByRole("article", { name: "Ch01 Intro" });
+    expect(within(card).getByRole("button", { name: /Move to Manuscript Analysis/ })).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Assign" })).not.toBeInTheDocument();
+    await userEvent.click(within(col).getByRole("button", { name: "Select all (2)" }));
+    expect(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Move to next stage \(2\)/ })).toBeEnabled();
+  });
+
   it("caps the group assign due date at the stage due", async () => {
     const a = makeItem({ chapters: "Ch01 Introduction", stage_due_date: "2099-01-02" });
     api.getDashboard.mockResolvedValue(leadDashboard([a]));
