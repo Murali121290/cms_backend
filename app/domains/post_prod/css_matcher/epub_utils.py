@@ -12,6 +12,7 @@ all - most importantly the "frontlist.csv" sidecar check (internal find #1).
 from __future__ import annotations
 
 import io
+import os
 import posixpath
 import re
 import zipfile
@@ -78,41 +79,59 @@ CLASS_ATTR_RE = re.compile(r'class\s*=\s*"(.*?)"', re.IGNORECASE | re.DOTALL)
 CLASS_ATTR_RE_SQ = re.compile(r"class\s*=\s*'(.*?)'", re.IGNORECASE | re.DOTALL)
 
 
+def _process_epub_member(info: EpubInfo, rel_path: str, raw: bytes) -> None:
+    """Extract stylesheet, OPF metadata, or XHTML class usage from one EPUB file member."""
+    lower = rel_path.lower()
+    if lower.endswith(".css"):
+        text, enc, is_utf8 = decode_bytes(raw)
+        info.stylesheets.append(
+            StyleSheet(
+                path=rel_path,
+                text=text,
+                encoding=enc,
+                is_utf8=is_utf8,
+                bad_byte_offset=first_non_utf8_offset(raw),
+            )
+        )
+    elif lower.endswith(".opf"):
+        info.opf_path = rel_path
+        opf_text, _, _ = decode_bytes(raw)
+        info.title = _first_group(
+            re.search(r"<dc:title[^>]*>(.*?)</dc:title>", opf_text, re.S)
+        )
+        info.identifier = _first_group(
+            re.search(r"<dc:identifier[^>]*>(.*?)</dc:identifier>", opf_text, re.S)
+        )
+    elif lower.endswith((".xhtml", ".html", ".htm")):
+        content, _, _ = decode_bytes(raw)
+        for m in CLASS_ATTR_RE.finditer(content):
+            info.used_classes.update(m.group(1).split())
+        for m in CLASS_ATTR_RE_SQ.finditer(content):
+            info.used_classes.update(m.group(1).split())
+
+
 def load_epub(data: bytes) -> EpubInfo:
     info = EpubInfo()
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         info.filenames = [n for n in zf.namelist() if not n.endswith("/")]
-
         for name in info.filenames:
-            lower = name.lower()
-            if lower.endswith(".css"):
-                raw = zf.read(name)
-                text, enc, is_utf8 = decode_bytes(raw)
-                info.stylesheets.append(
-                    StyleSheet(
-                        path=name,
-                        text=text,
-                        encoding=enc,
-                        is_utf8=is_utf8,
-                        bad_byte_offset=first_non_utf8_offset(raw),
-                    )
-                )
-            elif lower.endswith(".opf"):
-                info.opf_path = name
-                opf_text, _, _ = decode_bytes(zf.read(name))
-                info.title = _first_group(
-                    re.search(r"<dc:title[^>]*>(.*?)</dc:title>", opf_text, re.S)
-                )
-                info.identifier = _first_group(
-                    re.search(r"<dc:identifier[^>]*>(.*?)</dc:identifier>", opf_text, re.S)
-                )
-            elif lower.endswith((".xhtml", ".html", ".htm")):
-                content, _, _ = decode_bytes(zf.read(name))
-                for m in CLASS_ATTR_RE.finditer(content):
-                    info.used_classes.update(m.group(1).split())
-                for m in CLASS_ATTR_RE_SQ.finditer(content):
-                    info.used_classes.update(m.group(1).split())
+            _process_epub_member(info, name, zf.read(name))
+    return info
 
+
+def load_epub_from_dir(epub_root: str) -> EpubInfo:
+    """Build EpubInfo directly from an extracted EPUB directory on disk."""
+    info = EpubInfo()
+    for root, _, files in os.walk(epub_root):
+        for fname in sorted(files):
+            full_path = os.path.join(root, fname)
+            rel_path = os.path.relpath(full_path, epub_root).replace(os.sep, "/")
+            info.filenames.append(rel_path)
+            lower = rel_path.lower()
+            if lower.endswith((".css", ".opf", ".xhtml", ".html", ".htm")):
+                with open(full_path, "rb") as f:
+                    _process_epub_member(info, rel_path, f.read())
+    info.filenames.sort()
     return info
 
 

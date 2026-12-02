@@ -123,9 +123,9 @@ def build_report(
         if epub_version == master_version
         else SEVERITY["version_mismatch"],
         "note": (
-            "Stylesheet version banner matches master."
+            "Stylesheet version banner matches Master."
             if epub_version == master_version
-            else f"Version banner differs (master {master_version!r} vs epub {epub_version!r})."
+            else f"Version banner differs (Master: {master_version!r} vs EPUB: {epub_version!r})."
         ),
     }
 
@@ -264,46 +264,55 @@ def _defined_class_names(rules) -> set:
 # Renderers
 # --------------------------------------------------------------------------- #
 
+def _fmt_csv_status(val: str) -> str:
+    low = (val or "").strip().lower()
+    if low == "ok":
+        return "OK"
+    if low == "utf-8":
+        return "UTF-8"
+    return low.title() if low else ""
+
+
 def to_csv(report: dict) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["Input Selector (Master)", "EPUB Selector", "Status", "Media", "Detail / Warning Remarks"])
 
     for c in report["sidecar_checks"]:
-        w.writerow(["—", c["name"], c["severity"], "", c["note"]])
+        w.writerow(["—", c["name"], _fmt_csv_status(c["severity"]), "", c["note"]])
     for c in report["encoding_checks"]:
-        w.writerow(["—", c["path"], c["severity"], "", c["note"]])
+        w.writerow(["—", c["path"], _fmt_csv_status(c["severity"]), "", c["note"]])
 
     vc = report["version_check"]
-    w.writerow(["stylesheet banner", "stylesheet banner", vc["severity"], "", vc["note"]])
+    w.writerow(["Stylesheet Banner", "Stylesheet Banner", _fmt_csv_status(vc["severity"]), "", vc["note"]])
 
     for r in report["rule_diffs"]:
         media = r.get("media") or ""
         if r["status"] == "matched":
-            w.writerow([r["selector"], r["selector"], "matched", media, "—"])
+            w.writerow([r["selector"], r["selector"], "Matched", media, "—"])
         elif r["status"] == "modified":
             details = []
             for ch in r["changes"]:
                 if ch["kind"] == "changed":
-                    details.append(f"{ch['property']}: {ch['epub']}; /* Warning: changed from {ch['master']} */")
+                    details.append(f"{ch['property']}: {ch['epub']}; (Changed from {ch['master']})")
                 elif ch["kind"] == "added":
-                    details.append(f"{ch['property']}: {ch['epub']}; /* Warning: property added */")
+                    details.append(f"{ch['property']}: {ch['epub']}; (Property added)")
                 elif ch["kind"] == "removed":
-                    details.append(f"/* Warning: property {ch['property']} (master value: {ch['master']}) was removed */")
-            w.writerow([r["selector"], r["selector"], "warning", media, " | ".join(details)])
+                    details.append(f"Property {ch['property']} (Master value: {ch['master']}) was removed")
+            w.writerow([r["selector"], r["selector"], "Warning", media, " | ".join(details)])
         elif r["status"] == "additional":
             decls = "; ".join(f"{d['property']}: {d['value']}" for d in r["declarations"])
-            tag = "[under marker] " if r.get("after_marker") else "[unmarked] "
-            w.writerow(["—", r["selector"], r["severity"], media, f"{tag}{decls}"])
+            tag = "[Documented Custom Style] " if r.get("after_marker") else "[Unmarked Custom Style] "
+            w.writerow(["—", r["selector"], _fmt_csv_status(r["severity"]), media, f"{tag}{decls}"])
         elif r["status"] == "missing":
             decls = "; ".join(f"{d['property']}: {d['value']}" for d in r["declarations"])
-            w.writerow([r["selector"], "—", r["severity"], media, f"/* Selector absent from EPUB stylesheet */ {decls}"])
+            w.writerow([r["selector"], "—", _fmt_csv_status(r["severity"]), media, f"Selector absent from EPUB stylesheet: {decls}"])
 
     for u in report["undefined_classes"]:
-        w.writerow(["—", "." + u["class"], u["severity"], "", "/* used in HTML, not defined in CSS */"])
+        w.writerow(["—", "." + u["class"], _fmt_csv_status(u["severity"]), "", "Used in HTML, not defined in CSS"])
 
     for i in report.get("validation", {}).get("issues", []):
-        w.writerow(["—", i["location"], i["level"], i["code"], i["message"]])
+        w.writerow(["—", i["location"], _fmt_csv_status(i["level"]), i["code"], i["message"]])
     return buf.getvalue()
 
 
@@ -314,7 +323,7 @@ def to_html(report: dict) -> str:
     verdict_color = {"PASS": "#1b7a43", "REVIEW": "#8a5a00", "FAIL": "#b3261e"}[verdict]
 
     def badge(sev, label=None):
-        lbl = label or sev
+        lbl = label or sev.title()
         color = {
             "error": "#b3261e",
             "warning": "#8a5a00",
@@ -324,92 +333,196 @@ def to_html(report: dict) -> str:
             "additional": "#3b5ba5",
             "missing": "#b3261e",
         }.get(sev.lower(), "#666")
-        return (f'<span style="display:inline-block;padding:2px 8px;border-radius:10px;'
-                f'font-size:11px;font-weight:700;color:#fff;background:{color}">'
-                f'{e(lbl.upper())}</span>')
+        return (f'<span class="badge" style="background:{color}">'
+                f'{e(lbl)}</span>')
 
     rows = []
     for c in report["sidecar_checks"]:
-        rows.append(f"<tr><td>&mdash;</td><td><code>{e(c['name'])}</code></td>"
-                    f"<td>{badge(c['severity'], 'found' if c['found'] else 'missing')}</td><td></td><td>{e(c['note'])}</td></tr>")
+        cat = "ok" if c["found"] else "sidecar_missing"
+        rows.append(f"<tr data-cat='{cat}'><td>&mdash;</td><td><code>{e(c['name'])}</code></td>"
+                    f"<td>{badge(c['severity'], 'Found' if c['found'] else 'Missing')}</td><td></td><td>{e(c['note'])}</td></tr>")
     for c in report["encoding_checks"]:
-        rows.append(f"<tr><td>&mdash;</td><td><code>{e(c['path'])}</code></td>"
-                    f"<td>{badge(c['severity'], 'utf-8' if c['is_utf8'] else 'error')}</td><td></td><td>{e(c['note'])}</td></tr>")
+        cat = "ok" if c["is_utf8"] else "encoding_error"
+        rows.append(f"<tr data-cat='{cat}'><td>&mdash;</td><td><code>{e(c['path'])}</code></td>"
+                    f"<td>{badge(c['severity'], 'UTF-8' if c['is_utf8'] else 'Error')}</td><td></td><td>{e(c['note'])}</td></tr>")
     vc = report["version_check"]
-    rows.append(f"<tr><td><code>stylesheet banner</code></td><td><code>stylesheet banner</code></td>"
-                f"<td>{badge(vc['severity'], 'matching' if vc['match'] else 'mismatch')}</td><td></td><td>{e(vc['note'])}</td></tr>")
+    rows.append(f"<tr data-cat='{'ok' if vc['match'] else 'version_mismatch'}'><td><strong>Stylesheet Banner</strong></td><td><strong>Stylesheet Banner</strong></td>"
+                f"<td>{badge(vc['severity'], 'Matching' if vc['match'] else 'Mismatch')}</td><td></td><td>{e(vc['note'])}</td></tr>")
 
     for r in report["rule_diffs"]:
         media = e(r.get("media") or "")
         sel = f"<code>{e(r['selector'])}</code>"
         if r["status"] == "matched":
-            rows.append(f"<tr><td>{sel}</td><td>{sel}</td>"
-                        f"<td>{badge('matched')}</td><td>{media}</td><td>&mdash;</td></tr>")
+            rows.append(f"<tr data-cat='matched'><td>{sel}</td><td>{sel}</td>"
+                        f"<td>{badge('matched', 'Matched')}</td><td>{media}</td><td>&mdash;</td></tr>")
         elif r["status"] == "modified":
             details = []
             for ch in r["changes"]:
                 if ch["kind"] == "changed":
-                    details.append(f"<code>{e(ch['property'])}: {e(str(ch['epub']))};</code> <span style='color:#777;font-style:italic;'>/* Warning: changed from {e(str(ch['master']))} */</span>")
+                    details.append(
+                        f"<code>{e(ch['property'])}: {e(str(ch['epub']))};</code> "
+                        f"<span class='remark remark-warn'>Changed from <code>{e(str(ch['master']))}</code></span>"
+                    )
                 elif ch["kind"] == "added":
-                    details.append(f"<code>{e(ch['property'])}: {e(str(ch['epub']))};</code> <span style='color:#777;font-style:italic;'>/* Warning: property added */</span>")
+                    details.append(
+                        f"<code>{e(ch['property'])}: {e(str(ch['epub']))};</code> "
+                        f"<span class='remark remark-warn'>Added property (not in Master)</span>"
+                    )
                 elif ch["kind"] == "removed":
-                    details.append(f"<span style='color:#777;font-style:italic;'>/* Warning: property {e(ch['property'])} (master value: {e(str(ch['master']))}) was removed */</span>")
+                    details.append(
+                        f"<code>{e(ch['property'])}: {e(str(ch['master']))};</code> "
+                        f"<span class='remark remark-warn'>Removed from EPUB stylesheet</span>"
+                    )
             detail_str = "<br>".join(details)
-            rows.append(f"<tr><td>{sel}</td><td>{sel}</td>"
-                        f"<td>{badge('warning')}</td><td>{media}</td><td>{detail_str}</td></tr>")
+            rows.append(f"<tr data-cat='modified'><td>{sel}</td><td>{sel}</td>"
+                        f"<td>{badge('warning', 'Warning')}</td><td>{media}</td><td>{detail_str}</td></tr>")
         elif r["status"] == "additional":
+            cat = "additional_marked" if r.get("after_marker") else "additional_unmarked"
             decls = "; ".join(f"<code>{e(d['property'])}: {e(d['value'])}</code>" for d in r["declarations"])
-            tag = "/* documented custom style */ " if r.get("after_marker") else "/* UNMARKED custom style */ "
-            tag_style = "color:#777;" if r.get("after_marker") else "color:#8a5a00;font-weight:bold;"
-            detail_str = f"<span style='{tag_style}font-style:italic;'>{e(tag)}</span>{decls}"
-            rows.append(f"<tr><td>&mdash;</td><td>{sel}</td>"
-                        f"<td>{badge('additional', 'additional (marked)' if r.get('after_marker') else 'additional (unmarked)')}</td>"
+            tag_lbl = "Documented Custom Style" if r.get("after_marker") else "Unmarked Custom Style"
+            tag_cls = "remark-info" if r.get("after_marker") else "remark-warn-strong"
+            detail_str = f"<span class='remark {tag_cls}'>{e(tag_lbl)}</span> &mdash; {decls}" if decls else f"<span class='remark {tag_cls}'>{e(tag_lbl)}</span>"
+            rows.append(f"<tr data-cat='{cat}'><td>&mdash;</td><td>{sel}</td>"
+                        f"<td>{badge('additional', 'Additional (Marked)' if r.get('after_marker') else 'Additional (Unmarked)')}</td>"
                         f"<td>{media}</td><td>{detail_str}</td></tr>")
         elif r["status"] == "missing":
             decls = "; ".join(f"<code>{e(d['property'])}: {e(d['value'])}</code>" for d in r["declarations"])
-            detail_str = f"<span style='color:#b3261e;font-style:italic;'>/* Selector absent from EPUB */</span> {decls}"
-            rows.append(f"<tr><td>{sel}</td><td>&mdash;</td>"
-                        f"<td>{badge('missing')}</td><td>{media}</td><td>{detail_str}</td></tr>")
+            detail_str = f"<span class='remark remark-err'>Selector absent from EPUB stylesheet</span> &mdash; {decls}" if decls else "<span class='remark remark-err'>Selector absent from EPUB stylesheet</span>"
+            rows.append(f"<tr data-cat='missing'><td>{sel}</td><td>&mdash;</td>"
+                        f"<td>{badge('missing', 'Missing')}</td><td>{media}</td><td>{detail_str}</td></tr>")
 
     for u in report["undefined_classes"]:
-        rows.append(f"<tr><td>&mdash;</td><td><code>.{e(u['class'])}</code></td>"
-                    f"<td>{badge(u['severity'], 'undefined class')}</td><td></td>"
-                    f"<td><span style='color:#777;font-style:italic;'>/* used in HTML, not defined in CSS */</span></td></tr>")
+        rows.append(f"<tr data-cat='undefined_class'><td>&mdash;</td><td><code>.{e(u['class'])}</code></td>"
+                    f"<td>{badge(u['severity'], 'Undefined Class')}</td><td></td>"
+                    f"<td><span class='remark remark-muted'>Used in HTML, not defined in CSS</span></td></tr>")
 
     for i in report.get("validation", {}).get("issues", []):
-        rows.append(f"<tr><td>&mdash;</td><td><code>{e(i['location'])}</code></td>"
-                    f"<td>{badge(i['level'], 'validation ' + i['level'])}</td>"
+        lvl = (i.get("level") or "info").lower()
+        cat = "validation_error" if lvl == "error" else ("validation_warning" if lvl == "warning" else "validation_info")
+        rows.append(f"<tr data-cat='{cat}'><td>&mdash;</td><td><code>{e(i['location'])}</code></td>"
+                    f"<td>{badge(i['level'], 'Validation ' + i['level'].title())}</td>"
                     f"<td><code>{e(i['code'])}</code></td><td>{e(i['message'])}</td></tr>")
 
+    total_rows = len(rows)
+    generated_display = e(str(report["generated_at"]).replace("T", " "))
     return f"""<!doctype html><html><head><meta charset="utf-8">
-<title>EPUB CSS Match Report - {e(report['epub']['title'] or '')}</title>
+<title>EPUB CSS Match Report - {e(report['epub']['title'] or 'Untitled')}</title>
 <style>
- body{{font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:24px;color:#1a1a1a}}
- h1{{font-size:20px;margin:0 0 4px}} .sub{{color:#666;font-size:13px;margin-bottom:16px}}
- .verdict{{display:inline-block;padding:6px 14px;border-radius:6px;color:#fff;font-weight:800;
-   background:{verdict_color};font-size:14px}}
- .cards{{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}}
- .card{{border:1px solid #e2e2e2;border-radius:8px;padding:10px 14px;min-width:96px}}
- .card b{{font-size:22px;display:block}} .card span{{color:#666;font-size:12px}}
- table{{border-collapse:collapse;width:100%;font-size:13px;margin-top:12px}}
- th,td{{border:1px solid #e2e2e2;padding:6px 8px;text-align:left;vertical-align:top}}
- th{{background:#f6f6f6}} code{{background:#f4f4f4;padding:1px 4px;border-radius:3px}}
+ body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin:24px 32px;color:#0f172a;background:#f8fafc;line-height:1.45}}
+ h1{{font-size:22px;font-weight:700;margin:0 0 6px;color:#0f172a;letter-spacing:-0.01em}}
+ .sub{{color:#475569;font-size:13px;margin-bottom:16px}}
+ .verdict{{display:inline-block;padding:6px 14px;border-radius:6px;color:#fff;font-weight:700;
+   background:{verdict_color};font-size:13px;letter-spacing:.04em}}
+ .cards{{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:8px;margin:16px 0}}
+ .card{{font-family:inherit;color:inherit;border:1px solid #e2e8f0;border-radius:8px;padding:10px clamp(6px,0.8vw,12px);min-width:0;background:#fff;
+   cursor:pointer;transition:all .15s ease;user-select:none;text-align:left;box-shadow:0 1px 2px rgba(15,23,42,.04);
+   display:flex;flex-direction:column;justify-content:space-between}}
+ .card:hover{{border-color:#94a3b8;box-shadow:0 4px 10px rgba(15,23,42,.08);transform:translateY(-1px)}}
+ .card.active{{border-color:#0f766e;background:#f0fdfa;box-shadow:0 0 0 2px rgba(15,118,110,.2)}}
+ .card b{{font-size:clamp(16px,1.5vw,22px);font-weight:700;display:block;color:#0f172a;line-height:1.2;margin-bottom:4px}}
+ .card span{{color:#475569;font-size:clamp(10px,0.78vw,12px);font-weight:500;line-height:1.25;display:block}}
+ @media (max-width:760px){{.cards{{display:flex;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}} .card{{flex:0 0 auto;min-width:108px}}}}
+ .badge{{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;color:#fff;letter-spacing:.02em;white-space:nowrap}}
+ .toolbar{{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:14px 0}}
+ .toolbar-left{{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:500;color:#475569}}
+ .reset-btn{{font-family:inherit;padding:5px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;font-size:12px;font-weight:600;color:#334155}}
+ .reset-btn:hover{{background:#f1f5f9}}
+ .search-box{{font-family:inherit;padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;min-width:260px;background:#fff;color:#0f172a}}
+ .search-box:focus{{outline:none;border-color:#0f766e;box-shadow:0 0 0 2px rgba(15,118,110,.15)}}
+ table{{border-collapse:collapse;width:100%;font-size:13px;margin-top:8px;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(15,23,42,.06)}}
+ th,td{{border:1px solid #e2e8f0;padding:8px 10px;text-align:left;vertical-align:top}}
+ th{{background:#f1f5f9;font-weight:600;color:#334155;position:sticky;top:0;z-index:1}}
+ tbody tr:hover{{background:#f8fafc}}
+ code{{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;background:#f1f5f9;padding:2px 5px;border-radius:4px;color:#0f172a}}
+ .remark{{font-size:12px;margin-left:4px}}
+ .remark-warn{{color:#8a5a00}}
+ .remark-warn-strong{{color:#8a5a00;font-weight:600;margin-left:0}}
+ .remark-info{{color:#3b5ba5;font-weight:500;margin-left:0}}
+ .remark-err{{color:#b3261e;font-weight:600;margin-left:0}}
+ .remark-muted{{color:#64748b;margin-left:0}}
+ .empty-row td{{text-align:center;padding:28px;color:#64748b;font-style:italic}}
 </style></head><body>
 <h1>EPUB CSS Match Report</h1>
 <div class="sub">{e(report['epub']['title'] or 'Untitled')} &middot; {e(report['epub']['identifier'] or '')}
- &middot; generated {e(report['generated_at'])} &middot; master v{e(str(report['master']['version']))}</div>
+ &middot; Generated {generated_display} &middot; Master v{e(str(report['master']['version']))}</div>
 <div class="verdict">{verdict}</div>
 <div class="cards">
- <div class="card"><b>{s.get('matched',0)}</b><span>matched selectors</span></div>
- <div class="card"><b>{s['modified']}</b><span>value changes</span></div>
- <div class="card"><b>{s['additional_marked']}</b><span>additional (marked)</span></div>
- <div class="card"><b>{s['additional_unmarked']}</b><span>additional (unmarked)</span></div>
- <div class="card"><b>{s['missing']}</b><span>missing selectors</span></div>
- <div class="card"><b>{s['encoding_errors']}</b><span>encoding errors</span></div>
- <div class="card"><b>{s['sidecar_missing']}</b><span>sidecar missing</span></div>
- <div class="card"><b>{s.get('validation_errors',0)}</b><span>validation errors</span></div>
- <div class="card"><b>{s.get('validation_warnings',0)}</b><span>validation warnings</span></div>
+ <button type="button" class="card active" data-filter="all"><b>{total_rows}</b><span>All Entries</span></button>
+ <button type="button" class="card" data-filter="matched"><b>{s.get('matched',0)}</b><span>Matched Selectors</span></button>
+ <button type="button" class="card" data-filter="modified"><b>{s['modified']}</b><span>Value Changes</span></button>
+ <button type="button" class="card" data-filter="additional_marked"><b>{s['additional_marked']}</b><span>Additional (Marked)</span></button>
+ <button type="button" class="card" data-filter="additional_unmarked"><b>{s['additional_unmarked']}</b><span>Additional (Unmarked)</span></button>
+ <button type="button" class="card" data-filter="missing"><b>{s['missing']}</b><span>Missing Selectors</span></button>
+ <button type="button" class="card" data-filter="encoding_error"><b>{s['encoding_errors']}</b><span>Encoding Errors</span></button>
+ <button type="button" class="card" data-filter="sidecar_missing"><b>{s['sidecar_missing']}</b><span>Sidecar Missing</span></button>
+ <button type="button" class="card" data-filter="validation_error"><b>{s.get('validation_errors',0)}</b><span>Validation Errors</span></button>
+ <button type="button" class="card" data-filter="validation_warning"><b>{s.get('validation_warnings',0)}</b><span>Validation Warnings</span></button>
 </div>
-<table><thead><tr><th>Input Selector (Master)</th><th>EPUB Selector</th><th>Status</th><th>@media</th><th>Detail / Warning Remarks</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table>
+<div class="toolbar">
+ <div class="toolbar-left">
+  <span id="rowCountLabel">Showing {total_rows} of {total_rows} entries</span>
+  <button type="button" class="reset-btn" id="resetBtn" style="display:none;">Show All</button>
+ </div>
+ <input type="text" id="searchInput" class="search-box" placeholder="Search selector, property, or remark..." />
+</div>
+<table><thead><tr><th>Input Selector (Master)</th><th>EPUB Selector</th><th>Status</th><th>Media Query</th><th>Detail / Warning Remarks</th></tr></thead>
+<tbody id="reportBody">{''.join(rows)}
+<tr id="emptyRow" class="empty-row" style="display:none;"><td colspan="5">No matching entries for the selected filter.</td></tr>
+</tbody></table>
+<script>
+(function() {{
+  var activeFilter = 'all';
+  var cards = document.querySelectorAll('.card[data-filter]');
+  var tbody = document.getElementById('reportBody');
+  var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr[data-cat]'));
+  var emptyRow = document.getElementById('emptyRow');
+  var rowCountLabel = document.getElementById('rowCountLabel');
+  var resetBtn = document.getElementById('resetBtn');
+  var searchInput = document.getElementById('searchInput');
+
+  function applyFilter() {{
+    var q = (searchInput.value || '').trim().toLowerCase();
+    var visible = 0;
+    for (var i = 0; i < rows.length; i++) {{
+      var r = rows[i];
+      var cat = r.getAttribute('data-cat') || '';
+      var matchCat = (activeFilter === 'all') || (cat === activeFilter);
+      var matchText = !q || (r.textContent || '').toLowerCase().indexOf(q) !== -1;
+      if (matchCat && matchText) {{
+        r.style.display = '';
+        visible++;
+      }} else {{
+        r.style.display = 'none';
+      }}
+    }}
+    emptyRow.style.display = visible === 0 ? '' : 'none';
+    rowCountLabel.textContent = 'Showing ' + visible + ' of ' + rows.length + ' entries';
+    resetBtn.style.display = (activeFilter !== 'all' || q) ? '' : 'none';
+    for (var j = 0; j < cards.length; j++) {{
+      var c = cards[j];
+      if (c.getAttribute('data-filter') === activeFilter) {{
+        c.classList.add('active');
+      }} else {{
+        c.classList.remove('active');
+      }}
+    }}
+  }}
+
+  for (var i = 0; i < cards.length; i++) {{
+    cards[i].addEventListener('click', function() {{
+      var f = this.getAttribute('data-filter');
+      activeFilter = (activeFilter === f && f !== 'all') ? 'all' : f;
+      applyFilter();
+    }});
+  }}
+
+  resetBtn.addEventListener('click', function() {{
+    activeFilter = 'all';
+    searchInput.value = '';
+    applyFilter();
+  }});
+
+  searchInput.addEventListener('input', applyFilter);
+}})();
+</script>
 </body></html>"""

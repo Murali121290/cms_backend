@@ -3023,6 +3023,7 @@ export function BodInternalPage() {
                   const hasHistory = targetJob ? Boolean(targetJob.has_history_csv) : true;
                   const hasAce = targetJob ? Boolean(targetJob.has_ace || targetJob.ace_report_filepath) : true;
                   const hasEpubcheck = targetJob ? Boolean(targetJob.has_epubcheck || targetJob.epubcheck_report_filepath) : true;
+                  const hasCssReport = targetJob ? Boolean(targetJob.has_css_report || targetJob.css_report_filepath) : false;
                   const isReady = hasEpub && hasHistory && hasAce && hasEpubcheck;
 
                   return (
@@ -3052,6 +3053,12 @@ export function BodInternalPage() {
                         <li className="flex items-center gap-1.5">
                           {hasEpubcheck ? <CheckCircle2 size={12} className="text-emerald-500 shrink-0" /> : <XCircle size={12} className="text-rose-500 shrink-0" />}
                           <span className={hasEpubcheck ? "text-foreground" : "text-rose-500 font-medium"}>EPUBCheck validation log</span>
+                        </li>
+                        <li className="flex items-center gap-1.5">
+                          {hasCssReport ? <CheckCircle2 size={12} className="text-emerald-500 shrink-0" /> : <CheckCircle2 size={12} className="text-muted shrink-0" />}
+                          <span className={hasCssReport ? "text-foreground" : "text-muted"}>
+                            CSS Match HTML report {!hasCssReport && '(optional / if generated)'}
+                          </span>
                         </li>
                       </ul>
                     </div>
