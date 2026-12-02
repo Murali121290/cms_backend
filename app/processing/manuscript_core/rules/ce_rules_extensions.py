@@ -30,7 +30,8 @@ FORMS: dict[int, list[tuple[str, str]]] = {
     6: [("Closed symbol", "25%"), ("Spaced symbol", "25 %"), ("US spelled", "25 percent"),
         ("UK spelled", "25 per cent"), ("Delta/Margin", "25 percentage points")],
     7: [("Correct operators; spaced + − =", "≥ 5; 5 + 3"), ("Author's dominant form", "as supplied"),
-        ("Query author", "AQ"), ("Clinical: symbols closed up", ">5; ≤10")],
+        ("Query author", "AQ"), ("Clinical: symbols closed up", ">5; ≤10"),
+        ("Words in text, symbols in parentheses and tables (AMA/APA)", "greater than 5; (>5)")],
     8: [("Unicode Greek letter", "β-blockers"), ("Spell out", "beta-blockers"), ("Query author", "AQ")],
     9: [("Micro sign", "10 μg"), ("mcg for dosages", "10 mcg"), ("Spell out", "10 micrograms")],
     10: [("Super/subscript", "CO₂; m²; B₁₂"), ("Replace ^ and _ notation", "10⁻³"), ("Query author", "AQ")],
@@ -51,7 +52,8 @@ FORMS: dict[int, list[tuple[str, str]]] = {
     30: [("Degree sign", "45°"), ("Spelled", "45 degrees"), ("Coordinates", "40° 26′ 46″")],
     35: [("Abbreviated, comma (vs.)", "e.g., / vs."), ("Abbreviated, no comma (vs)", "e.g. / vs"),
          ("English in text, abbreviated in parentheses", "for example, / versus"), ("UK eg. / v.", "eg. / v."),
-         ("No points", "eg / vs")],
+         ("No points", "eg / vs"),
+         ("English in text; eg, ie, vs (no points) in parentheses (AMA)", "for example, / (eg, vs)")],
     36: [("Italic binomial, full", "Staphylococcus aureus"), ("Abbreviate genus after first use", "S. aureus"),
          ("Query author", "AQ"), ("Abbreviate after first use, no period (AMA)", "S aureus")],
     40: [("-ic form", "pathologic"), ("-ical form", "pathological"), ("Query author", "AQ")],
@@ -89,6 +91,16 @@ EXTRA_TE_RULE_IDS: dict[int, list[str]] = {
     46: ["product_name"],
     47: ["wordlist_variant", "org_name_variant"],
     70: ["heading_case_check"],
+    # Combined quantity findings (rules/quantity.py); the other rules ride as steps
+    14: ["quantity_range"],  # R133 lists "quantity_per" itself (a rule 92+)
+    4: ["quantity_time"],    # time units in tables: 6 mo, 1 y, 2 wk, 3 d, 12 h, 30 min, 45 sec
+}
+
+# Detector rule_ids moved from a workbook rule to a dedicated rule (the workbook rule's
+# options describe something else, so its option keys could not express these forms).
+REMOVED_TE_RULE_IDS: dict[int, list[str]] = {
+    11: ["leading_zero_*"],  # -> R138 Leading Zero
+    17: ["era_*"],           # -> R141 Era Designations
 }
 
 _GROUP_TEXT = "House style: text and punctuation"
@@ -177,7 +189,9 @@ NEW_RULES: list[dict] = [
           [("'s", "Rogers's"), ("Apostrophe only", "Rogers'"), ("Query author", "AQ")],
           ["possessive_s"], behaviour="Flag and suggest"),
     _rule(114, "Figure Part Labels", _GROUP_ELEM, "Figure parts in captions as uppercase letters (A), (B).",
-          [("Uppercase", "(A)"), ("Lowercase", "(a)"), ("Query author", "AQ")], ["figure_part_label"]),
+          [("Uppercase", "(A)"), ("Lowercase", "(a)"), ("Query author", "AQ"),
+           ("Bold label and parentheses", "(A) bold"), ("Parentheses, not bold", "(A)"),
+           ("Bold label, no parentheses", "A. bold")], ["figure_part_label"]),
     _rule(115, "Source and Credit Lines", _GROUP_ELEM,
           "Source lines start 'Source:'; 'and' not '&'; no stock-site names (Wikipedia, Shutterstock).",
           [("Source: From/Adapted from", "Source: Adapted from …"), ("Keep", "as supplied"), ("Query author", "AQ")],
@@ -215,6 +229,87 @@ NEW_RULES: list[dict] = [
           "Flag DSM quotes, J. Campinha-Bacote / ASKED model, Wikipedia, and AI markers.",
           [("Flag for author review", "AQ"), ("Keep", "as supplied"), ("Query author", "AQ")],
           ["red_flag*"], behaviour="Flag and suggest", detectable="flag"),
+    _rule(126, "Other Element References", _GROUP_ELEM,
+          "Reference labels for Box, Chart, Section, Chapter, Diagram, Image, Illustration (Box 2.1, Chapter 3).",
+          [("Capitalised full label", "Box 2.1; Chapter 3"), ("Lowercase", "box 2.1; chapter 3"), ("Query author", "AQ")],
+          ["ref_box*", "cap_box*", "ref_chart*", "cap_chart*", "ref_section*", "ref_chapter*", "ref_diagram*", "ref_image*", "ref_illustration*"]),
+    _rule(127, "Auxiliary Verbs in Headings and Captions", _GROUP_TEXT,
+          "Avoid auxiliary verbs (be, am, is, do, are, was, has, had, did, may, can, will) in headings and captions.",
+          [("Flag for rewording", "AQ"), ("Keep author form", "as supplied"), ("Query author", "AQ")],
+          ["aux_verb_*"], behaviour="Flag and suggest", detectable="flag"),
+    _rule(128, "Century Style", _GROUP_NUM,
+          "Century style: numerals (21st century; Springer) vs spelled out (twenty-first century).",
+          [("Numeral", "21st century"), ("Spelled out", "twenty-first century"), ("Query author", "AQ")],
+          ["century_*"]),
+    _rule(129, "'-fold' Style", _GROUP_NUM,
+          "Hyphenation and spelling for -fold constructions (threefold, 10-fold).",
+          [("Spelled / numeral by value", "threefold; 10-fold"), ("Numeral hyphenated", "3-fold; 10-fold"), ("Query author", "AQ")],
+          ["fold_*"]),
+    _rule(130, "'times' Style", _GROUP_NUM,
+          "'times' constructions: numerals (3 times) vs spelled out (three times).",
+          [("Numeral", "3 times"), ("Spelled out", "three times"), ("Query author", "AQ")],
+          ["times_numeral*", "times_word", "times_twice"]),
+    _rule(131, "Quotation Marks", _GROUP_TEXT,
+          "Quotation mark style: curly double (“…”), straight double (\"…\"), or curly single (‘…’).",
+          [("Curly double", "“text”"), ("Straight double", "\"text\""), ("Curly single", "‘text’")],
+          ["quote_*"]),
+    _rule(132, "Paragraph End Punctuation", _GROUP_TEXT,
+          "Ensure standard paragraphs terminate with appropriate punctuation.",
+          [("Flag missing punctuation", "AQ"), ("Keep author form", "as supplied"), ("Query author", "AQ")],
+          ["para_no_full_stop"], behaviour="Flag and suggest", detectable="flag"),
+    _rule(133, "'per' and Slash", _GROUP_NUM,
+          "Use 'per' in text and slash with units (6 mg/hr).",
+          [("per in text, slash with units", "60 per minute; 80 mL/kg"), ("Slash throughout", "60/min; 80 mL/kg"),
+           ("Query author", "AQ"), ("per throughout", "60 per minute; 80 mL per kg")],
+          ["per_word", "virgule_slash", "quantity_per"]),
+    _rule(134, "Spaced Hyphens", _GROUP_TEXT,
+          "Replace spaced hyphens with closed em dash or spaced en dash.",
+          [("Closed em dash", "word—word"), ("Spaced en dash", "word – word"), ("Query author", "AQ")],
+          ["spaced_hyphens"]),
+    _rule(135, "Spelling Variety", _GROUP_TEXT,
+          "Enforce consistent American (US) or British (UK) spelling.",
+          [("American English (US)", "color; center"), ("British English (UK)", "colour; centre"), ("Query author", "AQ")],
+          ["spelling_uk", "spelling_us"]),
+    _rule(136, "Wrong Usage and Typos", _GROUP_TEXT,
+          "Correct wrong usage words and common confusable terms.",
+          [("Correct to standard word", "principal; effect"), ("Keep author usage", "as supplied"), ("Query author", "AQ")],
+          ["wrong_usage"], behaviour="Flag and suggest"),
+    _rule(137, "Clinical Jargon and Euphemisms", _GROUP_TEXT,
+          "Prefer plain-language terms over clinical jargon or euphemisms.",
+          [("Plain-language preferred term", "died; participants"), ("Keep author usage", "as supplied"), ("Query author", "AQ")],
+          ["clinical_jargon", "death_euphemism", "subject_terms"], behaviour="Flag and suggest"),
+    # Points stated in LWW AMA / APA editorial style sheets
+    _rule(138, "Leading Zero", _GROUP_NUM,
+          "Zero before a decimal point (0.5). APA: none when the value cannot exceed 1 (p, r, α).",
+          [("Leading zero", "0.5"), ("None where the value cannot exceed 1 (APA)", "r = .45; 0.5 mg"),
+           ("Query author", "AQ")],
+          ["leading_zero_*"]),
+    _rule(139, "Units in Ranges", _GROUP_NUM,
+          "Repeat %, ° and °C with each number of a range (25%–30%); give other units once (10–20 mg).",
+          [("Repeat %, °; other units once", "25%–30%; 10–20 mg"), ("Repeat every unit", "10 mg–20 mg"),
+           ("Query author", "AQ")],
+          ["unitrep_*"]),
+    _rule(140, "Circa", _GROUP_NUM, "Abbreviation for circa before a year.",
+          [("ca (no period)", "ca 1850"), ("c.", "c. 1850"), ("circa", "circa 1850")],
+          ["circa_style"]),
+    _rule(142, "P Value Style", _GROUP_NUM,
+          "Case and italics of the P value letter (AMA: italic capital P; APA: italic lowercase p).",
+          [("P upper case, italic", "P = .03 (italic P)"), ("p lower case, italic", "p = .03 (italic p)"),
+           ("P upper case, roman", "P = .03"), ("p lower case, roman", "p = .03")],
+          ["p_value_style"]),
+    _rule(143, "Pressure Unit", _GROUP_NUM, "Millimetres of mercury: spaced (AMA) or closed.",
+          [("mm Hg (spaced)", "120 mm Hg"), ("mmHg (closed)", "120 mmHg"), ("Query author", "AQ")],
+          ["pressure_unit"]),
+    _rule(141, "Era Designations", _GROUP_NUM,
+          "AD/BC/CE/BCE without periods (set in small capitals) or with periods.",
+          [("No periods (small caps)", "AD 1500; 300 BC"), ("Periods", "A.D. 1500; 300 B.C."), ("Query author", "AQ")],
+          ["era_*"]),
 ]
+
+# Rules that take over detectors which were on for every project: they stay on by default
+# with option 1 (the form those detectors produced) so existing output does not change.
+for _r in NEW_RULES:
+    if _r["sno"] in (138, 141):
+        _r["default_enabled"] = True
 
 NEW_RULE_NOS = {r["sno"] for r in NEW_RULES}

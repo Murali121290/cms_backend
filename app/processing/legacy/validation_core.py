@@ -37,8 +37,8 @@ except ImportError:
 CITE_STYLE         = "cite_bib"
 GREEN              = WD_COLOR_INDEX.BRIGHT_GREEN
 YELLOW             = WD_COLOR_INDEX.YELLOW
-COMMENT_AUTHOR     = "S4C"
-COMMENT_INITIALS   = "S4C"
+COMMENT_AUTHOR     = "S4c_Reference"
+COMMENT_INITIALS   = "REF"
 FUZZY_THRESHOLD    = 0.88
 SHORT_NAME_MAX_LEN = 6
 NEAR_DUP_THRESHOLD = 0.97
@@ -1746,7 +1746,7 @@ def _paragraph_already_has_s4c_comment(doc, para, text: str) -> bool:
         if rec is None:
             continue
         author, body = rec
-        if author == COMMENT_AUTHOR and body == stripped:
+        if author in (COMMENT_AUTHOR, "S4C") and body == stripped:
             return True
     return False
 

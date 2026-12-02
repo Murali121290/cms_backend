@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File as FastAPIFile, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File as FastAPIFile, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pathlib import Path
 from jose import JWTError, jwt
@@ -211,6 +211,7 @@ def _serialize_viewer(user: models.User):
         role=role_val or None,
         additional_roles=getattr(user, "additional_roles", None) or [],
         additional_teams=getattr(user, "additional_teams", None) or [],
+        customer_access=getattr(user, "customer_access", None) or [],
         is_active=user.is_active,
         team=user.team,
         designation=user.designation,
@@ -228,8 +229,27 @@ def _get_user_assigned_project_codes(db: Session, user: models.User) -> list[str
 
     project_codes = set()
 
-    chapter_projects = db.query(ChapterInfo.project).filter(ChapterInfo.current_assignee_name == user.username).all()
+    from app.domains.workflow import access as wf_access
+    from app.domains.projects.models import Project as _Project
+    conds = [ChapterInfo.current_assignee_name == user.username]
+    owned = wf_access.visible_stage_names(db, user)
+    if owned is None:  # manages every stage -> every project with chapters
+        return [code for (code,) in db.query(ChapterInfo.project).distinct().all() if code]
+    if owned:
+        conds.append(ChapterInfo.stage_name.in_(owned))  # stage owners see projects with chapters in their stages
+    chapter_projects = db.query(ChapterInfo.project).filter(or_(*conds)).all()
     for (code,) in chapter_projects:
+        if code:
+            project_codes.add(code)
+
+    # Also include projects where user is the project manager or hybrid project manager
+    pm_projects = db.query(_Project.project_code).filter(
+        or_(
+            _Project.project_manager == user.username,
+            _Project.hybrid_project_manager == user.username,
+        )
+    ).all()
+    for (code,) in pm_projects:
         if code:
             project_codes.add(code)
 
@@ -271,16 +291,21 @@ def _serialize_project_summary(project: Project):
     uat = project.updated_at.isoformat() if getattr(project, "updated_at", None) else None
 
     is_delayed = False
-    for ch in project.chapters:
-        if ch.status != "complete" and ch.due_date:
-            due_dt = ch.due_date
-            if due_dt.tzinfo is not None:
-                now = datetime.now(due_dt.tzinfo)
-            else:
-                now = datetime.now(timezone.utc).replace(tzinfo=None)
-            if due_dt < now:
-                is_delayed = True
-                break
+    # Projects in 'Planning' status have not had their schedule approved/started, so they should not be marked delayed
+    if (getattr(project, "status", None) or "").lower() != "planning":
+        for ch in project.chapters:
+            # Exclude CE support from triggering delay
+            if ch.chapters == "CE support":
+                continue
+            if ch.status != "complete" and ch.due_date:
+                due_dt = ch.due_date
+                if due_dt.tzinfo is not None:
+                    now = datetime.now(due_dt.tzinfo)
+                else:
+                    now = now_ist_naive()
+                if due_dt.date() < now.date():
+                    is_delayed = True
+                    break
 
     return schemas_v2.ProjectSummary(
         id=project.id,
@@ -292,7 +317,7 @@ def _serialize_project_summary(project: Project):
         client_name=project.client_name,
         xml_standard=project.xml_standard or "",
         status=project.status,
-        chapter_count=len(project.chapters),
+        chapter_count=chapter_service.count_book_chapters(project.chapters),
         file_count=len(project.files),
         workflow_name=project.workflow_name,
         division_code=getattr(project, "division_code", None),
@@ -301,6 +326,7 @@ def _serialize_project_summary(project: Project):
         composition=getattr(project, "composition", None),
         copyediting_level=getattr(project, "copyediting_level", None),
         project_manager=getattr(project, "project_manager", None),
+        hybrid_project_manager=getattr(project, "hybrid_project_manager", None),
         client_project_manager=getattr(project, "client_project_manager", None),
         sales_person=getattr(project, "sales_person", None),
         priority=getattr(project, "priority", None),
@@ -354,7 +380,17 @@ def _serialize_chapter_summary(chapter: models.Chapter):
     )
 
 
-def _serialize_lock(file_record: models.File, db: Session | None = None):
+def _app_time(dt):
+    """File timestamps are stored without a zone, in app time (APP_TIMEZONE, e.g. Asia/Kolkata): the DB session
+    runs in that zone and the code writes now_ist_naive(). Send them with the offset attached, so the browser doesn't
+    read them as UTC and show them 5h30 late. Aware values pass through unchanged."""
+    if dt is None or getattr(dt, "tzinfo", None) is not None:
+        return dt
+    from app.utils.timezone import get_app_timezone
+    return get_app_timezone().localize(dt)
+
+
+def _serialize_lock(file_record: models.File, db: Session | None = None, viewer: models.User | None = None):
     from datetime import timezone as _tz
     checked_out_by_username = None
     if file_record.checked_out_by is not None:
@@ -386,24 +422,36 @@ def _serialize_lock(file_record: models.File, db: Session | None = None):
                 full_name = f"{lock_owner.first_name or ''} {lock_owner.last_name or ''}".strip()
                 webdav_locked_by = full_name if full_name else lock_owner.username
 
+    extra = {}
+    if db is not None:
+        from app.domains.files import lock_service
+        try:
+            extra = lock_service.lock_state(db, file_record, viewer)
+        except Exception as exc:  # never break the file list over lock metadata
+            logger.warning(f"lock_state failed for file {file_record.id}: {exc}")
+
     return schemas_v2.LockState(
-        is_checked_out=file_record.is_checked_out,
+        is_checked_out=bool(file_record.is_checked_out),
         checked_out_by_id=file_record.checked_out_by_id,
         checked_out_by_username=checked_out_by_username,
-        checked_out_at=file_record.checked_out_at,
+        checked_out_at=_app_time(file_record.checked_out_at),
         webdav_locked=webdav_locked,
         webdav_locked_by=webdav_locked_by,
-        webdav_locked_at=webdav_locked_at,
+        webdav_locked_at=_app_time(webdav_locked_at),
+        **extra,
     )
 
 
 def _serialize_file_record(file_record: models.File, *, viewer: models.User, db: Session | None = None):
     actions = list(_STANDARD_FILE_ACTIONS)
     if file_record.is_checked_out:
-        if file_record.checked_out_by_id == viewer.id:
+        if file_record.checked_out_by_id == viewer.id and file_record.lock_kind != "processing":
             actions.append("cancel_checkout")
+            if file_record.lock_kind in (None, "download"):
+                actions.append("checkin")
     else:
         actions.append("checkout")
+        actions.append("download_with_lock")
     if file_record.category == "Manuscript":
         actions.append("structuring_review")
 
@@ -492,9 +540,9 @@ def _serialize_file_record(file_record: models.File, *, viewer: models.User, db:
         filename=file_record.filename,
         file_type=file_record.file_type,
         category=file_record.category,
-        uploaded_at=file_record.uploaded_at,
+        uploaded_at=_app_time(file_record.uploaded_at),
         version=file_record.version,
-        lock=_serialize_lock(file_record, db=db),
+        lock=_serialize_lock(file_record, db=db, viewer=viewer),
         available_actions=actions,
         size_bytes=size_bytes,
         file_size=file_size,
@@ -586,7 +634,7 @@ def _serialize_version_record(version_entry: models.FileVersion):
         version_num=version_entry.version_num,
         archived_filename=version_service.get_archived_filename(version_entry),
         archived_path=version_entry.path,
-        uploaded_at=version_entry.uploaded_at,
+        uploaded_at=_app_time(version_entry.uploaded_at),
         uploaded_by_id=version_entry.uploaded_by_id,
         uploaded_by_name=name,
         uploaded_by_username=username,
@@ -807,6 +855,15 @@ def api_v2_session_active_locks(
     return response
 
 
+@router.get("/calendar/holidays")
+def api_v2_calendar_holidays():
+    """
+    Returns published holidays and holiday_overrides from PeopleHub DB.
+    """
+    from app.db.peoplehub_db import get_peoplehub_holidays_and_overrides
+    return get_peoplehub_holidays_and_overrides()
+
+
 @router.get("/dashboard", response_model=schemas_v2.DashboardResponse)
 def api_v2_dashboard(
     include_projects: bool = True,
@@ -837,16 +894,19 @@ def api_v2_dashboard(
     delayed_count = 0
     for p in projects_list:
         is_delayed = False
-        for ch in p.chapters:
-            if ch.status != "complete" and ch.due_date:
-                due_dt = ch.due_date
-                if due_dt.tzinfo is not None:
-                    now = _dt.now(due_dt.tzinfo)
-                else:
-                    now = _dt.now()
-                if due_dt < now:
-                    is_delayed = True
-                    break
+        if (getattr(p, "status", None) or "").lower() != "planning":
+            for ch in p.chapters:
+                if ch.chapters == "CE support":
+                    continue
+                if ch.status != "complete" and ch.due_date:
+                    due_dt = ch.due_date
+                    if due_dt.tzinfo is not None:
+                        now = _dt.now(due_dt.tzinfo)
+                    else:
+                        now = now_ist_naive()
+                    if due_dt.date() < now.date():
+                        is_delayed = True
+                        break
         if is_delayed:
             delayed_count += 1
 
@@ -1009,6 +1069,7 @@ def api_v2_dashboard(
 
 @router.get("/dashboard/workspaces", response_model=schemas_v2.WorkspaceDashboardResponse)
 def api_v2_dashboard_workspaces(
+    completed_days: int = Query(30, ge=1, le=90, description="Include chapters completed in the last N days"),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -1019,8 +1080,15 @@ def api_v2_dashboard_workspaces(
             code="AUTH_REQUIRED",
             message="Authentication required.",
         )
-        
-    return dashboard_service.get_workspace_dashboard_data(db, viewer)
+    from app.domains.auth.rbac_config import get_user_permissions
+    if "view_workspace" not in get_user_permissions(viewer):
+        return _error_response(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="FORBIDDEN",
+            message="You don't have access to the workspace.",
+        )
+
+    return dashboard_service.get_workspace_dashboard_data(db, viewer, completed_days=completed_days)
 
 
 @router.get("/projects", response_model=schemas_v2.ProjectsListResponse)
@@ -1388,6 +1456,208 @@ def api_v2_view_project_document(
     )
 
 
+def _get_ce_support_dirs(project: Project, db: Session, create_if_missing: bool = False) -> list[str]:
+    """Return existing CE support directories for a project (or create the primary one)."""
+    cand_dirs = _get_project_candidate_dirs(project, db)
+    ce_dirs: list[str] = []
+    for c_dir in cand_dirs:
+        ce_dir = os.path.join(c_dir, "CE support")
+        if os.path.isdir(ce_dir):
+            ce_dirs.append(ce_dir)
+
+    if not ce_dirs and create_if_missing:
+        code = project.project_code or project.code or ""
+        if code:
+            base_dir = cand_dirs[0] if cand_dirs else os.path.join(
+                file_service.UPLOAD_DIR,
+                project.client_name or "unknown",
+                code,
+            )
+            ce_dir = os.path.join(base_dir, "CE support")
+            os.makedirs(os.path.join(ce_dir, "Style sheet template"), exist_ok=True)
+            ce_dirs.append(ce_dir)
+    return ce_dirs
+
+
+def _resolve_ce_support_file_path(project: Project, rel_path: str, db: Session) -> Optional[str]:
+    """Resolve a path strictly inside a project's CE support directory."""
+    clean_rel = (rel_path or "").strip().lstrip("/\\")
+    if not clean_rel:
+        return None
+    upload_root_abs = os.path.abspath(file_service.UPLOAD_DIR)
+    for ce_dir in _get_ce_support_dirs(project, db):
+        ce_dir_abs = os.path.abspath(ce_dir)
+        target_abs = os.path.abspath(os.path.join(ce_dir_abs, clean_rel))
+        try:
+            in_ce = os.path.commonpath([ce_dir_abs, target_abs]) == ce_dir_abs
+            in_uploads = os.path.commonpath([upload_root_abs, target_abs]) == upload_root_abs
+        except ValueError:
+            continue
+        if in_ce and in_uploads and target_abs != ce_dir_abs and os.path.isfile(target_abs):
+            return target_abs
+    return None
+
+
+@router.get("/projects/{project_id}/ce-support/files")
+def api_v2_list_ce_support_files(
+    project_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """List all files inside a project's CE support directory and its subfolders."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    ce_dirs = _get_ce_support_dirs(project, db, create_if_missing=False)
+    seen_rel: set[str] = set()
+    files: list[dict[str, Any]] = []
+    folders: set[str] = {"Style sheet template"}
+
+    for ce_dir in ce_dirs:
+        for root, dirnames, filenames in os.walk(ce_dir):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            rel_root = os.path.relpath(root, ce_dir).replace("\\", "/")
+            if rel_root == ".":
+                rel_root = ""
+            else:
+                folders.add(rel_root)
+
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                fpath = os.path.join(root, fname)
+                if not os.path.isfile(fpath):
+                    continue
+                rel_path = f"{rel_root}/{fname}" if rel_root else fname
+                if rel_path in seen_rel:
+                    continue
+                seen_rel.add(rel_path)
+                sz = os.path.getsize(fpath)
+                mtime = datetime.fromtimestamp(os.path.getmtime(fpath)).isoformat()
+                files.append({
+                    "filename": fname,
+                    "relative_path": rel_path,
+                    "folder": rel_root,
+                    "size_bytes": sz,
+                    "size_formatted": _format_project_doc_size(sz),
+                    "updated_at": mtime,
+                })
+
+    files.sort(key=lambda item: (item["folder"].lower(), item["filename"].lower()))
+    return {"files": files, "folders": sorted(folders, key=str.lower)}
+
+
+@router.post("/projects/{project_id}/ce-support/upload")
+async def api_v2_upload_ce_support_files(
+    project_id: int,
+    files: List[UploadFile] = FastAPIFile(...),
+    folder: str = Form("Style sheet template"),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Upload one or more files directly into the project's CE support folder."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    ce_dirs = _get_ce_support_dirs(project, db, create_if_missing=True)
+    if not ce_dirs:
+        return _error_response(status_code=status.HTTP_400_BAD_REQUEST, code="NO_PROJECT_DIR", message="Project directory could not be resolved.")
+
+    primary_ce_dir = os.path.abspath(ce_dirs[0])
+    # Only Style sheet template is used inside CE support (do not create arbitrary subfolders)
+    safe_folder = "Style sheet template"
+    dest_dir = os.path.abspath(os.path.join(primary_ce_dir, safe_folder))
+
+    os.makedirs(dest_dir, exist_ok=True)
+    uploaded: list[dict[str, Any]] = []
+
+    for upload in files:
+        fname = os.path.basename(upload.filename or "").strip()
+        if not fname or fname.startswith("."):
+            continue
+        dest_path = os.path.join(dest_dir, fname)
+        content = await upload.read()
+        with open(dest_path, "wb") as out_f:
+            out_f.write(content)
+        sz = os.path.getsize(dest_path)
+        rel_path = f"{safe_folder}/{fname}" if safe_folder else fname
+        uploaded.append({
+            "filename": fname,
+            "relative_path": rel_path,
+            "folder": safe_folder,
+            "size_bytes": sz,
+            "size_formatted": _format_project_doc_size(sz),
+            "updated_at": datetime.fromtimestamp(os.path.getmtime(dest_path)).isoformat(),
+        })
+
+    return {"uploaded": uploaded, "count": len(uploaded)}
+
+
+@router.get("/projects/{project_id}/ce-support/download")
+def api_v2_download_ce_support_file(
+    project_id: int,
+    path: str = Query(...),
+    inline: bool = Query(False),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Download or view a file from the project's CE support directory."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    file_path = _resolve_ce_support_file_path(project, path, db)
+    if not file_path:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="FILE_NOT_FOUND", message="CE support file not found.")
+
+    import mimetypes
+    mime, _ = mimetypes.guess_type(file_path)
+    return FileResponse(
+        path=file_path,
+        filename=os.path.basename(file_path),
+        media_type=mime or "application/octet-stream",
+        content_disposition_type="inline" if inline else "attachment",
+    )
+
+
+@router.delete("/projects/{project_id}/ce-support/files")
+def api_v2_delete_ce_support_file(
+    project_id: int,
+    path: str = Query(...),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Delete a file from the project's CE support directory."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    file_path = _resolve_ce_support_file_path(project, path, db)
+    if not file_path:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="FILE_NOT_FOUND", message="CE support file not found.")
+
+    os.remove(file_path)
+    return {"deleted": path}
+
+
 @router.get("/projects/{project_id}/indesign-templates")
 def api_v2_project_indesign_templates(
     project_id: int,
@@ -1475,6 +1745,59 @@ def api_v2_project_indesign_templates(
     return [_serialize_file_record(file_record, viewer=viewer, db=db) for file_record in valid_templates]
 
 
+def _editor_token(db: Session, viewer, file_id: int) -> str | None:
+    """Signed editor token for Collabora/OnlyOffice: names the user so saves can be checked (assignee/owner/Admin)."""
+    if not viewer:
+        return None
+    from app.integrations.wopi import access_token as wopi_token
+    return wopi_token.issue(db, viewer, file_id)
+
+
+def _ensure_chapter_writable(db: Session, viewer, *, file_id: int | None = None, chapter_id: int | None = None) -> None:
+    """Only the chapter's assignee, its stage owner or Admin may change its files (403 CHAPTER_READ_ONLY)."""
+    from app.domains.workflow import access as wf_access
+    if file_id is not None:
+        wf_access.ensure_can_write_file_id(db, viewer, file_id)
+    if chapter_id is not None:
+        wf_access.ensure_can_write_chapter(db, viewer, db.get(ChapterInfo, chapter_id))
+
+
+def _editor_save_guard(db: Session, viewer, file_id: int) -> None:
+    """In-app editor saves (WYSIWYG / structuring / reference review): refuse when someone else holds the file
+    (download lock, Word, another editor) or it is being processed (409)."""
+    from app.domains.files import lock_service
+    f = db.get(models.File, file_id)
+    if f is not None:
+        lock_service.assert_editor_save_allowed(db, f, viewer)
+
+
+def _editor_save_done(db: Session, viewer, *file_ids) -> None:
+    """Remember the version a save produced on the editor's open lock session (best effort)."""
+    from app.domains.files import lock_service
+    try:
+        for fid in {i for i in file_ids if i}:
+            f = db.get(models.File, fid)
+            if f is not None:
+                db.refresh(f)
+                lock_service.record_new_version(db, f, viewer)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning(f"Could not record editor save on lock session: {exc}")
+
+
+def _viewer_can_open_chapter(db: Session, viewer, chapter) -> bool:
+    """Same rules as GET /chapters/{id}: all-chapters permission, assignee, stage owner, plus the Design/Art
+    sharing rules there."""
+    try:
+        api_v2_get_chapter_by_id(chapter.id, db=db, user=viewer)
+        return True
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            return False
+        raise
+
+
 @router.get(
     "/projects/{project_id}/chapters/{chapter_id}",
     response_model=schemas_v2.ChapterDetailResponse,
@@ -1502,6 +1825,12 @@ def api_v2_chapter_detail(
             status_code=status.HTTP_404_NOT_FOUND,
             code="CHAPTER_NOT_FOUND",
             message="Chapter not found.",
+        )
+    if not _viewer_can_open_chapter(db, viewer, chapter):
+        return _error_response(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="CHAPTER_NOT_ASSIGNED",
+            message="This chapter isn't assigned to you.",
         )
 
     return schemas_v2.ChapterDetailResponse(
@@ -1849,6 +2178,7 @@ def api_v2_project_bootstrap(
     composition: str | None = Form(None),
     copyediting_level: str | None = Form(None),
     project_manager: str | None = Form(None),
+    hybrid_project_manager: str | None = Form(None),
     client_project_manager: str | None = Form(None),
     sales_person: str | None = Form(None),
     priority: str | None = Form(None),
@@ -1957,7 +2287,7 @@ def api_v2_project_bootstrap(
 
     logging.error(f"DEBUG: client_project_manager from form: {locals().get('client_project_manager')}")
     for _f in ("division_code", "customer_contact", "category", "composition", "copyediting_level",
-               "project_manager", "client_project_manager", "sales_person", "priority", "edition", "color",
+               "project_manager", "hybrid_project_manager", "client_project_manager", "sales_person", "priority", "edition", "color",
                "trim_size", "copyright_year", "manuscript_pages", "estimated_pages",
                "actual_pages", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = locals().get(_f)
@@ -2080,12 +2410,19 @@ def api_v2_project_bootstrap(
                 stage_level=1
             ))
     else:
-        # Delete if they exist
+        # Delete Design if disabled
         for row in db.query(_ChapterInfo).filter(
             _ChapterInfo.project == project.code,
-            _ChapterInfo.chapters.in_(["Design", "CE support"])
+            _ChapterInfo.chapters == "Design"
         ).all():
             db.delete(row)
+
+    # CE support is an asset folder (stylesheets/rules), not a workflow or planning chapter
+    for row in db.query(_ChapterInfo).filter(
+        _ChapterInfo.project == project.code,
+        _ChapterInfo.chapters.ilike("ce support")
+    ).all():
+        db.delete(row)
 
     # 2. Update/Setup Manuscript chapters
     _existing_ci = {
@@ -2162,6 +2499,8 @@ def api_v2_project_bootstrap(
         ).all():
             db.delete(row)
 
+    db.flush()
+    chapter_service.sync_project_chapter_count(db, project)
     db.commit()
 
     chapters = (
@@ -2213,12 +2552,12 @@ def api_v2_update_project(
         if c:
             project.client_name = c.company
 
-    if payload.project_manager is not None:
+    if payload.project_manager is not None or payload.hybrid_project_manager is not None:
         from app.domains.auth.rbac_config import has_permission
         if not has_permission(viewer, "edit_assignee"):
             raise HTTPException(status_code=403, detail="Permission denied to edit assignee.")
 
-    for _f in ("project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
+    for _f in ("project_manager", "hybrid_project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
                "color", "trim_size", "copyright_year", "estimated_pages", "actual_pages", "manuscript_pages",
                "division_code", "customer_contact", "sales_person", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = getattr(payload, _f, None)
@@ -3039,7 +3378,7 @@ def api_v2_analyze_files_for_stylesheet(
                     triggered_rules_map[key]["example_surfaces"].append(surface)
 
     # Convert to list of TriggeredIARule, sorted by count DESC
-    from app.processing.manuscript_core.rules.ce_rules import IA_ROW_TO_CE
+    from app.processing.manuscript_core.rules.ce_rules import IA_ROW_TO_CE, sno_for_rule_id, by_sno, option_text
     triggered_rules = [
         schemas_v2.TriggeredIARule(
             element=key[0],
@@ -3054,9 +3393,69 @@ def api_v2_analyze_files_for_stylesheet(
     ]
     triggered_rules.sort(key=lambda x: x.count, reverse=True)
 
+    # Build triggered_ce_rules with dominant options, occurrence counts and conflict detection (Phase C4)
+    catalog = by_sno()
+    ce_rule_findings: dict[int, list[dict]] = {}
+    for f in all_findings:
+        sno = f.get("ce_rule_no") or sno_for_rule_id(f.get("rule_id", ""))
+        if sno:
+            ce_rule_findings.setdefault(sno, []).append(f)
+
+    triggered_ce_rules = []
+    for sno, findings_list in ce_rule_findings.items():
+        rule_meta = catalog.get(sno, {})
+        rule_name = rule_meta.get("name", f"Rule {sno}")
+        forms = rule_meta.get("forms") or []
+        num_options = max(3, len(forms), len(rule_meta.get("options") or []))
+
+        option_counts: dict[int, int] = {i: 0 for i in range(1, num_options + 1)}
+        option_examples: dict[int, list[str]] = {i: [] for i in range(1, num_options + 1)}
+
+        for f in findings_list:
+            surf = f.get("surface", "")
+            opt_repls = f.get("option_replacements") or {}
+            matched_option = None
+            for opt_idx in range(1, num_options + 1):
+                rep = opt_repls.get(str(opt_idx))
+                if rep is None or rep == surf:
+                    matched_option = opt_idx
+                    break
+            if matched_option is None:
+                matched_option = f.get("ce_option") or 1
+            if matched_option in option_counts:
+                option_counts[matched_option] += 1
+                if surf and surf not in option_examples[matched_option] and len(option_examples[matched_option]) < 5:
+                    option_examples[matched_option].append(surf)
+
+        dominant_opt = max(option_counts.items(), key=lambda t: t[1])[0]
+        active_options_count = sum(1 for c in option_counts.values() if c > 0)
+        has_conflict = active_options_count > 1
+
+        options_models = []
+        for opt_idx in range(1, num_options + 1):
+            lbl = option_text(sno, opt_idx) or f"Option {opt_idx}"
+            options_models.append(schemas_v2.TriggeredCERuleOption(
+                option=opt_idx,
+                label=lbl,
+                count=option_counts[opt_idx],
+                examples=option_examples[opt_idx],
+            ))
+
+        triggered_ce_rules.append(schemas_v2.TriggeredCERule(
+            sno=sno,
+            name=rule_name,
+            group=rule_meta.get("group", ""),
+            dominant_option=dominant_opt,
+            conflict=has_conflict,
+            options=options_models,
+        ))
+
+    triggered_ce_rules.sort(key=lambda r: sum(o.count for o in r.options), reverse=True)
+
     return schemas_v2.AnalyzeFilesForStylesheetResponse(
         analyzed_files=analyzed_files,
         triggered_rules=triggered_rules,
+        triggered_ce_rules=triggered_ce_rules,
         total_findings=len(all_findings),
     )
 
@@ -3372,6 +3771,7 @@ async def api_v2_edit_save_file(
             code="AUTH_REQUIRED",
             message="Authentication required.",
         )
+    _ensure_chapter_writable(db, viewer, file_id=file_id)
 
     file_record = db.query(models.File).filter(models.File.id == file_id).first()
     if not file_record:
@@ -3380,6 +3780,8 @@ async def api_v2_edit_save_file(
             code="FILE_NOT_FOUND",
             message="File not found.",
         )
+    from app.domains.files import lock_service as _lock_service
+    _lock_service.assert_can_modify(db, file_record, viewer)
 
     raw = await file.read()
     if not raw:
@@ -3597,6 +3999,8 @@ async def api_v2_replace_file(
             code="FILE_NOT_FOUND",
             message="File not found.",
         )
+    from app.domains.files import lock_service
+    lock_service.assert_can_modify(db, file_record, viewer)
 
     raw = await file.read()
     if not raw:
@@ -3649,6 +4053,7 @@ async def api_v2_replace_file(
 
     file_record.version = (file_record.version or 0) + 1
     file_record.uploaded_at = now_ist_naive()
+    lock_service.record_new_version(db, file_record, viewer)
     db.commit()
     db.refresh(file_record)
 
@@ -3768,6 +4173,10 @@ def api_v2_delete_file(
             code="FILE_NOT_FOUND",
             message="File not found.",
         )
+    from app.domains.files import lock_service
+    lock_service.assert_can_modify(db, file_record, viewer)
+    if file_record.is_checked_out and file_record.checked_out_by_id == viewer.id:
+        lock_service.release(db, file_record, viewer, lock_service.CANCELLED, note="File deleted")
 
     deleted_info = schemas_v2.FileDeleteInfo(
         file_id=file_record.id,
@@ -3797,6 +4206,7 @@ def api_v2_checkout_file(
             code="AUTH_REQUIRED",
             message="Authentication required.",
         )
+    _ensure_chapter_writable(db, viewer, file_id=file_id)
 
     file_record = db.query(models.File).filter(models.File.id == file_id).first()
     if not file_record:
@@ -3818,7 +4228,7 @@ def api_v2_checkout_file(
     db.refresh(file_record)
     return schemas_v2.FileCheckoutResponse(
         file_id=file_record.id,
-        lock=_serialize_lock(file_record),
+        lock=_serialize_lock(file_record, db=db, viewer=viewer),
         redirect_to=_build_chapter_tab_redirect(file_record, "File+Checked+Out"),
     )
 
@@ -3849,7 +4259,7 @@ def api_v2_cancel_checkout(
     db.refresh(file_record)
     return schemas_v2.FileCheckoutResponse(
         file_id=file_record.id,
-        lock=_serialize_lock(file_record),
+        lock=_serialize_lock(file_record, db=db, viewer=viewer),
         redirect_to=_build_chapter_tab_redirect(file_record, "Checkout+Cancelled"),
     )
 
@@ -3873,6 +4283,7 @@ def api_v2_upload_chapter_files(
             code="AUTH_REQUIRED",
             message="Authentication required.",
         )
+    _ensure_chapter_writable(db, viewer, chapter_id=chapter_id)
 
     upload_result = file_service.upload_chapter_files(
         db,
@@ -4458,7 +4869,6 @@ def api_v2_upload_zip(
 
                 os.makedirs(dest_dir, exist_ok=True)
                 dest_path = os.path.join(dest_dir, fname)
-                shutil.copy2(full_path, dest_path)
 
                 existing_file = db.query(models.File).filter(
                     models.File.project_id == project.id,
@@ -4467,16 +4877,25 @@ def api_v2_upload_zip(
                     models.File.filename == fname,
                 ).first()
 
+                if existing_file and checkout_service.is_locked_by_other(existing_file, viewer.id):
+                    # Someone holds this file (download lock / editor): never overwrite it.
+                    logger.info(f"ZIP upload skipped locked file {fname} (file {existing_file.id})")
+                    continue
+
                 if existing_file:
+                    # Archive before overwriting so the archived copy is the previous version.
                     version_service.archive_existing_file(
                         db,
                         existing_file=existing_file,
                         base_path=dest_dir,
                         uploaded_by_id=viewer.id,
                     )
+                shutil.copy2(full_path, dest_path)
+
+                if existing_file:
                     existing_file.version += 1
                     existing_file.uploaded_at = now_ist_naive()
-                    checkout_service.reset_checkout_after_overwrite(existing_file)
+                    checkout_service.reset_checkout_after_overwrite(existing_file, db=db, user=viewer)
                 else:
                     db_file = models.File(
                         project_id=project.id,
@@ -4610,7 +5029,7 @@ def api_v2_upload_zip(
             pass
 
         chapters_rows = db.query(models.Chapter).filter(models.Chapter.project == project.project_code).all()
-        final_chapters_count = sum(1 for c in chapters_rows if c.chapters.isdigit())
+        final_chapters_count = chapter_service.count_book_chapters(chapters_rows)
         project.chapter_count = final_chapters_count
         db.commit()
         db.refresh(project)
@@ -4659,6 +5078,7 @@ def api_v2_file_editor(
             file_id=file_id,
             collabora_public_url=COLLABORA_PUBLIC_URL,
             wopi_base_url=WOPI_BASE_URL,
+            access_token=_editor_token(db, viewer, file_id),
         )
         return {"collabora_url": page_state["collabora_url"], "filename": page_state["filename"]}
     except _HTTPException:
@@ -4716,7 +5136,29 @@ def api_v2_onlyoffice_config(
     else:
         doc_url = f"{WOPI_BASE_URL}/wopi/files/{file_id}/contents"
 
-    callback_url = f"{WOPI_BASE_URL}/api/v2/onlyoffice/callback/{file_id}?mode={mode}"
+    from app.integrations.wopi import access_token as wopi_token
+    can_write = wopi_token.can_write_file(db, viewer, file_id)  # assignee / stage owner / Admin
+
+    # Opening for edit takes the editor lock. When someone else holds the file (download lock, Word, another
+    # editor) the document opens read-only and the client shows who has it.
+    from app.domains.files import lock_service
+    lock_session = None
+    lock_conflict = None
+    if can_write:
+        try:
+            lock_session = lock_service.acquire(
+                db, file_record, viewer, lock_service.EDITOR_ONLYOFFICE, editor_ref=version_key,
+                client_id=request.query_params.get("client_id"), check_write=False)
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_409_CONFLICT:
+                raise
+            db.rollback()
+            can_write = False
+            lock_conflict = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+            db.refresh(file_record)
+
+    callback_url = wopi_token.with_token(
+        f"{WOPI_BASE_URL}/api/v2/onlyoffice/callback/{file_id}?mode={mode}", wopi_token.issue(db, viewer, file_id))
 
     from urllib.parse import urlparse
     _origin = request.headers.get("origin")
@@ -4736,7 +5178,7 @@ def api_v2_onlyoffice_config(
         },
         "documentType": "word",
         "editorConfig": {
-            "mode": "edit",
+            "mode": "edit" if can_write else "view",
             "callbackUrl": callback_url,
             "user": {
                 "id": str(viewer.id),
@@ -4773,6 +5215,9 @@ def api_v2_onlyoffice_config(
     return {
         "config": config,
         "onlyoffice_public_url": ONLYOFFICE_PUBLIC_URL,
+        "lock_session": lock_service.serialize_session(db, lock_session, viewer=viewer) if lock_session else None,
+        "lock_conflict": lock_conflict,
+        "lock": _serialize_lock(file_record, db=db, viewer=viewer).model_dump(mode="json"),
     }
 
 @router.post("/onlyoffice/callback/{file_id}")
@@ -4781,6 +5226,7 @@ async def api_v2_onlyoffice_callback(
     request: Request,
     background_tasks: BackgroundTasks,
     mode: str = "original",
+    access_token: str | None = None,
     db: Session = Depends(database.get_db),
 ):
     body = await request.json()
@@ -4794,7 +5240,27 @@ async def api_v2_onlyoffice_callback(
         )
         
     status_code = verified_body.get("status")
+    doc_key = verified_body.get("key")
+    from app.domains.files import lock_service
+    editor = None
+    # 1 = being edited (users connect / disconnect): keep the editor lock alive.
+    if status_code == 1 and doc_key:
+        lock_service.touch_by_editor_ref(db, doc_key)
+    # 4 = closed with no changes: release the lock, no new version.
+    if status_code == 4 and doc_key:
+        lock_service.close_by_editor_ref(db, doc_key, reason=lock_service.EDITOR_CLOSED)
     if status_code in (2, 6):
+        # Saves only for the chapter's assignee / stage owner / Admin (token issued when the editor was opened).
+        from app.integrations.wopi import access_token as wopi_token
+        editor = wopi_token.read(db, access_token, file_id)
+        if editor is None or not wopi_token.can_write_file(db, editor, file_id):
+            logger.warning("OnlyOffice save refused for file %s (user %s): read-only", file_id, getattr(editor, "username", None))
+            return {"error": 1}
+        _oo_file = db.get(models.File, file_id)
+        if _oo_file is not None and lock_service.is_locked_by_other(_oo_file, editor.id):
+            logger.warning("OnlyOffice save refused for file %s (user %s): locked by user %s",
+                           file_id, editor.username, _oo_file.checked_out_by_id)
+            return {"error": 1}
         download_url = verified_body.get("url")
         if not download_url:
             raise HTTPException(
@@ -4826,8 +5292,23 @@ async def api_v2_onlyoffice_callback(
             mode=mode,
             body=docx_bytes,
             logger=logger,
+            uploaded_by_id=editor.id,
         )
-        
+
+        # Track the version on the editor's lock session; status 2 means every editor closed, so release it.
+        try:
+            _oo_file = db.get(models.File, file_id)
+            if _oo_file is not None:
+                db.refresh(_oo_file)
+                lock_service.record_new_version(db, _oo_file, editor)
+                db.commit()
+                if status_code == 2 and doc_key:
+                    lock_service.close_by_editor_ref(db, doc_key, reason=lock_service.EDITOR_CLOSED,
+                                                     new_version=_oo_file.version)
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Could not update OnlyOffice lock session for file %s: %s", file_id, exc)
+
         # Trigger background task for XHTML regeneration if in structuring mode
         if mode == "structuring":
             from app.integrations.wopi.router import _regen_xhtml_background
@@ -5024,6 +5505,12 @@ def api_v2_start_batch_jobs(
     elif payload.process_type == "indesign_to_xml":
         target_category = "InDesign"
         target_extensions = [".indd", ".zip"]
+    elif payload.process_type == "indesign_to_xhtml":
+        target_category = "InDesign"
+        target_extensions = [".indd"]
+    elif payload.process_type == "xhtml_to_indesign":
+        target_category = "XML"
+        target_extensions = [".xhtml", ".html"]
     elif payload.process_type == "style_validation":
         target_category = "Manuscript"
         target_extensions = [".docx"]
@@ -5310,7 +5797,13 @@ def api_v2_combine_project_book(
                 ).first()
                 
                 if existing_file:
-                    version_service.archive_existing_file(db, existing_file=existing_file)
+                    base_path = os.path.dirname(existing_file.path) if existing_file.path and os.path.isabs(existing_file.path) else dest_dir
+                    version_service.archive_existing_file(
+                        db,
+                        existing_file=existing_file,
+                        base_path=base_path,
+                        uploaded_by_id=viewer.id,
+                    )
                     shutil.copy2(src_file_path, dest_file_path)
                     existing_file.version += 1
                     existing_file.uploaded_at = datetime.now(timezone.utc)
@@ -5462,6 +5955,8 @@ def api_v2_processing_status(
         "credit_extractor_ai",
         "word_to_xml",
         "word_to_indesign",
+        "indesign_to_xhtml",
+        "xhtml_to_indesign",
         "indesign_to_xml",
         "xml_to_indesign",
         "style_validation",
@@ -5931,6 +6426,8 @@ def api_v2_update_job_priority(
 def api_v2_technical_scan(
     file_id: int,
     stylesheet_id: int | None = None,
+    rescan: bool = Query(False, description="Force re-scan chapter manuscript from DOCX"),
+    reload_rules: bool = Query(False, description="Force re-sync stylesheet from disk/DB"),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -5949,6 +6446,7 @@ def api_v2_technical_scan(
             file_id=file_id,
             logger=logger,
             technical_editor_cls=TechnicalEditor,
+            force_rescan=rescan,
         )
     except HTTPException as exc:
         code = "TECHNICAL_SCAN_FAILED"
@@ -5974,6 +6472,7 @@ def api_v2_technical_scan(
             file_id=file_id,
             collabora_public_url=COLLABORA_PUBLIC_URL,
             wopi_base_url=WOPI_BASE_URL,
+            access_token=_editor_token(db, viewer, file_id),
         )
         collabora_url = editor_state.get("collabora_url")
     except Exception as e:
@@ -5984,11 +6483,14 @@ def api_v2_technical_scan(
     active_stylesheet = None
     active_ss = None
     if file_record and file_record.project_id:
+        if reload_rules:
+            # Force re-sync stylesheet from disk (CE support/Style sheet template/stylesheet.json) or DB
+            stylesheet_service.sync_stylesheet_from_ce_support(db, project_id=file_record.project_id)
         active_ss = stylesheet_service.ensure_publisher_stylesheet(db, project_id=file_record.project_id)
 
     # The chosen (or active) stylesheet decides every finding: the selected option is the
     # house style, other forms are errors with the selected form as the fix.
-    findings = raw_scan.get("findings", [])
+    findings = [dict(f) for f in raw_scan.get("findings", [])]
     applied_ss = active_ss
     if stylesheet_id and file_record:
         applied_ss = db.query(ProjectStylesheet).filter(
@@ -6021,6 +6523,16 @@ def api_v2_technical_scan(
         stats["rule_off_hidden"] = sum(1 for f in hidden if f.get("ce_status") == "off")
         raw_scan["stats"] = stats
 
+    # Accept / Ignore decisions kept on the server by a stable fingerprint: ignored points stay
+    # hidden and completed ones stay done after saves, re-scans, reloads and on other machines.
+    from app.services import te_decisions_service
+    kept, ignored_hidden = te_decisions_service.annotate(file_id, list(raw_scan.get("findings") or []))
+    raw_scan["findings"] = kept
+    if ignored_hidden:
+        stats = dict(raw_scan.get("stats") or {})
+        stats["ignored_hidden"] = ignored_hidden
+        raw_scan["stats"] = stats
+
     # Ensure inconsistencies is a dict (convert list to dict if needed)
     inconsistencies_data = raw_scan.get("inconsistencies", {})
     if isinstance(inconsistencies_data, list):
@@ -6041,6 +6553,97 @@ def api_v2_technical_scan(
         engine_version=raw_scan.get("engine_version"),
         stylesheet_source=stylesheet_service.stylesheet_source(db, applied_ss) if applied_ss is not None else None,
     )
+
+
+# --- Technical Review decisions (Accept / Ignore) and paragraph re-check ---
+def _te_file_or_error(db: Session, user, file_id: int):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    _processing_check_permission(viewer, "technical")
+    file_record = db.query(models.File).filter(models.File.id == file_id).first()
+    if not file_record:
+        raise HTTPException(status_code=404, detail="File not found")
+    return viewer, file_record
+
+
+@router.get("/files/{file_id}/technical-review/decisions")
+def api_v2_te_decisions_get(file_id: int, db: Session = Depends(database.get_db),
+                            user=Depends(get_current_user_from_cookie)):
+    from app.services import te_decisions_service
+    _te_file_or_error(db, user, file_id)
+    return {"decisions": te_decisions_service.load(file_id)}
+
+
+@router.post("/files/{file_id}/technical-review/decisions")
+def api_v2_te_decisions_record(file_id: int, payload: dict = Body(...), db: Session = Depends(database.get_db),
+                               user=Depends(get_current_user_from_cookie)):
+    """Record decisions: {"items": [{"fingerprint", "action": "ignored"|"applied", "rule_id", "surface", "change_id"}]}."""
+    from app.services import te_decisions_service
+    viewer, _ = _te_file_or_error(db, user, file_id)
+    items = [it for it in (payload.get("items") or []) if isinstance(it, dict)]
+    data = te_decisions_service.record(file_id, items, user=getattr(viewer, "username", "") or "")
+    return {"decisions": data}
+
+
+@router.delete("/files/{file_id}/technical-review/decisions")
+def api_v2_te_decisions_remove(file_id: int, payload: dict | None = Body(None), db: Session = Depends(database.get_db),
+                               user=Depends(get_current_user_from_cookie)):
+    """Remove decisions (Undo / Revert): {"fingerprints": [...]}; no body = remove all (reset)."""
+    from app.services import te_decisions_service
+    _te_file_or_error(db, user, file_id)
+    fps = (payload or {}).get("fingerprints")
+    data = te_decisions_service.remove(file_id, list(fps) if isinstance(fps, list) else None)
+    return {"decisions": data}
+
+
+@router.post("/files/{file_id}/technical-review/recheck")
+def api_v2_te_recheck(file_id: int, payload: dict = Body(...), db: Session = Depends(database.get_db),
+                      user=Depends(get_current_user_from_cookie)):
+    """Re-run the Technical Edit rules on edited paragraphs (current editor text, unsaved edits included).
+
+    Body: {"paragraphs": [{"para_index": int, "text": str, "style": str?}], "stylesheet_id": int?}.
+    Returns the fresh findings for those paragraphs, decided by the stylesheet, with
+    compliant / switched-off / ignored ones left out, exactly like the full review.
+    """
+    from app.services import te_decisions_service
+    _, file_record = _te_file_or_error(db, user, file_id)
+    paragraphs = [p for p in (payload.get("paragraphs") or []) if isinstance(p, dict)][:200]
+    try:
+        from app.processing.manuscript_core.analyzer import _run_all_rules
+        from app.processing.manuscript_core.extractor import Segment, _classify_paragraph, build_segment_mask
+    except ImportError:  # app/processing on sys.path
+        from manuscript_core.analyzer import _run_all_rules  # type: ignore
+        from manuscript_core.extractor import Segment, _classify_paragraph, build_segment_mask  # type: ignore
+
+    findings: list[dict] = []
+    for p in paragraphs:
+        text = str(p.get("text") or "").rstrip()
+        if not text.strip():
+            continue
+        style = str(p.get("style") or "")
+        excluded, reason = _classify_paragraph(style, text)
+        seg = Segment(
+            chapter_index=1, chapter_name=os.path.splitext(file_record.filename or "")[0],
+            source="table" if p.get("in_table") else "body", para_index=int(p.get("para_index") or 0),
+            text=text, style=style, excluded=excluded, exclude_reason=reason,
+            region="references" if reason == "reference" else ("table" if p.get("in_table") else "body"),
+        )
+        seg.mask = [True] * len(text) if excluded else build_segment_mask(text)
+        findings.extend(f.to_dict() for f in _run_all_rules(seg))
+
+    applied_ss = stylesheet_service.ensure_publisher_stylesheet(db, project_id=file_record.project_id) \
+        if file_record.project_id else None
+    sid = payload.get("stylesheet_id")
+    if sid and file_record.project_id:
+        applied_ss = db.query(ProjectStylesheet).filter(
+            ProjectStylesheet.id == int(sid), ProjectStylesheet.project_id == file_record.project_id,
+        ).first() or applied_ss
+    if findings and applied_ss is not None:
+        findings = stylesheet_service.apply_stylesheet_to_findings(findings, applied_ss)
+        findings = [f for f in findings if f.get("ce_status") not in ("compliant", "off")]
+    findings, _hidden = te_decisions_service.annotate(file_id, findings)
+    return {"findings": findings, "para_indexes": [int(p.get("para_index") or 0) for p in paragraphs]}
 
 
 # Excel export endpoints
@@ -6282,6 +6885,8 @@ async def api_v2_parse_docx_stylesheet(
         from app.processing.manuscript_core.parsers.docx_stylesheet_parser import DocxStylesheetParser
         parser = DocxStylesheetParser()
         result = parser.parse(content_bytes)
+        if isinstance(result, dict) and "matched_ce_rules" in result and isinstance(result["matched_ce_rules"], dict):
+            result["matched_ce_rules"] = {str(k): v for k, v in result["matched_ce_rules"].items()}
         return schemas_v2.DocxStylesheetParseResponse(**result)
     except Exception as e:
         logger.error(f"Failed to parse docx stylesheet: {e}", exc_info=True)
@@ -6290,6 +6895,179 @@ async def api_v2_parse_docx_stylesheet(
             code="PARSE_FAILED",
             message=f"Failed to parse editorial style sheet: {str(e)}",
         )
+
+
+@router.get("/projects/{project_id}/stylesheets/{stylesheet_id}/style-sheet.docx")
+def api_v2_download_style_sheet_docx(
+    project_id: int,
+    stylesheet_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """The S4C Editorial Style Sheet (.docx) of a stylesheet, built from its current stylesheet.json payload."""
+    from starlette.responses import Response
+    from app.domains.projects.models import Project
+    from app.services.stylesheet_docx_export import build_style_sheet_docx
+
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    ss = (
+        db.query(ProjectStylesheet)
+        .filter(ProjectStylesheet.id == stylesheet_id, ProjectStylesheet.project_id == project_id)
+        .first()
+    )
+    if not ss:
+        raise HTTPException(status_code=404, detail="Stylesheet not found.")
+    project = db.query(Project).filter(Project.id == project_id).first()
+    content = build_style_sheet_docx(stylesheet_service.stylesheet_json_payload(db, ss), project or {})
+    code = re.sub(r"[^A-Za-z0-9_\-]", "_", (project.project_code if project and project.project_code else f"stylesheet_{ss.id}"))
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{code}_Editorial_Style_Sheet.docx"'},
+    )
+
+
+# --- Import edits made to the Editorial Style Sheet (.docx) back into the stylesheet ---
+def _project_stylesheet_or_404(db: Session, project_id: int, stylesheet_id: int) -> ProjectStylesheet:
+    ss = (
+        db.query(ProjectStylesheet)
+        .filter(ProjectStylesheet.id == stylesheet_id, ProjectStylesheet.project_id == project_id)
+        .first()
+    )
+    if not ss:
+        raise HTTPException(status_code=404, detail="Stylesheet not found.")
+    return ss
+
+
+def _docx_import_source(db: Session, project_id: int, source: str, upload_token: str | None,
+                        filename: str | None) -> bytes:
+    if source == "upload":
+        content = stylesheet_service.load_docx_upload(upload_token or "")
+        if content is None:
+            raise HTTPException(status_code=410, detail="The uploaded file has expired. Upload it again.")
+        return content
+    path = stylesheet_service.ce_support_docx_path(db, project_id=project_id, filename=filename or "")
+    if not path:
+        raise HTTPException(status_code=404, detail="Style sheet .docx not found in CE support.")
+    with open(path, "rb") as f:
+        return f.read()
+
+
+@router.get(
+    "/projects/{project_id}/stylesheets/docx-import/pending",
+    response_model=schemas_v2.DocxImportPendingResponse,
+)
+def api_v2_docx_import_pending(
+    project_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Edited Editorial Style Sheets (.docx) in CE support with changes not yet reviewed."""
+    if not _require_cookie_user(user):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    items = stylesheet_service.docx_pending_changes(db, project_id=project_id)
+    return schemas_v2.DocxImportPendingResponse(items=items)
+
+
+@router.post(
+    "/projects/{project_id}/stylesheets/{stylesheet_id}/docx-import/preview",
+    response_model=schemas_v2.DocxImportPreviewResponse,
+)
+async def api_v2_docx_import_preview(
+    project_id: int,
+    stylesheet_id: int,
+    file: UploadFile | None = FastAPIFile(None),
+    source: str = Form("upload"),
+    filename: str | None = Form(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Changes between an edited .docx (uploaded, or found in CE support) and the stylesheet. Saves nothing."""
+    from app.services.stylesheet_docx_import import DocxImportError
+
+    if not _require_cookie_user(user):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    ss = _project_stylesheet_or_404(db, project_id, stylesheet_id)
+    token = None
+    if source == "upload":
+        if file is None or not (file.filename or "").lower().endswith(".docx"):
+            raise HTTPException(status_code=400, detail="Please upload a Microsoft Word document (.docx).")
+        content = await file.read()
+        if len(content) > 20 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="The file is larger than 20 MB.")
+        name = file.filename or "style_sheet.docx"
+    elif source == "ce_support":
+        content = _docx_import_source(db, project_id, source, None, filename)
+        name = filename or ""
+    else:
+        raise HTTPException(status_code=400, detail="source must be 'upload' or 'ce_support'.")
+    try:
+        result = stylesheet_service.preview_docx_import(db, ss, content)
+    except DocxImportError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.error("Style sheet .docx import preview failed: %s", exc, exc_info=True)
+        raise HTTPException(status_code=422, detail=f"Could not read the style sheet: {exc}")
+    if source == "upload":
+        token = stylesheet_service.store_docx_upload(content)
+    return schemas_v2.DocxImportPreviewResponse(
+        source=source, upload_token=token, filename=name, format=result["format"], stylesheet_id=ss.id,
+        exported_from_id=result.get("stylesheet_id"), base_hash=result.get("base_hash"),
+        current_hash=stylesheet_service._stylesheet_hash(ss), stale=result["stale"], snapshot=result["snapshot"],
+        changes=result["changes"], warnings=result["warnings"],
+    )
+
+
+@router.post(
+    "/projects/{project_id}/stylesheets/{stylesheet_id}/docx-import/apply",
+    response_model=schemas_v2.DocxImportApplyResponse,
+)
+def api_v2_docx_import_apply(
+    project_id: int,
+    stylesheet_id: int,
+    payload: schemas_v2.DocxImportApplyRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Apply the accepted changes; stylesheet.json and the .docx are regenerated."""
+    from app.services.stylesheet_docx_import import DocxImportError
+
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    ss = _project_stylesheet_or_404(db, project_id, stylesheet_id)
+    if not payload.accepted:
+        raise HTTPException(status_code=400, detail="Select at least one change to apply.")
+    content = _docx_import_source(db, project_id, payload.source, payload.upload_token, payload.filename)
+    try:
+        ss, applied = stylesheet_service.apply_docx_import(
+            db, ss, content, accepted=payload.accepted, resolutions=payload.resolutions,
+            source=payload.source, user_label=getattr(viewer, "username", "") or "",
+        )
+    except DocxImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return schemas_v2.DocxImportApplyResponse(
+        stylesheet=stylesheet_service._serialize_stylesheet(ss, db=db), applied=[c["id"] for c in applied],
+    )
+
+
+@router.post("/projects/{project_id}/stylesheets/{stylesheet_id}/docx-import/dismiss")
+def api_v2_docx_import_dismiss(
+    project_id: int,
+    stylesheet_id: int,
+    payload: schemas_v2.DocxImportDismissRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Stop reporting an edited .docx in CE support as pending, without changing the stylesheet."""
+    if not _require_cookie_user(user):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    ss = _project_stylesheet_or_404(db, project_id, stylesheet_id)
+    content = _docx_import_source(db, project_id, "ce_support", None, payload.filename)
+    stylesheet_service.mark_docx_handled(db, ss, stylesheet_service._sha256(content))
+    return {"status": "ok"}
 
 
 @router.get("/projects/{project_id}/stylesheets/{stylesheet_id}/export")
@@ -6441,6 +7219,7 @@ def api_v2_technical_apply(
             code="AUTH_REQUIRED",
             message="Not authenticated",
         )
+    _ensure_chapter_writable(db, viewer, file_id=file_id)
 
     try:
         _processing_check_permission(viewer, "technical")
@@ -6549,6 +7328,20 @@ def api_v2_get_file_xhtml(
     return {"content": content, "filename": file_record.filename}
 
 
+def _save_author(stage, viewer) -> str:
+    """Word author for new tracked changes: the review stage (S4c_TE …), else the login name."""
+    from app.core.review_stages import stage_author
+    return stage_author(stage, default=None) or getattr(viewer, "username", None) or "S4c"
+
+
+def _audit_save(db, viewer, file_id: int, payload) -> None:
+    detail = None if payload.track_changes is not False else "Track Changes OFF"
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=payload.stage, action="save" if detail is None else "edit_tc_off",
+        user=viewer, detail=detail,
+    )
+
+
 @router.post("/files/{file_id}/xhtml/save")
 def api_v2_save_file_xhtml(
     file_id: int,
@@ -6563,12 +7356,20 @@ def api_v2_save_file_xhtml(
             code="AUTH_REQUIRED",
             message="Not authenticated",
         )
+    _ensure_chapter_writable(db, viewer, file_id=file_id)
+    _editor_save_guard(db, viewer, file_id)
     try:
         result = structuring_review_service.save_xhtml_and_convert(
             db,
             file_id=file_id,
             html_content=payload.html_content,
-            username=viewer.username,
+            username=_save_author(payload.stage, viewer),
+            logger=logger,
+        )
+        _editor_save_done(db, viewer, file_id, result.get("file_id"))
+        _audit_save(db, viewer, file_id, payload)
+        structuring_review_service.invalidate_ref_review_cache(
+            structuring_review_service.resolve_processed_target(db, file_id=file_id)["processed_path"],
             logger=logger,
         )
         return {"status": "ok", "file_id": result["file_id"]}
@@ -6621,14 +7422,18 @@ def api_v2_save_file_xhtml_runs(
             code="AUTH_REQUIRED",
             message="Not authenticated",
         )
+    _ensure_chapter_writable(db, viewer, file_id=file_id)
+    _editor_save_guard(db, viewer, file_id)
     try:
         result = structuring_review_service.save_xhtml_delta_and_convert(
             db,
             file_id=file_id,
             html_content=payload.html_content,
-            username=viewer.username,
+            username=_save_author(payload.stage, viewer),
             logger=logger,
         )
+        _editor_save_done(db, viewer, file_id, result.get("file_id"))
+        _audit_save(db, viewer, file_id, payload)
         # Invalidate the reference review cache so next load is fresh
         structuring_review_service.invalidate_ref_review_cache(
             structuring_review_service.resolve_processed_target(db, file_id=file_id)["processed_path"],
@@ -6639,6 +7444,7 @@ def api_v2_save_file_xhtml_runs(
         raise
     except Exception as exc:
         logger.error(f"Unexpected error in delta save: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
 
 @router.get("/files/{file_id}/asset/{asset_path:path}")
 def api_v2_get_file_asset(
@@ -6787,23 +7593,66 @@ def api_v2_get_file_asset(
 # DOCX export pipeline can pair each highlighted range with its metadata.
 
 def _serialize_comment(c: "models.Comment") -> dict:
+    def _iso(d):
+        if not d:
+            return ""
+        return (d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d).isoformat()
     return {
         "comment_uuid": c.comment_uuid,
         "text": c.text or "",
         "author_id": c.author_id,
         "author_name": c.author_name or "",
-        "created_at": ((c.created_at.replace(tzinfo=timezone.utc).isoformat() if c.created_at.tzinfo is None else c.created_at.isoformat()) if c.created_at else ""),
-        "updated_at": ((c.updated_at.replace(tzinfo=timezone.utc).isoformat() if c.updated_at.tzinfo is None else c.updated_at.isoformat()) if c.updated_at else ""),
+        "created_at": _iso(c.created_at),
+        "updated_at": _iso(c.updated_at),
         "resolved": bool(c.resolved),
+        "parent_uuid": c.parent_uuid,
+        "origin": c.origin,
+        "stage": c.stage,
+        "created_by_name": c.created_by_name,
+        "word_date": c.word_date,
+        "deleted": c.deleted_at is not None,
+        "deleted_by_name": c.deleted_by_name,
+        "deleted_stage": c.deleted_stage,
     }
+
+
+def _comment_viewer(user):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    return viewer
+
+
+def _viewer_name(viewer) -> str:
+    return get_user_full_name(viewer) or getattr(viewer, "username", "") or ""
+
+
+def _comment_author(stage, viewer) -> str:
+    """Word author of a comment written on a review page: the stage name (S4c_TE ...)."""
+    from app.core.review_stages import stage_author
+    return stage_author(stage, default=None) or _viewer_name(viewer)
+
+
+def _get_comment(db, file_id: int, comment_uuid: str):
+    row = (
+        db.query(models.Comment)
+        .filter(models.Comment.file_id == file_id, models.Comment.comment_uuid == comment_uuid)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Comment not found")
+    return row
 
 
 @router.get("/files/{file_id}/comments")
 def api_v2_list_file_comments(
     file_id: int,
+    include_deleted: bool = False,
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
+    """All comments of the file: Word originals, page comments and replies (flat; replies
+    carry parent_uuid). Deleted comments only with include_deleted=1 (to restore them)."""
     viewer = _require_cookie_user(user)
     if not viewer:
         return _error_response(
@@ -6811,12 +7660,10 @@ def api_v2_list_file_comments(
             code="AUTH_REQUIRED",
             message="Not authenticated",
         )
-    rows = (
-        db.query(models.Comment)
-        .filter(models.Comment.file_id == file_id)
-        .order_by(models.Comment.created_at.asc(), models.Comment.id.asc())
-        .all()
-    )
+    q = db.query(models.Comment).filter(models.Comment.file_id == file_id)
+    if not include_deleted:
+        q = q.filter(models.Comment.deleted_at.is_(None))
+    rows = q.order_by(models.Comment.created_at.asc(), models.Comment.id.asc()).all()
     return {"comments": [_serialize_comment(c) for c in rows]}
 
 
@@ -6827,13 +7674,7 @@ def api_v2_create_file_comment(
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
-    viewer = _require_cookie_user(user)
-    if not viewer:
-        return _error_response(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            code="AUTH_REQUIRED",
-            message="Not authenticated",
-        )
+    viewer = _comment_viewer(user)
     if not db.query(models.File).filter(models.File.id == file_id).first():
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -6843,19 +7684,67 @@ def api_v2_create_file_comment(
         .first()
     )
     if existing:
-        # Idempotent create — return what's there. Lets the editor retry safely.
+        # Idempotent create - return what's there. Lets the editor retry safely.
         return _serialize_comment(existing)
 
+    from app.core.review_stages import normalize_stage
+    stage = normalize_stage(payload.stage)
     row = models.Comment(
         file_id=file_id,
         comment_uuid=payload.comment_uuid,
         text=payload.text or "",
         author_id=getattr(viewer, "id", None),
-        author_name=get_user_full_name(viewer) or getattr(viewer, "username", "") or "",
+        author_name=_comment_author(payload.stage, viewer),
+        created_by_name=_viewer_name(viewer),
+        origin=f"page:{stage}" if stage else "page",
+        stage=stage,
     )
     db.add(row)
     db.commit()
     db.refresh(row)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=stage, action="add_comment", user=viewer, comment_uuid=row.comment_uuid)
+    return _serialize_comment(row)
+
+
+@router.post("/files/{file_id}/comments/{comment_uuid}/replies")
+def api_v2_reply_file_comment(
+    file_id: int,
+    comment_uuid: str,
+    payload: schemas_v2.CommentReplyRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Reply to a comment (Word shows it as a reply under the comment)."""
+    viewer = _comment_viewer(user)
+    parent = _get_comment(db, file_id, comment_uuid)
+    if parent.parent_uuid:  # reply to a reply -> same thread
+        parent = _get_comment(db, file_id, parent.parent_uuid)
+    existing = (
+        db.query(models.Comment)
+        .filter(models.Comment.file_id == file_id, models.Comment.comment_uuid == payload.comment_uuid)
+        .first()
+    )
+    if existing:
+        return _serialize_comment(existing)
+    from app.core.review_stages import normalize_stage
+    stage = normalize_stage(payload.stage)
+    row = models.Comment(
+        file_id=file_id,
+        comment_uuid=payload.comment_uuid,
+        text=payload.text or "",
+        author_id=getattr(viewer, "id", None),
+        author_name=_comment_author(payload.stage, viewer),
+        created_by_name=_viewer_name(viewer),
+        origin=f"page:{stage}" if stage else "page",
+        stage=stage,
+        parent_uuid=parent.comment_uuid,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=stage, action="reply", user=viewer, comment_uuid=row.comment_uuid)
     return _serialize_comment(row)
 
 
@@ -6867,26 +7756,18 @@ def api_v2_update_file_comment(
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
-    viewer = _require_cookie_user(user)
-    if not viewer:
-        return _error_response(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            code="AUTH_REQUIRED",
-            message="Not authenticated",
-        )
-    row = (
-        db.query(models.Comment)
-        .filter(models.Comment.file_id == file_id, models.Comment.comment_uuid == comment_uuid)
-        .first()
-    )
-    if not row:
-        raise HTTPException(status_code=404, detail="Comment not found")
+    viewer = _comment_viewer(user)
+    row = _get_comment(db, file_id, comment_uuid)
+    action = "edit_comment"
     if payload.text is not None:
         row.text = payload.text
     if payload.resolved is not None:
         row.resolved = payload.resolved
+        action = "resolve" if payload.resolved else "reopen"
     db.commit()
     db.refresh(row)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=payload.stage, action=action, user=viewer, comment_uuid=comment_uuid)
     return _serialize_comment(row)
 
 
@@ -6894,16 +7775,13 @@ def api_v2_update_file_comment(
 def api_v2_delete_file_comment(
     file_id: int,
     comment_uuid: str,
+    stage: str | None = None,
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
-    viewer = _require_cookie_user(user)
-    if not viewer:
-        return _error_response(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            code="AUTH_REQUIRED",
-            message="Not authenticated",
-        )
+    """Soft delete (any page may delete any comment, also the author's): the comment and its
+    replies leave the Word file on the next save, and can be restored until export."""
+    viewer = _comment_viewer(user)
     row = (
         db.query(models.Comment)
         .filter(models.Comment.file_id == file_id, models.Comment.comment_uuid == comment_uuid)
@@ -6911,9 +7789,116 @@ def api_v2_delete_file_comment(
     )
     if not row:
         return {"status": "ok"}
-    db.delete(row)
+    from app.core.review_stages import normalize_stage
+    now = datetime.now(timezone.utc)
+    who = _viewer_name(viewer)
+    replies = (
+        db.query(models.Comment)
+        .filter(models.Comment.file_id == file_id, models.Comment.parent_uuid == comment_uuid,
+                models.Comment.deleted_at.is_(None))
+        .all()
+    )
+    for r in [row, *replies]:
+        if r.deleted_at is None:
+            r.deleted_at = now
+            r.deleted_by_name = who
+            r.deleted_stage = normalize_stage(stage)
     db.commit()
-    return {"status": "ok"}
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=stage, action="delete_comment", user=viewer, comment_uuid=comment_uuid,
+        detail=f"by {row.author_name}" if row.author_name else None)
+    return {"status": "ok", "deleted": [r.comment_uuid for r in [row, *replies]]}
+
+
+@router.post("/files/{file_id}/comments/{comment_uuid}/restore")
+def api_v2_restore_file_comment(
+    file_id: int,
+    comment_uuid: str,
+    stage: str | None = None,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Undo a delete (until the file is exported): the comment and the replies deleted with it."""
+    viewer = _comment_viewer(user)
+    row = _get_comment(db, file_id, comment_uuid)
+    stamp = row.deleted_at
+    restored = [row]
+    if stamp is not None:
+        restored += (
+            db.query(models.Comment)
+            .filter(models.Comment.file_id == file_id, models.Comment.parent_uuid == comment_uuid,
+                    models.Comment.deleted_at == stamp)
+            .all()
+        )
+    for r in restored:
+        r.deleted_at = None
+        r.deleted_by_name = None
+        r.deleted_stage = None
+    db.commit()
+    db.refresh(row)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=stage, action="restore_comment", user=viewer, comment_uuid=comment_uuid)
+    return _serialize_comment(row)
+
+
+@router.get("/files/{file_id}/review-history")
+def api_v2_review_history(
+    file_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Stage history: who did what on which review page (newest first)."""
+    _comment_viewer(user)
+    from app.core.review_stages import STAGE_AUTHOR, STAGE_LABEL
+
+    def _iso(d):
+        if not d:
+            return ""
+        return (d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d).isoformat()
+
+    rows = (
+        db.query(models.ReviewChangeAudit)
+        .filter(models.ReviewChangeAudit.file_id == file_id)
+        .order_by(models.ReviewChangeAudit.at.desc(), models.ReviewChangeAudit.id.desc())
+        .limit(500)
+        .all()
+    )
+    return {"events": [{
+        "stage": r.stage,
+        "stage_label": STAGE_LABEL.get(r.stage or "", r.stage or ""),
+        "stage_author": STAGE_AUTHOR.get(r.stage or ""),
+        "action": r.action,
+        "comment_uuid": r.comment_uuid,
+        "change_id": r.change_id,
+        "detail": r.detail,
+        "user_name": r.user_name,
+        "at": _iso(r.at),
+    } for r in rows]}
+
+
+@router.post("/files/{file_id}/changes/resolve")
+def api_v2_resolve_tracked_changes(
+    file_id: int,
+    payload: schemas_v2.ChangesResolveRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Accept or reject tracked changes in the saved .docx (for files that are not open in an
+    editor), selected by Word revision id, author or stage. Creates a new file version."""
+    viewer = _comment_viewer(user)
+    _ensure_chapter_writable(db, viewer, file_id=file_id)
+    result = structuring_review_service.resolve_tracked_changes(
+        db, file_id=file_id, action=payload.action, change_ids=payload.change_ids, authors=payload.authors,
+        stages=payload.stages, user=viewer, logger=logger,
+    )
+    detail = f"{result.get('count', 0)} change(s)"
+    if payload.authors:
+        detail += " by " + ", ".join(payload.authors)
+    if payload.stages:
+        detail += " of stage " + ", ".join(payload.stages)
+    structuring_review_service.record_review_audit(
+        db, file_id=file_id, stage=payload.stage, action=payload.action, user=viewer, detail=detail)
+    return result
 
 
 def _para_to_html(para) -> str:
@@ -7078,6 +8063,7 @@ def api_v2_structuring_review(
             file_id=file_id,
             collabora_public_url=COLLABORA_PUBLIC_URL,
             wopi_base_url=WOPI_BASE_URL,
+            access_token=_editor_token(db, viewer, file_id),
             extract_document_structure_func=extract_document_structure,
             get_rules_loader_func=get_rules_loader,
         )
@@ -7143,6 +8129,7 @@ def api_v2_structuring_save(
             code="AUTH_REQUIRED",
             message="Unauthorized",
         )
+    _editor_save_guard(db, viewer, file_id)
 
     try:
         resolved = structuring_review_service.resolve_processed_target(db, file_id=file_id)
@@ -7153,6 +8140,7 @@ def api_v2_structuring_save(
             update_document_structure_func=update_document_structure,
             logger=logger,
         )
+        _editor_save_done(db, viewer, file_id)
     except HTTPException as exc:
         code = "STRUCTURING_SAVE_FAILED"
         detail_message = str(exc.detail)
@@ -7299,16 +8287,22 @@ def api_v2_reference_save(
             code="AUTH_REQUIRED",
             message="Unauthorized",
         )
+    _editor_save_guard(db, viewer, file_id)
 
     try:
         resolved = structuring_review_service.resolve_processed_target(db, file_id=file_id)
-        structuring_review_service.save_xhtml_delta_and_convert(
+        save_result = structuring_review_service.save_xhtml_delta_and_convert(
             db,
             file_id=file_id,
             html_content=payload.html_content,
-            username=viewer.username,
+            # Reference Validation stage: new changes are signed S4c_Reference
+            username=_save_author(payload.stage or "reference", viewer),
             logger=logger,
         )
+        _editor_save_done(db, viewer, file_id, (save_result or {}).get("file_id"))
+        if payload.stage is None:
+            payload.stage = "reference"
+        _audit_save(db, viewer, file_id, payload)
         # Invalidate the reference review cache so next load is fresh
         structuring_review_service.invalidate_ref_review_cache(
             resolved["processed_path"],
@@ -7443,7 +8437,7 @@ def api_v2_reference_edit(
             resolved["processed_path"],
             ref_number=ref_number,
             new_text=payload.new_text,
-            author=get_user_full_name(viewer) or viewer.username or "reviewer",
+            author="S4c_Reference",  # Reference Validation stage (app/core/review_stages.py)
             track_changes=payload.track_changes,
         )
     except ValueError as exc:
@@ -8329,7 +9323,14 @@ def api_v2_list_chapters(db: Session = Depends(database.get_db), user=Depends(ge
     from sqlalchemy import select
     if has_permission(viewer, "view_all_chapters"):
         return list(db.execute(select(ChapterInfo)).scalars().all())
-    return list(db.execute(select(ChapterInfo).where(ChapterInfo.current_assignee_name == viewer.username)).scalars().all())
+    from app.domains.workflow import access as wf_access
+    owned = wf_access.visible_stage_names(db, viewer)
+    if owned is None:
+        return list(db.execute(select(ChapterInfo)).scalars().all())
+    cond = ChapterInfo.current_assignee_name == viewer.username
+    if owned:
+        cond = or_(cond, ChapterInfo.stage_name.in_(owned))
+    return list(db.execute(select(ChapterInfo).where(cond)).scalars().all())
 
 @router.get("/chapters/{chapter_id}", response_model=ChapterInfoResponse)
 def api_v2_get_chapter_by_id(chapter_id: int, db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
@@ -8348,7 +9349,8 @@ def api_v2_get_chapter_by_id(chapter_id: int, db: Session = Depends(database.get
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found")
 
-    if has_permission(viewer, "view_all_chapters") or chapter.current_assignee_name == viewer.username:
+    from app.domains.workflow import access as wf_access
+    if wf_access.can_view_chapter(db, viewer, chapter):
         return chapter
 
     c_name = (chapter.chapters or "").strip()
@@ -8408,7 +9410,13 @@ def api_v2_get_chapters_by_project(project: str, db: Session = Depends(database.
         return list(db.execute(select(ChapterInfo).where(ChapterInfo.project == project)).scalars().all())
 
     all_proj_chapters = list(db.execute(select(ChapterInfo).where(ChapterInfo.project == project)).scalars().all())
+    from app.domains.workflow import access as wf_access
+    owned = wf_access.visible_stage_names(db, viewer)
+    if owned is None:
+        return all_proj_chapters
     assigned = [c for c in all_proj_chapters if c.current_assignee_name == viewer.username]
+    # stage owners / leads also see the chapters currently in their stages
+    assigned += [c for c in all_proj_chapters if c.stage_name in owned and c.current_assignee_name != viewer.username]
     assigned_ids = {c.id for c in assigned}
 
     assigned_nums = set()
@@ -9291,7 +10299,7 @@ def api_v2_sync_chapters(project_id: int, db: Session = Depends(database.get_db)
     existing_nums = {ci.chapters for ci in db.query(ChapterInfo).filter(ChapterInfo.project == project.code).all()}
     created = 0
     for ch in cms_chapters:
-        if ch.chapters and ch.chapters not in existing_nums:
+        if ch.chapters and ch.chapters.strip().lower() != "ce support" and ch.chapters not in existing_nums:
             wf_name, start_stage = resolve_track_workflow(db, project, ch.chapters)
             db.add(ChapterInfo(
                 client=project.division_code or "",
@@ -9309,6 +10317,8 @@ def api_v2_sync_chapters(project_id: int, db: Session = Depends(database.get_db)
             ))
             existing_nums.add(ch.chapters)
             created += 1
+    db.flush()
+    chapter_service.sync_project_chapter_count(db, project)
     db.commit()
     return {"synced": created, "total_chapters": len(cms_chapters)}
 
@@ -9464,15 +10474,40 @@ class StageRevertRequest(BaseModel):
     target_stage: Optional[str] = None
     remarks: Optional[str] = None
 
-def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -> Optional[dict]:
+def _get_stage_notification_config(client_name: str, stage_name: str, workflow_name: Optional[str] = None, db=None) -> Optional[dict]:
     import json
     import os
 
-    # 1. Check PostgreSQL DB first for customer override
+    wf_clean = workflow_name.strip() if workflow_name and workflow_name.strip() else None
+
+    # 1. Check PostgreSQL DB first for customer override (matching workflow first, then general)
     if db and client_name:
         try:
             from app.domains.workflow.models import StageTransitionConfig
-            db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == client_name.strip()).first()
+            
+            db_rec = None
+            if wf_clean:
+                db_rec = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == client_name.strip(),
+                        StageTransitionConfig.workflow_name == wf_clean
+                    )
+                    .first()
+                )
+
+            if not db_rec:
+                db_rec = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == client_name.strip(),
+                        (StageTransitionConfig.workflow_name.is_(None) | (StageTransitionConfig.workflow_name == ""))
+                    )
+                    .first()
+                )
+            if not db_rec:
+                db_rec = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == client_name.strip()).first()
+
             if db_rec and db_rec.stages_config:
                 if stage_name in db_rec.stages_config:
                     cfg = db_rec.stages_config.get(stage_name)
@@ -9501,33 +10536,32 @@ def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -
         except Exception as e:
             print(f"Error reading DB stage notification config for {client_name}: {e}")
 
-    config_dir = os.path.join(os.path.dirname(__file__), "..", "config", "stage_transition")
-    
-    # 2. Try client config file on disk
-    if client_name:
-        client_file = f"{client_name.strip()}.json"
-        client_config_path = os.path.join(config_dir, client_file)
-        if os.path.exists(client_config_path):
-            try:
-                with open(client_config_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if stage_name in data:
-                    stage_cfg = data.get(stage_name)
-                    # If explicitly disabled for this client, do NOT send email and do NOT fall back to default
-                    if stage_cfg and stage_cfg.get("enabled", True) is False:
-                        return None
-                    return stage_cfg
-                else:
-                    # Client has custom config file and this stage was deleted/removed from it
-                    return None
-            except Exception as e:
-                print(f"Error loading stage notification config for client {client_name}: {e}")
-
-    # 3. Check DB default template
+    # 2. Check DB default template (matching workflow first, then general default)
     if db:
         try:
             from app.domains.workflow.models import StageTransitionConfig
-            db_default = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == "default").first()
+            db_default = None
+            if wf_clean:
+                db_default = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == "default",
+                        StageTransitionConfig.workflow_name == wf_clean
+                    )
+                    .first()
+                )
+            if not db_default:
+                db_default = (
+                    db.query(StageTransitionConfig)
+                    .filter(
+                        StageTransitionConfig.client_code == "default",
+                        (StageTransitionConfig.workflow_name.is_(None) | (StageTransitionConfig.workflow_name == ""))
+                    )
+                    .first()
+                )
+            if not db_default:
+                db_default = db.query(StageTransitionConfig).filter(StageTransitionConfig.client_code == "default").first()
+
             if db_default and db_default.stages_config:
                 stage_cfg = db_default.stages_config.get(stage_name)
                 if stage_cfg and stage_cfg.get("enabled", True) is False:
@@ -9536,20 +10570,7 @@ def _get_stage_notification_config(client_name: str, stage_name: str, db=None) -
                     return stage_cfg
         except Exception as e:
             print(f"Error reading DB default stage notification config: {e}")
-                
-    # 4. Try default config file on disk
-    default_config_path = os.path.join(config_dir, "default.json")
-    if os.path.exists(default_config_path):
-        try:
-            with open(default_config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            stage_cfg = data.get(stage_name)
-            if stage_cfg and stage_cfg.get("enabled", True) is False:
-                return None
-            return stage_cfg
-        except Exception as e:
-            print(f"Error loading default stage notification config: {e}")
-            
+
     return None
 
 def _extract_stage_owner_recipients(stage_cfg: Optional[dict], db=None) -> tuple[list[str], Optional[str], Optional[str], Optional[str]]:
@@ -9612,11 +10633,11 @@ def _resolve_placeholders(text: str, chapter, project, client, current_stage: st
         "{project_code}": getattr(chapter, "project", None) or getattr(project, "project_code", "") or "",
         "{client_name}": client_display,
         "{customer_name}": client_display,
-        "{author_email}": getattr(project, "customer_contact", None) or getattr(client, "email", None) or "author@example.com",
-        "{client_email}": getattr(client, "email", None) or "client@example.com",
-        "{languageediting_team_email}": "languageediting_team@example.com",
-        "{pre_editing_team_email}": "pre_editing_team@example.com",
-        "{next_stage_team_email}": f"{next_stage.lower().replace(' ', '_').replace('-', '_').replace('+', '')}_team@example.com",
+        "{author_email}": getattr(project, "customer_contact", None) or getattr(client, "email", None) or "",
+        "{client_email}": getattr(client, "email", None) or "",
+        "{languageediting_team_email}": "",
+        "{pre_editing_team_email}": "",
+        "{next_stage_team_email}": "",
     }
     if extra_placeholders:
         placeholders.update(extra_placeholders)
@@ -10084,20 +11105,23 @@ def _resolve_transition_extra_vars(
     current_stage: str,
     next_stage: str,
     project,
-    chapter
+    chapter,
+    workflow_name: Optional[str] = None
 ) -> dict:
     from app.domains.auth.models import User
     from sqlalchemy import select
 
+    wf_name = workflow_name or getattr(project, "workflow_name", None) or getattr(chapter, "workflow_name", None)
+
     # Next Stage Owner and Group DL
-    next_stage_cfg = _get_stage_notification_config(client_identifier, next_stage, db=db)
+    next_stage_cfg = _get_stage_notification_config(client_identifier, next_stage, workflow_name=wf_name, db=db)
     next_emails, next_lead_email, next_group_email, next_lead_username = _extract_stage_owner_recipients(next_stage_cfg, db=db)
 
     # Current Stage Owner and Group DL
-    curr_stage_cfg = _get_stage_notification_config(client_identifier, current_stage, db=db)
+    curr_stage_cfg = _get_stage_notification_config(client_identifier, current_stage, workflow_name=wf_name, db=db)
     curr_emails, curr_lead_email, curr_group_email, curr_lead_username = _extract_stage_owner_recipients(curr_stage_cfg, db=db)
 
-    # Resolve Project Manager
+    # Resolve Project Manager & Hybrid Project Manager
     pm_email = None
     pm_name = "Project Manager"
     pm_username = getattr(project, "project_manager", None) or getattr(chapter, "project_manager_name", None)
@@ -10108,11 +11132,25 @@ def _resolve_transition_extra_vars(
             full_n = f"{pm_user.first_name or ''} {pm_user.last_name or ''}".strip()
             pm_name = full_n if full_n else pm_user.username
 
+    hybrid_pm_email = None
+    hybrid_pm_name = ""
+    hybrid_pm_username = getattr(project, "hybrid_project_manager", None)
+    if hybrid_pm_username:
+        h_user = db.execute(select(User).where(User.username == hybrid_pm_username)).scalars().first()
+        if h_user:
+            hybrid_pm_email = h_user.email
+            full_hn = f"{h_user.first_name or ''} {h_user.last_name or ''}".strip()
+            hybrid_pm_name = full_hn if full_hn else h_user.username
+
+    # Combine all PM emails (primary PM + hybrid PM)
+    all_pm_emails = [e for e in [pm_email, hybrid_pm_email] if e]
+    all_pm_emails_str = ", ".join(all_pm_emails) if all_pm_emails else (pm_email or "")
+
     # Fallback team email for next stage
-    def_next_team = f"{next_stage.lower().replace(' ', '_').replace('-', '_').replace('+', '')}_team@example.com" if next_stage else "team@example.com"
+    def_next_team = None
     if not next_emails:
-        next_emails = [def_next_team]
-        next_group_email = def_next_team
+        next_emails = []
+        next_group_email = None
 
     # Resolve display names for stage leads
     curr_owner_display = curr_lead_username or f"{current_stage} Team"
@@ -10130,16 +11168,19 @@ def _resolve_transition_extra_vars(
             next_owner_display = fn if fn else u_obj.username
 
     return {
-        "{next_stage_owner_emails}": ", ".join(next_emails) if next_emails else def_next_team,
-        "{next_stage_owner_email}": next_lead_email or (next_emails[0] if next_emails else def_next_team),
-        "{next_stage_group_email}": next_group_email or (next_emails[-1] if next_emails else def_next_team),
+        "{next_stage_owner_emails}": ", ".join(next_emails) if next_emails else "",
+        "{next_stage_owner_email}": next_lead_email or (next_emails[0] if next_emails else ""),
+        "{next_stage_group_email}": next_group_email or (next_emails[-1] if next_emails else ""),
+        "{next_stage_team_email}": next_group_email or (next_emails[-1] if next_emails else ""),
         "{stage_owner_emails}": ", ".join(curr_emails) if curr_emails else "",
         "{stage_owner_email}": curr_lead_email or (curr_emails[0] if curr_emails else ""),
         "{stage_group_email}": curr_group_email or (curr_emails[-1] if curr_emails else ""),
         "{stage_owner_name}": curr_owner_display,
         "{next_stage_owner_name}": next_owner_display,
-        "{project_manager_email}": pm_email or "",
+        "{project_manager_email}": all_pm_emails_str,
         "{project_manager_name}": pm_name,
+        "{hybrid_project_manager_email}": hybrid_pm_email or "",
+        "{hybrid_project_manager_name}": hybrid_pm_name,
     }
 
 
@@ -10188,12 +11229,13 @@ def api_v2_get_chapter_transition_config(
     client_name = project.client_name if project else chapter.client
     client_identifier = client.division if (client and client.division) else client_name
     current_stage = chapter.stage_name or ""
+    ch_workflow = getattr(project, "workflow_name", None) or getattr(chapter, "workflow_name", None)
     
-    cfg = _get_stage_notification_config(client_identifier, current_stage, db=db)
+    cfg = _get_stage_notification_config(client_identifier, current_stage, workflow_name=ch_workflow, db=db)
     if not cfg:
         return TransitionConfigResponse(has_config=False)
 
-    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage, next_stage, project, chapter)
+    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage, next_stage, project, chapter, workflow_name=ch_workflow)
     raw_to = cfg.get("to", []) or ["{next_stage_owner_emails}"]
     to_resolved = _expand_and_clean_recipients(raw_to, chapter, project, client, current_stage, next_stage, extra_vars)
     raw_cc = cfg.get("cc", [])
@@ -10279,7 +11321,7 @@ def api_v2_chapter_transition_email(
     from sqlalchemy import select
     from app.domains.workflow.models import ChapterInfo, WorkflowMaster
     from app.domains.projects.models import Project
-    from app.domains.workflow.api_v1 import stage_transition as internal_stage_transition, TransitionPayload
+    from app.domains.workflow import stage_service
     import smtplib
     from email.mime.text import MIMEText
     from email.mime.multipart import MIMEMultipart
@@ -10299,13 +11341,11 @@ def api_v2_chapter_transition_email(
         client = db.execute(select(Client).where(Client.id == project.client_id)).scalars().first()
         
     # Execute stage transition
-    transition_payload = TransitionPayload(
-        from_stage=payload.from_stage,
-        to_stage=payload.to_stage,
-        dt=payload.dt
+    # Transition stage details table (lenient: chapters without a planned row still move)
+    stage_service.transition_stage(
+        db, project=project_code, chapters=chapter.chapters, from_stage=payload.from_stage,
+        to_stage=payload.to_stage, dt=payload.dt, actor=getattr(user, "username", None), strict=False,
     )
-    # Transition stage details table
-    internal_stage_transition(project_code, chapter.chapters, transition_payload, db=db)
     
     # Update ChapterInfo table
     chapter.stage_name = payload.to_stage
@@ -10697,12 +11737,13 @@ def api_v2_bulk_transition_config(
     current_stage_label = first_ch.stage_name or ""
     sample_next_stage = previews[0].next_stage or ""
     sample_due_date = previews[0].next_stage_due_date if previews else None
+    first_wf = previews[0].workflow_name if previews else None
 
-    cfg = _get_stage_notification_config(client_identifier, current_stage_label, db=db)
+    cfg = _get_stage_notification_config(client_identifier, current_stage_label, workflow_name=first_wf, db=db)
     if not cfg:
         return schemas_v2.BulkTransitionConfigResponse(has_config=False, chapters=previews, next_stage_due_date=sample_due_date)
 
-    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch)
+    extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch, workflow_name=first_wf)
     raw_to = cfg.get("to", []) or ["{next_stage_owner_emails}"]
     to_resolved = _expand_and_clean_recipients(raw_to, first_ch, first_project, first_client, current_stage_label, sample_next_stage, extra_vars)
     raw_cc = cfg.get("cc", [])
@@ -10757,7 +11798,7 @@ def api_v2_bulk_transition_execute(
     from sqlalchemy import select
     from app.domains.workflow.models import ChapterInfo, WorkflowMaster
     from app.domains.projects.models import Project
-    from app.domains.workflow.api_v1 import stage_transition as internal_stage_transition, TransitionPayload
+    from app.domains.workflow import stage_service
     import smtplib
     from email.mime.text import MIMEText
     from email.mime.multipart import MIMEMultipart
@@ -10810,12 +11851,11 @@ def api_v2_bulk_transition_execute(
         if not next_stage_name:
             continue
 
-        t_payload = TransitionPayload(
-            from_stage=current_stage,
-            to_stage=next_stage_name,
-        )
         try:
-            internal_stage_transition(project_code, ch.chapters, t_payload, db=db)
+            stage_service.transition_stage(
+                db, project=project_code, chapters=ch.chapters, from_stage=current_stage,
+                to_stage=next_stage_name, actor=getattr(user, "username", None), strict=False,
+            )
         except Exception as err:
             logging.error("Failed internal stage transition for chapter %s: %s", ch.chapters, err)
 
@@ -10867,10 +11907,11 @@ def api_v2_bulk_transition_execute(
             client_identifier = first_client.division if (first_client and first_client.division) else client_name
             current_stage_label = transitioned_chapters[0]["from_stage"] if transitioned_chapters else (first_ch.stage_name or "")
             sample_next_stage = transitioned_chapters[0]["to_stage"] if transitioned_chapters else ""
+            ch_workflow = getattr(first_project, "workflow_name", None) or getattr(first_ch, "workflow_name", None)
 
-            cfg = _get_stage_notification_config(client_identifier, current_stage_label, db=db)
+            cfg = _get_stage_notification_config(client_identifier, current_stage_label, workflow_name=ch_workflow, db=db)
             if cfg:
-                extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch)
+                extra_vars = _resolve_transition_extra_vars(db, client_identifier, current_stage_label, sample_next_stage, first_project, first_ch, workflow_name=ch_workflow)
 
                 raw_to = payload.to_emails if payload.to_emails else (cfg.get("to", []) or ["{next_stage_owner_emails}"])
                 raw_cc = payload.cc_emails if payload.cc_emails else cfg.get("cc", [])
@@ -11355,7 +12396,7 @@ def api_v2_finalize_mapping(
         ci.chapters for ci in db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code).all()
     }
     for _ch in all_cms_chapters:
-        if _ch.chapters and _ch.chapters not in existing_ci_nums:
+        if _ch.chapters and _ch.chapters.strip().lower() != "ce support" and _ch.chapters not in existing_ci_nums:
             wf_name, start_stage = resolve_track_workflow(db, project, _ch.chapters)
             db.add(_ChapterInfo(
                 client=project.division_code or "",
@@ -11372,6 +12413,8 @@ def api_v2_finalize_mapping(
                 project_manager_name=getattr(project, "project_manager", None) or None,
             ))
             existing_ci_nums.add(_ch.chapters)
+    db.flush()
+    total_chapters = chapter_service.sync_project_chapter_count(db, project)
     db.commit()
 
     # Extract word count and manuscript pages from docx files
@@ -11440,9 +12483,7 @@ def api_v2_finalize_mapping(
     except Exception:
         pass
 
-    # Count actual chapters created
-    total_chapters = db.query(models.Chapter).filter(models.Chapter.project == project.project_code).count()
-
+    # Return synced countable chapter count
     return {"message": "Files mapped and chapters created.", "created_chapters": total_chapters}
 
 
@@ -11573,6 +12614,321 @@ def api_v2_chapter_bulk_download(
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{safe_filename}_bulk.zip"'}
     )
+
+
+# ── Project Bulk Download & Summary ──────────────────────────────────────────
+
+@router.get(
+    "/projects/{project_id}/bulk-files-summary",
+    response_model=schemas_v2.ProjectBulkFilesSummaryResponse,
+)
+def api_v2_get_project_bulk_files_summary(
+    project_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="AUTH_REQUIRED",
+            message="Authentication required.",
+        )
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="PROJECT_NOT_FOUND",
+            message="Project not found.",
+        )
+
+    # Fetch project chapters (excluding "Final files" pseudo-chapter)
+    chapters = (
+        db.query(models.ChapterInfo)
+        .filter(
+            models.ChapterInfo.project == project.project_code,
+            ~models.ChapterInfo.chapters.ilike("final files"),
+        )
+        .all()
+    )
+
+    # Single grouped count query
+    counts_query = (
+        db.query(
+            models.File.chapter_id,
+            models.File.category,
+            func.count(models.File.id).label("cnt"),
+        )
+        .filter(
+            models.File.project_id == project.id,
+            models.File.chapter_id.isnot(None),
+        )
+        .group_by(models.File.chapter_id, models.File.category)
+        .all()
+    )
+
+    from app.services.file_service import CATEGORY_TO_LABEL
+    counts_by_chapter: dict[int, dict[str, int]] = {}
+    for ch_id, cat, cnt in counts_query:
+        if ch_id not in counts_by_chapter:
+            counts_by_chapter[ch_id] = {
+                "Manuscript": 0,
+                "XML": 0,
+                "InDesign": 0,
+                "Proof": 0,
+                "Final Delivery": 0,
+                "Art": 0,
+            }
+        folder_label = CATEGORY_TO_LABEL.get(cat, cat)
+        counts_by_chapter[ch_id][folder_label] = counts_by_chapter[ch_id].get(folder_label, 0) + cnt
+
+    result_chapters = []
+    for ch in chapters:
+        c_map = counts_by_chapter.get(
+            ch.id,
+            {
+                "Manuscript": 0,
+                "XML": 0,
+                "InDesign": 0,
+                "Proof": 0,
+                "Final Delivery": 0,
+                "Art": 0,
+            },
+        )
+        result_chapters.append(
+            schemas_v2.ChapterFilesSummaryItem(
+                chapter_id=ch.id,
+                number=ch.chapters,
+                title=ch.chapter_title,
+                counts=c_map,
+            )
+        )
+
+    return schemas_v2.ProjectBulkFilesSummaryResponse(chapters=result_chapters)
+
+
+@router.post("/projects/{project_id}/bulk-download")
+def api_v2_project_bulk_download(
+    project_id: int,
+    payload: schemas_v2.ProjectBulkDownloadRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    import os
+    import tempfile
+    import zipfile
+    from starlette.background import BackgroundTask
+    from app.services.file_service import normalize_category, get_file_for_download, CATEGORY_TO_LABEL
+
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="AUTH_REQUIRED",
+            message="Authentication required.",
+        )
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="PROJECT_NOT_FOUND",
+            message="Project not found.",
+        )
+
+    if not payload.chapter_ids or not payload.categories:
+        return _error_response(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="NO_FILES",
+            message="No chapters or categories selected.",
+        )
+
+    # Validate chapter_ids belong to this project
+    chapters = (
+        db.query(models.ChapterInfo)
+        .filter(
+            models.ChapterInfo.project == project.project_code,
+            models.ChapterInfo.id.in_(payload.chapter_ids),
+        )
+        .all()
+    )
+    if not chapters:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_CHAPTERS",
+            message="None of the specified chapters belong to this project.",
+        )
+
+    chapters_map = {ch.id: ch for ch in chapters}
+
+    # Normalize categories
+    normalized_categories = {normalize_category(c) for c in payload.categories}
+
+    # Query latest active files (FileVersion records are excluded)
+    files = (
+        db.query(models.File)
+        .filter(
+            models.File.project_id == project.id,
+            models.File.chapter_id.in_(chapters_map.keys()),
+            models.File.category.in_(normalized_categories),
+        )
+        .all()
+    )
+
+    if not files:
+        return _error_response(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="NO_FILES",
+            message="No files found matching the selected chapters and categories.",
+        )
+
+    fd, temp_zip_path = tempfile.mkstemp(suffix=".zip", prefix="proj_bulk_")
+    os.close(fd)
+
+    added_files = 0
+    missing_files = []
+
+    try:
+        with zipfile.ZipFile(temp_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for file_rec in files:
+                ch = chapters_map.get(file_rec.chapter_id)
+                chap_name = ch.chapters if ch else str(file_rec.chapter_id)
+                if chap_name.isdigit():
+                    chap_folder = f"{int(chap_name):02d}"
+                else:
+                    chap_folder = chap_name
+
+                folder_label = CATEGORY_TO_LABEL.get(file_rec.category, file_rec.category)
+                arcname = f"{chap_folder}/{folder_label}/{file_rec.filename}"
+
+                # Resolve physical path
+                resolved = get_file_for_download(db, file_id=file_rec.id)
+                if resolved and hasattr(resolved, "physical_path") and resolved.physical_path and os.path.exists(resolved.physical_path):
+                    zf.write(resolved.physical_path, arcname)
+                    added_files += 1
+                else:
+                    missing_files.append(arcname)
+
+            if missing_files:
+                missing_report = (
+                    "The following files are registered in the database but could not be located on disk:\n\n"
+                    + "\n".join(f"- {m}" for m in missing_files)
+                    + "\n"
+                )
+                zf.writestr("_missing_files.txt", missing_report)
+
+        if added_files == 0:
+            if os.path.exists(temp_zip_path):
+                os.unlink(temp_zip_path)
+            return _error_response(
+                status_code=status.HTTP_404_NOT_FOUND,
+                code="NO_FILES",
+                message="None of the matched files could be located on disk.",
+            )
+
+        cleanup = BackgroundTask(lambda: os.path.exists(temp_zip_path) and os.unlink(temp_zip_path))
+        date_str = datetime.now().strftime("%Y%m%d")
+        safe_code = (project.project_code or project.code or f"project_{project.id}").replace(" ", "_")
+        zip_filename = f"{safe_code}_bulk_{date_str}.zip"
+
+        return FileResponse(
+            path=temp_zip_path,
+            filename=zip_filename,
+            media_type="application/zip",
+            background=cleanup,
+            headers={
+                "Access-Control-Expose-Headers": "Content-Disposition, X-Missing-Count",
+                "X-Missing-Count": str(len(missing_files)),
+            },
+        )
+    except Exception:
+        if os.path.exists(temp_zip_path):
+            os.unlink(temp_zip_path)
+        raise
+
+
+# ── Project Book Map ─────────────────────────────────────────────────────────
+
+@router.get("/projects/{project_id}/bookmap")
+def api_v2_get_project_bookmap(
+    project_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    bookmap_data = getattr(project, "bookmap_details", None)
+    if not bookmap_data and project.file_details and isinstance(project.file_details, dict):
+        bookmap_data = project.file_details.get("bookmap")
+    return {"project_id": project.id, "project_code": project.project_code, "bookmap": bookmap_data}
+
+
+@router.put("/projects/{project_id}/bookmap")
+def api_v2_update_project_bookmap(
+    project_id: int,
+    payload: dict = Body(...),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    # Access control: Managers and Admins only
+    user_role_str = ""
+    if hasattr(viewer, "roles") and viewer.roles:
+        user_role_str += " " + " ".join(getattr(r, "name", str(r)) for r in viewer.roles)
+    if hasattr(viewer, "role") and viewer.role:
+        user_role_str += " " + str(viewer.role)
+    if hasattr(viewer, "designation") and viewer.designation:
+        user_role_str += " " + str(viewer.designation)
+    if hasattr(viewer, "access_level") and viewer.access_level:
+        user_role_str += " " + str(viewer.access_level)
+
+    user_role_str = user_role_str.lower()
+    is_manager_or_admin = any(k in user_role_str for k in ["admin", "manager", "lead", "gm"])
+    if not is_manager_or_admin:
+        return _error_response(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="FORBIDDEN",
+            message="Only managers and administrators can edit project book map."
+        )
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    from sqlalchemy.orm.attributes import flag_modified
+    bookmap_payload = payload.get("bookmap")
+
+    # Store in dedicated bookmap_details column
+    project.bookmap_details = bookmap_payload
+    flag_modified(project, "bookmap_details")
+
+    # Keep file_details['bookmap'] in sync as well
+    if project.file_details is None:
+        project.file_details = {}
+    elif not isinstance(project.file_details, dict):
+        project.file_details = dict(project.file_details)
+    project.file_details["bookmap"] = bookmap_payload
+    flag_modified(project, "file_details")
+
+    db.commit()
+    db.refresh(project)
+
+    return {
+        "message": "Book map saved successfully.",
+        "project_id": project.id,
+        "bookmap": project.bookmap_details
+    }
+
 
 
 

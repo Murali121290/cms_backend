@@ -29,20 +29,18 @@ import apiClient, { getApiErrorMessage } from '@/api/client'
 import { toast } from '@/store/useToastStore'
 import { uiPaths } from '@/utils/appPaths'
 import { useJournalReviewMode } from '@/features/journals/useJournalReviewMode'
-import {
-  listComments,
-  createComment,
-  updateComment,
-  deleteComment,
-  type CommentRecord
-} from '@/api/comments'
 import { useFileXhtmlQuery } from '@/features/technicalReview/useFileXhtmlQuery'
 import {
   WysiwygEditor,
   useEditorSave,
+  CommentsPanel,
+  ChangesReviewPanel,
+  ReviewStageProvider,
   type WysiwygEditorHandle,
   type Occurrence
 } from '@/features/editor'
+import { useCommentsQuery, useCommentMutations } from '@/features/editor/useComments'
+import { LockBanner, useFileEditLock } from '@/features/fileLocks'
 import { useSessionStore } from '@/stores/sessionStore'
 import {
   upperCase,
@@ -348,8 +346,6 @@ export function LanguageReviewPage() {
   const inlinePopoverRef = useRef<HTMLDivElement | null>(null)
 
   // Comments / Author Queries (AQ) state
-  const [comments, setComments] = useState<CommentRecord[]>([])
-  const [commentsLoading, setCommentsLoading] = useState(false)
   const [newCommentText, setNewCommentText] = useState('')
   const [submittingComment, setSubmittingComment] = useState(false)
   const [filterUnresolved, setFilterUnresolved] = useState(false)
@@ -367,7 +363,10 @@ export function LanguageReviewPage() {
   const cardRefs = useRef<Record<number, HTMLDivElement | null>>({})
   const commentCardRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const xhtmlQuery = useFileXhtmlQuery(normalizedFileId)
-  const editorSave = useEditorSave(normalizedFileId)
+  // Language Review stage: new tracked changes and comments are signed S4c_LE
+  const editorSave = useEditorSave(normalizedFileId, 'le')
+  // Opening the manuscript here takes the file's editor lock (released when the page closes).
+  const editLock = useFileEditLock({ fileId: normalizedFileId }, { kind: 'editor_wysiwyg' })
 
   // Read the TC toggle that lives inside WysiwygEditor at the moment of each
   // replace. The TrackChanges extension writes `enabled` into the editor's
@@ -392,101 +391,35 @@ export function LanguageReviewPage() {
   const [availableProfiles, setAvailableProfiles] = useState<Record<string, StyleProfile>>({})
   const [activeRulesConfig, setActiveRulesConfig] = useState<any>(null)
 
-  // Fetch comments
-  const fetchComments = useCallback(async () => {
-    if (!normalizedFileId) return
-    setCommentsLoading(true)
-    try {
-      const list = await listComments(normalizedFileId)
-      setComments(list)
-    } catch (err) {
-      console.error('Failed to load comments:', err)
-    } finally {
-      setCommentsLoading(false)
-    }
-  }, [normalizedFileId])
+  // Comments: the shared store (Word comments + every stage's, replies, soft delete)
+  const commentsQuery = useCommentsQuery(normalizedFileId)
+  const commentMutations = useCommentMutations(normalizedFileId, 'le')
+  const comments = useMemo(
+    () => (commentsQuery.data ?? []).filter((c) => !c.parent_uuid),
+    [commentsQuery.data]
+  )
+  const fetchComments = useCallback(() => {
+    void commentsQuery.refetch()
+  }, [commentsQuery.refetch])
 
   const handleCreateComment = async (customText?: string) => {
     const textToPost = customText || newCommentText
     if (!normalizedFileId || !textToPost.trim()) return
     setSubmittingComment(true)
     try {
-      const commentUuid = `cm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-      await createComment(normalizedFileId, commentUuid, textToPost.trim())
-      
+      const commentUuid = crypto.randomUUID()
+      await commentMutations.create.mutateAsync({ commentUuid, text: textToPost.trim() })
       if (selectedEditorText && editorRef.current) {
         editorRef.current.addCommentToSelection(commentUuid)
       }
-
       setNewCommentText('')
       toast.success('AQ Comment posted!')
-      fetchComments()
     } catch (err) {
       toast.error('Failed to post comment.')
     } finally {
       setSubmittingComment(false)
     }
   }
-
-  const handleToggleResolve = async (commentUuid: string, currentResolved: boolean) => {
-    if (!normalizedFileId) return
-    try {
-      await updateComment(normalizedFileId, commentUuid, { resolved: !currentResolved })
-      toast.success(!currentResolved ? 'Comment resolved' : 'Comment reopened')
-      fetchComments()
-    } catch (err) {
-      toast.error('Failed to update comment status.')
-    }
-  }
-
-  const handleDeleteComment = async (commentUuid: string) => {
-    if (!normalizedFileId) return
-    try {
-      await deleteComment(normalizedFileId, commentUuid)
-      toast.success('Comment deleted')
-      fetchComments()
-    } catch (err) {
-      toast.error('Failed to delete comment.')
-    }
-  }
-
-  // Parse XHTML inline comments on load
-  useEffect(() => {
-    if (xhtmlQuery.data?.content) {
-      try {
-        const parser = new DOMParser()
-        const doc = parser.parseFromString(xhtmlQuery.data.content, 'text/html')
-        const commentNodes = doc.querySelectorAll('span[data-comment-id], span.comment[data-comment], [data-comment-id]')
-        const parsedComments: CommentRecord[] = []
-
-        commentNodes.forEach((el, idx) => {
-          const uuid = el.getAttribute('data-comment-id') || `xhtml-cm-${idx}`
-          const commentText = el.getAttribute('data-comment') || el.getAttribute('title') || 'Inline XHTML Comment'
-          const quotedText = el.textContent?.trim() || ''
-
-          parsedComments.push({
-            comment_uuid: uuid,
-            author_id: null,
-            author_name: 'Author Query',
-            text: commentText + (quotedText ? ` (On: "${quotedText}")` : ''),
-            resolved: false,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString()
-          })
-        })
-
-        if (parsedComments.length > 0) {
-          setComments((prev) => {
-            const existingUuids = new Set(prev.map((c) => c.comment_uuid))
-            const newInline = parsedComments.filter((c) => !existingUuids.has(c.comment_uuid))
-            return [...prev, ...newInline]
-          })
-        }
-      } catch (e) {
-        console.error('Failed to parse XHTML comments:', e)
-      }
-    }
-  }, [xhtmlQuery.data?.content, normalizedFileId])
 
   // Scroll active comment card into view when selectedCommentId changes
   useEffect(() => {
@@ -2596,6 +2529,7 @@ export function LanguageReviewPage() {
   }
 
   return (
+    <ReviewStageProvider stage="le">
     <div className="h-screen flex flex-col bg-slate-50 text-slate-800 font-sans antialiased overflow-hidden">
       
       {/* Dynamic CSS for Clarity design system highlights & diffs */}
@@ -2819,12 +2753,17 @@ export function LanguageReviewPage() {
                     <div className="text-xs text-slate-400 max-w-sm">Failed to fetch XHTML document. Verify file status.</div>
                   </div>
                 ) : (
+                  <div className="h-full flex flex-col min-h-0">
+                  <LockBanner lock={editLock} fileId={normalizedFileId} filename={fileName} />
+                  <div className="flex-1 min-h-0">
                   <WysiwygEditor
                     ref={editorRef}
                     key={`editor-${parsedFileId}`}
                     initialContent={xhtmlQuery.data?.content ?? ''}
+                    readOnly={!editLock.canEdit}
                     onSave={async (html) => {
                       await editorSave.save(html)
+                      editLock.markSaved()
                     }}
                     isSaving={editorSave.isPending}
                     saveLabel="Save Edits to DOCX"
@@ -2853,11 +2792,14 @@ export function LanguageReviewPage() {
                       setSelectedCommentId(commentId)
                     }}
                     currentUser={currentUser}
+                    stage="le"
                     fileId={parsedFileId.toString()}
                     onSaveAsRule={Number.isInteger(parsedProjectId) && parsedProjectId > 0
                       ? (draft) => setSavedRuleDraft(draft)
                       : undefined}
                   />
+                  </div>
+                  </div>
                 )}
               </div>
             </div>
@@ -3154,105 +3096,15 @@ export function LanguageReviewPage() {
                     </div>
                   </div>
 
-                  {/* Filter Header */}
-                  <div className="flex items-center justify-between px-1 text-xs text-slate-500">
-                    <span>
-                      Total Comments: <strong className="text-slate-800">{comments.length}</strong>
-                    </span>
-                    <button
-                      onClick={() => setFilterUnresolved(prev => !prev)}
-                      className={`text-[11px] font-medium transition-colors ${
-                        filterUnresolved ? 'text-violet-600 underline' : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                    >
-                      {filterUnresolved ? 'Showing Open AQ Only' : 'Show Open AQ Only'}
-                    </button>
+                  {/* Shared comments panel: threads, replies, resolve, delete / restore, stage history */}
+                  <div className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
+                    <CommentsPanel fileId={normalizedFileId} editorRef={editorRef} />
                   </div>
 
-                  {/* Comments List */}
-                  {commentsLoading ? (
-                    <div className="py-12 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
-                      <Loader2 className="animate-spin text-violet-600" size={20} />
-                      Loading file comments...
-                    </div>
-                  ) : comments.filter(c => !filterUnresolved || !c.resolved).length === 0 ? (
-                    <div className="py-12 text-center text-slate-400 text-xs bg-white rounded-2xl border border-slate-100 p-6 shadow-sm">
-                      <MessageSquare size={24} className="mx-auto mb-2 text-slate-300" />
-                      No comments or author queries found. Post a comment above to get started.
-                    </div>
-                  ) : (
-                    comments
-                      .filter(c => !filterUnresolved || !c.resolved)
-                      .map(comment => (
-                        <div
-                          key={comment.comment_uuid}
-                          ref={(el) => (commentCardRefs.current[comment.comment_uuid] = el)}
-                          onClick={() => {
-                            setSelectedCommentId(comment.comment_uuid)
-                            editorRef.current?.scrollToComment(comment.comment_uuid)
-                          }}
-                          className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                            selectedCommentId === comment.comment_uuid
-                              ? 'ring-2 ring-violet-400 border-violet-400 shadow-md bg-violet-50/20'
-                              : comment.resolved
-                              ? 'bg-slate-50/60 border-slate-100 opacity-60'
-                              : 'bg-white border-slate-100 shadow-sm hover:shadow-md'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-2">
-                            <div className="flex items-center gap-2">
-                              <div className="w-6 h-6 rounded-full bg-violet-100 text-violet-700 font-bold text-[10px] flex items-center justify-center">
-                                {(comment.author_name || 'AQ').slice(0, 2).toUpperCase()}
-                              </div>
-                              <div>
-                                <div className="text-xs font-semibold text-slate-800">
-                                  {comment.author_name || 'Reviewer'}
-                                </div>
-                                <div className="text-[10px] text-slate-400">
-                                  {comment.created_at ? new Date(comment.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
-                                </div>
-                              </div>
-                            </div>
-
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                comment.resolved
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-100'
-                                  : 'bg-amber-50 text-amber-700 border border-amber-100'
-                              }`}
-                            >
-                              {comment.resolved ? 'Resolved' : 'Open AQ'}
-                            </span>
-                          </div>
-
-                          <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed mb-3">
-                            {comment.text}
-                          </p>
-
-                          <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-2 text-[11px]">
-                            <button
-                              onClick={() => handleToggleResolve(comment.comment_uuid, comment.resolved)}
-                              className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors flex items-center gap-1 ${
-                                comment.resolved
-                                  ? 'text-slate-500 hover:text-slate-800 bg-slate-100'
-                                  : 'text-emerald-700 hover:bg-emerald-100 bg-emerald-50 border border-emerald-200'
-                              }`}
-                            >
-                              <CheckCircle2 size={12} />
-                              {comment.resolved ? 'Reopen AQ' : 'Resolve AQ'}
-                            </button>
-
-                            <button
-                              onClick={() => handleDeleteComment(comment.comment_uuid)}
-                              className="p-1 text-slate-400 hover:text-rose-600 rounded-full hover:bg-slate-100 transition-colors"
-                              title="Delete comment"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </div>
-                      ))
-                  )}
+                  {/* Tracked changes from every stage: accept / reject per change or by author */}
+                  <div className="h-[420px]">
+                    <ChangesReviewPanel editor={editorRef.current?.editor ?? null} />
+                  </div>
                 </div>
               ) : activeRightTab === 'ignored' ? (
                 <IgnoredTermsPanel
@@ -3585,5 +3437,6 @@ export function LanguageReviewPage() {
         )
       })()}
     </div>
+    </ReviewStageProvider>
   )
 }

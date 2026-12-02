@@ -13,6 +13,10 @@ export interface Viewer {
   first_name?: string;
   last_name?: string;
   roles: string[];
+  role?: string | null;
+  additional_roles?: string[];
+  additional_teams?: string[];
+  customer_access?: string[];
   is_active: boolean;
   team?: string;
 }
@@ -192,6 +196,88 @@ export interface LockState {
   webdav_locked: boolean;
   webdav_locked_by: string | null;
   webdav_locked_at: string | null;
+  /** download | editor_onlyoffice | editor_word | editor_collabora | editor_wysiwyg | editor_tinymce | editor_source | processing */
+  lock_kind?: FileLockKind | null;
+  lock_session_id?: number | null;
+  lock_stage_name?: string | null;
+  lock_started_at?: string | null;
+  lock_elapsed_seconds?: number | null;
+  locked_by_me?: boolean;
+  can_force_release?: boolean;
+}
+
+export type FileLockKind =
+  | "download"
+  | "editor_onlyoffice"
+  | "editor_word"
+  | "editor_collabora"
+  | "editor_wysiwyg"
+  | "editor_tinymce"
+  | "editor_source"
+  | "processing";
+
+export type FileLockEndReason =
+  | "checked_in"
+  | "cancelled"
+  | "admin_released"
+  | "editor_closed"
+  | "editor_timeout"
+  | "custody_change";
+
+export interface FileLockSession {
+  id: number;
+  file_id: number | null;
+  filename: string | null;
+  category: string | null;
+  file_deleted?: boolean;
+  project_id: number | null;
+  chapter_id: number | null;
+  user_id: number | null;
+  user: string | null;
+  username: string | null;
+  lock_kind: FileLockKind;
+  lock_kind_label: string;
+  stage_detail_id: number | null;
+  stage_name: string | null;
+  started_at: string | null;
+  last_heartbeat_at: string | null;
+  ended_at: string | null;
+  active: boolean;
+  duration_seconds: number | null;
+  from_version: number | null;
+  to_version: number | null;
+  end_reason: FileLockEndReason | null;
+  released_by: string | null;
+  release_note: string | null;
+  is_mine: boolean;
+  /** only on GET /file-locks */
+  project_code?: string | null;
+  chapter?: string | null;
+  can_force_release?: boolean;
+}
+
+export interface FileLockActionResponse {
+  status: "ok";
+  file_id: number;
+  version?: number;
+  session: FileLockSession | null;
+  lock: LockState;
+}
+
+export interface ChapterTimeReport {
+  chapter_id: number;
+  project_id: number;
+  total_seconds: number;
+  stages: {
+    stage_name: string;
+    stage_detail_ids: number[];
+    seconds: number;
+    sessions: number;
+    running: number;
+    users: { user_id: number | null; user: string; seconds: number; sessions: number }[];
+    files: { file_id: number | null; filename: string | null; seconds: number; sessions: number }[];
+  }[];
+  active: FileLockSession[];
 }
 
 export interface ChapterCategoryCounts {
@@ -677,6 +763,8 @@ export interface CERule {
   forms?: CERuleForm[];
   /** House-style rules 92+ are off until a stylesheet enables them. */
   default_enabled?: boolean;
+  /** Projected IA patterns detected by this rule */
+  ia_patterns?: { element: string; subtype: string; pattern: string; option: number | null }[];
 }
 
 export interface CERuleForm {
@@ -728,7 +816,7 @@ export interface StylesheetsListResponse {
 export interface StylesheetCreateRequest {
   name: string;
   description?: string | null;
-  selected_ia_rows: IARow[];
+  selected_ia_rows?: IARow[];
   analyzed_file_ids?: number[];
   ce_rules?: CERuleSettings;
   style_profile?: Record<string, unknown>;
@@ -750,6 +838,74 @@ export interface StylesheetUpdateRequest {
 export interface StylesheetUpdateResponse {
   status: "ok";
   stylesheet: StylesheetSummary;
+}
+
+// --- Import edits from the S4C Editorial Style Sheet (.docx) ---
+export type DocxImportSection = "rules" | "words" | "orgs" | "abbr" | "settings";
+export type DocxImportKind =
+  | "changed" | "enabled" | "disabled" | "unresolved" | "conflict" | "added" | "removed" | "edited";
+
+export interface DocxImportCandidate {
+  option: number;
+  label: string;
+  preview: string;
+  score?: number | null;
+}
+
+export interface DocxImportChange {
+  id: string;
+  section: DocxImportSection;
+  kind: DocxImportKind;
+  target: string;
+  title: string;
+  before?: string | null;
+  after?: string | null;
+  detail: string;
+  default_selected: boolean;
+  sno?: number | null;
+  option?: number | string | null;
+  current?: string | null;
+  docx_text?: string | null;
+  candidates: DocxImportCandidate[];
+  best_option?: number | null;
+}
+
+export interface DocxImportPreviewResponse {
+  source: "upload" | "ce_support";
+  upload_token?: string | null;
+  filename: string;
+  format: "s4c" | "customer";
+  stylesheet_id: number;
+  exported_from_id?: number | null;
+  base_hash?: string | null;
+  current_hash?: string | null;
+  stale: boolean;
+  snapshot: boolean;
+  changes: DocxImportChange[];
+  warnings: string[];
+}
+
+export interface DocxImportApplyRequest {
+  source: "upload" | "ce_support";
+  upload_token?: string | null;
+  filename?: string | null;
+  accepted: string[];
+  resolutions: Record<string, number | string>;
+}
+
+export interface DocxImportApplyResponse {
+  status: "ok";
+  stylesheet: StylesheetSummary;
+  applied: string[];
+}
+
+export interface DocxImportPendingItem {
+  stylesheet_id: number;
+  stylesheet_name: string;
+  filename: string;
+  modified: string;
+  change_count: number;
+  sha256: string;
 }
 
 export interface StylesheetDeleteResponse {
@@ -777,9 +933,27 @@ export interface TriggeredIARule {
   ce_option?: number | null;
 }
 
+export interface TriggeredCERuleOption {
+  option: number;
+  label: string;
+  count: number;
+  examples: string[];
+}
+
+export interface TriggeredCERule {
+  sno: number;
+  name: string;
+  /** Catalog domain the rule belongs to (e.g. "Units and measurements"). */
+  group?: string;
+  dominant_option: number;
+  conflict: boolean;
+  options: TriggeredCERuleOption[];
+}
+
 export interface AnalyzeFilesForStylesheetResponse {
   analyzed_files: { id: number; filename: string }[];
   triggered_rules: TriggeredIARule[];
+  triggered_ce_rules?: TriggeredCERule[];
   total_findings: number;
 }
 

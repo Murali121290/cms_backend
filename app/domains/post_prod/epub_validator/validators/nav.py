@@ -626,6 +626,13 @@ def validate_nav_xhtml(file_details, rule_config=None):
             chapter_file = href
             target_id = None
 
+        # Skip heading check for copyright files configured in rule_config
+        import fnmatch
+        target_fn_lower = os.path.basename(chapter_file).lower()
+        skip_file_patterns = inner_config.get("skip_heading_file_patterns") or []
+        if skip_file_patterns and any(fnmatch.fnmatch(target_fn_lower, pat.lower()) for pat in skip_file_patterns):
+            continue
+
         current_dir = os.path.dirname(file_path)
         target_file_path = os.path.normpath(os.path.join(current_dir, chapter_file))
 
@@ -813,6 +820,20 @@ def validate_nav_xhtml(file_details, rule_config=None):
         if current_element.name in heading_tags:
             heading_level = int(current_element.name[1])
 
+            # Top-level TOC item (nav_level == 1) should be an h1 heading
+            if nav_level == 1 and heading_level > 1:
+                issues.append({
+                    "rule_name": "Nav Hierarchy Mismatch",
+                    "type": "hierarchy_mismatch",
+                    "href": href,
+                    "message": (f'"{heading_text}" heading hierarchy does not match TOC hierarchy. '
+                               f'Top-level TOC entry implies this should be h1, '
+                               f'but an h{heading_level} was found in the chapter.'),
+                    "category": "Error",
+                    "line_number": line_num,
+                    "extract": nav_text,
+                })
+
             # Store current heading level per file
             if chapter_file not in file_heading_map:
                 file_heading_map[chapter_file] = {}
@@ -834,6 +855,7 @@ def validate_nav_xhtml(file_details, rule_config=None):
                                    f'but an h{heading_level} was found in the chapter.'),
                         "category": "Error",
                         "line_number": line_num,
+                        "extract": nav_text,
                     })
 
             # Store current level
@@ -917,6 +939,123 @@ def validate_cover_entry_required(file_details, rule_config=None):
                     "category": "Error",
                     "line_number": getattr(cover_link, "sourceline", None),
                     "extract": href,
+                })
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
+@rule("BOD-COV-009")
+def validate_no_cover_in_toc(file_details, rule_config=None):
+    """
+    Cover entry must not be included in TOC (both nav.xhtml and toc.ncx),
+    although found as a part of the book.
+    Config-driven: reads forbidden_titles and forbidden_file_patterns from rule_config.
+    """
+    import fnmatch
+    import os
+
+    file_path = file_details["full_path"]
+    rel_path = file_details.get("relative_path") or os.path.basename(file_path)
+    file_name = os.path.basename(file_path).lower()
+    issues = []
+
+    # Read configuration dynamically
+    inner_config = rule_config.get("rule_config", {}) if rule_config else {}
+    forbidden_titles = [t.strip().lower() for t in inner_config.get("forbidden_titles", ["Cover"])]
+    forbidden_file_patterns = [p.strip().lower() for p in inner_config.get("forbidden_file_patterns", ["*cover*.xhtml", "*cover*.html"])]
+
+    text = read_text(file_path)
+    if not text.strip():
+        return {"issues_count": 0, "issues": []}
+
+    lines = text.splitlines()
+
+    def find_line_for_snippet(snippet):
+        if not snippet:
+            return 1
+        snip = snippet.strip()
+        for idx, line in enumerate(lines, 1):
+            if snip in line:
+                return idx
+        return 1
+
+    def is_forbidden_entry(label, target_href):
+        lbl_lower = label.strip().lower()
+        if lbl_lower and lbl_lower in forbidden_titles:
+            return True
+        target_fn = os.path.basename(target_href.split("#")[0]).lower()
+        if target_fn and any(fnmatch.fnmatch(target_fn, pat) for pat in forbidden_file_patterns):
+            return True
+        return False
+
+    is_ncx = file_name.endswith(".ncx")
+
+    if is_ncx:
+        # Check toc.ncx <navMap>
+        try:
+            soup = BeautifulSoup(text, "xml")
+        except Exception as e:
+            return {"issues_count": 1, "issues": [{"type": "ncx_read_error", "message": f"Could not read NCX file: {e}", "category": "Error"}]}
+
+        navmap = soup.find("navMap")
+        if not navmap:
+            return {"issues_count": 0, "issues": []}
+
+        for np in navmap.find_all("navPoint"):
+            text_tag = np.find("text")
+            label_text = text_tag.get_text(strip=True) if text_tag else ""
+            content_tag = np.find("content")
+            src = content_tag.get("src", "").strip() if content_tag else ""
+
+            if is_forbidden_entry(label_text, src):
+                np_id = np.get("id", "")
+                line_no = (
+                    getattr(text_tag, "sourceline", None)
+                    or getattr(content_tag, "sourceline", None)
+                    or getattr(np, "sourceline", None)
+                    or (find_line_for_snippet(label_text) if label_text else 1)
+                )
+                issues.append({
+                    "rule_name": "Cover image entry check",
+                    "type": "cover_entry_in_ncx_toc",
+                    "message": "Cover image entry should not be included in TOC (both NAV and NCX), although found as a part of the book.",
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": line_no,
+                    "extract": label_text or src or np_id,
+                    "snippet": label_text or src or str(np)[:150],
+                })
+
+    else:
+        # Check nav.xhtml <nav epub:type="toc"> or <nav role="doc-toc"> or id="toc"
+        try:
+            soup = BeautifulSoup(text, "html.parser")
+        except Exception as e:
+            return {"issues_count": 1, "issues": [{"type": "nav_read_error", "message": f"Could not read NAV file: {e}", "category": "Error"}]}
+
+        toc_nav = (
+            soup.find("nav", attrs={"epub:type": lambda v: v and "toc" in v.lower()})
+            or soup.find("nav", attrs={"role": lambda v: v and "doc-toc" in v.lower()})
+            or soup.find("nav", id="toc")
+        )
+        if not toc_nav:
+            return {"issues_count": 0, "issues": []}
+
+        for a in toc_nav.find_all("a"):
+            link_text = a.get_text(strip=True)
+            href = a.get("href", "").strip()
+
+            if is_forbidden_entry(link_text, href):
+                line_no = getattr(a, "sourceline", None) or (getattr(a.parent, "sourceline", None) if a.parent else None) or find_line_for_snippet(link_text or href)
+                issues.append({
+                    "rule_name": "Cover image entry check",
+                    "type": "cover_entry_in_nav_toc",
+                    "message": "Cover image entry should not be included in TOC (both NAV and NCX), although found as a part of the book.",
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": line_no,
+                    "extract": link_text or href,
+                    "snippet": link_text or href,
                 })
 
     return {"issues_count": len(issues), "issues": issues}
@@ -1099,10 +1238,16 @@ def validate_nav_epub_type(file_details, rule_config=None):
 
 @rule("COM-NCX-001")
 def validate_ncx_navpoint(file_details, rule_config=None):
-    """Ensure navPoint elements are present and have content src."""
+    """
+    Ensure navPoint elements are present and have content src.
+    If max_count is specified in rule_config (e.g. max_navpoints = 100),
+    validates that the count of <navPoint> elements does not exceed max_count.
+    If not specified, works as usual.
+    """
     file_path = file_details["full_path"]
+    rel_path = file_details.get("relative_path") or os.path.basename(file_path)
     issues = []
-    
+
     try:
         with open(file_path, "r", encoding="utf-8") as f:
             ncx_soup = BeautifulSoup(f, "xml")
@@ -1115,8 +1260,33 @@ def validate_ncx_navpoint(file_details, rule_config=None):
             "type": "missing_navpoint",
             "message": "No <navPoint> elements found in toc.ncx.",
             "category": "Error",
+            "file_path": rel_path,
         })
         return {"issues_count": len(issues), "issues": issues}
+
+    # Check max navpoints limit if configured
+    inner_config = (rule_config.get("rule_config") if rule_config and isinstance(rule_config, dict) and "rule_config" in rule_config else rule_config) or {}
+    max_navpoints = inner_config.get("max_navpoints") or inner_config.get("max_count")
+    if max_navpoints is not None:
+        try:
+            max_limit = int(max_navpoints)
+            if len(navpoints) > max_limit:
+                first_line = getattr(navpoints[0], "sourceline", 1)
+                issues.append({
+                    "rule_name": "TOC Entry Count Exceeded",
+                    "type": "max_navpoints_exceeded",
+                    "message": (
+                        f"toc.ncx contains {len(navpoints)} <navPoint> elements, which exceeds the maximum limit of {max_limit}. "
+                        "If the title contains more than 100 ToC entries, no ToC needs to be created."
+                    ),
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": first_line,
+                    "extract": f"{len(navpoints)} navPoints",
+                    "snippet": f"Found {len(navpoints)} navPoints (max: {max_limit})",
+                })
+        except (ValueError, TypeError):
+            pass
 
     for np in navpoints:
         content = np.find("content")
@@ -1125,7 +1295,9 @@ def validate_ncx_navpoint(file_details, rule_config=None):
                 "type": "invalid_navpoint",
                 "message": f"<navPoint id='{np.get('id', '')}'> is missing a valid <content src='...'>.",
                 "category": "Error",
-                "line_number": getattr(np, "sourceline", None)
+                "file_path": rel_path,
+                "line_number": getattr(np, "sourceline", None),
+                "extract": np.get("id", ""),
             })
 
     return {"issues_count": len(issues), "issues": issues}
@@ -1235,6 +1407,187 @@ def validate_ncx_isbn(file_details, rule_config=None):
         })
 
     return {"issues_count": len(issues), "issues": issues}
+
+
+@rule("COM-NCX-005")
+def validate_ncx_pagetarget_links(file_details, rule_config=None):
+    """Validate that pageTarget elements in toc.ncx have matching text vs target ID and existing targets."""
+    import os
+    import re
+    from urllib.parse import unquote
+
+    file_path = file_details["full_path"]
+    rel_path = file_details.get("relative_path") or os.path.basename(file_path)
+    issues = []
+
+    text = read_text(file_path)
+    if not text.strip():
+        return {"issues_count": 0, "issues": []}
+
+    lines = text.splitlines()
+
+    def find_line_for_target(pt_id, src_val, label_val):
+        candidates = []
+        if pt_id:
+            candidates.append(f'id="{pt_id}"')
+            candidates.append(f"id='{pt_id}'")
+            candidates.append(pt_id)
+        if src_val:
+            candidates.append(f'src="{src_val}"')
+            candidates.append(f"src='{src_val}'")
+            candidates.append(src_val)
+        if label_val:
+            candidates.append(f"<text>{label_val}</text>")
+
+        for needle in candidates:
+            for idx, line in enumerate(lines, 1):
+                if needle in line:
+                    return idx
+        return 1
+
+    try:
+        import warnings
+        from bs4 import XMLParsedAsHTMLWarning
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
+            ncx_soup = BeautifulSoup(text, "html.parser")
+    except Exception as e:
+        return {"issues_count": 1, "issues": [{"type": "ncx_read_error", "message": f"Could not read NCX file: {e}", "category": "Error"}]}
+
+    pagelist = ncx_soup.find(["pagelist", "pageList"])
+    if not pagelist:
+        return {"issues_count": 0, "issues": []}
+
+    pagetargets = pagelist.find_all(["pagetarget", "pageTarget"])
+    if not pagetargets:
+        return {"issues_count": 0, "issues": []}
+
+    current_dir = os.path.dirname(file_path)
+    parsed_files_cache = {}
+
+    for pt in pagetargets:
+        pt_id = pt.get("id", "")
+
+        # 1. Extract label text
+        nav_label = pt.find(["navlabel", "navLabel"])
+        text_tag = nav_label.find("text") if nav_label else None
+        label_text = text_tag.get_text(strip=True) if text_tag else ""
+
+        # 2. Extract content src
+        content_tag = pt.find("content")
+        src = content_tag.get("src", "").strip() if content_tag else ""
+
+        line_num = (
+            getattr(content_tag, "sourceline", None)
+            or getattr(text_tag, "sourceline", None)
+            or getattr(pt, "sourceline", None)
+            or find_line_for_target(pt_id, src, label_text)
+        )
+
+        if not src:
+            issues.append({
+                "rule_name": "Page Target Missing Content",
+                "type": "pagetarget_missing_src",
+                "message": f"<pageTarget id='{pt_id}'> is missing a valid <content src='...'>.",
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": line_num,
+                "extract": pt_id or label_text,
+                "snippet": str(pt)[:150],
+            })
+            continue
+
+        # Split file path and anchor ID
+        if "#" in src:
+            target_file, target_anchor = src.split("#", 1)
+        else:
+            target_file, target_anchor = src, ""
+
+        # Check 1: Label text vs target anchor mismatch (e.g. text '10' vs 'page_10')
+        if target_anchor:
+            clean_anchor = re.sub(r'^(page|p)[_-]?', '', target_anchor, flags=re.IGNORECASE)
+            if label_text.strip().lower() != clean_anchor.strip().lower():
+                text_line = (
+                    getattr(text_tag, "sourceline", None)
+                    or find_line_for_target(pt_id, f"<text>{label_text}</text>", label_text)
+                    or line_num
+                )
+                issues.append({
+                    "rule_name": "Page Target Text Mismatch",
+                    "type": "pagetarget_text_mismatch",
+                    "src": src,
+                    "message": f"Page target text '{label_text}' does not match target ID '{target_anchor}' in content src.",
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": text_line,
+                    "extract": label_text,
+                    "snippet": label_text,
+                })
+
+        # Check 2: Target file exists
+        target_abs_path = os.path.normpath(os.path.join(current_dir, unquote(target_file)))
+        if not os.path.exists(target_abs_path):
+            src_line = (
+                getattr(content_tag, "sourceline", None)
+                or find_line_for_target(pt_id, src, "")
+                or line_num
+            )
+            issues.append({
+                "rule_name": "Page Target File Missing",
+                "type": "pagetarget_file_missing",
+                "src": src,
+                "message": f"Referenced file '{target_file}' in pageTarget does not exist.",
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": src_line,
+                "extract": src,
+                "snippet": src,
+            })
+            continue
+
+        # Check 3: Target ID exists inside the target file
+        if target_anchor:
+            if target_abs_path not in parsed_files_cache:
+                try:
+                    with open(target_abs_path, "r", encoding="utf-8") as tf:
+                        parsed_files_cache[target_abs_path] = BeautifulSoup(tf.read(), "html.parser")
+                except Exception as e:
+                    src_line = getattr(content_tag, "sourceline", None) or line_num
+                    issues.append({
+                        "rule_name": "Page Target File Read Error",
+                        "type": "pagetarget_file_read_error",
+                        "src": src,
+                        "message": f"Could not read target file '{target_file}': {e}",
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": src_line,
+                        "extract": src,
+                        "snippet": src,
+                    })
+                    continue
+
+            tf_soup = parsed_files_cache[target_abs_path]
+            target_el = tf_soup.find(id=target_anchor) or tf_soup.find(attrs={"name": target_anchor})
+            if not target_el:
+                src_line = (
+                    getattr(content_tag, "sourceline", None)
+                    or find_line_for_target(pt_id, src, "")
+                    or line_num
+                )
+                issues.append({
+                    "rule_name": "Page Target Anchor Missing",
+                    "type": "pagetarget_anchor_missing",
+                    "src": src,
+                    "message": f"Target ID '{target_anchor}' does not exist in '{target_file}'.",
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": src_line,
+                    "extract": src,
+                    "snippet": src,
+                })
+
+    return {"issues_count": len(issues), "issues": issues}
+
 
 @rule("INDEX001")
 def validate_index_links(file_details, rule_config=None):
@@ -1459,18 +1812,21 @@ def validate_copyright_last_page(file_details, rule_config=None):
         re.IGNORECASE
     )
 
-    def is_copyright_match(label_text, href_or_src):
+    def is_copyright_match(label_text, href_or_src, require_both=False):
         target = os.path.basename((href_or_src or "").split("#")[0]).strip()
         # If the target file is a half title or title page file, it is NOT a valid copyright page!
         if target and _is_forbidden_frontmatter_file(target, forbidden_fm_filename_re):
             return False
 
         lbl = (label_text or "").strip()
-        if lbl and terms_re.search(lbl):
-            return True
-        if target and copyright_filename_re.search(target):
-            return True
-        return False
+        label_matches = bool(lbl and terms_re.search(lbl))
+        file_matches = bool(target and copyright_filename_re.search(target))
+
+        if require_both:
+            # Both the TOC link text and target file must match valid copyright conventions
+            return label_matches and file_matches
+
+        return label_matches or file_matches
 
     issues = []
     file_path = file_details.get("full_path") or ""
@@ -1496,8 +1852,106 @@ def validate_copyright_last_page(file_details, rule_config=None):
         return 1
 
     is_ncx = file_name.lower().endswith(".ncx") or "toc.ncx" in file_name.lower()
+    is_opf = file_name.lower().endswith(".opf")
 
-    if is_ncx:
+    if is_opf:
+        detected_lang = get_book_language(file_details)
+        expected_term = term_map.get(detected_lang, term_map.get("en", "Copyright"))
+
+        soup = BeautifulSoup(text, "xml")
+        manifest = soup.find("manifest")
+        spine = soup.find("spine")
+
+        # Map item id -> href and media-type
+        manifest_items = {}
+        if manifest:
+            for item in manifest.find_all("item"):
+                item_id = item.get("id", "").strip()
+                item_href = item.get("href", "").strip()
+                if item_id:
+                    manifest_items[item_id] = item_href
+
+        if spine:
+            itemrefs = spine.find_all("itemref")
+            if itemrefs:
+                last_itemref = itemrefs[-1]
+                last_idref = last_itemref.get("idref", "").strip()
+                last_href = manifest_items.get(last_idref, "")
+
+                if not is_copyright_match("", last_href):
+                    # Search specifically for the itemref tag in the spine to pinpoint the exact spine line (e.g. <itemref idref="nav_23"/>)
+                    # rather than the manifest item declaration
+                    exact_itemref_pattern = f'<itemref[^>]*idref=["\']{re.escape(last_idref)}["\']'
+                    line_no = getattr(last_itemref, "sourceline", None)
+                    if not line_no:
+                        for idx, line in enumerate(lines, 1):
+                            if re.search(exact_itemref_pattern, line):
+                                line_no = idx
+                                break
+                    if not line_no:
+                        line_no = find_line_in_content(last_idref, str(last_itemref))
+
+                    raw_extract = str(last_itemref)[:200]
+                    target_fn = os.path.basename((last_href or "").split("#")[0]).strip()
+
+                    # Find where the copyright/impressum item is in manifest and spine (e.g. nav_02 -> B_impressum.xhtml)
+                    impressum_idref = None
+                    impressum_fn = None
+                    for mid, mhref in manifest_items.items():
+                        if is_copyright_match("", mhref):
+                            impressum_idref = mid
+                            impressum_fn = os.path.basename((mhref or "").split("#")[0]).strip()
+                            break
+
+                    impressum_itemref_tag = None
+                    impressum_line_no = None
+                    if impressum_idref:
+                        # Find the actual <itemref idref="..."> element in spine
+                        for ir in itemrefs:
+                            if ir.get("idref", "").strip() == impressum_idref:
+                                impressum_itemref_tag = ir
+                                break
+
+                        exact_impressum_pattern = f'<itemref[^>]*idref=["\']{re.escape(impressum_idref)}["\']'
+                        for idx, line in enumerate(lines, 1):
+                            if re.search(exact_impressum_pattern, line):
+                                impressum_line_no = idx
+                                break
+
+                    # If the copyright/impressum item is found in the spine, highlight it directly
+                    if impressum_itemref_tag is not None:
+                        line_no = impressum_line_no or getattr(impressum_itemref_tag, "sourceline", None) or line_no
+                        raw_extract = str(impressum_itemref_tag)[:200]
+                    elif impressum_idref:
+                        if impressum_line_no:
+                            line_no = impressum_line_no
+                        raw_extract = f'<itemref idref="{impressum_idref}"/>'
+
+                    impressum_hint = ""
+                    if impressum_idref:
+                        impressum_hint = f" The copyright/impressum entry (<itemref idref=\"{impressum_idref}\"/> targeting '{impressum_fn or expected_term}') must be moved to the end of <spine>."
+
+                    if target_fn and _is_forbidden_frontmatter_file(target_fn, forbidden_fm_filename_re):
+                        reason = f"the last <itemref> in <spine> targets forbidden front matter file '{target_fn}' instead of a valid {expected_term} page.{impressum_hint}"
+                    elif target_fn:
+                        reason = f"the last <itemref idref=\"{last_idref}\"> targets '{target_fn}' instead of a valid {expected_term} page.{impressum_hint}"
+                    else:
+                        reason = f"the last <itemref idref=\"{last_idref}\"> does not point to a valid {expected_term} page.{impressum_hint}"
+
+                    issues.append({
+                        "type": "copyright_not_last_in_opf_spine",
+                        "message": (
+                            f"The copyright page must be placed as the last page of the ePub file. "
+                            f"In '{rel_path}' (<spine>), {reason}"
+                        ),
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": line_no,
+                        "snippet": raw_extract,
+                        "extract": raw_extract,
+                    })
+
+    elif is_ncx:
         detected_lang = get_book_language(file_details)
         expected_term = term_map.get(detected_lang, term_map.get("en", "Copyright"))
 
@@ -1534,14 +1988,19 @@ def validate_copyright_last_page(file_details, rule_config=None):
                 last_src = content_elem.get("src", "").strip() if content_elem is not None else ""
                 np_id = last_navpoint.get("id", "").strip()
 
-                if not is_copyright_match(last_label, last_src):
+                if not is_copyright_match(last_label, last_src, require_both=True):
                     raw_extract = ET.tostring(last_navpoint, encoding="unicode")[:200]
                     line_no = find_line_in_content(np_id, last_src, last_label)
                     target_fn = os.path.basename((last_src or "").split("#")[0]).strip()
+                    lbl_ok = bool(last_label and terms_re.search(last_label))
+                    fn_ok = bool(target_fn and copyright_filename_re.search(target_fn))
+
                     if target_fn and _is_forbidden_frontmatter_file(target_fn, forbidden_fm_filename_re):
                         reason = f"the last entry targets forbidden front matter file '{target_fn}' instead of a valid {expected_term} page"
-                    elif last_label and terms_re.search(last_label):
-                        reason = f"the last entry '{last_label}' targets '{last_src}' instead of a valid {expected_term} page"
+                    elif fn_ok and not lbl_ok:
+                        reason = f"the last entry title '{last_label}' does not match expected term '{expected_term}'"
+                    elif lbl_ok and not fn_ok:
+                        reason = f"the last entry targets '{last_src}' instead of a valid {expected_term} page"
                     else:
                         reason = f"the last item is '{last_label or last_src}' instead of {expected_term}"
 
@@ -1610,7 +2069,7 @@ def validate_copyright_last_page(file_details, rule_config=None):
                     last_text = a_tag.get_text(strip=True) if a_tag else last_li.get_text(strip=True)
                     last_href = a_tag.get("href", "").strip() if a_tag else ""
 
-                    if not is_copyright_match(last_text, last_href):
+                    if not is_copyright_match(last_text, last_href, require_both=True):
                         line_no = (
                             getattr(last_li, "sourceline", None)
                             or (getattr(a_tag, "sourceline", None) if a_tag else None)
@@ -1618,10 +2077,15 @@ def validate_copyright_last_page(file_details, rule_config=None):
                         )
                         raw_extract = str(last_li)[:200]
                         target_fn = os.path.basename((last_href or "").split("#")[0]).strip()
+                        lbl_ok = bool(last_text and terms_re.search(last_text))
+                        fn_ok = bool(target_fn and copyright_filename_re.search(target_fn))
+
                         if target_fn and _is_forbidden_frontmatter_file(target_fn, forbidden_fm_filename_re):
                             reason = f"the last entry targets forbidden front matter file '{target_fn}' instead of a valid {expected_term} page"
-                        elif last_text and terms_re.search(last_text):
-                            reason = f"the last entry '{last_text}' targets '{last_href}' instead of a valid {expected_term} page"
+                        elif fn_ok and not lbl_ok:
+                            reason = f"the last entry title '{last_text}' does not match expected term '{expected_term}'"
+                        elif lbl_ok and not fn_ok:
+                            reason = f"the last entry targets '{last_href}' instead of a valid {expected_term} page"
                         else:
                             reason = f"the last entry is '{last_text or last_href}' instead of {expected_term}"
 
@@ -1673,4 +2137,1068 @@ def validate_copyright_last_page(file_details, rule_config=None):
                     })
 
     return {"issues_count": len(issues), "issues": issues}
+
+
+@rule("BOD-LM-001")
+def validate_bod_landmarks(file_details, rule_config=None):
+    """
+    BOD Landmark Validation:
+    Validates <nav epub:type="landmarks"> in nav.xhtml.
+    Must contain 3 ordered landmark items:
+    1. epub:type="cover" href pointing to cover file (e.g. *cover*.xhtml) and title 'Cover'
+    2. epub:type="toc" href pointing to TOC file and title based on book language
+    3. epub:type="bodymatter" href pointing to first bodymatter chapter (e.g. 01_*.xhtml) and title (e.g. 'Textbeginn' / 'Start of Text')
+    """
+    import os
+    import re
+    from bs4 import BeautifulSoup
+    from ._common import get_book_language
+
+    file_path = file_details.get("full_path") or ""
+    if not file_path or not os.path.isfile(file_path):
+        return {"issues_count": 0, "issues": []}
+
+    fn = os.path.basename(file_path).lower()
+    if fn not in ("nav.xhtml", "nav.html"):
+        return {"issues_count": 0, "issues": []}
+
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            content = f.read()
+    except Exception as e:
+        return {"issues_count": 0, "issues": []}
+
+    soup = BeautifulSoup(content, "html.parser")
+    epub_root = file_details.get("epub_root") or file_details.get("epub_path") or os.path.dirname(os.path.dirname(file_path))
+    rel_path = file_details.get("file_path") or os.path.basename(file_path)
+
+    # Helper to find line numbers
+    lines = content.splitlines()
+
+    def find_tag_line(tag):
+        line = getattr(tag, "sourceline", None)
+        if line:
+            return line
+        tag_str = str(tag)
+        opening = tag_str.split(">")[0] + ">" if ">" in tag_str else tag_str[:50]
+        for idx, l in enumerate(lines, 1):
+            if opening[:40] in l:
+                return idx
+        return 1
+
+    # Read configuration
+    cfg = (rule_config.get("rule_config") if rule_config and isinstance(rule_config, dict) and "rule_config" in rule_config else rule_config) or {}
+
+    toc_titles_map = cfg.get("toc_titles_by_language")
+    if not toc_titles_map or not isinstance(toc_titles_map, dict):
+        return {
+            "issues_count": 1,
+            "issues": [{
+                "rule_name": "Check landmark navigation in nav.xhtml",
+                "type": "configuration_error",
+                "message": "Missing required 'toc_titles_by_language' in rule configuration for BOD-LM-001.",
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": 1,
+            }]
+        }
+
+    detected_lang = get_book_language(file_details, soup=soup)
+    norm_lang = (detected_lang or "en").lower()
+    # Normalize 2-letter prefix
+    if "-" in norm_lang:
+        norm_lang = norm_lang.split("-")[0]
+    elif "_" in norm_lang:
+        norm_lang = norm_lang.split("_")[0]
+
+    # Resolve expected TOC title and allowed variants for this language from config
+    allowed_toc_titles = toc_titles_map.get(norm_lang) or toc_titles_map.get("en")
+    if not allowed_toc_titles:
+        # Fallback to first configured language list in config if language code not directly matched
+        allowed_toc_titles = list(toc_titles_map.values())[0] if toc_titles_map else []
+    if isinstance(allowed_toc_titles, str):
+        allowed_toc_titles = [allowed_toc_titles]
+    allowed_toc_lower = {t.lower().replace(" ", "") for t in allowed_toc_titles}
+    expected_toc_title = allowed_toc_titles[0]
+
+    # Resolve expected Bodymatter title from config if provided
+    bm_titles_map = cfg.get("bodymatter_titles_by_language") or {}
+    allowed_bm_titles = bm_titles_map.get(norm_lang) or bm_titles_map.get("en") or []
+    if isinstance(allowed_bm_titles, str):
+        allowed_bm_titles = [allowed_bm_titles]
+    allowed_bm_lower = {t.lower().replace(" ", "") for t in allowed_bm_titles}
+    expected_bm_title = allowed_bm_titles[0] if allowed_bm_titles else ("Textbeginn" if norm_lang == "de" else "Start of Text")
+
+    # Discover actual files in the EPUB so hrefs in the expected template match this exact book
+    actual_cover_href = "xhtml/A_Cover.xhtml"
+    actual_toc_href = "xhtml/D_inhalt.xhtml"
+    actual_bm_href = "xhtml/01_Kapitel.xhtml"
+
+    # Check if nav.xhtml already has a TOC link in <nav epub:type="toc"> to replicate exact href & title
+    toc_nav_el = soup.find(lambda t: t.name == "nav" and "toc" in (t.get("epub:type") or "").lower())
+    if toc_nav_el:
+        first_toc_a = toc_nav_el.find("a")
+        if first_toc_a and first_toc_a.get("href"):
+            candidate_href = first_toc_a.get("href").strip()
+            candidate_txt = first_toc_a.get_text(strip=True)
+            if re.search(r'(inhalt|toc|contents|sommaire)', candidate_href, re.IGNORECASE):
+                actual_toc_href = candidate_href
+                if candidate_txt:
+                    expected_toc_title = candidate_txt
+
+    if epub_root and os.path.isdir(epub_root):
+        all_epub_files = []
+        for r, _d, files in os.walk(epub_root):
+            for f in files:
+                if f.lower().endswith((".xhtml", ".html")):
+                    rel_to_nav = os.path.relpath(os.path.join(r, f), os.path.dirname(file_path)).replace("\\", "/")
+                    all_epub_files.append((f, rel_to_nav))
+
+        # 1. Match cover file (A_Cover... or cover...)
+        for fn_candidate, rel_candidate in all_epub_files:
+            if re.search(r'(^|/)a_cover', fn_candidate, re.IGNORECASE) or fn_candidate.lower() in ("cover.xhtml", "cover.html"):
+                actual_cover_href = rel_candidate
+                break
+
+        # 2. Match TOC file if not found from toc nav
+        if actual_toc_href == "xhtml/D_inhalt.xhtml":
+            for fn_candidate, rel_candidate in all_epub_files:
+                if fn_candidate.lower() not in ("nav.xhtml", "nav.html") and re.search(r'(inhalt|toc|contents|sommaire|inhaltsverzeichnis|indice|indholdsforteg|innehall|sisallys|inhoud|sommario|sumario)', fn_candidate, re.IGNORECASE):
+                    actual_toc_href = rel_candidate
+                    break
+            else:
+                actual_toc_href = "nav.xhtml#toc"
+
+        # 3. Match first bodymatter chapter file (01_...)
+        for fn_candidate, rel_candidate in all_epub_files:
+            if re.search(r'(^|/)(01_|01[\s\-_]|ch(apter)?0?1[\s\-_]?|c0?1[\s\-_]?|part0?1[\s\-_]?|kapitel0?1[\s\-_]?)', fn_candidate, re.IGNORECASE) or fn_candidate.startswith("01"):
+                actual_bm_href = rel_candidate
+                break
+
+    # Construct the clear, dynamic expected landmarks template matching this exact book's files
+    expected_landmarks_template = (
+        '<nav epub:type="landmarks" id="landmarks" hidden="hidden">\n'
+        '  <h2>Landmarks</h2>\n'
+        '  <ol>\n'
+        f'    <li><a epub:type="cover" href="{actual_cover_href}">Cover</a></li>\n'
+        f'    <li><a epub:type="toc" href="{actual_toc_href}">{expected_toc_title}</a></li>\n'
+        f'    <li><a epub:type="bodymatter" href="{actual_bm_href}">{expected_bm_title}</a></li>\n'
+        '  </ol>\n'
+        '</nav>'
+    )
+
+    # Locate landmarks nav: <nav epub:type="landmarks">
+    landmarks_nav = soup.find(
+        lambda t: t.name == "nav" and "landmarks" in (t.get("epub:type") or "").lower()
+    )
+
+    issues = []
+
+    if not landmarks_nav:
+        issues.append({
+            "type": "landmarks_nav_missing",
+            "message": (
+                'Landmarks navigation (<nav epub:type="landmarks">) is missing in nav.xhtml. '
+                'Please add the <nav epub:type="landmarks"> section with Cover, Table of Contents, and Bodymatter links.'
+            ),
+            "category": "Error",
+            "file_path": rel_path,
+            "line_number": 1,
+            "snippet": '<nav epub:type="landmarks">',
+            "extract": '<nav epub:type="landmarks">',
+            "expected_text": expected_landmarks_template,
+            "actual_text": "Missing <nav epub:type=\"landmarks\">",
+        })
+        return {"issues_count": len(issues), "issues": issues}
+
+    # Extract all landmark items <a> inside <nav epub:type="landmarks">
+    landmark_links = landmarks_nav.find_all("a")
+
+    if not landmark_links:
+        line_no = find_tag_line(landmarks_nav)
+        issues.append({
+            "type": "landmarks_empty",
+            "message": (
+                'Landmarks navigation (<nav epub:type="landmarks">) is empty. '
+                'It must contain 3 ordered links: 1. Cover, 2. Table of Contents, 3. Bodymatter.'
+            ),
+            "category": "Error",
+            "file_path": rel_path,
+            "line_number": line_no,
+            "snippet": str(landmarks_nav)[:200],
+            "extract": str(landmarks_nav)[:200],
+            "expected_text": expected_landmarks_template,
+            "actual_text": str(landmarks_nav),
+        })
+        return {"issues_count": len(issues), "issues": issues}
+    if not allowed_toc_titles:
+        # Fallback to first configured language list in config if language code not directly matched
+        allowed_toc_titles = list(toc_titles_map.values())[0] if toc_titles_map else []
+    if isinstance(allowed_toc_titles, str):
+        allowed_toc_titles = [allowed_toc_titles]
+    allowed_toc_lower = {t.lower().replace(" ", "") for t in allowed_toc_titles}
+    expected_toc_title = allowed_toc_titles[0]
+
+    # Resolve expected Bodymatter title from config if provided
+    bm_titles_map = cfg.get("bodymatter_titles_by_language") or {}
+    allowed_bm_titles = bm_titles_map.get(norm_lang) or bm_titles_map.get("en") or []
+    if isinstance(allowed_bm_titles, str):
+        allowed_bm_titles = [allowed_bm_titles]
+    allowed_bm_lower = {t.lower().replace(" ", "") for t in allowed_bm_titles}
+    expected_bm_title = allowed_bm_titles[0] if allowed_bm_titles else ""
+
+    # Find the actual landmarks by epub:type
+    cover_item = None
+    toc_item = None
+    bodymatter_item = None
+
+    for link in landmark_links:
+        raw_type = (link.get("epub:type") or "").strip().lower()
+        types = set(raw_type.split())
+        if "cover" in types and not cover_item:
+            cover_item = link
+        elif "toc" in types and not toc_item:
+            toc_item = link
+        elif ("bodymatter" in types or "ibooks:reader-start-page" in types) and not bodymatter_item:
+            bodymatter_item = link
+
+    # Helper to resolve target file path
+    nav_dir = os.path.dirname(file_path)
+
+    def resolve_target_file(href_val: str) -> str:
+        if not href_val:
+            return ""
+        clean_href = href_val.split("#")[0].strip()
+        if not clean_href:
+            return ""
+        # 1. Direct relative to nav.xhtml directory
+        target_abs = os.path.normpath(os.path.join(nav_dir, clean_href))
+        if os.path.isfile(target_abs):
+            return target_abs
+
+        # 2. Check if clean_href without subfolder or with 'xhtml' subfolder exists
+        target_in_xhtml = os.path.normpath(os.path.join(nav_dir, "xhtml", os.path.basename(clean_href)))
+        if os.path.isfile(target_in_xhtml):
+            return target_in_xhtml
+
+        # 3. Check directly in nav_dir by basename
+        target_in_nav_dir = os.path.normpath(os.path.join(nav_dir, os.path.basename(clean_href)))
+        if os.path.isfile(target_in_nav_dir):
+            return target_in_nav_dir
+
+        # 4. Search under epub_root
+        if epub_root and os.path.isdir(epub_root):
+            bn = os.path.basename(clean_href).lower()
+            for r, _d, files in os.walk(epub_root):
+                for f in files:
+                    if f.lower() == bn:
+                        return os.path.join(r, f)
+
+        return target_abs
+
+    # 1. Validate First Item: epub:type="cover"
+    if not cover_item:
+        first_li = landmark_links[0] if landmark_links else landmarks_nav
+        line_no = find_tag_line(first_li)
+        raw_extract = str(first_li.parent if getattr(first_li, "parent", None) and first_li.parent.name == "li" else first_li)[:200]
+        issues.append({
+            "type": "landmarks_cover_missing",
+            "message": 'Landmarks navigation is missing the required "cover" landmark (<li><a epub:type="cover" href="...">Cover</a></li>).',
+            "category": "Error",
+            "file_path": rel_path,
+            "line_number": line_no,
+            "snippet": raw_extract,
+            "extract": raw_extract,
+        })
+    else:
+        cov_href = (cover_item.get("href") or "").strip()
+        cov_title = cover_item.get_text(strip=True)
+        cov_li = cover_item.parent if getattr(cover_item, "parent", None) and cover_item.parent.name == "li" else cover_item
+        cov_line = find_tag_line(cov_li)
+        cov_extract = str(cov_li)[:200]
+        cov_target_fn = os.path.basename(cov_href.split("#")[0]).lower()
+
+        # Check title
+        if cov_title.lower() != "cover":
+            issues.append({
+                "type": "landmarks_cover_title_mismatch",
+                "message": f'Landmarks cover title should be "Cover", but found "{cov_title}".',
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": cov_line,
+                "snippet": cov_extract,
+                "extract": cov_extract,
+            })
+
+        # Check href points to cover file (e.g. A_Cover*.xhtml or cover.xhtml)
+        if not cov_href:
+            issues.append({
+                "type": "landmarks_cover_href_empty",
+                "message": 'Landmarks cover item has an empty href.',
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": cov_line,
+                "snippet": cov_extract,
+                "extract": cov_extract,
+            })
+        else:
+            stem, _ = os.path.splitext(cov_target_fn)
+            # Must match A_Cover*.xhtml (or cover.xhtml)
+            is_valid_cover_fn = bool(re.search(r'(^|/)a_cover', stem, re.IGNORECASE) or stem == "cover")
+            if not is_valid_cover_fn:
+                issues.append({
+                    "type": "landmarks_cover_href_mismatch",
+                    "message": f'Landmarks cover href should point to cover file ("A_Cover*.xhtml" or "cover.xhtml"), but points to "{cov_href}".',
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": cov_line,
+                    "snippet": cov_extract,
+                    "extract": cov_extract,
+                })
+            else:
+                # Check that the cover file actually exists on disk
+                target_cov_abs = resolve_target_file(cov_href)
+                if not (target_cov_abs and os.path.isfile(target_cov_abs)):
+                    issues.append({
+                        "type": "landmarks_cover_file_not_found",
+                        "message": f'Cover file "{cov_href}" referenced in landmarks does not exist in the EPUB.',
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": cov_line,
+                        "snippet": cov_href,
+                        "extract": cov_href,
+                    })
+
+    # 2. Validate Second Item: epub:type="toc"
+    if not toc_item:
+        second_li = landmark_links[1] if len(landmark_links) > 1 else (landmark_links[0] if landmark_links else landmarks_nav)
+        line_no = find_tag_line(second_li)
+        raw_extract = str(second_li.parent if getattr(second_li, "parent", None) and second_li.parent.name == "li" else second_li)[:200]
+        issues.append({
+            "type": "landmarks_toc_missing",
+            "message": f'Landmarks navigation is missing the required "toc" landmark (<li><a epub:type="toc" href="...">...</a></li>).',
+            "category": "Error",
+            "file_path": rel_path,
+            "line_number": line_no,
+            "snippet": raw_extract,
+            "extract": raw_extract,
+        })
+    else:
+        toc_href = (toc_item.get("href") or "").strip()
+        toc_title = toc_item.get_text(strip=True)
+        toc_li = toc_item.parent if getattr(toc_item, "parent", None) and toc_item.parent.name == "li" else toc_item
+        toc_line = find_tag_line(toc_li)
+        toc_extract = str(toc_li)[:200]
+        toc_target_fn = os.path.basename(toc_href.split("#")[0]).lower()
+
+        # Check title based on language
+        toc_title_clean = toc_title.lower().replace(" ", "")
+        if toc_title_clean not in allowed_toc_lower:
+            issues.append({
+                "type": "landmarks_toc_title_mismatch",
+                "message": (
+                    f'Landmarks TOC title for language "{norm_lang}" should be "{expected_toc_title}" '
+                    f'(allowed: {", ".join(allowed_toc_titles)}), but found "{toc_title}".'
+                ),
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": toc_line,
+                "snippet": toc_extract,
+                "extract": toc_extract,
+            })
+
+        # Check href points to TOC file (nav.xhtml, toc.xhtml, inhalt.xhtml, etc.)
+        if not toc_href:
+            issues.append({
+                "type": "landmarks_toc_href_empty",
+                "message": 'Landmarks TOC item has an empty href.',
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": toc_line,
+                "snippet": toc_extract,
+                "extract": toc_extract,
+            })
+        else:
+            stem, _ = os.path.splitext(toc_target_fn)
+            is_toc_file = bool(re.search(r'(toc|nav|inhalt|sommaire|contents|inhaltsverzeichnis|indice|indholdsforteg|innehall|sisallys|inhoud|sommario|sumario)', stem, re.IGNORECASE))
+            if not is_toc_file:
+                issues.append({
+                    "type": "landmarks_toc_href_mismatch",
+                    "message": f'Landmarks TOC href should point to the table of contents file (e.g. "nav.xhtml", "D_inhalt.xhtml"), but points to "{toc_href}".',
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": toc_line,
+                    "snippet": toc_extract,
+                    "extract": toc_extract,
+                })
+            else:
+                # Check that the TOC file actually exists on disk
+                target_toc_abs = resolve_target_file(toc_href)
+                if not (target_toc_abs and os.path.isfile(target_toc_abs)):
+                    issues.append({
+                        "type": "landmarks_toc_file_not_found",
+                        "message": f'TOC file "{toc_href}" referenced in landmarks does not exist in the EPUB.',
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": toc_line,
+                        "snippet": toc_href,
+                        "extract": toc_href,
+                    })
+
+    # 3. Validate Third Item: epub:type="bodymatter"
+    if not bodymatter_item:
+        third_li = landmark_links[2] if len(landmark_links) > 2 else (landmark_links[-1] if landmark_links else landmarks_nav)
+        line_no = find_tag_line(third_li)
+        raw_extract = str(third_li.parent if getattr(third_li, "parent", None) and third_li.parent.name == "li" else third_li)[:200]
+        issues.append({
+            "type": "landmarks_bodymatter_missing",
+            "message": f'Landmarks navigation is missing the required "bodymatter" landmark (<li><a epub:type="bodymatter" href="...">...</a></li>).',
+            "category": "Error",
+            "file_path": rel_path,
+            "line_number": line_no,
+            "snippet": raw_extract,
+            "extract": raw_extract,
+        })
+    else:
+        bm_href = (bodymatter_item.get("href") or "").strip()
+        bm_title = bodymatter_item.get_text(strip=True)
+        bm_li = bodymatter_item.parent if getattr(bodymatter_item, "parent", None) and bodymatter_item.parent.name == "li" else bodymatter_item
+        bm_line = find_tag_line(bm_li)
+        bm_extract = str(bm_li)[:200]
+        bm_target_fn = os.path.basename(bm_href.split("#")[0]).lower()
+
+        # Check href points to first chapter file (01 start file)
+        if not bm_href:
+            issues.append({
+                "type": "landmarks_bodymatter_href_empty",
+                "message": 'Landmarks bodymatter item has an empty href.',
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": bm_line,
+                "snippet": bm_extract,
+                "extract": bm_extract,
+            })
+        else:
+            stem, _ = os.path.splitext(bm_target_fn)
+            is_01_file = bool(re.search(r'(^|/)(01_|01[\s\-_]|ch(apter)?0?1[\s\-_]?|c0?1[\s\-_]?|part0?1[\s\-_]?|kapitel0?1[\s\-_]?)', stem, re.IGNORECASE) or stem.startswith("01") or stem.endswith("01"))
+            if not is_01_file:
+                issues.append({
+                    "type": "landmarks_bodymatter_href_not_01",
+                    "message": f'Landmarks bodymatter href should point to the first bodymatter chapter file (e.g. starting with "01_"), but points to "{bm_href}".',
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": bm_line,
+                    "snippet": bm_extract,
+                    "extract": bm_extract,
+                })
+            else:
+                # Check that the 01 bodymatter chapter file actually exists on disk
+                target_bm_abs = resolve_target_file(bm_href)
+                if not (target_bm_abs and os.path.isfile(target_bm_abs)):
+                    issues.append({
+                        "type": "landmarks_bodymatter_file_not_found",
+                        "message": f'First bodymatter chapter file "{bm_href}" referenced in landmarks does not exist in the EPUB.',
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": bm_line,
+                        "snippet": bm_href,
+                        "extract": bm_href,
+                    })
+
+        # Check that title is non-empty and matches language-specific title if configured
+        if not bm_title:
+            issues.append({
+                "type": "landmarks_bodymatter_title_empty",
+                "message": 'Landmarks bodymatter item has empty title text.',
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": bm_line,
+                "snippet": bm_extract,
+                "extract": bm_extract,
+            })
+        elif allowed_bm_lower:
+            bm_title_clean = bm_title.lower().replace(" ", "")
+            if bm_title_clean not in allowed_bm_lower:
+                issues.append({
+                    "type": "landmarks_bodymatter_title_mismatch",
+                    "message": (
+                        f'Landmarks bodymatter title for language "{norm_lang}" should be "{expected_bm_title}" '
+                        f'(allowed: {", ".join(allowed_bm_titles)}), but found "{bm_title}".'
+                    ),
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": bm_line,
+                    "snippet": bm_extract,
+                    "extract": bm_extract,
+                })
+
+    # Check order if all three items are present: cover -> toc -> bodymatter
+    if cover_item and toc_item and bodymatter_item:
+        links_order = [l for l in landmark_links if l in (cover_item, toc_item, bodymatter_item)]
+        if len(links_order) >= 3:
+            expected_order = [cover_item, toc_item, bodymatter_item]
+            if links_order[:3] != expected_order:
+                issues.append({
+                    "type": "landmarks_order_invalid",
+                    "message": 'Landmarks order is invalid. Expected order: 1. Cover (epub:type="cover"), 2. TOC (epub:type="toc"), 3. Bodymatter (epub:type="bodymatter").',
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": find_tag_line(landmarks_nav),
+                    "snippet": str(landmarks_nav)[:200],
+                    "extract": str(landmarks_nav)[:200],
+                })
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
+@rule("BOD-FM-002")
+def validate_standard_toc_frontmatter_order(file_details, rule_config=None):
+    """
+    Standard ToC format should be followed for the front matter.
+    ToC is always frontmatter, which means it must appear before the chapters (bodymatter) in the reading order.
+
+    Validates:
+    1. In OPF (<spine>):
+       The Table of Contents entry (itemref) must appear before the first chapter (e.g., 01_*.xhtml or configured chapter patterns).
+    2. In NAV (nav.xhtml <nav epub:type="toc">) / NCX (toc.ncx <navMap>):
+       If both TOC and chapters appear, the TOC entry must appear before the first chapter.
+    """
+    import os
+    import fnmatch
+    import xml.etree.ElementTree as ET
+
+    cfg = (rule_config.get("rule_config") if rule_config and isinstance(rule_config, dict) and "rule_config" in rule_config else rule_config) or {}
+
+    toc_file_patterns = cfg.get("toc_file_patterns")
+    first_chapter_patterns = cfg.get("first_chapter_patterns")
+
+    if not toc_file_patterns or not first_chapter_patterns:
+        return {"issues_count": 0, "issues": []}
+
+    issues = []
+    file_path = file_details.get("full_path") or ""
+    file_name = file_details.get("file_name") or os.path.basename(file_path)
+    rel_path = file_details.get("relative_path") or file_name
+
+    text = read_text(file_path)
+    if not text.strip():
+        return {"issues_count": 0, "issues": []}
+
+    lines = text.splitlines()
+
+    def matches_any_pattern(filename, patterns):
+        fn_lower = os.path.basename(filename).lower().split("#")[0]
+        for pat in patterns:
+            if fnmatch.fnmatch(fn_lower, pat.lower()):
+                return True
+        return False
+
+    is_opf = file_name.lower().endswith(".opf")
+    is_ncx = file_name.lower().endswith(".ncx") or "toc.ncx" in file_name.lower()
+    is_nav = ("nav" in file_name.lower()) and (file_name.lower().endswith(".xhtml") or file_name.lower().endswith(".html"))
+
+    if is_opf:
+        soup = BeautifulSoup(text, "xml")
+        manifest = soup.find("manifest")
+        spine = soup.find("spine")
+
+        # Map item id -> href and media-type
+        manifest_items = {}
+        if manifest:
+            for item in manifest.find_all("item"):
+                item_id = item.get("id", "").strip()
+                item_href = item.get("href", "").strip()
+                if item_id:
+                    manifest_items[item_id] = item_href
+
+        if spine:
+            itemrefs = spine.find_all("itemref")
+            first_chapter_idx = None
+            first_chapter_idref = None
+            first_chapter_href = None
+            first_chapter_tag = None
+
+            toc_entries = []  # list of (idx, idref, href, tag)
+
+            for idx, ir in enumerate(itemrefs):
+                idref = ir.get("idref", "").strip()
+                href = manifest_items.get(idref, "")
+                target_base = os.path.basename((href or "").split("#")[0])
+
+                if matches_any_pattern(target_base, first_chapter_patterns):
+                    if first_chapter_idx is None:
+                        first_chapter_idx = idx
+                        first_chapter_idref = idref
+                        first_chapter_href = href
+                        first_chapter_tag = ir
+
+                if matches_any_pattern(target_base, toc_file_patterns):
+                    toc_entries.append((idx, idref, href, ir))
+
+            if first_chapter_idx is not None:
+                if not toc_entries:
+                    # TOC is missing from spine or not placed before chapters
+                    # Check if a TOC file exists in manifest
+                    toc_in_manifest = None
+                    for mid, mhref in manifest_items.items():
+                        if matches_any_pattern(mhref, toc_file_patterns):
+                            toc_in_manifest = (mid, mhref)
+                            break
+
+                    line_no = getattr(first_chapter_tag, "sourceline", None)
+                    if not line_no:
+                        exact_ir_pattern = f'<itemref[^>]*idref=["\']{re.escape(first_chapter_idref)}["\']'
+                        for l_idx, line in enumerate(lines, 1):
+                            if re.search(exact_ir_pattern, line):
+                                line_no = l_idx
+                                break
+                    if not line_no:
+                        line_no = 1
+
+                    raw_extract = str(first_chapter_tag)[:200] if first_chapter_tag is not None else ""
+                    msg = (
+                        f"Standard ToC format should be followed for the front matter. "
+                        f"Table of Contents is frontmatter and must be placed before the chapters (chapter start: '{os.path.basename(first_chapter_href or '')}'). "
+                    )
+                    if toc_in_manifest:
+                        msg += f"The TOC file '{os.path.basename(toc_in_manifest[1])}' is declared in the manifest but missing from <spine> before the first chapter."
+                    else:
+                        msg += "No Table of Contents entry found in <spine> before the first chapter."
+
+                    issues.append({
+                        "type": "toc_missing_before_chapters",
+                        "message": msg,
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": line_no,
+                        "snippet": raw_extract,
+                        "extract": raw_extract,
+                    })
+                else:
+                    # Check if any TOC entry appears AFTER the first chapter
+                    for t_idx, t_idref, t_href, t_tag in toc_entries:
+                        if t_idx > first_chapter_idx:
+                            line_no = getattr(t_tag, "sourceline", None)
+                            if not line_no:
+                                exact_ir_pattern = f'<itemref[^>]*idref=["\']{re.escape(t_idref)}["\']'
+                                for l_idx, line in enumerate(lines, 1):
+                                    if re.search(exact_ir_pattern, line):
+                                        line_no = l_idx
+                                        break
+                            if not line_no:
+                                line_no = 1
+
+                            raw_extract = str(t_tag)[:200]
+                            issues.append({
+                                "type": "toc_placed_after_chapters",
+                                "message": (
+                                    f"Standard ToC format should be followed for the front matter. "
+                                    f"Table of Contents is frontmatter and must be placed before the chapters. "
+                                    f"TOC entry '{os.path.basename(t_href)}' (<itemref idref=\"{t_idref}\"/>) "
+                                    f"appears after the first chapter '{os.path.basename(first_chapter_href)}' (<itemref idref=\"{first_chapter_idref}\"/>) in <spine>."
+                                ),
+                                "category": "Error",
+                                "file_path": rel_path,
+                                "line_number": line_no,
+                                "snippet": raw_extract,
+                                "extract": raw_extract,
+                            })
+
+    elif is_ncx:
+        try:
+            clean_xml = re.sub(r'xmlns(:\w+)?="[^"]*"', '', text, count=1)
+            root = ET.fromstring(clean_xml.encode("utf-8"))
+        except Exception:
+            try:
+                root = ET.fromstring(text.encode("utf-8"))
+            except Exception:
+                return {"issues_count": 0, "issues": []}
+
+        nav_map = root.find(".//navMap")
+        if nav_map is not None:
+            top_navpoints = [elem for elem in nav_map if elem.tag.endswith("navPoint")]
+            first_ch_idx = None
+            first_ch_src = None
+            first_ch_np = None
+            toc_entries = []
+
+            for idx, np in enumerate(top_navpoints):
+                content_elem = np.find(".//content")
+                src = content_elem.get("src", "").strip() if content_elem is not None else ""
+                target_base = os.path.basename(src.split("#")[0])
+
+                if matches_any_pattern(target_base, first_chapter_patterns):
+                    if first_ch_idx is None:
+                        first_ch_idx = idx
+                        first_ch_src = src
+                        first_ch_np = np
+
+                if matches_any_pattern(target_base, toc_file_patterns):
+                    toc_entries.append((idx, src, np))
+
+            if first_ch_idx is not None and toc_entries:
+                for t_idx, t_src, t_np in toc_entries:
+                    if t_idx > first_ch_idx:
+                        np_id = t_np.get("id", "").strip()
+                        raw_extract = ET.tostring(t_np, encoding="unicode")[:200]
+                        line_no = 1
+                        for l_idx, line in enumerate(lines, 1):
+                            if (np_id and np_id in line) or (t_src and t_src in line):
+                                line_no = l_idx
+                                break
+                        issues.append({
+                            "type": "toc_placed_after_chapters_ncx",
+                            "message": (
+                                f"Standard ToC format should be followed for the front matter. "
+                                f"Table of Contents is frontmatter and must be placed before the chapters. "
+                                f"TOC entry '{os.path.basename(t_src)}' appears after the first chapter '{os.path.basename(first_ch_src)}' in <navMap>."
+                            ),
+                            "category": "Error",
+                            "file_path": rel_path,
+                            "line_number": line_no,
+                            "snippet": raw_extract,
+                            "extract": raw_extract,
+                        })
+
+    elif is_nav:
+        soup = BeautifulSoup(text, "html.parser")
+        toc_nav = (
+            soup.find("nav", attrs={"epub:type": lambda v: v and "toc" in v.lower().split()})
+            or soup.find("nav", attrs={"role": lambda v: v and "doc-toc" in v.lower().split()})
+            or soup.find("nav", id="toc")
+        )
+        if toc_nav:
+            top_ol = toc_nav.find("ol")
+            if top_ol:
+                top_lis = [child for child in top_ol.find_all("li", recursive=False)]
+                first_ch_idx = None
+                first_ch_href = None
+                first_ch_li = None
+                toc_entries = []
+
+                for idx, li in enumerate(top_lis):
+                    a_tag = li.find("a")
+                    href = a_tag.get("href", "").strip() if a_tag else ""
+                    target_base = os.path.basename(href.split("#")[0])
+
+                    if matches_any_pattern(target_base, first_chapter_patterns):
+                        if first_ch_idx is None:
+                            first_ch_idx = idx
+                            first_ch_href = href
+                            first_ch_li = li
+
+                    if matches_any_pattern(target_base, toc_file_patterns):
+                        toc_entries.append((idx, href, li))
+
+                if first_ch_idx is not None and toc_entries:
+                    for t_idx, t_href, t_li in toc_entries:
+                        if t_idx > first_ch_idx:
+                            line_no = getattr(t_li, "sourceline", None)
+                            if not line_no:
+                                for l_idx, line in enumerate(lines, 1):
+                                    if t_href and t_href in line:
+                                        line_no = l_idx
+                                        break
+                            if not line_no:
+                                line_no = 1
+                            raw_extract = str(t_li)[:200]
+                            issues.append({
+                                "type": "toc_placed_after_chapters_nav",
+                                "message": (
+                                    f"Standard ToC format should be followed for the front matter. "
+                                    f"Table of Contents is frontmatter and must be placed before the chapters. "
+                                    f"TOC entry '{os.path.basename(t_href)}' appears after the first chapter '{os.path.basename(first_ch_href)}' in TOC navigation list."
+                                ),
+                                "category": "Error",
+                                "file_path": rel_path,
+                                "line_number": line_no,
+                                "snippet": raw_extract,
+                                "extract": raw_extract,
+                            })
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
+@rule("BOD-TOC-001")
+def validate_toc_terms_consistent(file_details, rule_config=None):
+    """
+    Check TOC file headings across NAV (nav.xhtml) and NCX (toc.ncx).
+    Terms should be consistent and match:
+    1. The <h1> tag name/content inside the actual TOC document (e.g. xhtml/D_inhalt.xhtml).
+    2. The heading / link in nav.xhtml (<nav epub:type="toc">).
+    3. The <navPoint> label in toc.ncx (<navLabel><text>...</text></navLabel>).
+    4. The configured allowed TOC terms for the detected book language.
+    (Note: OPF <guide> reference is ignored as requested, as 'Table of Contents' is default).
+    """
+    import os
+    import fnmatch
+    import xml.etree.ElementTree as ET
+
+    cfg = (rule_config.get("rule_config") if rule_config and isinstance(rule_config, dict) and "rule_config" in rule_config else rule_config) or {}
+
+    toc_titles_map = cfg.get("toc_titles_by_language")
+    toc_file_patterns = cfg.get("toc_file_patterns")
+
+    if not toc_titles_map or not isinstance(toc_titles_map, dict):
+        return {"issues_count": 0, "issues": []}
+
+    issues = []
+    file_path = file_details.get("full_path") or ""
+    file_name = file_details.get("file_name") or os.path.basename(file_path)
+    rel_path = file_details.get("relative_path") or file_name
+    current_dir = os.path.dirname(file_path)
+
+    text = read_text(file_path)
+    if not text.strip():
+        return {"issues_count": 0, "issues": []}
+
+    lines = text.splitlines()
+
+    def find_line(*needles):
+        for n in needles:
+            if not n:
+                continue
+            ns = str(n).strip()
+            if not ns:
+                continue
+            for idx, line in enumerate(lines, 1):
+                if ns in line:
+                    return idx
+        return 1
+
+    def matches_any_pattern(filename, patterns):
+        if not patterns:
+            return False
+        fn_lower = os.path.basename(filename).lower().split("#")[0]
+        for pat in patterns:
+            if fnmatch.fnmatch(fn_lower, pat.lower()):
+                return True
+        return False
+
+    def find_toc_file_h1(target_href_or_name):
+        """Locate the TOC XHTML file on disk and extract its <h1> text."""
+        candidates = []
+        if target_href_or_name:
+            clean_href = target_href_or_name.split("#")[0].strip()
+            candidates.append(os.path.normpath(os.path.join(current_dir, clean_href)))
+            candidates.append(os.path.normpath(os.path.join(current_dir, "xhtml", os.path.basename(clean_href))))
+            candidates.append(os.path.normpath(os.path.join(current_dir, "..", "xhtml", os.path.basename(clean_href))))
+
+        for cand in candidates:
+            if os.path.isfile(cand):
+                try:
+                    content = read_text(cand)
+                    if content:
+                        s = BeautifulSoup(content, "html.parser")
+                        h1 = s.find("h1")
+                        if h1:
+                            return h1.get_text(strip=True), os.path.basename(cand)
+                except Exception:
+                    pass
+
+        search_dirs = [current_dir, os.path.join(current_dir, "xhtml"), os.path.normpath(os.path.join(current_dir, "..", "xhtml"))]
+        for sdir in search_dirs:
+            if os.path.isdir(sdir):
+                for fname in os.listdir(sdir):
+                    if matches_any_pattern(fname, toc_file_patterns):
+                        f_full = os.path.join(sdir, fname)
+                        if os.path.isfile(f_full):
+                            try:
+                                content = read_text(f_full)
+                                if content:
+                                    s = BeautifulSoup(content, "html.parser")
+                                    h1 = s.find("h1")
+                                    if h1:
+                                        return h1.get_text(strip=True), fname
+                            except Exception:
+                                pass
+        return None, None
+
+    # Detect book language
+    detected_lang = get_book_language(file_details)
+    norm_lang = (detected_lang or "en").lower().split("-")[0].strip()
+
+    allowed_terms = None
+    for lang_k, terms in toc_titles_map.items():
+        if lang_k.lower().strip() == norm_lang or lang_k.lower().strip() == detected_lang.lower().strip():
+            allowed_terms = terms
+            break
+
+    if not allowed_terms:
+        lang_name_map = {
+            "en": "english", "de": "german", "fr": "french", "da": "danish",
+            "sv": "swedish", "fi": "finnish", "it": "italian", "es": "spanish",
+            "pt": "portuguese", "no": "norwegian", "nl": "dutch", "ca": "catalan", "va": "valencian"
+        }
+        target_name = lang_name_map.get(norm_lang, "")
+        for lang_k, terms in toc_titles_map.items():
+            if lang_k.lower().strip() == target_name:
+                allowed_terms = terms
+                break
+
+    if not allowed_terms:
+        allowed_terms = toc_titles_map.get("en") or toc_titles_map.get("English") or list(toc_titles_map.values())[0]
+
+    if isinstance(allowed_terms, str):
+        allowed_terms = [allowed_terms]
+
+    allowed_terms_clean = {t.strip().lower(): t.strip() for t in allowed_terms if t and t.strip()}
+    allowed_display = ", ".join(f'"{t}"' for t in allowed_terms)
+
+    # Resolve actual TOC file <h1> text if available
+    toc_h1_text, toc_fn = find_toc_file_h1(None)
+
+    is_ncx = file_name.lower().endswith(".ncx") or "toc.ncx" in file_name.lower()
+    is_nav = ("nav" in file_name.lower()) and (file_name.lower().endswith(".xhtml") or file_name.lower().endswith(".html"))
+
+    if is_ncx:
+        # Check NCX <navPoint> that points to TOC file
+        try:
+            clean_xml = re.sub(r'xmlns(:\w+)?="[^"]*"', '', text, count=1)
+            root = ET.fromstring(clean_xml.encode("utf-8"))
+        except Exception:
+            try:
+                root = ET.fromstring(text.encode("utf-8"))
+            except Exception:
+                return {"issues_count": 0, "issues": []}
+
+        nav_map = root.find(".//navMap")
+        if nav_map is not None:
+            for np in nav_map.findall(".//navPoint"):
+                content_elem = np.find(".//content")
+                src = content_elem.get("src", "").strip() if content_elem is not None else ""
+                target_base = os.path.basename(src.split("#")[0])
+
+                if matches_any_pattern(target_base, toc_file_patterns):
+                    text_elem = np.find(".//navLabel/text")
+                    label_text = (text_elem.text or "").strip() if text_elem is not None else ""
+                    np_id = np.get("id", "").strip()
+                    raw_extract = ET.tostring(np, encoding="unicode")[:200]
+                    line_no = find_line(np_id, label_text, src)
+
+                    # Check 1: Allowed language terms
+                    if label_text and label_text.strip().lower() not in allowed_terms_clean:
+                        issues.append({
+                            "type": "ncx_toc_title_inconsistent",
+                            "message": (
+                                f"TOC entry title in NCX <navPoint> is '{label_text}', which is inconsistent with "
+                                f"the expected TOC term for language '{norm_lang}' (allowed: {allowed_display})."
+                            ),
+                            "category": "Error",
+                            "file_path": rel_path,
+                            "line_number": line_no,
+                            "snippet": raw_extract,
+                            "extract": raw_extract,
+                        })
+
+                    # Check 2: Match TOC file <h1> tag
+                    spec_h1, spec_fn = find_toc_file_h1(src)
+                    h1_to_compare = spec_h1 or toc_h1_text
+                    fn_to_compare = spec_fn or toc_fn or target_base
+                    if h1_to_compare and label_text and label_text.strip().lower() != h1_to_compare.strip().lower():
+                        issues.append({
+                            "type": "ncx_toc_title_h1_mismatch",
+                            "message": (
+                                f"TOC entry title in toc.ncx ('{label_text}') does not match the <h1> tag name ('{h1_to_compare}') "
+                                f"in TOC file '{fn_to_compare}'. TOC heading should be consistent across all files."
+                            ),
+                            "category": "Error",
+                            "file_path": rel_path,
+                            "line_number": line_no,
+                            "snippet": raw_extract,
+                            "extract": raw_extract,
+                        })
+
+    elif is_nav:
+        soup = BeautifulSoup(text, "html.parser")
+
+        # 1. Check heading in <nav epub:type="toc">
+        toc_nav = (
+            soup.find("nav", attrs={"epub:type": lambda v: v and "toc" in v.lower().split()})
+            or soup.find("nav", attrs={"role": lambda v: v and "doc-toc" in v.lower().split()})
+            or soup.find("nav", id="toc")
+        )
+        if toc_nav:
+            # Check direct heading inside toc_nav (h1, h2, h3, or header)
+            heading = toc_nav.find(["h1", "h2", "h3", "h4", "header"])
+            if heading:
+                heading_text = heading.get_text(strip=True)
+                line_no = getattr(heading, "sourceline", None) or find_line(heading_text)
+                raw_extract = str(heading)[:200]
+
+                # Check 1: Allowed language terms
+                if heading_text and heading_text.strip().lower() not in allowed_terms_clean:
+                    issues.append({
+                        "type": "nav_toc_heading_inconsistent",
+                        "message": (
+                            f"TOC heading in nav.xhtml is '{heading_text}', which is inconsistent with "
+                            f"the expected TOC term for language '{norm_lang}' (allowed: {allowed_display})."
+                        ),
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": line_no,
+                        "snippet": raw_extract,
+                        "extract": raw_extract,
+                    })
+
+                # Check 2: Match TOC file <h1> tag
+                if toc_h1_text and heading_text and heading_text.strip().lower() != toc_h1_text.strip().lower():
+                    issues.append({
+                        "type": "nav_toc_heading_h1_mismatch",
+                        "message": (
+                            f"TOC heading in nav.xhtml ('{heading_text}') does not match the <h1> tag name ('{toc_h1_text}') "
+                            f"in TOC file '{toc_fn}'. TOC heading should be consistent across all files."
+                        ),
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": line_no,
+                        "snippet": raw_extract,
+                        "extract": raw_extract,
+                    })
+
+            # 2. Check any nav link pointing to a TOC file
+            for a_tag in toc_nav.find_all("a", href=True):
+                href = a_tag["href"].strip()
+                target_base = os.path.basename(href.split("#")[0])
+                if matches_any_pattern(target_base, toc_file_patterns):
+                    link_text = a_tag.get_text(strip=True)
+                    line_no = getattr(a_tag, "sourceline", None) or find_line(link_text, href)
+                    raw_extract = str(a_tag)[:200]
+
+                    # Check 1: Allowed language terms
+                    if link_text and link_text.strip().lower() not in allowed_terms_clean:
+                        issues.append({
+                            "type": "nav_toc_link_inconsistent",
+                            "message": (
+                                f"TOC link in nav.xhtml is '{link_text}', which is inconsistent with "
+                                f"the expected TOC term for language '{norm_lang}' (allowed: {allowed_display})."
+                            ),
+                            "category": "Error",
+                            "file_path": rel_path,
+                            "line_number": line_no,
+                            "snippet": raw_extract,
+                            "extract": raw_extract,
+                        })
+
+                    # Check 2: Match TOC file <h1> tag
+                    spec_h1, spec_fn = find_toc_file_h1(href)
+                    h1_to_compare = spec_h1 or toc_h1_text
+                    fn_to_compare = spec_fn or toc_fn or target_base
+                    if h1_to_compare and link_text and link_text.strip().lower() != h1_to_compare.strip().lower():
+                        issues.append({
+                            "type": "nav_toc_link_h1_mismatch",
+                            "message": (
+                                f"TOC link in nav.xhtml ('{link_text}') does not match the <h1> tag name ('{h1_to_compare}') "
+                                f"in TOC file '{fn_to_compare}'. TOC heading should be consistent across all files."
+                            ),
+                            "category": "Error",
+                            "file_path": rel_path,
+                            "line_number": line_no,
+                            "snippet": raw_extract,
+                            "extract": raw_extract,
+                        })
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
 

@@ -20,34 +20,44 @@ import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { useTechnicalApply } from "@/features/technicalReview/useTechnicalApply";
 import { useTechnicalReviewQuery } from "@/features/technicalReview/useTechnicalReviewQuery";
 import { useFileXhtmlQuery } from "@/features/technicalReview/useFileXhtmlQuery";
+import { getTechnicalReview, recordTeDecisions, removeTeDecisions, recheckTeParagraphs } from "@/api/technicalReview";
+import { DELETE_REPLACEMENT, isDeleteReplacement } from "@/features/technicalReview/deleteToken";
 import {
   WysiwygEditor,
   useEditorSave,
+  CommentsPanel,
+  ReviewStageProvider,
   type Occurrence,
   type OnlyOfficeEditorHandle,
 } from "@/features/editor";
+import { useCommentsQuery, useCommentMutations } from "@/features/editor/useComments";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { useJournalReviewMode } from "@/features/journals/useJournalReviewMode";
 import { uiPaths } from "@/utils/appPaths";
-import {
-  listComments,
-  createComment,
-  updateComment,
-  deleteComment,
-  type CommentRecord,
-} from "@/api/comments";
 import { toast } from "@/store/useToastStore";
 import { useStylesheetsQuery, useCeRulesQuery } from "@/features/stylesheets/useStylesheetsQuery";
+import {
+  upperCase,
+  lowerCase,
+  toTitleCase,
+  applyCasePreservingStructure,
+} from "@/features/language_edit/caseTransforms";
 
 // Subcomponents
 import { TechnicalReviewHeader } from "@/features/technicalReview/components/TechnicalReviewHeader";
 import {
   UnifiedFindReplaceSidebar,
+  isDeleteFix,
+  type AppliedChangeEntry,
   type RightDockTab,
 } from "@/features/technicalReview/components/UnifiedFindReplaceSidebar";
 import { TechnicalApplyConfirmModal } from "@/features/technicalReview/components/TechnicalApplyConfirmModal";
 import { OverviewDashboardTab } from "@/features/technicalReview/components/OverviewDashboardTab";
+
+// The "Manuscript Canvas" sub-toolbar above the editor (title + finding stepper) is hidden;
+// the sidebar inspector has its own stepper. Set to true to show it again.
+const SHOW_CANVAS_TOOLBAR = false;
 
 /**
  * A house-style error the rule may correct by itself (the backend sets `replacement` only
@@ -113,7 +123,8 @@ export function TechnicalReviewPage() {
     chapterId: normalizedChapterId,
     fileId: editorFileId,
   });
-  const editorSave = useEditorSave(editorFileId);
+  // Technical Review stage: new tracked changes and comments are signed S4c_TE
+  const editorSave = useEditorSave(editorFileId, "te");
 
   const [viewMode] = useState<"onlyoffice" | "collabora" | "local">("local");
   const onlyofficeRef = useRef<OnlyOfficeEditorHandle>(null);
@@ -143,11 +154,29 @@ export function TechnicalReviewPage() {
   const [customReplacements, setCustomReplacements] = useState<Record<string, string>>({});
   const [selectedOccurrenceIndex, setSelectedOccurrenceIndex] = useState<number>(0);
   const [appliedKeys, setAppliedKeys] = useState<Set<string>>(new Set());
-  const [trackChangesEnabled, setTrackChangesEnabled] = useState(false);
+  // Fixes applied in this session (change id per finding key): Undo / Revert bring the
+  // finding back, the Applied tab lists them. Newest first.
+  const [appliedChanges, setAppliedChanges] = useState<AppliedChangeEntry[]>([]);
+  // Findings re-checked on the current editor text, per paragraph (replace the scan's ones)
+  const [recheckedByPara, setRecheckedByPara] = useState<Record<number, any[]>>({});
+  const [isRechecking, setIsRechecking] = useState(false);
+  // Track Changes is on by default on every review page (the toggle stays)
+  const [trackChangesEnabled, setTrackChangesEnabled] = useState(true);
+  const [isReloadingRules, setIsReloadingRules] = useState(false);
+  const [isRescanning, setIsRescanning] = useState(false);
+
+  // Inline suggestion & edit popover anchored to clicked occurrence in WYSIWYG editor
+  interface TechnicalInlinePopover {
+    index: number;
+    findingKey: string;
+    originalText: string;
+    anchor: { top: number; left: number; width: number; height: number };
+  }
+  const [inlinePopover, setInlinePopover] = useState<TechnicalInlinePopover | null>(null);
+  const [inlineInput, setInlineInput] = useState("");
+  const inlinePopoverRef = useRef<HTMLDivElement | null>(null);
 
   // Comments / Author Queries (AQ) state
-  const [comments, setComments] = useState<CommentRecord[]>([]);
-  const [commentsLoading, setCommentsLoading] = useState(false);
   const [newCommentText, setNewCommentText] = useState("");
   const [submittingComment, setSubmittingComment] = useState(false);
   const [filterUnresolved, setFilterUnresolved] = useState(false);
@@ -178,44 +207,43 @@ export function TechnicalReviewPage() {
   }, [ceRulesQuery.data]);
 
   const findings = useMemo(() => {
-    const raw = technicalReviewQuery.data?.findings ?? [];
+    const scanned = technicalReviewQuery.data?.findings ?? [];
+    const rechecked = Object.keys(recheckedByPara).map(Number);
+    const raw = rechecked.length
+      ? [
+          ...scanned.filter((f: any) => !(f.para_index in recheckedByPara)),
+          ...rechecked.flatMap((i) => recheckedByPara[i]),
+        ]
+      : scanned;
     return [...raw].sort((a: any, b: any) => {
       if (a.para_index !== b.para_index) {
         return a.para_index - b.para_index;
       }
       return a.match_start - b.match_start;
     });
-  }, [technicalReviewQuery.data]);
+  }, [technicalReviewQuery.data, recheckedByPara]);
 
-  // Fetch comments
-  const fetchComments = useCallback(async () => {
-    if (!editorFileId) return;
-    setCommentsLoading(true);
-    try {
-      const list = await listComments(editorFileId);
-      setComments(list);
-    } catch (err) {
-      console.error("Failed to load comments:", err);
-    } finally {
-      setCommentsLoading(false);
-    }
-  }, [editorFileId]);
+  // Comments: the shared store (Word comments + every stage's, replies, soft delete)
+  const commentsQuery = useCommentsQuery(editorFileId);
+  const commentMutations = useCommentMutations(editorFileId, "te");
+  const comments = useMemo(
+    () => (commentsQuery.data ?? []).filter((c) => !c.parent_uuid),
+    [commentsQuery.data],
+  );
+  const commentsLoading = commentsQuery.isLoading;
 
   const handleCreateComment = async (customText?: string) => {
     const textToPost = customText || newCommentText;
     if (!editorFileId || !textToPost.trim()) return;
     setSubmittingComment(true);
     try {
-      const commentUuid = `cm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      await createComment(editorFileId, commentUuid, textToPost.trim());
-
+      const commentUuid = crypto.randomUUID();
+      await commentMutations.create.mutateAsync({ commentUuid, text: textToPost.trim() });
       if (selectedEditorText && editorRef.current?.addCommentToSelection) {
         editorRef.current.addCommentToSelection(commentUuid);
       }
-
       setNewCommentText("");
       toast.success("AQ Comment posted!");
-      fetchComments();
     } catch (err) {
       toast.error("Failed to post comment.");
     } finally {
@@ -226,9 +254,8 @@ export function TechnicalReviewPage() {
   const handleToggleResolveComment = async (commentUuid: string, currentResolved: boolean) => {
     if (!editorFileId) return;
     try {
-      await updateComment(editorFileId, commentUuid, { resolved: !currentResolved });
+      await commentMutations.update.mutateAsync({ commentUuid, resolved: !currentResolved });
       toast.success(!currentResolved ? "Comment resolved" : "Comment reopened");
-      fetchComments();
     } catch (err) {
       toast.error("Failed to update comment status.");
     }
@@ -236,61 +263,16 @@ export function TechnicalReviewPage() {
 
   const handleDeleteComment = async (commentUuid: string) => {
     if (!editorFileId) return;
+    if (!window.confirm("Delete this comment and its replies? You can restore it until the file is exported.")) return;
     try {
-      await deleteComment(editorFileId, commentUuid);
+      // Remove the highlight too (it used to stay in the text after a delete)
+      editorRef.current?.editor?.chain().removeComment(commentUuid).run();
+      await commentMutations.remove.mutateAsync({ commentUuid });
       toast.success("Comment deleted");
-      fetchComments();
     } catch (err) {
       toast.error("Failed to delete comment.");
     }
   };
-
-  useEffect(() => {
-    fetchComments();
-  }, [fetchComments]);
-
-  // Parse XHTML inline comments on load
-  useEffect(() => {
-    if (xhtmlQuery.data?.content) {
-      try {
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(xhtmlQuery.data.content, "text/html");
-        const commentNodes = doc.querySelectorAll(
-          "span[data-comment-id], span.comment[data-comment], [data-comment-id]"
-        );
-        const parsedComments: CommentRecord[] = [];
-
-        commentNodes.forEach((el, idx) => {
-          const uuid = el.getAttribute("data-comment-id") || `xhtml-cm-${idx}`;
-          const commentText =
-            el.getAttribute("data-comment") ||
-            el.getAttribute("title") ||
-            "Inline XHTML Comment";
-          const quotedText = el.textContent?.trim() || "";
-
-          parsedComments.push({
-            comment_uuid: uuid,
-            author_id: null,
-            author_name: "Author Query",
-            text: commentText + (quotedText ? ` (On: "${quotedText}")` : ""),
-            resolved: false,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          });
-        });
-
-        if (parsedComments.length > 0) {
-          setComments((prev) => {
-            const existingUuids = new Set(prev.map((c) => c.comment_uuid));
-            const newInline = parsedComments.filter((c) => !existingUuids.has(c.comment_uuid));
-            return [...prev, ...newInline];
-          });
-        }
-      } catch (e) {
-        console.error("Failed to parse XHTML comments:", e);
-      }
-    }
-  }, [xhtmlQuery.data?.content, editorFileId]);
 
   // The backend already applies the project's active stylesheet, so there is no need to
   // re-fetch with its id: just open on the Stylesheet tab.
@@ -330,7 +312,10 @@ export function TechnicalReviewPage() {
         setActionTypes(draft.actionTypes ?? {});
         setCustomReplacements(draft.customReplacements ?? {});
         const savedApplied: string[] = Array.isArray(draft.appliedKeys) ? draft.appliedKeys : [];
-        setAppliedKeys(new Set(savedApplied));
+        const serverApplied = findings
+          .filter((f: any) => f.decision === "applied")
+          .map((f: any) => `${f.para_index}-${f.match_start}-${f.surface}`);
+        setAppliedKeys(new Set([...savedApplied, ...serverApplied]));
         const savedIdx: number = typeof draft.selectedIndex === "number" ? draft.selectedIndex : 0;
         setSelectedOccurrenceIndex(Math.max(0, savedIdx));
       } else {
@@ -354,7 +339,13 @@ export function TechnicalReviewPage() {
         setCheckedIds(initialChecked);
         setActionTypes(initialActions);
         setCustomReplacements(initialCustoms);
-        setAppliedKeys(new Set());
+        setAppliedKeys(
+          new Set(
+            findings
+              .filter((f: any) => f.decision === "applied")
+              .map((f: any) => `${f.para_index}-${f.match_start}-${f.surface}`),
+          ),
+        );
         setSelectedOccurrenceIndex(0);
       }
     }
@@ -396,6 +387,11 @@ export function TechnicalReviewPage() {
         matchesCategory = isRedFlag(f);
       } else if (categoryFilter === "eponym") {
         matchesCategory = isEponym(f);
+      } else if (categoryFilter === "abbreviations") {
+        matchesCategory =
+          f.ce_rule_no === 31 ||
+          f.rule_id?.startsWith("abbrev_") ||
+          (f.rule_label && f.rule_label.toLowerCase().includes("abbrev"));
       } else if (categoryFilter === "style") {
         matchesCategory = !isRedFlag(f) && !isEponym(f);
       } else if (categoryFilter === "in_stylesheet") {
@@ -516,11 +512,46 @@ export function TechnicalReviewPage() {
 
   const handleReplaceInEditor = useCallback(
     (occ: any, rep: string, asTrackChanges: boolean, highlightOnly?: boolean) => {
-      if (!editorRef.current?.replaceOccurrence) return;
+      if (!editorRef.current?.replaceOccurrence || !occ) return;
       const key = `${occ.para_index}-${occ.match_start}-${occ.surface}`;
       if (appliedKeys.has(key)) return; // Already applied — prevent duplicate replacement!
 
-      const ok = editorRef.current.replaceOccurrence(occ, rep, { asTrackChanges, highlightOnly });
+      // "Delete" (an empty option or the Delete chip) removes the text; a format option
+      // (p value italic/roman, bold part label) also changes that mark on the new text.
+      const deleteText = isDeleteReplacement(rep) || (!highlightOnly && rep === "" && isDeleteFix(occ));
+      const text = isDeleteReplacement(rep) ? "" : rep;
+      let applied: { changeId: string; tracked: boolean } | null = null;
+      const ok = editorRef.current.replaceOccurrence(occ, text, {
+        asTrackChanges,
+        highlightOnly,
+        deleteText,
+        format: highlightOnly ? null : occ.replacement_format ?? null,
+        onApplied: (c: { changeId: string; tracked: boolean }) => {
+          applied = c;
+        },
+      });
+      if (ok && applied && !highlightOnly) {
+        const change = applied as { changeId: string; tracked: boolean };
+        const entry: AppliedChangeEntry = {
+          key,
+          changeId: change.changeId,
+          tracked: change.tracked,
+          original: occ.surface,
+          replacement: text,
+          para_index: occ.para_index,
+          match_start: occ.match_start,
+          ruleNo: occ.ce_rule_no ?? null,
+          ruleLabel: occ.ce_rule_name || occ.rule_label,
+          fingerprint: occ.fingerprint,
+          at: Date.now(),
+        };
+        setAppliedChanges((prev) => [entry, ...prev.filter((e) => e.key !== key)]);
+        if (editorFileId && occ.fingerprint) {
+          recordTeDecisions(editorFileId, [
+            { fingerprint: occ.fingerprint, action: "applied", rule_id: occ.rule_id, surface: occ.surface, change_id: change.changeId },
+          ]).catch(() => undefined);
+        }
+      }
       if (ok) {
         // 1. Mark as applied so it is removed from active findings and cannot be replaced twice
         setAppliedKeys((prev) => new Set([...prev, key]));
@@ -532,8 +563,8 @@ export function TechnicalReviewPage() {
           return next;
         });
 
-        if (!highlightOnly && rep) {
-          setCustomReplacements((prev) => ({ ...prev, [key]: rep }));
+        if (!highlightOnly && (rep || deleteText)) {
+          setCustomReplacements((prev) => ({ ...prev, [key]: rep || DELETE_REPLACEMENT }));
         }
         if (asTrackChanges) {
           setActionTypes((prev) => ({ ...prev, [key]: "fix" }));
@@ -542,7 +573,7 @@ export function TechnicalReviewPage() {
         }
       }
     },
-    [appliedKeys]
+    [appliedKeys, editorFileId]
   );
 
   // Quick 1-click Fix for a finding
@@ -550,16 +581,307 @@ export function TechnicalReviewPage() {
     (finding: any) => {
       if (!finding) return;
       const key = `${finding.para_index}-${finding.match_start}-${finding.surface}`;
-      const rep = customReplacements[key] || finding.replacement || finding.suggestion;
+      const rep =
+        customReplacements[key] || finding.replacement || finding.suggestion || (isDeleteFix(finding) ? DELETE_REPLACEMENT : "");
       if (!rep) {
         toast.error("No house style replacement specified for this finding.");
         return;
       }
       handleReplaceInEditor(finding, rep, true, false);
-      toast.success(`Applied house style fix: "${rep}"`);
+      toast.success(isDeleteReplacement(rep) ? `Deleted "${finding.surface}"` : `Applied house style fix: "${rep}"`);
     },
     [customReplacements, handleReplaceInEditor]
   );
+
+  // Mark occurrence for manual review (highlight only) from sidebar card
+  const handleHighlightFinding = useCallback(
+    (finding: any) => {
+      if (!finding) return;
+      handleReplaceInEditor(finding, "", false, true);
+      toast.info(`Marked "${finding.surface}" for manual review`);
+    },
+    [handleReplaceInEditor]
+  );
+
+  // Ignore / dismiss finding from sidebar card
+  const handleIgnoreFinding = useCallback(
+    (finding: any) => {
+      if (!finding) return;
+      const key = `${finding.para_index}-${finding.match_start}-${finding.surface}`;
+      setAppliedKeys((prev) => new Set([...prev, key]));
+      if (editorFileId && finding.fingerprint) {
+        recordTeDecisions(editorFileId, [
+          { fingerprint: finding.fingerprint, action: "ignored", rule_id: finding.rule_id, surface: finding.surface },
+        ]).catch(() => toast.error("Could not save the Ignore on the server; it lasts until reload."));
+      }
+      toast.info(`Ignored finding "${finding.surface}"`);
+    },
+    [editorFileId],
+  );
+
+  // Delete the finding's text (replace with nothing)
+  const handleDeleteFinding = useCallback(
+    (finding: any) => {
+      if (!finding) return;
+      handleReplaceInEditor(finding, DELETE_REPLACEMENT, true, false);
+      toast.success(`Deleted "${finding.surface}"`);
+    },
+    [handleReplaceInEditor],
+  );
+
+  // Locate: scroll the manuscript to the finding (re-select to re-trigger the scroll)
+  const handleLocateFinding = useCallback((idx: number) => {
+    setSelectedOccurrenceIndex(-1);
+    requestAnimationFrame(() => setSelectedOccurrenceIndex(idx));
+  }, []);
+
+  // Re-check paragraphs on the CURRENT editor text (unsaved edits and undos included)
+  const recheckParagraphs = useCallback(
+    async (paraIdxs: number[]) => {
+      if (!editorFileId || !editorRef.current?.getParagraphs || paraIdxs.length === 0) return;
+      const paragraphs = editorRef.current.getParagraphs(paraIdxs);
+      if (!paragraphs.length) return;
+      setIsRechecking(true);
+      try {
+        const res = await recheckTeParagraphs(editorFileId, paragraphs, selectedStylesheetId ?? undefined);
+        const byPara: Record<number, any[]> = {};
+        for (const i of res.para_indexes) byPara[i] = [];
+        for (const f of res.findings) (byPara[f.para_index] ||= []).push(f);
+        setRecheckedByPara((prev) => ({ ...prev, ...byPara }));
+        // keys of the re-checked paragraphs are fresh: clear their applied state
+        setAppliedKeys((prev) => {
+          const next = new Set(prev);
+          for (const k of prev) if (res.para_indexes.includes(Number(k.split("-")[0]))) next.delete(k);
+          return next;
+        });
+      } catch (err) {
+        toast.error(`Re-check failed: ${getApiErrorMessage(err)}`);
+      } finally {
+        setIsRechecking(false);
+      }
+    },
+    [editorFileId, selectedStylesheetId],
+  );
+
+  const handleRecheckSelection = useCallback(() => {
+    const idxs: number[] = editorRef.current?.getSelectionParagraphs?.() ?? [];
+    if (!idxs.length) {
+      toast.info("Place the cursor in a paragraph (or select several) to re-check it.");
+      return;
+    }
+    recheckParagraphs(idxs).then(() => toast.success(`Re-checked ${idxs.length} paragraph${idxs.length > 1 ? "s" : ""}`));
+  }, [recheckParagraphs]);
+
+  // A fix that is no longer in the document (Ctrl+Z, Undo button, rejected tracked change,
+  // Revert) is taken back: its finding returns, editable, checked on the current text.
+  const appliedChangesRef = useRef<AppliedChangeEntry[]>([]);
+  appliedChangesRef.current = appliedChanges;
+  const undoCheckTimer = useRef<number | null>(null);
+  const autoRecheckTimer = useRef<number | null>(null);
+  const handleEditorContentChange = useCallback(() => {
+    if (undoCheckTimer.current) window.clearTimeout(undoCheckTimer.current);
+    undoCheckTimer.current = window.setTimeout(() => {
+      const ed = editorRef.current;
+      if (!ed?.hasChange) return;
+      const gone = appliedChangesRef.current.filter((e) => {
+        if (e.tracked) return !ed.hasChange(e.changeId);
+        const para = ed.getParagraphs?.([e.para_index])?.[0]?.text ?? "";
+        return para.includes(e.original) && (e.replacement === "" ? true : !para.includes(e.replacement));
+      });
+      if (!gone.length) return;
+      setAppliedChanges((prev) => prev.filter((e) => !gone.some((g) => g.key === e.key && g.changeId === e.changeId)));
+      setAppliedKeys((prev) => {
+        const next = new Set(prev);
+        for (const g of gone) next.delete(g.key);
+        return next;
+      });
+      const fps = gone.map((g) => g.fingerprint).filter(Boolean) as string[];
+      if (editorFileId && fps.length) removeTeDecisions(editorFileId, fps).catch(() => undefined);
+      recheckParagraphs(Array.from(new Set(gone.map((g) => g.para_index))));
+    }, 350);
+    // Manual typing in a paragraph that has findings: re-check it after a short pause
+    if (autoRecheckTimer.current) window.clearTimeout(autoRecheckTimer.current);
+    autoRecheckTimer.current = window.setTimeout(() => {
+      const idxs: number[] = editorRef.current?.getSelectionParagraphs?.() ?? [];
+      const withFindings = idxs.filter((i) => findings.some((f: any) => f.para_index === i));
+      if (withFindings.length) recheckParagraphs(withFindings);
+    }, 1500);
+  }, [editorFileId, recheckParagraphs, findings]);
+
+  // Revert one fix only (later edits stay), or every fix of a rule
+  const handleRevertApplied = useCallback((entry: AppliedChangeEntry) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    let ok = false;
+    if (entry.tracked) {
+      ok = ed.rejectChange?.(entry.changeId) ?? false;
+    } else {
+      ok = ed.replaceOccurrence(
+        { surface: entry.replacement, para_index: entry.para_index, match_start: entry.match_start } as any,
+        entry.original,
+        { asTrackChanges: false },
+      );
+    }
+    if (!ok) toast.error("This fix is no longer in the document (already undone or edited).");
+    else toast.info(`Reverted: "${entry.replacement || "(deleted)"}" → "${entry.original}"`);
+  }, []);
+
+  const handleRevertRule = useCallback(
+    (ruleNo: number) => {
+      const list = appliedChangesRef.current.filter((e) => e.ruleNo === ruleNo);
+      list.forEach((e) => handleRevertApplied(e));
+      toast.info(`Reverted ${list.length} fix${list.length === 1 ? "" : "es"} of R${ruleNo}`);
+    },
+    [handleRevertApplied],
+  );
+
+  const handleLocateApplied = useCallback((entry: AppliedChangeEntry) => {
+    const ed = editorRef.current?.editor;
+    if (!ed) return;
+    let target: number | null = null;
+    ed.state.doc.descendants((node: any, pos: number) => {
+      if (target !== null) return false;
+      if (node.isText && node.marks?.some((m: any) => m.attrs?.changeId === entry.changeId)) {
+        target = pos;
+        return false;
+      }
+      return true;
+    });
+    if (target === null) {
+      toast.info("Fix not found in the document (undone or edited).");
+      return;
+    }
+    try {
+      const dom = ed.view.domAtPos(target);
+      const el = (dom.node.nodeType === 3 ? dom.node.parentElement : dom.node) as HTMLElement | null;
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  // Close inline suggestion popover: clear state + input
+  const closeInlinePopover = useCallback(() => {
+    setInlinePopover(null);
+    setInlineInput("");
+  }, []);
+
+  // Open inline suggestion popover anchored to occurrence in WYSIWYG editor
+  const openInlinePopoverForIndex = useCallback(
+    (idx: number) => {
+      setSelectedOccurrenceIndex(idx);
+      const target = filteredFindings[idx];
+      if (!target) return;
+
+      requestAnimationFrame(() => {
+        const dom = (editorRef.current?.editor as any)?.view?.dom as HTMLElement | undefined;
+        const el = dom?.querySelector<HTMLElement>(`[data-occ-index="${idx}"]`);
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        setInlinePopover({
+          index: idx,
+          findingKey: `${target.para_index}-${target.match_start}-${target.surface}`,
+          originalText: target.surface,
+          anchor: { top: r.top, left: r.left, width: r.width, height: r.height },
+        });
+        const initial =
+          customReplacements[`${target.para_index}-${target.match_start}-${target.surface}`] ||
+          target.replacement ||
+          target.suggestion ||
+          target.surface;
+        setInlineInput(initial);
+      });
+    },
+    [filteredFindings, customReplacements]
+  );
+
+  // Bi-directional click: when user clicks an occurrence on the WysiwygEditor canvas,
+  // select the matching inspector occurrence and open the inline suggestion popover.
+  const handleOccurrenceClick = useCallback(
+    (idx: number) => {
+      setSelectedOccurrenceIndex(idx);
+      setRightSidebarTab("inspector");
+      setRightSidebarCollapsed(false);
+      openInlinePopoverForIndex(idx);
+    },
+    [openInlinePopoverForIndex]
+  );
+
+  // Apply replacement text via inline popover with Track Changes
+  const applyInlineReplace = useCallback(
+    (rawText: string) => {
+      if (!inlinePopover) return;
+      const target =
+        filteredFindings[inlinePopover.index] &&
+        `${filteredFindings[inlinePopover.index].para_index}-${filteredFindings[inlinePopover.index].match_start}-${filteredFindings[inlinePopover.index].surface}` ===
+          inlinePopover.findingKey
+          ? filteredFindings[inlinePopover.index]
+          : filteredFindings.find(
+              (f: any) =>
+                `${f.para_index}-${f.match_start}-${f.surface}` === inlinePopover.findingKey
+            );
+      if (!target) {
+        closeInlinePopover();
+        return;
+      }
+      const newText = rawText;
+      if (!newText || newText === target.surface) {
+        closeInlinePopover();
+        return;
+      }
+
+      handleReplaceInEditor(target, newText, true, false);
+      toast.success(`Replaced "${target.surface}" with "${newText}"`);
+      closeInlinePopover();
+    },
+    [inlinePopover, filteredFindings, handleReplaceInEditor, closeInlinePopover]
+  );
+
+  // Mark occurrence for manual review via inline popover (highlight only)
+  const applyInlineHighlight = useCallback(() => {
+    if (!inlinePopover) return;
+    const target =
+      filteredFindings[inlinePopover.index] &&
+      `${filteredFindings[inlinePopover.index].para_index}-${filteredFindings[inlinePopover.index].match_start}-${filteredFindings[inlinePopover.index].surface}` ===
+        inlinePopover.findingKey
+        ? filteredFindings[inlinePopover.index]
+        : filteredFindings.find(
+            (f: any) =>
+              `${f.para_index}-${f.match_start}-${f.surface}` === inlinePopover.findingKey
+          );
+      if (!target) {
+        closeInlinePopover();
+        return;
+      }
+      handleReplaceInEditor(target, "", false, true);
+      toast.success(`Marked "${target.surface}" for manual review`);
+      closeInlinePopover();
+    },
+    [inlinePopover, filteredFindings, handleReplaceInEditor, closeInlinePopover]
+  );
+
+  // Esc closes popover; click outside the popover also closes.
+  useEffect(() => {
+    if (!inlinePopover) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeInlinePopover();
+      }
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      const el = inlinePopoverRef.current;
+      if (el && !el.contains(e.target as Node)) {
+        closeInlinePopover();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mousedown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mousedown", onPointerDown, true);
+    };
+  }, [inlinePopover, closeInlinePopover]);
 
   // Batch Auto-Fix All Routine House Style Occurrences
   const handleBatchAutoFix = useCallback(() => {
@@ -636,6 +958,44 @@ export function TechnicalReviewPage() {
       }
     }
   }, [editorSave, editorFileId, navigate, technicalPath]);
+
+  // Scenario 1: Reload updated stylesheet rules without full document re-parse
+  const handleReloadRules = useCallback(async () => {
+    if (!editorFileId) return;
+    setIsReloadingRules(true);
+    try {
+      if (normalizedProjectId) {
+        await queryClient.invalidateQueries({ queryKey: ["stylesheets", normalizedProjectId] });
+      }
+      const updated = await getTechnicalReview(editorFileId, selectedStylesheetId, { reload_rules: true });
+      queryClient.setQueryData(["technical-review", editorFileId, selectedStylesheetId ?? null], updated);
+      toast.success("Stylesheet rules reloaded successfully!");
+    } catch (err) {
+      console.error("Failed to reload stylesheet rules:", err);
+      toast.error("Failed to reload stylesheet rules.");
+    } finally {
+      setIsReloadingRules(false);
+    }
+  }, [editorFileId, selectedStylesheetId, normalizedProjectId, queryClient]);
+
+  // Scenario 2: Re-scan chapter manuscript from physical DOCX against stylesheet
+  const handleRescanChapter = useCallback(async () => {
+    if (!editorFileId) return;
+    setIsRescanning(true);
+    try {
+      const fresh = await getTechnicalReview(editorFileId, selectedStylesheetId, { rescan: true });
+      queryClient.setQueryData(["technical-review", editorFileId, selectedStylesheetId ?? null], fresh);
+      setCheckedIds({});
+      // Refresh the editor's XHTML view as well so any saved edits are synced
+      await xhtmlQuery.refetch();
+      toast.success("Chapter re-scanned successfully with latest manuscript edits!");
+    } catch (err) {
+      console.error("Failed to re-scan chapter:", err);
+      toast.error("Failed to re-scan chapter.");
+    } finally {
+      setIsRescanning(false);
+    }
+  }, [editorFileId, selectedStylesheetId, queryClient, xhtmlQuery]);
 
   function handleApplySelected() {
     const selectedList: any[] = [];
@@ -725,8 +1085,10 @@ export function TechnicalReviewPage() {
   useEffect(() => {
     if (activeTab !== "reviewer") return;
     const handleKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (target?.isContentEditable || target?.closest?.(".ProseMirror")) return; // typing in the manuscript
       if (e.key === "ArrowDown" || e.key === "j") {
         e.preventDefault();
         setSelectedOccurrenceIndex((i) => Math.min(filteredFindings.length - 1, i + 1));
@@ -842,7 +1204,11 @@ export function TechnicalReviewPage() {
   const isTrackChangesActive = displayMode === "diff" || trackChangesEnabled;
 
   return (
-    <div className="h-screen w-full flex flex-col bg-slate-50 overflow-hidden font-sans">
+    <ReviewStageProvider stage="te">
+    <div className="h-screen w-full flex bg-slate-50 overflow-hidden font-sans">
+      {/* Left column: header + manuscript. The tools dock (Findings / Inspector / Queries / Rules)
+          runs full height on the right so its tabs sit at the very top of the page. */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
       {/* Top Header */}
       <TechnicalReviewHeader
         filename={file.filename}
@@ -874,6 +1240,10 @@ export function TechnicalReviewPage() {
         canSave={true}
         onSave={handleSaveToDocx}
         isSaving={editorSave.isPending}
+        onReloadRules={handleReloadRules}
+        isReloadingRules={isReloadingRules}
+        onRescanChapter={handleRescanChapter}
+        isRescanning={isRescanning}
         onToggleRightSidebar={() => setRightSidebarCollapsed(!rightSidebarCollapsed)}
         rightSidebarCollapsed={rightSidebarCollapsed}
       />
@@ -978,8 +1348,8 @@ export function TechnicalReviewPage() {
           <div className="flex-1 min-h-0 flex overflow-hidden">
             {/* Left/Center: Manuscript Document Canvas (Takes Full Space) */}
             <main className="flex-1 flex flex-col min-w-0 bg-slate-100 overflow-hidden relative">
-              {/* Document Sub-Toolbar */}
-              <div className="h-11 bg-white border-b border-slate-200 px-3 flex items-center justify-between shrink-0">
+              {/* Document Sub-Toolbar ("Manuscript Canvas" + finding stepper): hidden on request */}
+              <div className={`h-11 bg-white border-b border-slate-200 px-3 items-center justify-between shrink-0 ${SHOW_CANVAS_TOOLBAR ? "flex" : "hidden"}`}>
                 <div className="flex items-center gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
@@ -1046,7 +1416,19 @@ export function TechnicalReviewPage() {
               </div>
 
               {/* Document Editor Area */}
-              <div className="flex-1 relative min-h-0 overflow-hidden">
+              <div className="flex-1 relative min-h-0 overflow-hidden technical-review-canvas">
+                <style>{`
+                  /* Hide paragraph style markup badges in Technical Review canvas */
+                  .technical-review-canvas .ProseMirror p::after,
+                  .technical-review-canvas .ProseMirror h1::after,
+                  .technical-review-canvas .ProseMirror h2::after,
+                  .technical-review-canvas .ProseMirror h3::after,
+                  .technical-review-canvas .ProseMirror h4::after,
+                  .technical-review-canvas .ProseMirror h5::after,
+                  .technical-review-canvas .ProseMirror h6::after {
+                    display: none !important;
+                  }
+                `}</style>
                 {xhtmlQuery.isPending ? (
                   <div className="absolute inset-0 flex flex-col items-center justify-center p-10 text-center space-y-3 bg-slate-100">
                     <RefreshCw className="w-8 h-8 text-blue-600 animate-spin" />
@@ -1085,11 +1467,7 @@ export function TechnicalReviewPage() {
                     height="100%"
                     occurrences={editorOccurrences}
                     selectedOccurrenceIndex={selectedOccurrenceIndex}
-                    onOccurrenceClick={(idx) => {
-                      setSelectedOccurrenceIndex(idx);
-                      setRightSidebarTab("inspector");
-                      setRightSidebarCollapsed(false);
-                    }}
+                    onOccurrenceClick={handleOccurrenceClick}
                     onSelectionChange={(text) => setSelectedEditorText(text)}
                     onCommentClick={(commentId) => {
                       setRightSidebarTab("queries");
@@ -1098,100 +1476,118 @@ export function TechnicalReviewPage() {
                     }}
                     trackChangesEnabled={isTrackChangesActive}
                     onTrackChangesToggle={setTrackChangesEnabled}
+                    onContentChange={handleEditorContentChange}
                     currentUser={currentUser}
+                    stage="te"
                     fileId={editorFileId?.toString()}
                   />
                 )}
               </div>
             </main>
 
-            {/* Right: Consolidated 4-Tab Right Tools Dock */}
-            <UnifiedFindReplaceSidebar
-              findings={findings}
-              filteredFindings={filteredFindings}
-              activeOccurrence={activeOccurrence}
-              selectedIndex={selectedOccurrenceIndex}
-              onSelectIndex={(idx) => {
-                setSelectedOccurrenceIndex(idx);
-              }}
-              searchTerm={searchTerm}
-              onSearchChange={setSearchTerm}
-              categoryFilter={categoryFilter}
-              onCategoryFilterChange={setCategoryFilter}
-              stylesheetFilter={stylesheetFilter}
-              onStylesheetFilterChange={(filter) => {
-                setStylesheetFilter(filter);
-                setSelectedOccurrenceIndex(0);
-              }}
-              hasActiveStylesheet={Boolean(activeStylesheet || selectedStylesheetId)}
-              activeStylesheetName={activeStylesheetName}
-              activeStylesheet={activeStylesheet}
-              selectedRuleFilter={selectedRuleFilter}
-              onSelectedRuleFilterChange={(rule) => {
-                setSelectedRuleFilter(rule);
-                setSelectedOccurrenceIndex(0);
-              }}
-              actionType={actionTypes[activeKey] || "fix"}
-              onActionTypeChange={(act) =>
-                setActionTypes((prev) => ({ ...prev, [activeKey]: act }))
-              }
-              customReplacement={
-                activeKey in customReplacements && customReplacements[activeKey] !== ""
-                  ? customReplacements[activeKey]
-                  : (activeOccurrence?.replacement ?? "")
-              }
-              onCustomReplacementChange={(val) =>
-                setCustomReplacements((prev) => ({ ...prev, [activeKey]: val }))
-              }
-              onReplaceAndNext={(rep, asTrack) => {
-                handleReplaceInEditor(activeOccurrence, rep, asTrack, false);
-                if (selectedOccurrenceIndex < filteredFindings.length - 1) {
-                  setSelectedOccurrenceIndex(selectedOccurrenceIndex + 1);
-                }
-              }}
-              onHighlightAndNext={() => {
-                handleReplaceInEditor(activeOccurrence, "", false, true);
-                if (selectedOccurrenceIndex < filteredFindings.length - 1) {
-                  setSelectedOccurrenceIndex(selectedOccurrenceIndex + 1);
-                }
-              }}
-              onSkipNext={() => {
-                if (selectedOccurrenceIndex < filteredFindings.length - 1) {
-                  setSelectedOccurrenceIndex(selectedOccurrenceIndex + 1);
-                }
-              }}
-              onBatchFixRule={handleBatchFixRule}
-              onApplySelected={handleApplySelected}
-              isApplying={technicalApply.isPending}
-              selectedCount={selectedCount}
-              applyWarning={applyWarning}
-              editorRef={editorRef}
-              isCollapsed={rightSidebarCollapsed}
-              onToggleCollapse={() => setRightSidebarCollapsed(!rightSidebarCollapsed)}
-              comments={comments}
-              commentsLoading={commentsLoading}
-              newCommentText={newCommentText}
-              onNewCommentTextChange={setNewCommentText}
-              submittingComment={submittingComment}
-              onPostComment={handleCreateComment}
-              onToggleResolveComment={handleToggleResolveComment}
-              onDeleteComment={handleDeleteComment}
-              filterUnresolved={filterUnresolved}
-              onToggleFilterUnresolved={() => setFilterUnresolved((v) => !v)}
-              selectedEditorText={selectedEditorText}
-              selectedCommentId={selectedCommentId}
-              onSelectCommentId={(uuid) => {
-                setSelectedCommentId(uuid);
-                editorRef.current?.scrollToComment?.(uuid);
-              }}
-              activeTab={rightSidebarTab}
-              onActiveTabChange={setRightSidebarTab}
-              rules={allRules}
-              onQuickFixFinding={handleQuickFixFinding}
-            />
           </div>
         )}
       </div>
+      </div>
+
+      {/* Right: Consolidated 4-Tab Right Tools Dock (full height) */}
+      {activeTab !== "dashboard" && (
+        <UnifiedFindReplaceSidebar
+          findings={findings}
+          filteredFindings={filteredFindings}
+          activeOccurrence={activeOccurrence}
+          selectedIndex={selectedOccurrenceIndex}
+          onSelectIndex={(idx) => {
+            setSelectedOccurrenceIndex(idx);
+          }}
+          searchTerm={searchTerm}
+          onSearchChange={setSearchTerm}
+          categoryFilter={categoryFilter}
+          onCategoryFilterChange={setCategoryFilter}
+          stylesheetFilter={stylesheetFilter}
+          onStylesheetFilterChange={(filter) => {
+            setStylesheetFilter(filter);
+            setSelectedOccurrenceIndex(0);
+          }}
+          hasActiveStylesheet={Boolean(activeStylesheet || selectedStylesheetId)}
+          activeStylesheetName={activeStylesheetName}
+          activeStylesheet={activeStylesheet}
+          selectedRuleFilter={selectedRuleFilter}
+          onSelectedRuleFilterChange={(rule) => {
+            setSelectedRuleFilter(rule);
+            setSelectedOccurrenceIndex(0);
+          }}
+          actionType={actionTypes[activeKey] || "fix"}
+          onActionTypeChange={(act) =>
+            setActionTypes((prev) => ({ ...prev, [activeKey]: act }))
+          }
+          customReplacement={
+            activeKey in customReplacements && customReplacements[activeKey] !== ""
+              ? customReplacements[activeKey]
+              : (activeOccurrence?.replacement ?? "")
+          }
+          onCustomReplacementChange={(val) =>
+            setCustomReplacements((prev) => ({ ...prev, [activeKey]: val }))
+          }
+          onReplaceAndNext={(rep, asTrack) => {
+            // The applied item leaves the list: the same index now holds the next finding
+            // (adding 1 skipped one).
+            handleReplaceInEditor(activeOccurrence, rep, asTrack, false);
+          }}
+          onHighlightAndNext={() => {
+            handleReplaceInEditor(activeOccurrence, "", false, true);
+          }}
+          onSkipNext={() => {
+            if (selectedOccurrenceIndex < filteredFindings.length - 1) {
+              setSelectedOccurrenceIndex(selectedOccurrenceIndex + 1);
+            }
+          }}
+          onBatchFixRule={handleBatchFixRule}
+          onApplySelected={handleApplySelected}
+          isApplying={technicalApply.isPending}
+          selectedCount={selectedCount}
+          applyWarning={applyWarning}
+          editorRef={editorRef}
+          isCollapsed={rightSidebarCollapsed}
+          onToggleCollapse={() => setRightSidebarCollapsed(!rightSidebarCollapsed)}
+          comments={comments}
+          commentsLoading={commentsLoading}
+          newCommentText={newCommentText}
+          onNewCommentTextChange={setNewCommentText}
+          submittingComment={submittingComment}
+          onPostComment={handleCreateComment}
+          onToggleResolveComment={handleToggleResolveComment}
+          onDeleteComment={handleDeleteComment}
+          commentsPanel={<CommentsPanel fileId={editorFileId} editorRef={editorRef} />}
+          filterUnresolved={filterUnresolved}
+          onToggleFilterUnresolved={() => setFilterUnresolved((v) => !v)}
+          selectedEditorText={selectedEditorText}
+          selectedCommentId={selectedCommentId}
+          onSelectCommentId={(uuid) => {
+            setSelectedCommentId(uuid);
+            editorRef.current?.scrollToComment?.(uuid);
+          }}
+          activeTab={rightSidebarTab}
+          onActiveTabChange={setRightSidebarTab}
+          rules={allRules}
+          onQuickFixFinding={handleQuickFixFinding}
+          onOpenInlinePopover={openInlinePopoverForIndex}
+          onHighlightFinding={handleHighlightFinding}
+          onIgnoreFinding={handleIgnoreFinding}
+          onLocateFinding={handleLocateFinding}
+          onDeleteFinding={handleDeleteFinding}
+          onRecheckSelection={handleRecheckSelection}
+          isRechecking={isRechecking}
+          appliedChanges={appliedChanges}
+          onLocateApplied={handleLocateApplied}
+          onRevertApplied={handleRevertApplied}
+          onRevertRule={handleRevertRule}
+          onReloadRules={handleReloadRules}
+          isReloadingRules={isReloadingRules}
+          onRescanChapter={handleRescanChapter}
+          isRescanning={isRescanning}
+        />
+      )}
 
       {/* Floating Exit Fullscreen Button */}
       {isFullscreen && (
@@ -1220,7 +1616,216 @@ export function TechnicalReviewPage() {
         fixesCount={pendingApplyLists?.selectedList.length ?? 0}
         highlightsCount={pendingApplyLists?.highlightList.length ?? 0}
       />
+
+      {/* ══ INLINE EDIT CONTEXT POPOVER ═══════════════════════════════════════ */}
+      {inlinePopover && (() => {
+        const target =
+          filteredFindings[inlinePopover.index] &&
+          `${filteredFindings[inlinePopover.index].para_index}-${filteredFindings[inlinePopover.index].match_start}-${filteredFindings[inlinePopover.index].surface}` ===
+            inlinePopover.findingKey
+            ? filteredFindings[inlinePopover.index]
+            : filteredFindings.find(
+                (f: any) =>
+                  `${f.para_index}-${f.match_start}-${f.surface}` === inlinePopover.findingKey
+              );
+        if (!target) return null;
+
+        const ruleSuggestion =
+          target.suggestion && target.suggestion !== target.surface ? target.suggestion : null;
+        const ruleReplacement =
+          target.replacement &&
+          target.replacement !== target.surface &&
+          target.replacement !== ruleSuggestion
+            ? target.replacement
+            : null;
+
+        const altOptions: string[] = [];
+        if (Array.isArray(target.replacement_options)) {
+          target.replacement_options.forEach((opt: string) => {
+            if (
+              opt &&
+              opt !== target.surface &&
+              opt !== ruleSuggestion &&
+              opt !== ruleReplacement &&
+              !altOptions.includes(opt)
+            ) {
+              altOptions.push(opt);
+            }
+          });
+        }
+        if (target.option_replacements && typeof target.option_replacements === "object") {
+          Object.values(target.option_replacements).forEach((val: any) => {
+            if (
+              val &&
+              typeof val === "string" &&
+              val !== "QUERY" &&
+              val !== target.surface &&
+              val !== ruleSuggestion &&
+              val !== ruleReplacement &&
+              !altOptions.includes(val)
+            ) {
+              altOptions.push(val);
+            }
+          });
+        }
+
+        const POPOVER_W = 340;
+        const POPOVER_H = 290;
+        const fitsBelow =
+          inlinePopover.anchor.top + inlinePopover.anchor.height + 6 + POPOVER_H < window.innerHeight;
+        const top = fitsBelow
+          ? inlinePopover.anchor.top + inlinePopover.anchor.height + 6
+          : Math.max(8, inlinePopover.anchor.top - POPOVER_H - 6);
+        const left = Math.max(8, Math.min(window.innerWidth - POPOVER_W - 8, inlinePopover.anchor.left));
+
+        return (
+          <div
+            ref={inlinePopoverRef}
+            style={{ position: "fixed", top, left, width: POPOVER_W, zIndex: 100 }}
+            className="bg-white border border-slate-200 shadow-2xl rounded-2xl p-3 text-slate-800"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-violet-600">
+                Edit occurrence
+              </span>
+              <button
+                type="button"
+                onClick={closeInlinePopover}
+                className="text-slate-400 hover:text-slate-700 text-xs leading-none p-1 cursor-pointer"
+                title="Close (Esc)"
+                aria-label="Close"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="text-[11px] text-slate-500 mb-1">Original</div>
+            <div className="text-xs font-mono bg-slate-50 border border-slate-200 rounded-md px-2 py-1 mb-2 break-words">
+              {inlinePopover.originalText}
+            </div>
+
+            {(ruleSuggestion || ruleReplacement || altOptions.length > 0) && (
+              <div className="mb-2 flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                {ruleSuggestion && (
+                  <button
+                    type="button"
+                    onClick={() => setInlineInput(ruleSuggestion)}
+                    className="px-2 py-1 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
+                    title="Rule suggestion"
+                  >
+                    Suggestion: {ruleSuggestion}
+                  </button>
+                )}
+                {ruleReplacement && (
+                  <button
+                    type="button"
+                    onClick={() => setInlineInput(ruleReplacement)}
+                    className="px-2 py-1 rounded-full text-[11px] font-medium bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100 cursor-pointer"
+                    title="House style replacement"
+                  >
+                    Fix: {ruleReplacement}
+                  </button>
+                )}
+                {altOptions.map((alt, i) => (
+                  <button
+                    key={`alt-${i}`}
+                    type="button"
+                    onClick={() => setInlineInput(alt)}
+                    className="px-2 py-1 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 cursor-pointer truncate max-w-full"
+                    title="Alternative option"
+                  >
+                    Alt: {alt}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="text-[11px] text-slate-500 mb-1">Replace with</div>
+            <input
+              autoFocus
+              type="text"
+              value={inlineInput}
+              onChange={(e) => setInlineInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  applyInlineReplace(inlineInput);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  closeInlinePopover();
+                }
+              }}
+              className="w-full text-sm px-2.5 py-1.5 bg-white border border-violet-300 rounded-md focus:outline-none focus:ring-2 focus:ring-violet-200 font-mono"
+              placeholder="Type replacement…"
+            />
+
+            <div className="flex flex-wrap gap-1 mt-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setInlineInput(
+                    applyCasePreservingStructure(inlineInput, inlinePopover.originalText, upperCase)
+                  )
+                }
+                className="px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                UPPERCASE
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setInlineInput(
+                    applyCasePreservingStructure(inlineInput, inlinePopover.originalText, lowerCase)
+                  )
+                }
+                className="px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                lowercase
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setInlineInput(
+                    applyCasePreservingStructure(inlineInput, inlinePopover.originalText, toTitleCase)
+                  )
+                }
+                className="px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                Title Case
+              </button>
+            </div>
+
+            <div className="flex gap-2 mt-3">
+              <button
+                type="button"
+                onClick={() => applyInlineReplace(inlineInput)}
+                disabled={!inlineInput || inlineInput === inlinePopover.originalText}
+                className="flex-1 py-1.5 rounded-full bg-violet-600 text-white text-xs font-semibold hover:bg-violet-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-xs transition-colors"
+              >
+                Replace
+              </button>
+              <button
+                type="button"
+                onClick={applyInlineHighlight}
+                className="px-3 py-1.5 rounded-full border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer transition-colors"
+                title="Highlight occurrence for review without changing text"
+              >
+                Highlight
+              </button>
+              <button
+                type="button"
+                onClick={closeInlinePopover}
+                className="px-3 py-1.5 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </div>
+    </ReviewStageProvider>
   );
 }
 

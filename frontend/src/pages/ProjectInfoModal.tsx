@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/Button'
 import { Badge, statusToBadge } from '@/components/ui/Badge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useUsersStore } from '@/stores/usersStore'
+import { pmCandidates } from '@/utils/pmRoles'
+import { getUserDisplayName } from '@/utils/userUtils'
 import { formatDate, formatDateTime } from '@/utils/dateUtils'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -35,12 +37,12 @@ function InfoField({ label, value }: { label: string; value: string | number | n
 
 const PROJECT_TYPE_LABEL_MAP: Record<string, string> = {
   'TX': 'Text-TX',
-  'WB': 'Whole Book-WB',
+  'FB': 'Full Book-FB',
   'ANC': 'Ancillary content - ANC',
   'PPT': 'PPT',
   'ART': 'ART',
   'Text-TX': 'Text-TX',
-  'Whole Book-WB': 'Whole Book-WB',
+  'Full Book-FB': 'Full Book-FB',
   'Ancillary content - ANC': 'Ancillary content - ANC',
 }
 
@@ -50,6 +52,8 @@ function formatProjectType(val: string | null | undefined): string {
 }
 
 interface EditForm {
+  project_manager: string
+  hybrid_project_manager: string
   composition: string
   edition: string
   color: string
@@ -76,7 +80,20 @@ interface ProjectInfoModalProps {
 }
 
 export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: ProjectInfoModalProps) {
+  const users = useUsersStore(state => state.users)
+  const fetchUsers = useUsersStore(state => state.fetchUsers)
+
+  useEffect(() => {
+    if (open) {
+      fetchUsers()
+    }
+  }, [open, fetchUsers])
+
+  const pmUsers = pmCandidates(users || [])
+
   const [form, setForm] = useState<EditForm>({
+    project_manager: '',
+    hybrid_project_manager: '',
     composition: '',
     edition: '',
     color: '',
@@ -117,6 +134,8 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
   useEffect(() => {
     if (project) {
       setForm({
+        project_manager: project.project_manager ?? '',
+        hybrid_project_manager: project.hybrid_project_manager ?? '',
         composition: project.composition ?? '',
         edition: project.edition ?? '',
         color: project.color ?? '',
@@ -186,6 +205,8 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
       }
 
       const data: ProjectUpdate = {
+        project_manager: form.project_manager || null,
+        hybrid_project_manager: form.hybrid_project_manager || null,
         composition: form.composition || null,
         edition: form.edition || null,
         color: form.color || null,
@@ -265,7 +286,41 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         <InfoField label="Project Type" value={formatProjectType(project.project_type ?? form.project_type)} />
         <InfoField label="Composition" value={project.composition} />
         <InfoField label="Workflow" value={project.workflow_name} />
-        <InfoField label="Project Manager" value={project.project_manager ? useUsersStore.getState().getUserDisplayNameByUsername(project.project_manager) : '—'} />
+        {mode === 'view' ? (
+          <>
+            <InfoField label="Project Manager" value={project.project_manager ? useUsersStore.getState().getUserDisplayNameByUsername(project.project_manager) : '—'} />
+            <InfoField label="Hybrid Project Manager" value={project.hybrid_project_manager ? useUsersStore.getState().getUserDisplayNameByUsername(project.hybrid_project_manager) : '—'} />
+          </>
+        ) : (
+          <>
+            <Select
+              label="Project Manager"
+              value={form.project_manager}
+              onChange={e => set('project_manager', e.target.value)}
+              options={[
+                { value: '', label: '— Unassigned —' },
+                ...pmUsers.map(u => ({
+                  value: u.user_name,
+                  label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name
+                }))
+              ]}
+              placeholder="Select project manager"
+            />
+            <Select
+              label="Hybrid Project Manager"
+              value={form.hybrid_project_manager}
+              onChange={e => set('hybrid_project_manager', e.target.value)}
+              options={[
+                { value: '', label: '— Unassigned —' },
+                ...pmUsers.map(u => ({
+                  value: u.user_name,
+                  label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name
+                }))
+              ]}
+              placeholder="Select hybrid project manager"
+            />
+          </>
+        )}
         <InfoField label="Sales Person" value={project.sales_person ? useUsersStore.getState().getUserDisplayNameByUsername(project.sales_person) : '—'} />
         {mode === 'view' ? (
           <>
@@ -306,6 +361,7 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
               options={[
                 { value: 'yes', label: 'Yes' },
                 { value: 'no', label: 'No' },
+                { value: 'other', label: 'Other' },
               ]}
               placeholder="Select alt text"
             />
@@ -331,7 +387,7 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
               onChange={e => set('project_type', e.target.value)}
               options={[
                 { value: 'TX', label: 'Text-TX' },
-                { value: 'WB', label: 'Whole Book-WB' },
+                { value: 'FB', label: 'Full Book-FB' },
                 { value: 'ANC', label: 'Ancillary content - ANC' },
                 { value: 'PPT', label: 'PPT' },
                 { value: 'ART', label: 'ART' },
@@ -403,7 +459,7 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         <InfoField label="Chapter Count" value={project.chapter_count} />
 
         {/* ── Extracted PO Metadata (if available) ── */}
-        {((project.file_details as any)?.author_name || (project.file_details as any)?.author_names?.length || (project.file_details as any)?.ebook_isbn || (project.file_details as any)?.publisher) && (
+        {((project.file_details as any)?.author_name || (project.file_details as any)?.author_names?.length || (project.file_details as any)?.sample_chapter || (project.file_details as any)?.ebook_isbn || (project.file_details as any)?.publisher) && (
           <>
             <Section title="Extracted PO Details" icon={BookOpen} />
             {((project.file_details as any)?.author_name || (project.file_details as any)?.author_names?.length) && (
@@ -411,6 +467,9 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
                 label="Author"
                 value={(project.file_details as any)?.author_name || (Array.isArray((project.file_details as any)?.author_names) ? (project.file_details as any)?.author_names.join(', ') : (project.file_details as any)?.author_names)}
               />
+            )}
+            {(project.file_details as any)?.sample_chapter && (
+              <InfoField label="Sample Chapter" value={(project.file_details as any)?.sample_chapter} />
             )}
             {(project.file_details as any)?.ebook_isbn && (
               <InfoField label="E-Book ISBN" value={(project.file_details as any)?.ebook_isbn} />

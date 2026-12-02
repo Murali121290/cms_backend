@@ -52,7 +52,12 @@ IA_ROW_TO_CE: dict[tuple[str, str], tuple[int, int]] = {
     ("Degree symbol", "° (bare degree)"): (30, 1),
     ("Thousand separator (use/non-use)", "1,000 (comma)"): (11, 1),
     ("Thousand separator (use/non-use)", "1000 (none)"): (11, 3),
-    ("Leading zero", "0.^#"): (11, 1),
+    ("Leading zero", "0.^#"): (138, 1),
+    ("Leading zero (NO)", ".^#"): (138, 2),
+    ("Era", "AD"): (141, 1),
+    ("Era", "BC"): (141, 1),
+    ("Era", "A.D."): (141, 2),
+    ("Era", "B.C."): (141, 2),
     ("Ordinals - numerals", "^#th"): (13, 1),
     ("Ordinals - spelled out", "first, second, … hundredth, thousandth"): (13, 1),
     ("Fractions", "½ [symbol]"): (16, 1),
@@ -142,7 +147,8 @@ def load_catalog() -> list[dict]:
             r["options"] = [label for label, _ in forms]
         else:
             r["forms"] = [{"label": o, "preview": o} for o in r["options"]]
-        r["te_rule_ids"] = list(r["te_rule_ids"]) + ext.EXTRA_TE_RULE_IDS.get(r["sno"], [])
+        removed = set(ext.REMOVED_TE_RULE_IDS.get(r["sno"], []))
+        r["te_rule_ids"] = [i for i in r["te_rule_ids"] if i not in removed] + ext.EXTRA_TE_RULE_IDS.get(r["sno"], [])
         r.setdefault("default_enabled", True)
     known = {r["sno"] for r in rules}
     for nr in ext.NEW_RULES:
@@ -151,7 +157,102 @@ def load_catalog() -> list[dict]:
         rule = dict(nr)
         rule["forms"] = [{"label": label, "preview": preview} for label, preview in nr["forms"]]
         rules.append(rule)
+
+    # Attach ia_patterns: [{element, subtype, pattern, option}] to each rule
+    from ..ia_mapping import IA_TEMPLATE_ROWS, RULE_ID_TO_IA
+    patterns_by_sno: dict[int, list[dict]] = {r["sno"]: [] for r in rules}
+
+    # 1. Option-level mappings from IA_ROW_TO_CE
+    for (el, pat), (sno, opt) in IA_ROW_TO_CE.items():
+        matching_subs = [sub for e, sub, p, _ in IA_TEMPLATE_ROWS if e == el and p == pat]
+        if not matching_subs:
+            matching_subs = ["General"]
+        for sub in matching_subs:
+            target_sno = sno
+            if el == "Table" and "caption" in sub.lower():
+                target_sno = 75
+            elif el == "Table" and "citation" in sub.lower():
+                target_sno = 71
+            elif el == "Figure" and "caption" in sub.lower():
+                target_sno = 76
+            elif el == "Figure" and "citation" in sub.lower():
+                target_sno = 72
+            if target_sno in patterns_by_sno:
+                item = {"element": el, "subtype": sub, "pattern": pat, "option": opt}
+                if item not in patterns_by_sno[target_sno]:
+                    patterns_by_sno[target_sno].append(item)
+
+    # 2. Detector-level mappings
+    for rid, (el, sub, pat) in RULE_ID_TO_IA.items():
+        matched_sno = None
+        for r in rules:
+            for pattern_id in r.get("te_rule_ids", []):
+                if pattern_id.endswith("*"):
+                    if rid.startswith(pattern_id[:-1]):
+                        matched_sno = r["sno"]
+                        break
+                elif rid == pattern_id:
+                    matched_sno = r["sno"]
+                    break
+            if matched_sno is not None:
+                break
+        if matched_sno and matched_sno in patterns_by_sno:
+            already = any(p["element"] == el and p["pattern"] == pat and p["subtype"] == sub for p in patterns_by_sno[matched_sno])
+            if not already:
+                patterns_by_sno[matched_sno].append({"element": el, "subtype": sub, "pattern": pat, "option": None})
+
+    for r in rules:
+        r["ia_patterns"] = patterns_by_sno.get(r["sno"], [])
+
     return rules
+
+
+@lru_cache(maxsize=1)
+def _ia_row_resolver_map() -> dict[tuple[str, str, str], tuple[int, int | None]]:
+    """Cached map (element, subtype, pattern) -> (sno, option | None)."""
+    from ..ia_mapping import IA_TEMPLATE_ROWS, RULE_ID_TO_IA
+    out: dict[tuple[str, str, str], tuple[int, int | None]] = {}
+
+    # 1. Option level with Caption vs Citation routing
+    for (el, pat), (sno, opt) in IA_ROW_TO_CE.items():
+        matching_subs = [sub for e, sub, p, _ in IA_TEMPLATE_ROWS if e == el and p == pat]
+        if not matching_subs:
+            matching_subs = ["General"]
+        for sub in matching_subs:
+            target_sno = sno
+            if el == "Table" and "caption" in sub.lower():
+                target_sno = 75
+            elif el == "Table" and "citation" in sub.lower():
+                target_sno = 71
+            elif el == "Figure" and "caption" in sub.lower():
+                target_sno = 76
+            elif el == "Figure" and "citation" in sub.lower():
+                target_sno = 72
+            out[(el, sub, pat)] = (target_sno, opt)
+
+    # 2. Detector reverse lookup
+    for rid, (el, sub, pat) in RULE_ID_TO_IA.items():
+        if (el, sub, pat) not in out:
+            s = sno_for_rule_id(rid)
+            if s is not None:
+                out[(el, sub, pat)] = (s, None)
+
+    return out
+
+
+def ia_row_to_rule(element: str, subtype: str | None, pattern: str) -> tuple[int, int | None] | None:
+    """Shared resolver replacing both derive_from_ia_rows and frontend deriveFromRows.
+
+    Returns (sno, option | None) or None if row does not map to a CE rule.
+    """
+    sub = subtype or "General"
+    mapping = _ia_row_resolver_map()
+    if (element, sub, pattern) in mapping:
+        return mapping[(element, sub, pattern)]
+    for (e, s, p), res in mapping.items():
+        if e == element and p == pattern:
+            return res
+    return None
 
 
 def option_count(sno: int) -> int:
@@ -245,8 +346,12 @@ def derive_from_ia_rows(selected_rows: Iterable[dict]) -> tuple[dict[int, dict],
 
 def resolve_ce_config(selected_rows: Iterable[dict] | None = None, ce_rules: dict | None = None) -> dict[int, dict]:
     """Resolved settings for every catalog rule: {sno: {enabled, option, severity, source}}."""
-    derived, _ = derive_from_ia_rows(selected_rows or [])
     explicit = {int(k): v for k, v in (ce_rules or {}).items() if str(k).isdigit()}
+    # Single source in storage: settings resolve Catalog Default -> Stylesheet ce_rules.
+    # Backward compatibility for journals: derive from selected_rows only when ce_rules is empty.
+    derived = {}
+    if selected_rows:
+        derived, _ = derive_from_ia_rows(selected_rows)
     out: dict[int, dict] = {}
     for sno, rule in by_sno().items():
         cfg = {"enabled": rule.get("default_enabled", True), "option": 1, "severity": rule["severity"],
@@ -305,10 +410,15 @@ def choose_replacement(
     option_replacements: dict | None,
     resolved: dict[int, dict] | None = None,
     ce_steps: dict | None = None,
+    option_formats: dict | None = None,
+    current_format: dict | None = None,
 ) -> dict:
     """Apply resolved settings to one finding.
 
-    Returns {"enabled", "replacement", "suggestion", "status", "query", "severity", "option"}.
+    Returns {"enabled", "replacement", "suggestion", "status", "query", "severity", "option"},
+    plus "format" ({"italic": bool, "bold": bool}) when the selected option sets formatting.
+    `option_formats` = {"1": {"italic": True}, …} per option; `current_format` = the
+    surface's current formatting ({"italic": False}) or None when unknown.
 
     The selected option is the house style; every other form is an error:
       status "error"     the text differs from the selected option's form. ``suggestion``
@@ -327,7 +437,11 @@ def choose_replacement(
     result = {"enabled": cfg["enabled"], "replacement": None, "suggestion": None, "status": "off",
               "query": False, "severity": cfg["severity"], "option": cfg["option"]}
     if not cfg["enabled"]:
-        return result
+        # A combined finding (quantity, unit) stays active while ANY of its step rules is on:
+        # "6-7%" with R14 off still gets R6's percent form.
+        if not (ce_steps and any((resolved.get(s["sno"]) or {}).get("enabled") for s in ce_steps["steps"])):
+            return result
+        result["enabled"] = True
 
     if ce_steps:
         parts = dict(ce_steps["parts"])
@@ -338,6 +452,8 @@ def choose_replacement(
                 continue
             opt = step_cfg["option"]
             value = step["to"].get(str(opt))
+            if isinstance(value, str) and value.startswith("@") and value[1:] in parts:
+                value = parts[value[1:]]  # copy another part's final form (R139 repeats the unit as R6 left it)
             if value == QUERY or is_query_option(option_text(step["sno"], opt)):
                 result["query"] = True
                 continue
@@ -364,10 +480,23 @@ def choose_replacement(
         result["query"] = True
         result["status"] = "query"
         return result
+    # Formatting options (p value italic/roman, bold part labels): the option names a format;
+    # when the text's current format differs, the fix re-applies the text with that format.
+    want_fmt = (option_formats or {}).get(str(opt)) or None
+    if want_fmt:
+        result["format"] = want_fmt
+        if current_format is not None and any(
+                current_format.get(k) is not None and current_format.get(k) != v for k, v in want_fmt.items()):
+            target = value if value not in (None, QUERY) else surface
+            result["suggestion"] = target
+            result["status"] = "error"
+            if allows_autofix(sno, opt):
+                result["replacement"] = target
+            return result
     if value is None or value == surface:
         has_any = any(v not in (None, QUERY) for v in replacements.values())
         keep_option = option_text(sno, opt).strip().lower().startswith("keep")
-        result["status"] = "compliant" if (value == surface or has_any or keep_option) else "flag"
+        result["status"] = "compliant" if (value == surface or has_any or keep_option or want_fmt) else "flag"
         return result
     result["suggestion"] = value
     result["status"] = "error"

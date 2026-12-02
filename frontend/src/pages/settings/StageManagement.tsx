@@ -16,6 +16,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { toast } from '@/store/useToastStore'
 import { useStageActionsStore } from '@/store/useStageActionsStore'
 import { ProcessingActionsManager } from './ProcessingActionsManager'
+import { HandbackChecklistEditor } from './HandbackChecklistEditor'
+import type { ChecklistItem } from '@/features/workspace/types'
 
 const PRESET_DESIGNATIONS = [
   'Team Lead - LE',
@@ -107,6 +109,7 @@ interface StageModalProps {
 interface StageForm {
   stage_name: string
   owner_designation: string
+  group_email: string
   sla_level1: string
   sla_level2: string
   sla_level3: string
@@ -117,12 +120,14 @@ interface StageForm {
   active_status: boolean
   role_names: string[]
   processing_actions: string[]
+  handback_checklist: ChecklistItem[]
+  direct_move: boolean
 }
 
 const EMPTY_FORM: StageForm = {
-  stage_name: '', owner_designation: '', sla_level1: '', sla_level2: '', sla_level3: '',
+  stage_name: '', owner_designation: '', group_email: '', sla_level1: '', sla_level2: '', sla_level3: '',
   pages_level1: '', pages_level2: '', pages_level3: '',
-  description: '', active_status: true, role_names: [], processing_actions: [],
+  description: '', active_status: true, role_names: [], processing_actions: [], handback_checklist: [], direct_move: false,
 }
 
 function StageModal({
@@ -158,6 +163,7 @@ function StageModal({
       setForm({
         stage_name:   initial.stage_name,
         owner_designation: initial.owner_designation ?? '',
+        group_email:  initial.group_email ?? '',
         sla_level1:   initial.sla_level1 != null ? String(initial.sla_level1) : '',
         sla_level2:   initial.sla_level2 != null ? String(initial.sla_level2) : '',
         sla_level3:   initial.sla_level3 != null ? String(initial.sla_level3) : '',
@@ -168,6 +174,8 @@ function StageModal({
         active_status: initial.active_status,
         role_names:   initial.roles ?? [],
         processing_actions: initial.processing_actions ?? [],
+        handback_checklist: initial.handback_checklist ?? [],
+        direct_move: Boolean(initial.direct_move),
       })
     } else {
       setForm(EMPTY_FORM)
@@ -193,6 +201,7 @@ function StageModal({
   const validate = () => {
     const e: typeof errors = {}
     if (!form.stage_name.trim()) e.stage_name = 'Stage name is required'
+    if (form.group_email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.group_email.trim())) e.group_email = 'Enter a valid email address'
     if (form.sla_level1 && Number(form.sla_level1) < 0) e.sla_level1 = 'Cannot be negative'
     if (form.sla_level2 && Number(form.sla_level2) < 0) e.sla_level2 = 'Cannot be negative'
     if (form.sla_level3 && Number(form.sla_level3) < 0) e.sla_level3 = 'Cannot be negative'
@@ -210,17 +219,23 @@ function StageModal({
     try {
       const payload: StagePayload = {
         stage_name:   form.stage_name.trim(),
-        owner_designation: form.owner_designation.trim() || undefined,
+        owner_designation: form.owner_designation.trim() || (initial ? null : undefined),
+        group_email:  form.group_email.trim() || (initial ? null : undefined),
         sla_level1:   form.sla_level1 ? Number(form.sla_level1) : (initial ? null : undefined),
         sla_level2:   form.sla_level2 ? Number(form.sla_level2) : (initial ? null : undefined),
         sla_level3:   form.sla_level3 ? Number(form.sla_level3) : (initial ? null : undefined),
         pages_level1: form.pages_level1 ? Number(form.pages_level1) : (initial ? null : undefined),
         pages_level2: form.pages_level2 ? Number(form.pages_level2) : (initial ? null : undefined),
         pages_level3: form.pages_level3 ? Number(form.pages_level3) : (initial ? null : undefined),
-        description:  form.description.trim() || undefined,
+        description:  form.description.trim() || (initial ? null : undefined),
         active_status: form.active_status,
         roles: form.role_names,
         processing_actions: form.processing_actions,
+        // Empty rows are dropped; keys are filled from the label on the server.
+        handback_checklist: form.handback_checklist
+          .map(it => ({ ...it, label: it.label.trim() }))
+          .filter(it => it.label),
+        direct_move: form.direct_move,
       }
       if (initial) {
         await stagesApi.update(initial.stage_name, payload)
@@ -232,7 +247,9 @@ function StageModal({
       onSaved()
       onClose()
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      const detail = (err as { response?: { data?: { detail?: string | { msg?: string }[] } } })?.response?.data?.detail
+      // 422 validation errors come back as a list (e.g. too many checklist items)
+      const msg = Array.isArray(detail) ? detail.map(d => (d.msg ?? '').replace(/^Value error, /, '')).filter(Boolean).join(' ') : detail
       if (msg?.includes('already exists')) setErrors({ stage_name: 'Stage name already exists' })
       else toast.error(msg ?? 'Failed to save stage')
     } finally {
@@ -273,7 +290,8 @@ function StageModal({
     const matchSearch = !actionSearch.trim() ||
       d.label.toLowerCase().includes(actionSearch.toLowerCase()) ||
       d.description.toLowerCase().includes(actionSearch.toLowerCase()) ||
-      d.key.toLowerCase().includes(actionSearch.toLowerCase())
+      d.key.toLowerCase().includes(actionSearch.toLowerCase()) ||
+      (d.category && d.category.toLowerCase().includes(actionSearch.toLowerCase()))
     return matchSearch
   })
 
@@ -450,6 +468,23 @@ function StageModal({
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Team group email (distribution list) */}
+            <div>
+              <label htmlFor="stage-group-email" className="block text-xs font-semibold text-text mb-1 uppercase tracking-wider">
+                Team group email
+              </label>
+              <p className="text-[11px] text-muted mb-2">Copied on assignment emails and used for hand-offs into this stage (e.g. copyediting-team@s4carlisle.com)</p>
+              <input
+                id="stage-group-email"
+                type="email"
+                value={form.group_email}
+                onChange={e => setForm(f => ({ ...f, group_email: e.target.value }))}
+                placeholder="team-list@s4carlisle.com"
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
+              />
+              {errors.group_email && <p className="mt-1 text-xs text-red-600">{errors.group_email}</p>}
             </div>
 
             {/* SLA by Level */}
@@ -713,9 +748,21 @@ function StageModal({
                         {isSelected && <Check size={10} />}
                       </span>
                       <div className="min-w-0">
-                        <p className={`text-xs font-semibold leading-tight ${isSelected ? 'text-primary' : 'text-text'}`}>
-                          {action.label}
-                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className={`text-xs font-semibold leading-tight ${isSelected ? 'text-primary' : 'text-text'}`}>
+                            {action.label}
+                          </p>
+                          {action.category && (
+                            <span className="text-[9px] px-1 py-0.2 rounded bg-surface border border-border text-muted">
+                              {action.category}
+                            </span>
+                          )}
+                          {(action.key === 'indesignToXhtml' || action.key === 'xhtmlToIndesign') && (
+                            <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Proof folder
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[10px] font-mono text-muted truncate mt-0.5">{action.key}</p>
                       </div>
                     </button>
@@ -723,6 +770,28 @@ function StageModal({
                 })}
               </div>
             </div>
+
+            {/* ── Direct move (single-person stage) ── */}
+            <div className="pt-2 border-t border-border/50 flex items-start justify-between gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-text uppercase tracking-wider">Direct move — single person, no QA</label>
+                <p className="text-[11px] text-muted mt-0.5">
+                  On: no assign / hand back / QA in this stage — the stage owner just moves chapters to the next stage (like Group Proceed).
+                  Off: worker + QA flow.
+                </p>
+              </div>
+              <Toggle checked={form.direct_move} onChange={checked => setForm(f => ({ ...f, direct_move: checked }))} />
+            </div>
+
+            {/* ── Hand-back checklist (not used in direct-move stages) ── */}
+            {form.direct_move ? (
+              <p className="pt-2 border-t border-border/50 text-[11px] text-muted">Hand-back checklist isn&apos;t used in a direct-move stage.</p>
+            ) : (
+              <HandbackChecklistEditor
+                value={form.handback_checklist}
+                onChange={next => setForm(f => ({ ...f, handback_checklist: next }))}
+              />
+            )}
           </form>
 
           <div className="px-6 py-4 border-t border-border flex justify-end gap-2 flex-shrink-0 bg-background/50">
@@ -928,9 +997,14 @@ function ExpandedStageRow({ stage, definitions }: { stage: Stage; definitions: P
                 {stageActions.map(actionKey => {
                   const def = definitions.find(d => d.key === actionKey)
                   return (
-                    <span key={actionKey} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card text-xs text-text font-medium shadow-2xs">
+                    <span key={actionKey} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-card text-xs text-text font-medium shadow-2xs">
                       <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                      {def?.label || actionKey}
+                      <span>{def?.label || actionKey}</span>
+                      {(actionKey === 'indesignToXhtml' || actionKey === 'xhtmlToIndesign') && (
+                        <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-normal">
+                          Proof
+                        </span>
+                      )}
                     </span>
                   )
                 })}
@@ -988,7 +1062,7 @@ export function StageManagement() {
           ...roleNames,
           ...stageOwners,
         ])
-      ).filter(Boolean).sort((a, b) => a.localeCompare(b))
+      ).filter((x): x is string => Boolean(x)).sort((a, b) => a.localeCompare(b))
 
       setDesignationsList(merged)
       await fetchMapping(true)
@@ -1157,6 +1231,11 @@ export function StageManagement() {
                               <div>
                                 <p className="font-medium text-text">{stage.stage_name}</p>
                                 {stage.description && <p className="text-xs text-muted truncate max-w-[160px]">{stage.description}</p>}
+                                <p className="text-[10.5px] text-muted">
+                                  {stage.direct_move
+                                    ? <span className="rounded border border-slate-300 bg-slate-50 px-1 font-semibold text-slate-700">Direct move · no QA</span>
+                                    : <>Hand-back checklist: {stage.handback_checklist?.length ? `${stage.handback_checklist.length} items` : 'generic'}</>}
+                                </p>
                               </div>
                             </div>
                           </td>

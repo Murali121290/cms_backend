@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom'
-import { Users, Building2, Shield, Sliders, Layers, Workflow, ChevronRight, Activity, Mail, BookMarked } from 'lucide-react'
+import { Users, Building2, Shield, Sliders, Layers, Workflow, ChevronRight, Activity, Mail, BookMarked, ClipboardCheck } from 'lucide-react'
 
 const settingsCards = [
   {
@@ -25,6 +25,14 @@ const settingsCards = [
     description: 'Define and configure workflow stages and activities',
     color: 'bg-violet-50',
     iconColor: 'text-violet-600',
+  },
+  {
+    to: '/settings/handback-checklists',
+    icon: ClipboardCheck,
+    title: 'Hand-back Checklists',
+    description: 'Per-stage checklist the assignee completes before handing a chapter back for review',
+    color: 'bg-rose-50',
+    iconColor: 'text-rose-600',
   },
   {
     to: '/settings/transition-notifications',

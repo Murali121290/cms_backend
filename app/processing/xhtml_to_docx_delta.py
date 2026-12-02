@@ -23,91 +23,23 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml import etree
 
+from app.processing.word_image_utils import (
+    append_image_to_xml_parent,
+    decode_image_data_uri as _decode_image_data_uri,
+    insert_unanchored_new_images,
+    renumber_drawing_ids,
+    snapshot_document_drawings,
+    snapshot_paragraph_drawings,
+)
 from app.utils.utils.structuring_lib.annotator import normalize_structural_tag_case
 
 logger = logging.getLogger("app.processing.xhtml_to_docx_delta")
 
 
-# Matches data URIs like:
-#   data:image/png;base64,iVBORw0KGgo...
-#   data:image/jpeg;charset=utf-8;base64,/9j/4AAQ...    (Safari sometimes)
-#   data:image/webp;base64,UklGRi...
-# The middle chunk (";charset=...", ";name=foo", etc.) is tolerated.
-_DATA_URI_RE = re.compile(
-    # Anchor on `;base64,` as the last segment before the payload; anything
-    # between the format and it (media-type parameters like ;charset=…) is
-    # tolerated with a repeated non-capturing group.
-    r"^data:image/([a-z0-9.+-]+)(?:;[^,]+)*;base64\s*,\s*(.+)$",
-    re.IGNORECASE | re.DOTALL,
-)
-
-_SUPPORTED_IMAGE_FMTS = {
-    "png": "png",
-    "jpg": "jpg",
-    "jpeg": "jpg",
-    "gif": "gif",
-    "webp": "webp",
-    "bmp": "bmp",
-    # SVG cannot be embedded as a picture by python-docx — skip below.
-}
-
-
-def _decode_image_data_uri(src: str) -> tuple[bytes, str] | tuple[None, None]:
-    """Decode a base64 data: URI into (bytes, extension).
-
-    Tolerates optional media-type parameters (charset, name, etc.) and
-    whitespace in the base64 payload. Returns (None, None) for non-data-URI
-    sources, unsupported formats (SVG), or malformed payloads.
-    """
-    if not src:
-        return None, None
-    m = _DATA_URI_RE.match(src.strip())
-    if not m:
-        return None, None
-    fmt = m.group(1).lower()
-    ext = _SUPPORTED_IMAGE_FMTS.get(fmt)
-    if ext is None:
-        return None, None
-    payload = m.group(2)
-    # Strip whitespace/newlines that some pastes include mid-payload.
-    payload = re.sub(r"\s+", "", payload)
-    try:
-        blob = base64.b64decode(payload, validate=False)
-    except Exception:
-        return None, None
-    if not blob:
-        return None, None
-    return blob, ext
-
-
-def _nearest_preceding_bookmarked(el) -> "etree._Element | None":
-    """Return the nearest bookmarked block-level ancestor or preceding sibling.
-
-    Walks previous siblings first (deepest-last descendant wins there), then
-    climbs to the parent and repeats. Used to anchor pasted images relative to
-    existing DOCX paragraphs so the delta engine can insert a new paragraph in
-    roughly the right spot.
-    """
-    def _has_bm(node) -> bool:
-        return bool(node.get("data-bookmark")) if hasattr(node, "get") else False
-
-    current = el
-    while current is not None:
-        prev = current.getprevious()
-        while prev is not None:
-            if _has_bm(prev):
-                return prev
-            descendants = prev.xpath(".//*[@data-bookmark]")
-            if descendants:
-                return descendants[-1]
-            prev = prev.getprevious()
-        parent = current.getparent()
-        if parent is None:
-            return None
-        if _has_bm(parent):
-            return parent
-        current = parent
-    return None
+# Colours the review editor uses only to DISPLAY tracked changes and findings (TrackChanges /
+# TinyMCE styles): green insertion text and fill, red deletion text and fill. They are never
+# written to the DOCX as font or shading colours.
+_REVIEW_DISPLAY_COLORS = {"15803D", "16A34A", "DCFCE7", "B91C1C", "DC2626", "FEE2E2"}
 
 
 def _css_color_to_hex(val: str) -> str | None:
@@ -417,6 +349,57 @@ def _flush_comments_into_docx_zip(
     shutil.move(tmp_zip, docx_path)
 
 
+def _move_name(author: str, date: str) -> str:
+    """Word pairs a moveFrom with its moveTo by range name; same author + date = same move."""
+    import zlib
+    return f"move{zlib.crc32(f'{author}|{date}'.encode('utf-8')) % 100000000}"
+
+
+def _apply_rpr_change(new_nodes, span_el, username: str, timestamp: str, next_id) -> None:
+    """Add w:rPrChange (old formatting from data-old-rpr) to every run in ``new_nodes``."""
+    import base64
+    from copy import deepcopy
+    from docx.oxml import OxmlElement, parse_xml
+    from docx.oxml.ns import qn
+
+    raw = span_el.get("data-old-rpr") or ""
+    old_rpr = None
+    if raw:
+        try:
+            old_rpr = parse_xml(base64.b64decode(raw))
+        except Exception:
+            old_rpr = None
+    author = span_el.get("data-author") or username
+    date = span_el.get("data-date") or timestamp
+    runs = []
+    for node in new_nodes:
+        if node.tag == qn("w:r"):
+            runs.append(node)
+        else:
+            runs.extend(node.iter(qn("w:r")))
+    for r in runs:
+        if r.find(qn("w:commentReference")) is not None:
+            continue
+        rpr = r.find(qn("w:rPr"))
+        if rpr is None:
+            rpr = OxmlElement("w:rPr")
+            r.insert(0, rpr)
+        for old in rpr.findall(qn("w:rPrChange")):
+            rpr.remove(old)
+        chg = OxmlElement("w:rPrChange")
+        chg.set(qn("w:id"), str(next_id[0]))
+        next_id[0] += 1
+        chg.set(qn("w:author"), author)
+        chg.set(qn("w:date"), date)
+        inner = OxmlElement("w:rPr")
+        if old_rpr is not None:
+            for child in old_rpr:
+                if child.tag != qn("w:rPrChange"):
+                    inner.append(deepcopy(child))
+        chg.append(inner)
+        rpr.append(chg)  # w:rPrChange is the last child of w:rPr
+
+
 def _find_para_by_bookmark(doc, bookmark_name: str):
     """Finds a body paragraph or table cell paragraph containing the specified bookmark."""
     # 1. Search in body paragraphs
@@ -571,7 +554,17 @@ class XhtmlToDocxDeltaEngine:
         out_docx_path: str,
         username: str = "WYSIWYG Editor",
         comments_by_uuid: dict | None = None,
+        comment_records: list | None = None,
     ) -> str:
+        """Patch the DOCX from the edited HTML.
+
+        ``username`` is the Word author for NEW tracked changes (the review stage name,
+        e.g. "S4c_TE"); changes already in the file keep their data-author.
+        ``comment_records`` (word_comments.CommentRecord) are the CMS comments: they drive
+        comments.xml / commentsExtended.xml / people.xml. ``comments_by_uuid`` is the
+        older text-only form, kept for callers that have no records.
+        After the call ``self.comment_assignments`` maps comment uuid -> w:id written.
+        """
         if not os.path.exists(html_path):
             raise RuntimeError(f"Input HTML not found: {html_path}")
         if not os.path.exists(out_docx_path):
@@ -585,6 +578,7 @@ class XhtmlToDocxDeltaEngine:
         html_cleaned = re.sub(r'^\s*<\?xml[^>]*\?>', '', html_content)
         root = lxml.html.fromstring(html_cleaned)
         doc = Document(out_docx_path)
+        self._doc_drawings = snapshot_document_drawings(doc)
         patched = 0
         # Comment plumbing — shared state across all paragraph patches.
         # `_comment_state` tracks:
@@ -595,11 +589,24 @@ class XhtmlToDocxDeltaEngine:
         # are patched. Using a shared dict keeps the id space consistent
         # even when the same uuid appears in multiple places (rare but
         # possible if the mark got split across formatting boundaries).
+        records = {r.uuid: r for r in (comment_records or [])}
+        replies: dict[str, list[str]] = {}
+        for r in records.values():
+            if r.parent_uuid and not r.deleted:
+                replies.setdefault(r.parent_uuid, []).append(r.uuid)
+        known_wids = [r.wid for r in records.values() if r.wid is not None]
         self._comment_state = {
-            "assigned": {},
+            # uuid -> w:id; records that already have a Word id keep it
+            "assigned": {u: r.wid for u, r in records.items() if r.wid is not None},
             "texts": dict(comments_by_uuid or {}),
-            "next_id": _next_docx_comment_id(doc),
+            "records": records,
+            "replies": replies,
+            "next_id": max([_next_docx_comment_id(doc), *[w + 1 for w in known_wids]]),
+            # w:id -> paragraphs whose markers were cleared (to re-anchor a comment the
+            # edited HTML lost, instead of silently dropping it)
+            "cleared": {},
         }
+        self.comment_assignments = self._comment_state["assigned"]
 
         # Build bookmark paragraph index for O(1) lookups
         para_index = _build_bookmark_para_index(doc)
@@ -825,21 +832,20 @@ class XhtmlToDocxDeltaEngine:
 
         logger.info(f"Lossless Bookmark Delta patch: {patched} paragraph(s) updated in-place.")
 
-        # Insert images pasted into the editor (not present in the original DOCX).
-        # These arrive as top-level <img> siblings with data: URIs; the delta
-        # patch above ignores them because they have no bookmark.
+        # Insert unanchored top-level images pasted into the editor (if any fell
+        # outside bookmarked paragraphs). Images inside paragraphs/table cells are
+        # restored or embedded in-place by _patch_paragraph_runs.
         try:
-            self._insert_new_images(root, doc, para_index)
+            insert_unanchored_new_images(
+                root, doc, para_index, find_note_fn=_find_note_para_by_bookmark
+            )
         except Exception as img_err:
             logger.warning(f"Failed to insert pasted images: {img_err}", exc_info=True)
 
         # Renumber every drawing's non-visual property ID sequentially so no two
-        # pictures collide. Prior save cycles (including pre-fix versions of
-        # this engine) can leave duplicate id="0" values on pictures we did not
-        # insert this round; Word for Mac paints those as blank placeholder
-        # rectangles. This pass guarantees uniqueness across the whole document.
+        # pictures collide (Word for Mac paints duplicates as blank rectangles).
         try:
-            self._renumber_drawing_ids(doc)
+            renumber_drawing_ids(doc)
         except Exception as id_err:
             logger.warning(f"Failed to renumber drawing IDs: {id_err}", exc_info=True)
 
@@ -863,6 +869,15 @@ class XhtmlToDocxDeltaEngine:
         except Exception as fmt_err:
             logger.warning(f"Failed to apply final document formatting in delta: {fmt_err}")
 
+        # Comment markers: drop deleted comments, re-anchor comments the edited HTML
+        # lost (to the paragraph that held them), one range per comment.
+        records = self._comment_state.get("records") or {}
+        if records:
+            try:
+                self._finalize_comment_markers(doc)
+            except Exception as cm_err:
+                logger.warning(f"Comment marker cleanup failed: {cm_err}", exc_info=True)
+
         # Save atomically
         tmp_path = out_docx_path + ".delta.tmp"
         doc.save(tmp_path)
@@ -876,7 +891,11 @@ class XhtmlToDocxDeltaEngine:
         # blob from an internal element tree, so any change to `_blob`
         # after loading is lost on re-save.
         try:
-            _flush_comments_into_docx_zip(tmp_path, self._comment_state, author=username)
+            if records:
+                from app.processing.word_comments import write_comment_parts
+                write_comment_parts(tmp_path, list(records.values()), self._comment_state["assigned"])
+            else:
+                _flush_comments_into_docx_zip(tmp_path, self._comment_state, author=username)
         except Exception as cmt_err:
             logger.warning(f"Failed to flush comments part: {cmt_err}", exc_info=True)
         
@@ -890,6 +909,48 @@ class XhtmlToDocxDeltaEngine:
         os.replace(tmp_path, out_docx_path)
         logger.info(f"Lossless Delta-patched DOCX saved: {out_docx_path}")
         return out_docx_path
+
+    def _finalize_comment_markers(self, doc) -> None:
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from app.processing.word_comments import (
+            normalize_comment_markers, referenced_comment_ids, remove_comment_markers,
+        )
+        state = self._comment_state
+        records = state["records"]
+        by_wid = {str(w): records[u] for u, w in state["assigned"].items() if u in records}
+        deleted = {w for w, r in by_wid.items() if r.deleted}
+        # A deleted parent takes its replies along
+        deleted_parents = {r.uuid for r in records.values() if r.deleted}
+        for w, r in by_wid.items():
+            if r.parent_uuid in deleted_parents:
+                deleted.add(w)
+        remove_comment_markers(doc, deleted)
+
+        present = referenced_comment_ids(doc)
+        for wid, paras in state["cleared"].items():
+            if wid in present or wid in deleted:
+                continue
+            rec = by_wid.get(wid)
+            if rec is not None and rec.deleted:
+                continue
+            first, last = paras[0], paras[-1]
+            start = OxmlElement("w:commentRangeStart")
+            start.set(qn("w:id"), wid)
+            ppr = first.find(qn("w:pPr"))
+            if ppr is not None:
+                ppr.addnext(start)
+            else:
+                first.insert(0, start)
+            end = OxmlElement("w:commentRangeEnd")
+            end.set(qn("w:id"), wid)
+            last.append(end)
+            ref_r = OxmlElement("w:r")
+            ref = OxmlElement("w:commentReference")
+            ref.set(qn("w:id"), wid)
+            ref_r.append(ref)
+            last.append(ref_r)
+        normalize_comment_markers(doc)
 
     def _patch_tables(self, root, doc, username: str) -> tuple[int, set]:
         """Dedicated structural table patching: matches HTML tables to DOCX tables,
@@ -1118,196 +1179,6 @@ class XhtmlToDocxDeltaEngine:
 
         return patched_count, claimed_para_elements
 
-    def _insert_new_images(self, root, doc, para_index: dict) -> None:
-        """Insert images that were pasted into the editor into the DOCX.
-
-        The delta engine only touches paragraphs it can look up via bookmark, so
-        anything the user added while editing (pasted images, in particular) is
-        otherwise silently dropped. This walks the XHTML for <img> tags with a
-        base64 data: URI, decodes the bytes, and inserts a new paragraph after
-        the nearest preceding bookmarked block. If no anchor is found, the
-        image is appended at the end of the document.
-        """
-        all_imgs = root.xpath(".//img[@src]")
-        if not all_imgs:
-            return
-
-        inserted = 0
-        skipped = 0
-        # Per-anchor cursor: two images anchored to the same bookmark must be
-        # inserted after each other in HTML order, not both directly after the
-        # anchor (which would reverse them via addnext).
-        cursor_for_bm: dict[str, Paragraph] = {}
-
-        # Word for Mac refuses to render pictures whose <pic:cNvPr id> or
-        # <wp:docPr id> collide with another drawing in the same document —
-        # it paints a blank placeholder rectangle instead. python-docx's
-        # add_picture() hardcodes id="0" on <pic:cNvPr> and always starts
-        # <wp:docPr id> from 1, so consecutive inserts overlap unless we
-        # rewrite the IDs. Seed the counter above any existing drawing ID.
-        pic_ns = "http://schemas.openxmlformats.org/drawingml/2006/picture"
-        wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
-        used_pic_ids: set[int] = set()
-        used_dp_ids: set[int] = set()
-        for existing in doc.element.body.iter(f"{{{pic_ns}}}cNvPr"):
-            raw = existing.get("id")
-            try:
-                if raw is not None:
-                    used_pic_ids.add(int(raw))
-            except ValueError:
-                pass
-        for existing in doc.element.body.iter(f"{{{wp_ns}}}docPr"):
-            raw = existing.get("id")
-            try:
-                if raw is not None:
-                    used_dp_ids.add(int(raw))
-            except ValueError:
-                pass
-        next_pic_id = (max(used_pic_ids) + 1) if used_pic_ids else 1
-        next_dp_id = (max(used_dp_ids) + 1) if used_dp_ids else 1
-
-        for img_el in all_imgs:
-            src = img_el.get("src", "")
-            image_bytes, ext = _decode_image_data_uri(src)
-            if image_bytes is None:
-                # Non-data URI (external URL, missing src, or unsupported format
-                # like SVG). Nothing to embed without a fetch, so skip quietly.
-                skipped += 1
-                continue
-
-            # Skip if this <img> already lives inside a bookmarked paragraph —
-            # the delta pass has rebuilt that paragraph's runs from scratch and
-            # would clobber a run we insert here. This is rare given the block-
-            # level ImageNode schema but guarded against for future inline use.
-            ancestor_bm = img_el.xpath("ancestor::*[@data-bookmark][1]")
-            if ancestor_bm:
-                skipped += 1
-                continue
-
-            anchor_el = _nearest_preceding_bookmarked(img_el)
-            anchor_key = ""
-            target_para = None
-            if anchor_el is not None:
-                bm = anchor_el.get("data-bookmark") or ""
-                anchor_key = bm
-                if bm:
-                    target_para = cursor_for_bm.get(bm)
-                    if target_para is None:
-                        target_para = para_index.get(bm) or _find_note_para_by_bookmark(doc, bm)
-
-            if target_para is None:
-                # Fall back to appending at the very end of the document body.
-                anchor_key = "__doc_end__"
-                paragraphs = list(doc.paragraphs)
-                if not paragraphs:
-                    logger.warning("No anchor paragraph available for pasted image; skipping.")
-                    skipped += 1
-                    continue
-                target_para = cursor_for_bm.get(anchor_key) or paragraphs[-1]
-
-            try:
-                new_p_xml = OxmlElement("w:p")
-                target_para._element.addnext(new_p_xml)
-                new_para = Paragraph(new_p_xml, target_para._parent)
-
-                # Prefer the width the user set in the editor; fall back to a
-                # sensible 4-inch default so the picture is never zero-sized.
-                width_arg = None
-                raw_width = img_el.get("width")
-                if raw_width:
-                    try:
-                        px = float(str(raw_width).replace("px", "").strip())
-                        if px > 0:
-                            # CSS px → EMU at 96 DPI. 914400 EMU = 1 inch.
-                            width_arg = Emu(int(px / 96.0 * 914400))
-                    except (ValueError, TypeError):
-                        width_arg = None
-                if width_arg is None:
-                    width_arg = Inches(4)
-
-                run = new_para.add_run()
-                run.add_picture(BytesIO(image_bytes), width=width_arg)
-
-                # Rewrite the IDs Word Mac tests for uniqueness. Without this,
-                # a second pasted image is rendered as an empty blue rectangle.
-                for pic_cnvpr in new_p_xml.iter(f"{{{pic_ns}}}cNvPr"):
-                    pic_cnvpr.set("id", str(next_pic_id))
-                    next_pic_id += 1
-                for docpr in new_p_xml.iter(f"{{{wp_ns}}}docPr"):
-                    docpr.set("id", str(next_dp_id))
-                    next_dp_id += 1
-
-                # Center the picture — matches typical figure placement and is
-                # what the editor's block image node visually implies.
-                try:
-                    pPr = new_p_xml.find(qn("w:pPr"))
-                    if pPr is None:
-                        pPr = OxmlElement("w:pPr")
-                        new_p_xml.insert(0, pPr)
-                    for existing in pPr.findall(qn("w:jc")):
-                        pPr.remove(existing)
-                    jc = OxmlElement("w:jc")
-                    jc.set(qn("w:val"), "center")
-                    pPr.append(jc)
-                except Exception:
-                    pass
-
-                # Advance the anchor cursor so the next image anchored to the
-                # same bookmark lands after this one, preserving HTML order.
-                if anchor_key:
-                    cursor_for_bm[anchor_key] = new_para
-
-                inserted += 1
-            except Exception as e:
-                logger.warning(f"Failed to embed pasted image: {e}", exc_info=True)
-                skipped += 1
-
-        if inserted or skipped:
-            logger.info(
-                f"Pasted image pass: inserted={inserted}, skipped={skipped}"
-            )
-
-    def _renumber_drawing_ids(self, doc) -> None:
-        """Rewrite every drawing's non-visual property ID sequentially.
-
-        `<pic:cNvPr id>` and `<wp:docPr id>` are treated by Word for Mac as
-        must-be-unique-per-document even though the OOXML spec scopes them per
-        drawing. Any duplicate causes the offending picture to render as a
-        blank placeholder rectangle. Rewriting all IDs to a fresh sequence
-        each save guarantees uniqueness regardless of what earlier save
-        cycles left behind.
-        """
-        pic_ns = "http://schemas.openxmlformats.org/drawingml/2006/picture"
-        wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
-
-        # Body and any header/footer parts share the same numbering space in
-        # Word's eyes; a duplicate between body picture and header picture is
-        # still a duplicate. Cover everything reachable from the document part.
-        roots = [doc.element.body]
-        try:
-            for section in doc.sections:
-                for hf in (
-                    section.header, section.footer,
-                    section.even_page_header, section.even_page_footer,
-                    section.first_page_header, section.first_page_footer,
-                ):
-                    if hf is not None and getattr(hf, "_element", None) is not None:
-                        roots.append(hf._element)
-        except Exception:
-            # Sections API can raise on templates missing sectPr — skip and
-            # renumber the body only, still fixes the primary collision.
-            pass
-
-        pic_counter = 1
-        dp_counter = 1
-        for root in roots:
-            for pic_cnvpr in root.iter(f"{{{pic_ns}}}cNvPr"):
-                pic_cnvpr.set("id", str(pic_counter))
-                pic_counter += 1
-            for docpr in root.iter(f"{{{wp_ns}}}docPr"):
-                docpr.set("id", str(dp_counter))
-                dp_counter += 1
-
     def _patch_paragraph_runs(self, para, html_el, doc, username: str) -> None:
         """Modifies and synchronizes runs inside `<w:p>` completely in-place by rebuilding them."""
         import re
@@ -1318,7 +1189,12 @@ class XhtmlToDocxDeltaEngine:
         from lxml import etree
         from docx.opc.constants import RELATIONSHIP_TYPE
 
-        # 1. Clear existing runs, ins, del, hyperlinks, math, and run-level
+        p_elem = para._element
+        # Snapshot existing Word drawings/pict/object elements BEFORE clearing runs
+        # so unchanged or resized images restore their exact original OOXML & media.
+        para_drawings = snapshot_paragraph_drawings(p_elem)
+
+        # 1. Clear existing runs, ins, del, hyperlinks, math, direct drawings, and run-level
         # bookmarks (r_bm_*). Also clear user-visible bookmarks (bib_*, ref_*,
         # user-named) because their positions are anchored to run indices that
         # we're about to rebuild — the DOCX→XHTML converter emitted them as
@@ -1329,17 +1205,24 @@ class XhtmlToDocxDeltaEngine:
         # (m:oMath / m:oMathPara) live in a different XML namespace and would
         # survive a plain localname-only match — we match on localname here
         # because both namespaces use these tag names uniquely.
-        p_elem = para._element
         _run_stream_bm_prefixes = ("r_bm_",)
         for child in list(p_elem):
             tag_name = etree.QName(child.tag).localname
-            if tag_name in ('r', 'ins', 'del', 'hyperlink', 'sdt', 'oMath', 'oMathPara'):
+            if tag_name in ('r', 'ins', 'del', 'hyperlink', 'sdt', 'oMath', 'oMathPara', 'drawing', 'pict', 'object',
+                            'moveFrom', 'moveTo', 'moveFromRangeStart', 'moveFromRangeEnd',
+                            'moveToRangeStart', 'moveToRangeEnd'):
+                # moves are re-emitted from the HTML (del/ins with data-move)
                 p_elem.remove(child)
             elif tag_name in ('commentRangeStart', 'commentRangeEnd'):
                 # commentReference lives inside <w:r> so it's dropped by the
                 # w:r branch above; the paragraph-level range markers need
                 # to be cleared separately so re-saves don't accumulate
-                # stale start/end pairs from prior rounds.
+                # stale start/end pairs from prior rounds. The traversal
+                # re-emits them from the HTML's comment spans; remember the
+                # paragraph so a comment the HTML lost can be re-anchored.
+                cid = child.get(qn('w:id'))
+                if cid is not None and getattr(self, "_comment_state", None) is not None:
+                    self._comment_state["cleared"].setdefault(cid, []).append(p_elem)
                 p_elem.remove(child)
             elif tag_name in ('bookmarkStart', 'bookmarkEnd'):
                 name = child.get(qn('w:name'), '') or ''
@@ -1375,6 +1258,8 @@ class XhtmlToDocxDeltaEngine:
                     key, val = pair.split(':', 1)
                     styles[key.strip().lower()] = val.strip()
             return styles
+
+        small_caps_depth = [0]  # > 0 while inside a small-caps element (see the traverse wrapper)
 
         def add_rich_run(parent_element, text, bold=False, italic=False, underline=False, strike=False, color=None, bg_color=None, font_size=None, font_name=None, superscript=False, subscript=False, is_link=False, is_del=False, char_style=None):
             if not text:
@@ -1450,6 +1335,9 @@ class XhtmlToDocxDeltaEngine:
                 rFonts.set(qn('w:cs'), font_name)
                 rPr.append(rFonts)
                 has_rPr = True
+            if small_caps_depth[0] > 0:
+                rPr.append(OxmlElement('w:smallCaps'))
+                has_rPr = True
             if superscript:
                 va = OxmlElement('w:vertAlign')
                 va.set(qn('w:val'), 'superscript')
@@ -1509,20 +1397,29 @@ class XhtmlToDocxDeltaEngine:
             has_italic_style = "font-style" in styles and styles["font-style"].strip().lower() == "italic"
             has_strike_style = "text-decoration" in styles and "line-through" in styles["text-decoration"].strip().lower()
 
+            # Tracked-change and review marks are DISPLAY styling in the editor (green insertions,
+            # red deletions, yellow finding highlights). Their colours must never become real
+            # font colours in the DOCX: an inserted fix would stay green after it is accepted.
+            el_class = (el.get("class") or "").lower()
+            is_review_mark = tag in ("ins", "del") or any(
+                c in el_class for c in ("tc-insert", "tc-delete", "occurrence", "finding-highlight", "search-match"))
+
             node_color = color
-            if "color" in styles:
+            if "color" in styles and not is_review_mark:
                 parsed = _css_color_to_hex(styles["color"])
-                if parsed:
+                if parsed and parsed.upper() not in _REVIEW_DISPLAY_COLORS:
                     node_color = parsed
 
             node_bg = bg_color
-            if "background-color" in styles:
+            if is_review_mark:
+                pass
+            elif "background-color" in styles:
                 parsed = _css_color_to_hex(styles["background-color"])
-                if parsed:
+                if parsed and parsed.upper() not in _REVIEW_DISPLAY_COLORS:
                     node_bg = parsed
             elif "background" in styles:
                 parsed = _css_color_to_hex(styles["background"])
-                if parsed:
+                if parsed and parsed.upper() not in _REVIEW_DISPLAY_COLORS:
                     node_bg = parsed
 
             # TipTap Highlight extension renders <mark data-color="#hex" style="background-color: rgb(...)">.
@@ -1687,27 +1584,43 @@ class XhtmlToDocxDeltaEngine:
                     )
                 return
 
-            if tag == 'ins':
-                author = el.get("data-author") or username
+            if tag in ('ins', 'del'):
+                # New changes are stamped with the review stage (username = "S4c_TE" …);
+                # changes already in the file keep their author and date. Placeholder
+                # names from older editor builds are replaced by the stage name.
+                author = el.get("data-author") or ""
+                if author.strip().lower() in ("", "unknown", "reviewer", "wysiwyg editor"):
+                    author = username
                 date = el.get("data-date") or timestamp
-                ins_node = OxmlElement('w:ins')
-                ins_node.set(qn('w:id'), str(next_id[0]))
-                ins_node.set(qn('w:author'), author)
-                ins_node.set(qn('w:date'), date)
+                move = (el.get("data-move") or "").lower()
+                if move in ("from", "to"):
+                    node_tag = 'w:moveFrom' if move == "from" else 'w:moveTo'
+                    range_tag = 'w:moveFromRange' if move == "from" else 'w:moveToRange'
+                    move_name = _move_name(author, date)
+                    rs = OxmlElement(range_tag + 'Start')
+                    rs.set(qn('w:id'), str(next_id[0]))
+                    rs.set(qn('w:name'), move_name)
+                    rs.set(qn('w:author'), author)
+                    rs.set(qn('w:date'), date)
+                    range_id = next_id[0]
+                    next_id[0] += 1
+                    parent_xml.append(rs)
+                else:
+                    node_tag = 'w:ins' if tag == 'ins' else 'w:del'
+                    range_tag = None
+                tc_node = OxmlElement(node_tag)
+                tc_node.set(qn('w:id'), str(next_id[0]))
+                tc_node.set(qn('w:author'), author)
+                tc_node.set(qn('w:date'), date)
                 next_id[0] += 1
-                parent_xml.append(ins_node)
-                current_xml_parent = ins_node
-            elif tag == 'del':
-                author = el.get("data-author") or username
-                date = el.get("data-date") or timestamp
-                del_node = OxmlElement('w:del')
-                del_node.set(qn('w:id'), str(next_id[0]))
-                del_node.set(qn('w:author'), author)
-                del_node.set(qn('w:date'), date)
-                next_id[0] += 1
-                parent_xml.append(del_node)
-                current_xml_parent = del_node
-                current_is_del = True
+                parent_xml.append(tc_node)
+                if range_tag:
+                    re_ = OxmlElement(range_tag + 'End')
+                    re_.set(qn('w:id'), str(range_id))
+                    parent_xml.append(re_)
+                current_xml_parent = tc_node
+                if tag == 'del' and move != "from":
+                    current_is_del = True  # moved-from text keeps w:t, a deletion uses w:delText
             elif tag == 'a':
                 href = el.get("href", "")
                 if href:
@@ -1719,6 +1632,24 @@ class XhtmlToDocxDeltaEngine:
                         current_xml_parent = link_node
                     except Exception as link_err:
                         logger.warning(f"Could not build hyperlink in python-docx: {link_err}")
+
+            if tag == 'img':
+                append_image_to_xml_parent(
+                    current_xml_parent,
+                    para,
+                    el,
+                    para_drawings=para_drawings,
+                    doc_drawings=getattr(self, "_doc_drawings", None),
+                )
+                if el.tail:
+                    add_rich_run(
+                        parent_xml, el.tail,
+                        bold=bold, italic=italic, underline=underline, strike=strike,
+                        color=color, bg_color=bg_color, font_size=font_size, font_name=font_name,
+                        superscript=superscript, subscript=subscript, is_link=is_link,
+                        is_del=is_del, char_style=char_style
+                    )
+                return
 
             if tag == 'math' or el.get("data-latex") or el.get("data-mathml") or el.get("data-omml"):
                 omml_appended = False
@@ -1888,17 +1819,29 @@ class XhtmlToDocxDeltaEngine:
             # uuid reuse the same w:id so the bracket markers stay balanced.
             comment_uuid = el.get("data-comment-id") if tag == "span" else None
             comment_wid: int | None = None
+            # The comment plus its replies (Word gives every reply its own range
+            # over the same text). Duplicate start/end pairs from a mark split
+            # over several runs are collapsed in normalize_comment_markers.
+            comment_wids: list[int] = []
             if comment_uuid:
                 state = self._comment_state
-                wid = state["assigned"].get(comment_uuid)
-                if wid is None:
-                    wid = state["next_id"]
-                    state["next_id"] = wid + 1
-                    state["assigned"][comment_uuid] = wid
-                comment_wid = wid
-                start = OxmlElement("w:commentRangeStart")
-                start.set(qn("w:id"), str(comment_wid))
-                current_xml_parent.append(start)
+                recs = state["records"]
+                rec = recs.get(comment_uuid)
+                if recs and (rec is None or rec.deleted):
+                    comment_uuid = None  # unknown to the CMS or deleted: no markers
+            if comment_uuid:
+                for u in [comment_uuid, *state["replies"].get(comment_uuid, [])]:
+                    wid = state["assigned"].get(u)
+                    if wid is None:
+                        wid = state["next_id"]
+                        state["next_id"] = wid + 1
+                        state["assigned"][u] = wid
+                    comment_wids.append(wid)
+                comment_wid = comment_wids[0]
+                for wid in comment_wids:
+                    start = OxmlElement("w:commentRangeStart")
+                    start.set(qn("w:id"), str(wid))
+                    current_xml_parent.append(start)
 
             if is_named_user_bm and bm_name in emitted_named_bookmarks:
                 process_text_and_children(current_xml_parent)
@@ -1909,14 +1852,16 @@ class XhtmlToDocxDeltaEngine:
                 process_text_and_children(current_xml_parent)
 
             if comment_wid is not None:
-                end = OxmlElement("w:commentRangeEnd")
-                end.set(qn("w:id"), str(comment_wid))
-                current_xml_parent.append(end)
-                ref_r = OxmlElement("w:r")
-                ref = OxmlElement("w:commentReference")
-                ref.set(qn("w:id"), str(comment_wid))
-                ref_r.append(ref)
-                current_xml_parent.append(ref_r)
+                for wid in comment_wids:
+                    end = OxmlElement("w:commentRangeEnd")
+                    end.set(qn("w:id"), str(wid))
+                    current_xml_parent.append(end)
+                for wid in comment_wids:
+                    ref_r = OxmlElement("w:r")
+                    ref = OxmlElement("w:commentReference")
+                    ref.set(qn("w:id"), str(wid))
+                    ref_r.append(ref)
+                    current_xml_parent.append(ref_r)
 
             if el.tail:
                 # Tail text sits outside the current element, so the inherited
@@ -1928,6 +1873,51 @@ class XhtmlToDocxDeltaEngine:
                     superscript=superscript, subscript=subscript, is_link=is_link,
                     is_del=is_del, char_style=char_style
                 )
+
+        # Small caps (font-variant: small-caps / the editor's smallCaps mark): applies to an
+        # element's own text and children, never to its tail, so the depth counter is raised
+        # around the element only and the tail is written in the parent's scope.
+        _traverse_impl = traverse
+        _run_keys = ("bold", "italic", "underline", "strike", "color", "bg_color", "font_size", "font_name",
+                     "superscript", "subscript", "is_link", "is_del", "char_style")
+
+        def traverse(el, parent_xml, **kw):  # noqa: F811 - wraps the traverse defined above
+            st = parse_style(el.get("style", "") or "") if isinstance(el.tag, str) else {}
+            small = ("small-caps" in (st.get("font-variant") or "").lower()
+                     or "small-caps" in (el.get("class") or "").lower()) if isinstance(el.tag, str) else False
+            if not small:
+                return _traverse_impl(el, parent_xml, **kw)
+            tail, el.tail = el.tail, None
+            small_caps_depth[0] += 1
+            try:
+                _traverse_impl(el, parent_xml, **kw)
+            finally:
+                small_caps_depth[0] -= 1
+                el.tail = tail
+            if tail:
+                add_rich_run(parent_xml, tail, **{k: kw[k] for k in _run_keys if k in kw})
+
+        # Tracked formatting change (Word w:rPrChange), imported as
+        # <span class="tc-format" data-author data-date data-old-rpr="base64 rPr">:
+        # every run written for the span gets the w:rPrChange back, so Word still
+        # shows "Formatted: …" by the original reviewer. The tail is outside it.
+        _traverse_fmt_inner = traverse
+
+        def traverse(el, parent_xml, **kw):  # noqa: F811 - wraps the traverse defined above
+            if not (isinstance(el.tag, str) and "tc-format" in (el.get("class") or "").split()):
+                return _traverse_fmt_inner(el, parent_xml, **kw)
+            tail, el.tail = el.tail, None
+            before = len(parent_xml)
+            try:
+                _traverse_fmt_inner(el, parent_xml, **kw)
+            finally:
+                el.tail = tail
+            try:
+                _apply_rpr_change(list(parent_xml)[before:], el, username, timestamp, next_id)
+            except Exception as fmt_err:
+                logger.warning(f"Could not restore tracked formatting change: {fmt_err}")
+            if tail:
+                add_rich_run(parent_xml, tail, **{k: kw[k] for k in _run_keys if k in kw})
 
         # Parse root element's initial styles (if any)
         root_style = html_el.get("style", "")

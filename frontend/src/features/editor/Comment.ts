@@ -22,6 +22,8 @@ export const Comment = Mark.create({
   },
 
   inclusive: false,
+  // Several comments may cover the same text (Word allows overlapping ranges)
+  excludes: "",
 
   addAttributes() {
     return {
@@ -69,7 +71,8 @@ export const Comment = Mark.create({
         doc.descendants((node, pos) => {
           const mark = node.marks.find(m => m.type.name === "comment" && m.attrs.commentId === commentId);
           if (mark) {
-            tr.removeMark(pos, pos + node.nodeSize, state.schema.marks.comment);
+            // Remove only this comment's mark; other comments on the same text stay
+            tr.removeMark(pos, pos + node.nodeSize, mark);
             found = true;
           }
         });

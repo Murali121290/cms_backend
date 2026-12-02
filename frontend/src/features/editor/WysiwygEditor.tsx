@@ -67,6 +67,8 @@ import {
   CornerDownRight,
   CheckCircle2,
   Sigma,
+  Omega,
+  Image as ImageIcon,
   Eye,
   EyeOff,
   Keyboard,
@@ -88,16 +90,21 @@ import { ReferenceHighlight } from "./ReferenceHighlight";
 import { RunAnchor } from "./RunAnchor";
 import { Bookmark } from "./Bookmark";
 import { CharStyle } from "./CharStyle";
+import { SmallCaps } from "./SmallCaps";
+import { trackedReplace, hasChange as docHasChange, rejectChange as docRejectChange, type ReplaceFormat } from "./trackedReplace";
 import { FontSize } from "./FontSize";
 import { Comment } from "./Comment";
 import { CommentDialog } from "./CommentDialog";
 import { useCommentsQuery, useCommentMutations } from "./useComments";
+import { stageAuthor, useReviewStage, type ReviewStage } from "./reviewStage";
 import { SearchReplace } from "./SearchReplace";
 import { MathNode } from "./MathNode";
+import { convertMathForSave } from "./convertMathForSave";
 import { SdtBlock } from "./SdtBlock";
 import { SdtInline } from "./SdtInline";
-import { ImageNode } from "./ImageNode";
-import katex from "katex";
+import { ImageNode, readFileAsDataUrl, normalizeWordClipboardHtml } from "./ImageNode";
+import { SpecialSpaceMarks } from "./SpecialSpaceMarks";
+import { SpecialCharPicker, insertSpecialChar } from "./SpecialCharPicker";
 
 
 /**
@@ -211,6 +218,11 @@ const SHORTCUT_GROUPS: {
         { label: "Insert Table 3×3", combo: "Ctrl+Alt+T" },
         { label: "Insert Page Break", combo: "Ctrl+Enter" },
         { label: "Insert Math Equation", combo: "Ctrl+Alt+E" },
+        { label: "Insert Symbol / Special Space", combo: "Ctrl+Alt+S" },
+        { label: "Non-breaking Space", combo: "Ctrl+Shift+Space" },
+        { label: "Ellipsis …", combo: "Ctrl+Alt+." },
+        { label: "En Dash –", combo: "Ctrl+Alt+-" },
+        { label: "Em Dash —", combo: "Ctrl+Alt+Shift+-" },
         { label: "Add Comment", combo: "Ctrl+Alt+M" },
       ],
     },
@@ -248,7 +260,16 @@ function extractParagraphs(html: string): string[] {
   const blocks = Array.from(
     doc.body.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li"),
   );
-  const lines = blocks.map((el) => (el.textContent || "").replace(/\s+/g, " ").trim());
+  const lines = blocks.map((el) => {
+    const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+    if (text) return text;
+    const img = el.querySelector("img");
+    if (img) {
+      const alt = (img.getAttribute("alt") || "").trim();
+      return alt ? `[Image: ${alt}]` : "[Image]";
+    }
+    return "";
+  });
   // If the parser produced no block-level children (e.g. raw text), fall back
   // to the whole body text content.
   if (lines.length === 0) {
@@ -488,6 +509,9 @@ export interface WysiwygEditorProps {
   charStyles?: string[];
   onActiveCharStyleChange?: (cls: string | null) => void;
   currentUser?: string;
+  // Review stage of the hosting page (tagging | reference | te | le). New tracked changes
+  // and comments are signed with its name (S4c_TE …). Defaults to the ReviewStageProvider.
+  stage?: ReviewStage;
   fileId?: string;
   toolbarExtras?: React.ReactNode;
   // When true, the sticky rich-text toolbar is not rendered. Used when the
@@ -517,6 +541,9 @@ export interface WysiwygEditorProps {
     firstMatch: string | null;
     firstReplacement: string | null;
   }) => void;
+  // View only: the document can't be edited and Save / Ctrl+S do nothing. Set while another user holds the
+  // file lock (download lock, Word, another editor) or after this editor lost its lock.
+  readOnly?: boolean;
 }
 
 const ToolbarButton = ({
@@ -552,6 +579,25 @@ const ToolbarButton = ({
 
 const ToolbarDivider = () => <div className="w-px h-5 bg-slate-700 mx-1" />;
 
+export interface AppliedChange {
+  changeId: string;
+  tracked: boolean;
+  from: number;
+  original: string;
+  replacement: string;
+}
+
+export interface ReplaceOccurrenceOptions {
+  asTrackChanges?: boolean;
+  highlightOnly?: boolean;
+  /** Formatting the chosen option sets (p value italic/roman, bold part labels). */
+  format?: ReplaceFormat | null;
+  /** An empty replacement deletes the text (the "Delete" option, e.g. a removed ®). */
+  deleteText?: boolean;
+  /** Called with the change id of the applied fix (for Undo / Revert tracking). */
+  onApplied?: (change: AppliedChange) => void;
+}
+
 export interface WysiwygEditorHandle {
   editor: any; // TipTap Editor instance
   triggerCommentDialog: () => void;
@@ -560,8 +606,16 @@ export interface WysiwygEditorHandle {
   replaceOccurrence: (
     occ: Occurrence,
     replacementText: string,
-    options?: { asTrackChanges?: boolean; highlightOnly?: boolean }
+    options?: ReplaceOccurrenceOptions
   ) => boolean;
+  /** True while the document still holds the tracked change (false after Undo / Reject). */
+  hasChange: (changeId: string) => boolean;
+  /** Reject one tracked change only (Revert), leaving later edits alone. */
+  rejectChange: (changeId: string) => boolean;
+  /** Current text of paragraphs by their data-para-idx (unsaved edits included), for re-check. */
+  getParagraphs: (paraIdxs?: number[]) => { para_index: number; text: string }[];
+  /** Paragraph index at the cursor / selection, for "Re-check paragraph / selection". */
+  getSelectionParagraphs: () => number[];
   // Dirty-state introspection used by the Language Review page to
   // auto-save editor changes before the analyze endpoint is called
   // (the backend cache keys on the DOCX bytes on disk, so unsaved
@@ -601,6 +655,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       charStyles,
       onActiveCharStyleChange,
       currentUser,
+      stage: stageProp,
       fileId,
       toolbarExtras,
       leftSidebarSlot,
@@ -610,10 +665,14 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       onSelectionChange,
       onCommentClick,
       onSaveAsRule,
+      readOnly = false,
     }: WysiwygEditorProps,
     ref
   ) {
     const sidebarCollapsed = useSidebarStore((s) => s.collapsed);
+    const ctxStage = useReviewStage();
+    // Word author for new tracked changes and comments: the review stage name
+    const tcAuthor = stageAuthor(stageProp ?? ctxStage) ?? currentUser ?? "Unknown";
     const [tcEnabled, setTcEnabled] = useState(trackChangesEnabled);
 
     useEffect(() => {
@@ -696,6 +755,11 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       | { mode: "edit"; commentUuid: string; initialText: string; quotedText: string }
       | null
     >(null);
+    const [showSpecialChars, setShowSpecialChars] = useState(false);
+    const closeSpecialChars = useCallback(() => setShowSpecialChars(false), []);
+    const specialCharAnchorRef = useRef<HTMLDivElement>(null);
+    const imageInputRef = useRef<HTMLInputElement>(null);
+    const liveEditorRef = useRef<any>(null);
     const [currentFontSize, setCurrentFontSize] = useState("default");
     const [currentFontFamily, setCurrentFontFamily] = useState("default");
 
@@ -744,6 +808,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         RunAnchor,
         Bookmark,
         CharStyle,
+        SmallCaps,
         PageBreak,
         Comment,
         SearchReplace,
@@ -751,6 +816,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         SdtBlock,
         SdtInline,
         ImageNode,
+        SpecialSpaceMarks,
         CustomListShortcuts,
       ],
       content: "",
@@ -758,6 +824,84 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         attributes: {
           class:
             "prose prose-sm focus:outline-none max-w-none px-0 py-0 text-base leading-relaxed",
+        },
+        handlePaste: (_view, event) => {
+          const dt = event.clipboardData;
+          if (!dt) return false;
+          const imgFiles: File[] = [];
+          for (const item of Array.from(dt.items || [])) {
+            if (item.kind === "file" && item.type.startsWith("image/")) {
+              const f = item.getAsFile();
+              if (f) imgFiles.push(f);
+            }
+          }
+          if (imgFiles.length === 0 && dt.files) {
+            for (const f of Array.from(dt.files)) {
+              if (f.type.startsWith("image/")) imgFiles.push(f);
+            }
+          }
+          if (imgFiles.length === 0) return false;
+
+          const pastedHtml = dt.getData("text/html") || "";
+          const hasWordFileImg = /<img[^>]+src=["'](?:file:|cid:)/i.test(pastedHtml);
+          const hasPlainText = Boolean((dt.getData("text/plain") || "").trim());
+
+          // Intercept when clipboard carries a Word file:// image or raw image binary
+          if (!hasWordFileImg && pastedHtml.trim() && hasPlainText) {
+            return false;
+          }
+
+          event.preventDefault();
+          void (async () => {
+            const ed = liveEditorRef.current;
+            if (!ed || ed.isDestroyed) return;
+            try {
+              const firstDataUri = await readFileAsDataUrl(imgFiles[0]);
+              if (hasWordFileImg) {
+                const { html: normalized, replacedCount } = normalizeWordClipboardHtml(
+                  pastedHtml,
+                  firstDataUri,
+                );
+                if (replacedCount > 0) {
+                  ed.chain().focus().insertContent(normalized).run();
+                  return;
+                }
+              }
+              for (const f of imgFiles) {
+                const dataUri = f === imgFiles[0] ? firstDataUri : await readFileAsDataUrl(f);
+                ed.chain().focus().insertImage({ src: dataUri, alt: f.name || "Pasted image" }).run();
+              }
+            } catch (err) {
+              console.error("[WysiwygEditor] Failed to paste image:", err);
+            }
+          })();
+          return true;
+        },
+        handleDrop: (view, event, _slice, moved) => {
+          if (moved) return false;
+          const files = Array.from(event.dataTransfer?.files || []).filter((f) =>
+            f.type.startsWith("image/"),
+          );
+          if (files.length === 0) return false;
+
+          event.preventDefault();
+          const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+          void (async () => {
+            const ed = liveEditorRef.current;
+            if (!ed || ed.isDestroyed) return;
+            try {
+              if (coords?.pos != null) {
+                ed.chain().focus().setTextSelection(coords.pos).run();
+              }
+              for (const f of files) {
+                const dataUri = await readFileAsDataUrl(f);
+                ed.chain().focus().insertImage({ src: dataUri, alt: f.name || "Dropped image" }).run();
+              }
+            } catch (err) {
+              console.error("[WysiwygEditor] Failed to drop image:", err);
+            }
+          })();
+          return true;
         },
       },
       onUpdate: () => {
@@ -772,6 +916,8 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         }
       },
     });
+
+    liveEditorRef.current = editor;
 
     const prevInitialContentRef = useRef<string | null>(null);
 
@@ -862,6 +1008,17 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       }
       setReviewMode((on) => !on);
     }, [editor, reviewMode, loadContentWithoutTracking]);
+        editor.commands.setContent(preReviewHtmlRef.current || editor.getHTML(), { emitUpdate: false });
+        editor.setEditable(!readOnly);
+      }
+      setReviewMode((on) => !on);
+    }, [editor, reviewMode, readOnly]);
+
+    // File lock: someone else holds the file (or our lock was lost) -> view only, saving disabled.
+    useEffect(() => {
+      if (!editor || reviewMode) return;
+      editor.setEditable(!readOnly);
+    }, [editor, readOnly, reviewMode]);
 
     // Handle track changes. The TrackChanges plugin reads storage via the editor's
     // shared storage map (editor.storage.trackChanges) — that's the live, mutable
@@ -885,10 +1042,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       if (editor) {
         const store = (editor as any).storage?.trackChanges;
         if (store) {
-          store.author = currentUser || "Unknown";
+          store.author = tcAuthor;
         }
       }
-    }, [currentUser, editor]);
+    }, [tcAuthor, editor]);
 
     // Helpers for routing formatting to a selected math node vs. text ranges.
     // Detects two cases:
@@ -1211,7 +1368,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       (
         occ: Occurrence,
         replacementText: string,
-        options?: { asTrackChanges?: boolean; highlightOnly?: boolean }
+        options?: ReplaceOccurrenceOptions
       ): boolean => {
         if (!editor || editor.isDestroyed || !occ?.surface) return false;
 
@@ -1295,29 +1452,31 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         const schema = editor.schema;
         const asTrack = options?.asTrackChanges ?? false;
         const isHighlightOnly = options?.highlightOnly ?? false;
-        const delMarkType = schema.marks.del;
-        const insMarkType = schema.marks.ins;
         const highlightMarkType = schema.marks.highlight;
+        // An empty replacement only deletes when the caller says so (the "Delete" option);
+        // otherwise an empty value means "no fix" and the text is highlighted for review.
+        const isDelete = !!options?.deleteText && !replacementText;
 
-        if (isHighlightOnly || (!asTrack && !replacementText)) {
+        if (isHighlightOnly || (!replacementText && !isDelete)) {
           // Highlight Only: Apply yellow highlight mark without modifying/deleting the text!
           if (highlightMarkType) {
             tr.addMark(from, to, highlightMarkType.create({ color: "#fef08a" }));
           }
-        } else if (asTrack && delMarkType && insMarkType) {
-          const author = currentUser || "Reviewer";
-          const date = new Date().toISOString();
+          tr.setMeta("preventTrackChanges", true);
+        } else {
+          // The replacement keeps the formatting of the text it replaces (italic, bold,
+          // superscript, small caps …); a format option (p value, part label) changes only its mark.
           const changeId = crypto.randomUUID();
-
-          tr.addMark(from, to, delMarkType.create({ author, date, changeId }));
-          if (replacementText) {
-            tr.insert(to, schema.text(replacementText, [insMarkType.create({ author, date, changeId })]));
-          }
-        } else if (replacementText) {
-          tr.insertText(replacementText, from, to);
+          trackedReplace(tr, schema, from, to, replacementText, {
+            track: asTrack,
+            author: tcAuthor,
+            date: new Date().toISOString(),
+            changeId,
+            format: options?.format ?? null,
+          });
+          options?.onApplied?.({ changeId, tracked: asTrack, from, original: occ.surface, replacement: replacementText });
         }
 
-        tr.setMeta("preventTrackChanges", true);
         editor.view.dispatch(tr);
         setIsDirty(true);
         onContentChange?.();
@@ -1340,7 +1499,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
         return true;
       },
-      [editor, currentUser, onContentChange]
+      [editor, tcAuthor, onContentChange]
     );
 
     const addCommentToSelection = useCallback(
@@ -1398,6 +1557,58 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         addCommentToSelection,
         scrollToComment,
         replaceOccurrence,
+        hasChange: (changeId: string) => !!editor && !editor.isDestroyed && docHasChange(editor.state.doc, changeId),
+        rejectChange: (changeId: string) => {
+          if (!editor || editor.isDestroyed) return false;
+          const tr = editor.state.tr;
+          if (!docRejectChange(tr, editor.schema, changeId)) return false;
+          editor.view.dispatch(tr);
+          setIsDirty(true);
+          onContentChange?.();
+          return true;
+        },
+        getParagraphs: (paraIdxs?: number[]) => {
+          const out: { para_index: number; text: string }[] = [];
+          if (!editor || editor.isDestroyed) return out;
+          const want = paraIdxs ? new Set(paraIdxs) : null;
+          let blockIdx = 0;
+          editor.state.doc.descendants((node) => {
+            if (node.isBlock && (node.type.name === "paragraph" || node.type.name.startsWith("heading"))) {
+              const raw = node.attrs?.paraIdx != null ? parseInt(node.attrs.paraIdx, 10) : NaN;
+              const idx = Number.isFinite(raw) ? raw : blockIdx;
+              blockIdx += 1;
+              if (!want || want.has(idx)) {
+                // Visible text only: tracked deletions are not part of the current text
+                let text = "";
+                node.descendants((child) => {
+                  if (child.isText && !child.marks.some((m) => m.type.name === "del")) text += child.text ?? "";
+                  return true;
+                });
+                out.push({ para_index: idx, text });
+              }
+              return false;
+            }
+            return true;
+          });
+          return out;
+        },
+        getSelectionParagraphs: () => {
+          if (!editor || editor.isDestroyed) return [];
+          const { from, to } = editor.state.selection;
+          const idxs: number[] = [];
+          let blockIdx = 0;
+          editor.state.doc.descendants((node, pos) => {
+            if (node.isBlock && (node.type.name === "paragraph" || node.type.name.startsWith("heading"))) {
+              const raw = node.attrs?.paraIdx != null ? parseInt(node.attrs.paraIdx, 10) : NaN;
+              const idx = Number.isFinite(raw) ? raw : blockIdx;
+              blockIdx += 1;
+              if (pos + node.nodeSize >= from && pos <= to) idxs.push(idx);
+              return false;
+            }
+            return true;
+          });
+          return idxs;
+        },
         getDirty: () => isDirty,
         getHTML: () => {
           try {
@@ -1468,12 +1679,26 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           switch (code) {
             case "KeyX": return fire(() => editor.chain().focus().toggleStrike().run());
             case "Equal": return fire(() => editor.chain().focus().toggleSuperscript().run());
+            // Word-style non-breaking space
+            case "Space": return fire(() => insertSpecialChar(editor, " "));
+          }
+        }
+
+        // Mod + Alt + Shift + key
+        if (e.altKey && e.shiftKey) {
+          switch (code) {
+            case "Minus":
+            case "NumpadSubtract": return fire(() => insertSpecialChar(editor, "—")); // em dash
           }
         }
 
         // Mod + Alt + key
         if (e.altKey && !e.shiftKey) {
           switch (code) {
+            case "Period": return fire(() => insertSpecialChar(editor, "…")); // ellipsis
+            case "Minus":
+            case "NumpadSubtract": return fire(() => insertSpecialChar(editor, "–")); // en dash
+            case "KeyS": return fire(() => setShowSpecialChars(true));
             case "KeyT": return fire(() =>
               editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
             );
@@ -1491,83 +1716,8 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
     const handleToggleTrackChanges = () => setTcEnabled(!tcEnabled);
 
-    // Convert client-only math spans to <math> elements on save. Priority:
-    //   1. data-omml (raw OMML from the source DOCX, unchanged) — the backend
-    //      will inject it byte-for-byte. Lossless round-trip.
-    //   2. data-mathml (MathML captured either from source or from Mathlive
-    //      after an edit) — backend runs it through mathml2omml.
-    //   3. data-latex (equation authored via the ∑ button and edited only in
-    //      LaTeX) — backend converts LaTeX → MathML → OMML.
-    // Comment spans (`span[data-comment-id]`) are preserved so the backend
-    // can pair each highlighted range with its metadata when generating DOCX.
-    function convertMathForSave(html: string): string {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, "text/html");
-
-      const mathSpans = doc.querySelectorAll("span.math-node, span[data-latex], span[data-mathml], span[data-omml]");
-      mathSpans.forEach(span => {
-        const latex = span.getAttribute("data-latex") || "";
-        const mathml = span.getAttribute("data-mathml") || "";
-        const omml = span.getAttribute("data-omml") || "";
-        const display = span.getAttribute("data-display") || "inline";
-
-        try {
-          let mathEl: Element | null = null;
-          if (mathml) {
-            const temp = document.createElement("div");
-            temp.innerHTML = mathml;
-            mathEl = temp.querySelector("math");
-          }
-          if (!mathEl && latex) {
-            const temp = document.createElement("div");
-            temp.innerHTML = katex.renderToString(latex, { output: "mathml", throwOnError: false });
-            mathEl = temp.querySelector("math");
-          }
-          if (!mathEl) {
-            // Neither MathML nor KaTeX gave us a parseable <math>. Build a
-            // minimal one so the equation still round-trips: the backend has
-            // a data-omml / data-mathml / data-latex priority chain and can
-            // rebuild the OMML from any of them. Dropping the node here would
-            // silently delete the user's equation.
-            if (!omml && !mathml && !latex) {
-              // Truly nothing to save — safe to remove.
-              span.parentNode?.removeChild(span);
-              return;
-            }
-            const doc2 = span.ownerDocument || document;
-            mathEl = doc2.createElementNS("http://www.w3.org/1998/Math/MathML", "math");
-          }
-          if (omml) mathEl.setAttribute("data-omml", omml);
-          if (mathml) mathEl.setAttribute("data-mathml", mathml);
-          if (latex) mathEl.setAttribute("data-latex", latex);
-          if (display) mathEl.setAttribute("data-display", display);
-          // Carry the wrapper formatting so the backend can inject it into
-          // every <m:r>'s <m:rPr>/<w:rPr> on the OMML side. If data-omml was
-          // preserved for a byte-perfect round-trip, wrapper attrs are still
-          // honored by post-processing the raw OMML on the server.
-          const carry = [
-            "data-wrapper-bold",
-            "data-wrapper-italic",
-            "data-wrapper-color",
-            "data-wrapper-bg",
-            "data-wrapper-size",
-            "data-wrapper-font",
-          ];
-          for (const attr of carry) {
-            const v = span.getAttribute(attr);
-            if (v) mathEl.setAttribute(attr, v);
-          }
-          span.parentNode?.replaceChild(mathEl, span);
-        } catch (err) {
-          console.error("Failed to serialize math node on save:", err);
-        }
-      });
-
-      return doc.body.innerHTML;
-    }
-
     const handleSave = async () => {
-      if (!editor) return;
+      if (!editor || readOnly) return;
       let html = "";
       let cleanHtml = "";
       try {
@@ -1679,7 +1829,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           <CommentDialog
             open
             mode={commentDialog.mode}
-            author={currentUser}
+            author={tcAuthor}
             quotedText={commentDialog.quotedText}
             initialText={commentDialog.mode === "edit" ? commentDialog.initialText : ""}
             onCancel={() => setCommentDialog(null)}
@@ -2021,6 +2171,45 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
             >
               <Sigma className="w-4 h-4 text-amber-500" />
             </ToolbarButton>
+
+            {/* Insert Image Button */}
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file || !editor) return;
+                void readFileAsDataUrl(file).then((dataUri) => {
+                  editor.chain().focus().insertImage({ src: dataUri, alt: file.name || "Image" }).run();
+                });
+              }}
+            />
+            <ToolbarButton
+              onClick={() => imageInputRef.current?.click()}
+              title="Insert Image"
+            >
+              <ImageIcon className="w-4 h-4 text-sky-500" />
+            </ToolbarButton>
+
+            {/* Insert Symbol / Special Space picker */}
+            <div ref={specialCharAnchorRef} data-special-char-toggle>
+              <ToolbarButton
+                active={showSpecialChars}
+                onClick={() => setShowSpecialChars((v) => !v)}
+                title={`Insert Symbol / Special Space (${kbd("Ctrl+Alt+S")})`}
+              >
+                <Omega className="w-4 h-4 text-amber-500" />
+              </ToolbarButton>
+              <SpecialCharPicker
+                editor={editor}
+                open={showSpecialChars}
+                onClose={closeSpecialChars}
+                anchorRef={specialCharAnchorRef}
+              />
+            </div>
 
             {/* Keyboard Shortcuts Reference */}
             <ToolbarButton
@@ -2912,6 +3101,47 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           background: #6366f1 !important;
         }
 
+        /* ── Word & Pasted Images ─────────────────────────────────────────── */
+        .ProseMirror img {
+          max-width: 100%;
+          height: auto;
+          border-radius: 4px;
+        }
+        .ProseMirror img[data-display="block"] {
+          display: block;
+          margin: 10px auto;
+        }
+        .ProseMirror img[data-display="inline"] {
+          display: inline-block;
+          vertical-align: middle;
+          margin: 0 3px;
+        }
+        .ProseMirror img.ProseMirror-selectednode {
+          outline: 2px solid #2563eb;
+          outline-offset: 2px;
+        }
+
+        /* ── Special spaces (on-screen markers only, never saved) ───────── */
+        .ProseMirror .special-space {
+          background: rgba(245, 158, 11, 0.22);
+          border-radius: 1px;
+          box-shadow: inset 0 -1px 0 rgba(217, 119, 6, 0.6);
+        }
+        .ProseMirror .special-space--nbsp {
+          position: relative;
+        }
+        .ProseMirror .special-space--nbsp::after {
+          content: "°";
+          position: absolute;
+          left: 50%;
+          top: -0.35em;
+          transform: translateX(-50%);
+          font-size: 0.7em;
+          line-height: 1;
+          color: rgba(217, 119, 6, 0.9);
+          pointer-events: none;
+        }
+
         /* ── SDT Inline ───────────────────────────────────────────────────── */
         .sdt-inline {
           background: rgba(79, 131, 204, 0.12);
@@ -3101,6 +3331,14 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         }
         del:hover, .tc-delete:hover {
           background-color: transparent !important;
+        }
+        /* Moves (Word moveFrom / moveTo) and formatting changes (rPrChange) */
+        del[data-move], ins[data-move] {
+          text-decoration-style: double !important;
+        }
+        .tc-format {
+          text-decoration: underline dotted rgb(124, 58, 237) !important;
+          text-underline-offset: 3px;
         }
         mark, .tc-highlight {
           background-color: #fef08a !important;

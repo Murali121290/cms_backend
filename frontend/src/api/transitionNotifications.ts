@@ -39,6 +39,7 @@ export interface StageInfo {
 
 export interface CustomerConfigResponse {
   client_code: string
+  workflow_name?: string | null
   client_name: string
   is_custom: boolean
   is_in_db?: boolean
@@ -51,6 +52,7 @@ export interface TestEmailRequest {
   subject: string
   body: string
   client_code?: string
+  workflow_name?: string
   stage_name?: string
 }
 
@@ -68,13 +70,15 @@ export const transitionNotificationsApi = {
   listCustomers: (): Promise<CustomerSummary[]> =>
     api.get<CustomerSummary[]>('/api/v1/settings/stage-transitions').then(r => r.data),
 
-  getCustomerConfig: (clientCode: string): Promise<CustomerConfigResponse> =>
-    api.get<CustomerConfigResponse>(`/api/v1/settings/stage-transitions/${encodeURIComponent(clientCode)}`).then(r => r.data),
+  getCustomerConfig: (clientCode: string, workflowName?: string): Promise<CustomerConfigResponse> =>
+    api.get<CustomerConfigResponse>(`/api/v1/settings/stage-transitions/${encodeURIComponent(clientCode)}`, {
+      params: workflowName ? { workflow_name: workflowName } : undefined
+    }).then(r => r.data),
 
-  saveCustomerConfig: (clientCode: string, stages: Record<string, StageEmailConfig>) =>
+  saveCustomerConfig: (clientCode: string, stages: Record<string, StageEmailConfig>, workflowName?: string) =>
     api.put<{ success: boolean; message: string; client_code: string; is_custom: boolean }>(
       `/api/v1/settings/stage-transitions/${encodeURIComponent(clientCode)}`,
-      { stages }
+      { stages, workflow_name: workflowName || null }
     ).then(r => r.data),
 
   initializeCustomerConfig: (clientCode: string) =>

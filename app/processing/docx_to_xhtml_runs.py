@@ -20,6 +20,10 @@ from lxml import etree
 from app.processing.omml_to_mathml import convert_omml_element
 from app.processing.omml_to_latex import convert_omml_to_latex
 from app.processing.omml_wrapper_format import detect_wrapper_formatting
+from app.processing.word_image_utils import (
+    drawing_element_to_html,
+    paragraph_has_surrounding_text,
+)
 
 logger = logging.getLogger("app.processing.docx_to_xhtml_runs")
 
@@ -163,6 +167,21 @@ def _get_run_track_change_info(run):
     return None
 
 
+def _tc_attrs(tc_elem) -> str:
+    """data-author / data-date / data-change-id of a w:ins / w:del / w:moveFrom / w:moveTo."""
+    out = ""
+    author = tc_elem.get(qn("w:author"))
+    date = tc_elem.get(qn("w:date"))
+    wid = tc_elem.get(qn("w:id"))
+    if author:
+        out += f' data-author="{html.escape(author, quote=True)}"'
+    if date:
+        out += f' data-date="{html.escape(date, quote=True)}"'
+    if wid is not None:
+        out += f' data-change-id="w{html.escape(wid, quote=True)}"'
+    return out
+
+
 def _get_all_paragraph_runs(para):
     """
     Get all runs from a paragraph, including those inside w:ins, w:del, and w:sdt elements.
@@ -244,19 +263,38 @@ def _render_runs_with_sdt(items, para, doc, findings_by_para=None, para_idx=0) -
     <span class="sdt-inline"> element. Runs with sdt_alias=None render directly.
     """
     para_findings = findings_by_para.get(para_idx, []) if findings_by_para else []
+    drawing_counter = [0]
     parts = []
     i = 0
     while i < len(items):
         run, tc_elem, sdt_alias, sdt_tag = items[i]
         if sdt_alias is None:
-            parts.append(_run_to_html(run, para, doc, track_change_element=tc_elem, para_findings=para_findings))
+            parts.append(
+                _run_to_html(
+                    run,
+                    para,
+                    doc,
+                    track_change_element=tc_elem,
+                    para_findings=para_findings,
+                    drawing_counter=drawing_counter,
+                )
+            )
             i += 1
         else:
             # Collect consecutive runs with the same (alias, tag)
             group = []
             while i < len(items) and (items[i][2], items[i][3]) == (sdt_alias, sdt_tag):
                 r, tc, _, _ = items[i]
-                group.append(_run_to_html(r, para, doc, track_change_element=tc, para_findings=para_findings))
+                group.append(
+                    _run_to_html(
+                        r,
+                        para,
+                        doc,
+                        track_change_element=tc,
+                        para_findings=para_findings,
+                        drawing_counter=drawing_counter,
+                    )
+                )
                 i += 1
             esc_alias = html.escape(sdt_alias, quote=True)
             esc_tag = html.escape(sdt_tag, quote=True)
@@ -405,13 +443,16 @@ def _get_run_formatting(run) -> dict:
         "size_pt": None,
         "font_name": None,
         "color_rgb": None,
-        "highlight": None
+        "highlight": None,
+        "small_caps": False,
     }
     if rpr is None:
         return res
 
     for child in rpr:
         tag = child.tag
+        if tag == qn("w:smallCaps"):
+            res["small_caps"] = child.get(qn("w:val")) not in ("false", "0", "off")
         if tag == qn("w:vertAlign"):
             val = child.get(qn("w:val"))
             if val == "superscript":
@@ -453,7 +494,7 @@ def _get_run_formatting(run) -> dict:
     return res
 
 
-def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, inside_track_change=False) -> str:
+def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, inside_track_change=False, drawing_counter=None) -> str:
     """Render a run as a run-anchored span with direct formatting and its run bookmark.
 
     Args:
@@ -463,7 +504,10 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
         track_change_element: The w:ins or w:del XML element if this run is inside one, else None
         para_findings: Optional list of scan findings in this paragraph
         inside_track_change: True if this run is already inside an enclosing ins or del tag
+        drawing_counter: Optional single-element list tracking ordinal drawing index per paragraph
     """
+    if drawing_counter is None:
+        drawing_counter = [0]
     text = run.text or ""
 
     # For deleted runs, python-docx returns empty text. Check for w:delText element directly
@@ -484,36 +528,45 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
         bm_name = _get_or_create_run_bookmark(run, para, doc)
         return f'<span class="EndnoteRef" data-bookmark="{bm_name}" data-id="{etn_id}"><sup>{etn_id}</sup></span>'
 
-    # Check for embedded drawing / image in run
+    # Check for embedded drawing / VML pict / OLE object in run
     drawing_html = ""
     if run._element is not None:
-        drawings = run._element.findall(".//" + qn("w:drawing"))
-        if drawings:
-            for d in drawings:
-                for blip in d.findall(".//" + qn("a:blip")):
-                    rid = blip.get(qn("r:embed")) or blip.get(qn("r:link"))
-                    if rid and hasattr(para, "part") and rid in para.part.rels:
-                        try:
-                            blob = para.part.rels[rid].target_part.blob
-                            import io
-                            from PIL import Image
-                            im = Image.open(io.BytesIO(blob)).convert("RGB")
-                            buf = io.BytesIO()
-                            im.save(buf, format="PNG")
-                            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-                            drawing_html += f'<span class="docx-figure-img" data-embed="{rid}"><img src="data:image/png;base64,{b64}" alt="Figure" style="max-width:100%;height:auto;border-radius:4px;display:block;margin:10px auto;" /></span>'
-                        except Exception as e:
-                            logger.warning(f"Failed to convert drawing blip to image: {e}")
+        drawing_tags = {qn("w:drawing"), qn("w:pict"), qn("w:object")}
+        run_drawings = [el for el in run._element.iter() if el.tag in drawing_tags]
+        if run_drawings:
+            img_display = "inline" if paragraph_has_surrounding_text(para._p) else "block"
+            d_parts = []
+            for d_el in run_drawings:
+                drw_id = f"p_drw_{drawing_counter[0]}"
+                drawing_counter[0] += 1
+                try:
+                    rendered = drawing_element_to_html(
+                        d_el, para, drawing_id=drw_id, display=img_display
+                    )
+                    if rendered:
+                        d_parts.append(rendered)
+                except Exception as e:
+                    logger.warning(f"Failed to convert drawing/pict/object to HTML: {e}")
+            drawing_html = "".join(d_parts)
 
     if text == "" and drawing_html:
+        if inside_track_change or track_change_element is None:
+            return drawing_html
+        tc_tag = track_change_element.tag
+        if tc_tag == qn('w:ins'):
+            author_attr = _tc_attrs(track_change_element)
+            date_attr = ""
+            return f'<ins class="tc-insert"{author_attr}{date_attr}>{drawing_html}</ins>'
+        elif tc_tag == qn('w:del'):
+            author_attr = _tc_attrs(track_change_element)
+            date_attr = ""
+            return f'<del class="tc-delete"{author_attr}{date_attr}>{drawing_html}</del>'
         return drawing_html
 
     if text == "":
         return ""
 
     inner = html.escape(text).replace("\n", "<br>")
-    if drawing_html:
-        inner = drawing_html + inner
 
 
     # Parse formatting directly from XML elements
@@ -529,6 +582,8 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
         inner = f"<em>{inner}</em>"
     if fmt["bold"]:
         inner = f"<strong>{inner}</strong>"
+    if fmt.get("small_caps"):
+        inner = f'<span style="font-variant: small-caps">{inner}</span>'
     if fmt["highlight"]:
         hl_color = fmt["highlight"]
         inner = f'<mark class="tc-highlight" data-color="{html.escape(hl_color, quote=True)}">{inner}</mark>'
@@ -591,7 +646,18 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
     if classes:
         attrs += f' class="{" ".join(html.escape(c, quote=True) for c in classes)}"'
 
-    span_html = f"<span{attrs}>{inner}</span>"
+    span_html = f"{drawing_html}<span{attrs}>{inner}</span>" if drawing_html else f"<span{attrs}>{inner}</span>"
+
+    # Tracked formatting change (w:rPrChange): keep it as a tc-format span holding the
+    # old formatting, so Word still shows "Formatted: …" after the round-trip.
+    rpr_chg = rpr_elem.find(qn("w:rPrChange")) if rpr_elem is not None else None
+    if rpr_chg is not None:
+        old_rpr = rpr_chg.find(qn("w:rPr"))
+        old_b64 = ""
+        if old_rpr is not None:
+            old_b64 = base64.b64encode(etree.tostring(old_rpr)).decode("ascii")
+        span_html = (f'<span class="tc-format"{_tc_attrs(rpr_chg)} data-old-rpr="{old_b64}">'
+                     f'{span_html}</span>')
 
     # If the run is already inside an enclosing <ins> or <del> block, don't duplicate tags
     if inside_track_change:
@@ -602,12 +668,12 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
     if track_change_element is not None:
         tc_tag = track_change_element.tag
         if tc_tag == qn('w:ins'):
-            author_attr = f' data-author="{html.escape(track_change_element.get(qn("w:author"), ""))}"'
-            date_attr = f' data-date="{html.escape(track_change_element.get(qn("w:date"), ""))}"'
+            author_attr = _tc_attrs(track_change_element)
+            date_attr = ""
             return f'<ins class="tc-insert"{author_attr}{date_attr}>{span_html}</ins>'
         elif tc_tag == qn('w:del'):
-            author_attr = f' data-author="{html.escape(track_change_element.get(qn("w:author"), ""))}"'
-            date_attr = f' data-date="{html.escape(track_change_element.get(qn("w:date"), ""))}"'
+            author_attr = _tc_attrs(track_change_element)
+            date_attr = ""
             return f'<del class="tc-delete"{author_attr}{date_attr}>{span_html}</del>'
 
     # Fall back to checking the run's parent hierarchy
@@ -696,7 +762,7 @@ def _is_user_visible_bookmark_name(name: str) -> bool:
     return True
 
 
-def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_idx=0, inside_track_change=False) -> str:
+def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_idx=0, inside_track_change=False, drawing_counter=None) -> str:
     """
     Recursively renders the children of a paragraph element to HTML.
     Supports nested w:sdt, w:ins, w:del, w:hyperlink, and w:r elements, preserving hierarchy.
@@ -710,6 +776,9 @@ def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_id
     zero-width space so the Tiptap mark has content to attach to.
     """
     from docx.text.run import Run
+
+    if drawing_counter is None:
+        drawing_counter = [0]
 
     para_findings = findings_by_para.get(para_idx, []) if findings_by_para else []
     parts = []
@@ -753,6 +822,16 @@ def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_id
                 _close_bookmark(bm_id)
             continue
 
+        # Word comment ranges: empty markers carrying the Word id. The review service
+        # (import_word_comments_into_xhtml) turns them into comment spans around the
+        # exact runs in between, across paragraphs, then removes the markers.
+        if tag_local in ("commentRangeStart", "commentRangeEnd"):
+            cid = child.get(qn("w:id"))
+            if cid is not None:
+                kind = "start" if tag_local == "commentRangeStart" else "end"
+                parts.append(f'<span data-word-comment-{kind}="{html.escape(cid, quote=True)}"></span>')
+            continue
+
         # Office Math (OMML): m:oMath (inline) or m:oMathPara (block).
         # Serialize raw OMML for lossless round-trip; render MathML for display.
         if ns_uri == _M_NS_URI and tag_local in ("oMath", "oMathPara"):
@@ -760,38 +839,50 @@ def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_id
             parts.append(_omml_element_to_math_span(child, display=display))
             continue
 
-        if tag_local == "drawing":
-            for blip in child.findall(".//" + qn("a:blip")):
-                rid = blip.get(qn("r:embed")) or blip.get(qn("r:link"))
-                if rid and hasattr(para, "part") and rid in para.part.rels:
-                    try:
-                        blob = para.part.rels[rid].target_part.blob
-                        import io
-                        from PIL import Image
-                        im = Image.open(io.BytesIO(blob)).convert("RGB")
-                        buf = io.BytesIO()
-                        im.save(buf, format="PNG")
-                        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-                        parts.append(f'<span class="docx-figure-img" data-embed="{rid}"><img src="data:image/png;base64,{b64}" alt="Figure" style="max-width:100%;height:auto;border-radius:4px;display:block;margin:10px auto;" /></span>')
-                    except Exception as e:
-                        logger.warning(f"Failed to convert direct drawing blip to image: {e}")
+        if tag_local in ("drawing", "pict", "object"):
+            drw_id = f"p_drw_{drawing_counter[0]}"
+            drawing_counter[0] += 1
+            img_display = "inline" if paragraph_has_surrounding_text(para._p) else "block"
+            try:
+                rendered = drawing_element_to_html(
+                    child, para, drawing_id=drw_id, display=img_display
+                )
+                if rendered:
+                    parts.append(rendered)
+            except Exception as e:
+                logger.warning(f"Failed to convert direct {tag_local} to image: {e}")
             continue
 
         if tag_local == 'r':
             run = Run(child, para)
-            parts.append(_run_to_html(run, para, doc, track_change_element=None, para_findings=para_findings, inside_track_change=inside_track_change))
+            parts.append(
+                _run_to_html(
+                    run,
+                    para,
+                    doc,
+                    track_change_element=None,
+                    para_findings=para_findings,
+                    inside_track_change=inside_track_change,
+                    drawing_counter=drawing_counter,
+                )
+            )
 
-        elif tag_local == 'ins':
-            author_attr = f' data-author="{html.escape(child.get(qn("w:author"), ""))}"' if child.get(qn("w:author")) else ""
-            date_attr = f' data-date="{html.escape(child.get(qn("w:date"), ""))}"' if child.get(qn("w:date")) else ""
-            inner_html = _paragraph_content_to_html(child, para, doc, findings_by_para, para_idx, inside_track_change=True)
-            parts.append(f'<ins class="tc-insert"{author_attr}{date_attr}>{inner_html}</ins>')
-            
-        elif tag_local == 'del':
-            author_attr = f' data-author="{html.escape(child.get(qn("w:author"), ""))}"' if child.get(qn("w:author")) else ""
-            date_attr = f' data-date="{html.escape(child.get(qn("w:date"), ""))}"' if child.get(qn("w:date")) else ""
-            inner_html = _paragraph_content_to_html(child, para, doc, findings_by_para, para_idx, inside_track_change=True)
-            parts.append(f'<del class="tc-delete"{author_attr}{date_attr}>{inner_html}</del>')
+        elif tag_local in ('ins', 'del', 'moveTo', 'moveFrom'):
+            # Tracked insertion / deletion, and moves (moveFrom = the text's old place,
+            # shown struck; moveTo = its new place, shown inserted). The Word revision
+            # id travels as data-change-id ("w<id>") so the review panels can accept /
+            # reject each original change; moves are written back as moves on save.
+            attrs = _tc_attrs(child)
+            if tag_local in ('moveTo', 'moveFrom'):
+                attrs += f' data-move="{"to" if tag_local == "moveTo" else "from"}"'
+            inner_html = _paragraph_content_to_html(child, para, doc, findings_by_para, para_idx, inside_track_change=True, drawing_counter=drawing_counter)
+            if tag_local in ('ins', 'moveTo'):
+                parts.append(f'<ins class="tc-insert"{attrs}>{inner_html}</ins>')
+            else:
+                parts.append(f'<del class="tc-delete"{attrs}>{inner_html}</del>')
+
+        elif tag_local in ('moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd'):
+            continue  # recreated around the move on save
 
             
         elif tag_local == 'sdt':
@@ -800,7 +891,7 @@ def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_id
             esc_tag = html.escape(tag_val, quote=True)
             sdt_content = child.find(qn('w:sdtContent'))
             if sdt_content is not None:
-                inner_html = _paragraph_content_to_html(sdt_content, para, doc, findings_by_para, para_idx)
+                inner_html = _paragraph_content_to_html(sdt_content, para, doc, findings_by_para, para_idx, drawing_counter=drawing_counter)
                 parts.append(
                     f'<span class="sdt-inline" data-alias="{esc_alias}" data-tag="{esc_tag}">'
                     f'{inner_html}</span>'
@@ -809,7 +900,7 @@ def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_id
                 parts.append(f'<span class="sdt-inline" data-alias="{esc_alias}" data-tag="{esc_tag}"></span>')
                 
         elif tag_local == 'hyperlink':
-            inner_html = _paragraph_content_to_html(child, para, doc, findings_by_para, para_idx)
+            inner_html = _paragraph_content_to_html(child, para, doc, findings_by_para, para_idx, drawing_counter=drawing_counter)
             rId = child.get(qn('r:id'))
             if rId and rId in para.part.rels:
                 url = para.part.rels[rId].target_ref
@@ -1120,8 +1211,8 @@ def _footnote_endnote_to_html(doc, findings_by_para=None) -> str:
                     para = docx.text.paragraph.Paragraph(p_elem, doc)
                     p_style = para.style.name if para.style else "FootnoteText"
                     para_idx = 10000 + int(ftn_id)
-                    all_items = _get_all_paragraph_runs(para)
-                    runs = _render_runs_with_sdt(all_items, para, doc, findings_by_para, para_idx) or html.escape(para.text)
+                    # Full renderer: keeps equations (OMML), comment ranges and bookmarks in notes
+                    runs = _paragraph_content_to_html(para._p, para, doc, findings_by_para, para_idx) or html.escape(para.text)
                     if not runs:
                         runs = "<br>"
                     p_bm = _get_or_create_para_bookmark(para, doc, prefix="fnpara_bm_")
@@ -1156,8 +1247,8 @@ def _footnote_endnote_to_html(doc, findings_by_para=None) -> str:
                     para = docx.text.paragraph.Paragraph(p_elem, doc)
                     p_style = para.style.name if para.style else "EndnoteText"
                     para_idx = 20000 + int(etn_id)
-                    all_items = _get_all_paragraph_runs(para)
-                    runs = _render_runs_with_sdt(all_items, para, doc, findings_by_para, para_idx) or html.escape(para.text)
+                    # Full renderer: keeps equations (OMML), comment ranges and bookmarks in notes
+                    runs = _paragraph_content_to_html(para._p, para, doc, findings_by_para, para_idx) or html.escape(para.text)
                     if not runs:
                         runs = "<br>"
                     p_bm = _get_or_create_para_bookmark(para, doc, prefix="enpara_bm_")
@@ -1364,8 +1455,9 @@ def _nested_list_to_html(list_items, doc, findings_by_para=None) -> str:
         label = _safe_escape(style_name, quote=True)
         bm_name = _get_or_create_para_bookmark(para, doc)
         
-        all_items = _get_all_paragraph_runs(para)
-        runs_html = _render_runs_with_sdt(all_items, para, doc, findings_by_para, para_idx)
+        # Full renderer (same as body paragraphs): equations in list items were skipped by
+        # the run-only renderer, so they vanished from the editor and the next save deleted them.
+        runs_html = _paragraph_content_to_html(para._p, para, doc, findings_by_para, para_idx)
         if not runs_html:
             runs_html = "<br/>"
 

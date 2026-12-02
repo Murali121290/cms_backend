@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useQueries } from "@tanstack/react-query";
-import { BookOpen, Edit2, Trash2, Check, ChevronDown, ChevronUp, GripVertical, Loader, FileSpreadsheet, Table2, Globe, Download } from "lucide-react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { BookOpen, Edit2, Trash2, Check, ChevronDown, ChevronUp, GripVertical, Loader, FileSpreadsheet, Table2, Globe, Download, AlertCircle, Upload, AlertTriangle } from "lucide-react";
 
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
@@ -14,7 +14,9 @@ import { useStylesheetsQuery, useIATemplateQuery, useStylesheetMutations, useAna
 import { useProjectChaptersQuery } from "@/features/projects/useProjectChaptersQuery";
 import { getChapterFiles } from "@/api/projects";
 import { StylesheetFormDrawer } from "@/features/stylesheets/StylesheetFormDrawer";
-import type { StylesheetSummary, TriggeredIARule, FileRecord, IATemplateRow } from "@/types/api";
+import { DocxImportReviewDrawer } from "@/features/stylesheets/DocxImportReviewDrawer";
+import { getDocxImportPending, previewDocxImportCeSupport, previewDocxImportUpload } from "@/api/stylesheets";
+import type { DocxImportPreviewResponse, StylesheetSummary, TriggeredIARule, FileRecord, IATemplateRow, AnalyzeFilesForStylesheetResponse, TriggeredCERule } from "@/types/api";
 import { deriveFromRows, resolveRule } from "@/features/stylesheets/ceRules";
 import { formatDateTime as formatUtcDateTime } from "@/utils/dateUtils";
 
@@ -42,8 +44,9 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
   // Workflow state
   const [workflowStep, setWorkflowStep] = useState<WorkflowStep>("select-files");
   const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(new Set());
-  const [analyzeResult, setAnalyzeResult] = useState<{ triggered_rules: TriggeredIARule[]; analyzed_files: any[]; total_findings: number } | null>(null);
+  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeFilesForStylesheetResponse | null>(null);
   const [selectedRuleKeys, setSelectedRuleKeys] = useState<Set<string>>(new Set());
+  const [selectedCeRules, setSelectedCeRules] = useState<Record<number, { enabled: boolean; option: number }>>({});
   const [workflowName, setWorkflowName] = useState("");
   const [workflowDescription, setWorkflowDescription] = useState("");
 
@@ -53,6 +56,21 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
   const mutations = useStylesheetMutations(normalizedProjectId || 0);
   const analyzeFilesMutation = useAnalyzeFilesMutation(normalizedProjectId || 0);
   const { addToast } = useToast();
+  const queryClient = useQueryClient();
+
+  // Import edits made to the Editorial Style Sheet (.docx): uploaded, or found edited in CE support
+  const [importState, setImportState] = useState<{
+    open: boolean;
+    loading: boolean;
+    stylesheetName: string;
+    preview: DocxImportPreviewResponse | null;
+  }>({ open: false, loading: false, stylesheetName: "", preview: null });
+  const pendingQuery = useQuery({
+    queryKey: ["stylesheet-docx-pending", normalizedProjectId],
+    queryFn: () => getDocxImportPending(normalizedProjectId as number),
+    enabled: normalizedProjectId !== null,
+    staleTime: 30_000,
+  });
 
   useDocumentTitle("Stylesheets — S4 Carlisle CMS");
 
@@ -131,6 +149,35 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
     mutations.activate.mutate(stylesheetId);
   };
 
+  const importError = (err: any) => {
+    const detail = err?.response?.data?.detail;
+    addToast({
+      title: typeof detail === "string" ? detail : "The style sheet could not be read.",
+      variant: "error",
+    });
+    setImportState((s) => ({ ...s, open: false, loading: false }));
+  };
+
+  const handleImportUpload = (stylesheet: StylesheetSummary, file: File) => {
+    setImportState({ open: true, loading: true, stylesheetName: stylesheet.name, preview: null });
+    previewDocxImportUpload(normalizedProjectId, stylesheet.id, file)
+      .then((preview) => setImportState((s) => ({ ...s, loading: false, preview })))
+      .catch(importError);
+  };
+
+  const handleReviewPending = (stylesheetId: number, stylesheetName: string, filename: string) => {
+    setImportState({ open: true, loading: true, stylesheetName, preview: null });
+    previewDocxImportCeSupport(normalizedProjectId, stylesheetId, filename)
+      .then((preview) => setImportState((s) => ({ ...s, loading: false, preview })))
+      .catch(importError);
+  };
+
+  const closeImport = () => setImportState({ open: false, loading: false, stylesheetName: "", preview: null });
+  const refreshAfterImport = () => {
+    queryClient.invalidateQueries({ queryKey: ["project-stylesheets", normalizedProjectId] });
+    queryClient.invalidateQueries({ queryKey: ["stylesheet-docx-pending", normalizedProjectId] });
+  };
+
   const toggleFileSelection = (fileId: number) => {
     setSelectedFileIds(prev => {
       const next = new Set(prev);
@@ -152,6 +199,15 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
           data.triggered_rules.map(r => `${r.element}|${r.subtype}|${r.pattern}`)
         );
         setSelectedRuleKeys(allRuleKeys);
+
+        // Pre-configure CE rules with dominant options
+        const ceMap: Record<number, { enabled: boolean; option: number }> = {};
+        if (data.triggered_ce_rules) {
+          for (const cr of data.triggered_ce_rules) {
+            ceMap[cr.sno] = { enabled: true, option: cr.dominant_option };
+          }
+        }
+        setSelectedCeRules(ceMap);
         setWorkflowStep("review-rules");
       },
       onError: (error: any) => {
@@ -166,20 +222,29 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
   };
 
   const handleSaveStylesheet = () => {
-    if (!workflowName.trim() || selectedRuleKeys.size === 0) {
-      alert("Please enter a name and select at least one rule");
-      return;
+    const cePayload: Record<string, { enabled: boolean; option: number }> = {};
+    for (const [snoStr, item] of Object.entries(selectedCeRules)) {
+      if (item.enabled) {
+        cePayload[snoStr] = { enabled: true, option: item.option };
+      }
     }
 
+    const hasCeRules = Object.keys(cePayload).length > 0;
     const selectedRuleList = analyzeResult!.triggered_rules.filter(
       r => selectedRuleKeys.has(`${r.element}|${r.subtype}|${r.pattern}`)
     );
+
+    if (!workflowName.trim() || (!hasCeRules && selectedRuleList.length === 0)) {
+      alert("Please enter a name and select at least one rule");
+      return;
+    }
 
     setWorkflowStep("saving");
     mutations.create.mutate(
       {
         name: workflowName.trim(),
         description: workflowDescription.trim() || null,
+        ce_rules: cePayload,
         selected_ia_rows: selectedRuleList.map(r => ({
           element: r.element,
           subtype: r.subtype,
@@ -194,12 +259,13 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
           setSelectedFileIds(new Set());
           setAnalyzeResult(null);
           setSelectedRuleKeys(new Set());
+          setSelectedCeRules({});
           setWorkflowName("");
           setWorkflowDescription("");
           setActiveTab("manage");
           setJustCreatedId(res.stylesheet.id);
           addToast({
-            title: "Stylesheet created successfully.",
+            title: "Stylesheet created — Editorial Style Sheet (.docx) saved to CE support.",
             variant: "success",
           });
         },
@@ -265,6 +331,26 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
       {/* Manage Tab */}
       {activeTab === "manage" && (
         <div>
+          {(pendingQuery.data ?? []).map((item) => (
+            <div
+              key={item.filename}
+              className="flex flex-wrap items-center gap-3 mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <div className="flex-1 min-w-0 text-navy-800">
+                <b className="text-amber-800">The style sheet .docx in CE support was edited</b> —{" "}
+                {item.change_count} change{item.change_count === 1 ? "" : "s"} found in{" "}
+                <span className="font-mono text-xs">{item.filename}</span> ({item.stylesheet_name}).
+              </div>
+              <button
+                type="button"
+                onClick={() => handleReviewPending(item.stylesheet_id, item.stylesheet_name, item.filename)}
+                className="h-8 px-3 text-xs font-semibold rounded-md bg-amber-600 text-white hover:bg-amber-700"
+              >
+                Review changes
+              </button>
+            </div>
+          ))}
           <div className="flex items-center justify-end gap-2 mb-6">
             <button
               type="button"
@@ -288,6 +374,7 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
                   onEdit={() => handleEditStylesheet(stylesheet)}
                   onDelete={() => handleDeleteStylesheet(stylesheet.id)}
                   onActivate={() => handleActivateStylesheet(stylesheet.id)}
+                  onImportDocx={(file) => handleImportUpload(stylesheet, file)}
                   isActivating={mutations.activate.isPending}
                   isDeleting={mutations.remove.isPending}
                   isJustCreated={stylesheet.id === justCreatedId}
@@ -354,6 +441,19 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
                   return next;
                 });
               }}
+              selectedCeRules={selectedCeRules}
+              onToggleCeRule={(sno) => {
+                setSelectedCeRules(prev => {
+                  const curr = prev[sno] || { enabled: true, option: 1 };
+                  return { ...prev, [sno]: { ...curr, enabled: !curr.enabled } };
+                });
+              }}
+              onChangeCeRuleOption={(sno, option) => {
+                setSelectedCeRules(prev => {
+                  const curr = prev[sno] || { enabled: true, option: 1 };
+                  return { ...prev, [sno]: { ...curr, option } };
+                });
+              }}
               onNext={() => setWorkflowStep("saving")}
               projectId={normalizedProjectId}
             />
@@ -385,6 +485,28 @@ export function StylesheetsPage({ embedded = false }: StylesheetsPageProps = {})
         iaTemplate={iaTemplateQuery.data?.rows || []}
       />
 
+      <DocxImportReviewDrawer
+        isOpen={importState.open}
+        projectId={normalizedProjectId}
+        stylesheetName={importState.stylesheetName}
+        preview={importState.preview}
+        isLoading={importState.loading}
+        onClose={closeImport}
+        onApplied={(_ss, applied) => {
+          closeImport();
+          refreshAfterImport();
+          addToast({
+            title: `Stylesheet updated — ${applied} change${applied === 1 ? "" : "s"} applied; stylesheet.json and the .docx were regenerated.`,
+            variant: "success",
+          });
+        }}
+        onDismissed={() => {
+          closeImport();
+          refreshAfterImport();
+          addToast({ title: ".docx changes dismissed — the stylesheet was not changed.", variant: "success" });
+        }}
+      />
+
       <ConfirmDialog
         isOpen={deleteConfirmId !== null}
         title="Delete stylesheet?"
@@ -404,6 +526,7 @@ interface StylesheetCardProps {
   onEdit: () => void;
   onDelete: () => void;
   onActivate: () => void;
+  onImportDocx: (file: File) => void;
   isActivating: boolean;
   isDeleting: boolean;
   isJustCreated?: boolean;
@@ -415,6 +538,7 @@ function StylesheetCard({
   onEdit,
   onDelete,
   onActivate,
+  onImportDocx,
   isActivating,
   isDeleting,
   isJustCreated = false,
@@ -465,6 +589,7 @@ function StylesheetCard({
   };
 
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (isJustCreated && cardRef.current) {
       cardRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -505,16 +630,16 @@ function StylesheetCard({
               value={formatDateTime(stylesheet.updated_at || stylesheet.created_at)}
             />
             <MetaField
-              label="IA Rows"
-              value={`${ruleCount} rule${ruleCount === 1 ? "" : "s"}`}
-            />
-            <MetaField
-              label="CE Rules Active"
+              label="Editorial Rules Active"
               value={
                 ceCatalog.length
                   ? `${activeCeCount} of ${ceCatalog.length} (${setCeCount || ceRuleCount} set by this stylesheet)`
                   : `${ceRuleCount} set by this stylesheet`
               }
+            />
+            <MetaField
+              label="Projected Patterns"
+              value={`${ruleCount} pattern${ruleCount === 1 ? "" : "s"}`}
             />
             {wordListCount > 0 && (
               <MetaField label="Word List Fixes" value={`${wordListCount} find → replace pairs`} />
@@ -531,32 +656,13 @@ function StylesheetCard({
             />
           </dl>
 
-          <div className="flex items-center gap-1 mb-2" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tableView === "ce"}
-              onClick={() => setTableView("ce")}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
-                tableView === "ce" ? "bg-navy-900 text-white border-navy-900" : "bg-white text-navy-600 border-navy-100 hover:bg-navy-50"
-              }`}
-            >
-              Enabled CE Rules ({enabledCeRules.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tableView === "ia"}
-              onClick={() => setTableView("ia")}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
-                tableView === "ia" ? "bg-navy-900 text-white border-navy-900" : "bg-white text-navy-600 border-navy-100 hover:bg-navy-50"
-              }`}
-            >
-              IA Rows ({ruleCount})
-            </button>
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-bold text-navy-900 uppercase tracking-wide">
+              Enabled Editorial Rules ({enabledCeRules.length})
+            </span>
           </div>
 
-          {tableView === "ce" && enabledCeRules.length > 0 && (
+          {enabledCeRules.length > 0 && (
             <div className="overflow-x-auto">
               <table className="text-xs border-collapse w-full">
                 <thead>
@@ -565,6 +671,7 @@ function StylesheetCard({
                     <th className="py-1.5 px-2 text-left">Name</th>
                     <th className="py-1.5 px-2 text-left">Group</th>
                     <th className="py-1.5 px-2 text-left">Selected Option</th>
+                    <th className="py-1.5 px-2 text-left">Patterns</th>
                     <th className="py-1.5 px-2 text-left">Severity</th>
                     <th className="py-1.5 px-2 text-left">Set By</th>
                   </tr>
@@ -588,6 +695,15 @@ function StylesheetCard({
                           {opt.label}
                           {opt.preview && opt.preview !== opt.label && (
                             <span className="ml-1.5 font-mono text-[11px] bg-navy-50 text-navy-800 px-1 rounded">{opt.preview}</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2 text-navy-500 whitespace-nowrap">
+                          {rule.ia_patterns?.length ? (
+                            <span className="font-mono text-[10.5px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">
+                              {rule.ia_patterns.length} pat
+                            </span>
+                          ) : (
+                            "—"
                           )}
                         </td>
                         <td className="py-1.5 px-2 text-navy-600 whitespace-nowrap">{resolved.severity}</td>
@@ -631,56 +747,42 @@ function StylesheetCard({
             </div>
           )}
 
-          {tableView === "ia" && ruleCount > 0 && (
-            <div className="overflow-x-auto">
-              <table className="text-xs border-collapse w-full">
-                <thead>
-                  <tr className="border-b border-navy-100 text-navy-400 uppercase tracking-wide text-[10px]">
-                    <th className="py-1.5 px-2 text-left">Element</th>
-                    <th className="py-1.5 px-2 text-left">Subtype</th>
-                    <th className="py-1.5 px-2 text-left">Pattern</th>
-                    <th className="py-1.5 px-2 text-left">CE Rule</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleRules.map((row, i) => {
-                    const link = linkOf(row);
-                    return (
-                      <tr key={i} className="border-b border-navy-50">
-                        <td className="py-1.5 px-2 font-medium text-navy-800">{row.element}</td>
-                        <td className="py-1.5 px-2 text-navy-600">{row.subtype}</td>
-                        <td className="py-1.5 px-2 font-mono text-navy-600 truncate">{row.pattern}</td>
-                        <td className="py-1.5 px-2 text-navy-600 whitespace-nowrap">
-                          {link?.ce_rule_no
-                            ? `R${link.ce_rule_no} · Option ${effectiveOption(link.ce_rule_no, link.ce_option)}`
-                            : "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {ruleCount > previewLimit && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllRules((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 mt-2"
-                >
-                  {showAllRules ? (
-                    <>
-                      <ChevronUp className="w-3.5 h-3.5" />
-                      Show less
-                    </>
-                  ) : (
-                    <>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                      Show {ruleCount - previewLimit} more rule{ruleCount - previewLimit === 1 ? "" : "s"}
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-          )}
+          {/* S4C Editorial Style Sheet (.docx) — always available; built from the saved stylesheet.json */}
+          <div className="mt-3 pt-3 border-t border-navy-100 flex flex-wrap items-center gap-2">
+            <a
+              href={`/api/v2/projects/${stylesheet.project_id}/stylesheets/${stylesheet.id}/style-sheet.docx`}
+              className="no-underline"
+              download
+            >
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-[11.5px] font-semibold rounded bg-[#1E5AA8] text-white hover:bg-[#184a8c] shadow-sm transition-all"
+                title="Download the S4C Editorial Style Sheet (Word) for this stylesheet"
+              >
+                <Download className="w-3.5 h-3.5" /> Download Style Sheet (.docx)
+              </button>
+            </a>
+            <button
+              type="button"
+              onClick={() => importInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-[11.5px] font-semibold rounded border border-[#1E5AA8] text-[#1E5AA8] bg-white hover:bg-[#EAF1FB] shadow-sm transition-all"
+              title="Upload an edited Editorial Style Sheet (.docx) and review its changes before applying them"
+            >
+              <Upload className="w-3.5 h-3.5" /> Import changes (.docx)
+            </button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) onImportDocx(file);
+              }}
+            />
+            <span className="text-[11px] text-navy-400">Also saved to CE support › Style sheet template on every save</span>
+          </div>
 
           {/* Consolidated exports — only shown when the stylesheet has stored file IDs */}
           {stylesheet.analyzed_file_ids && stylesheet.analyzed_file_ids.length > 0 && (
@@ -990,6 +1092,9 @@ interface ReviewRulesStepProps {
   analyzeResult: any;
   selectedRuleKeys: Set<string>;
   onToggleRule: (key: string) => void;
+  selectedCeRules: Record<number, { enabled: boolean; option: number }>;
+  onToggleCeRule: (sno: number) => void;
+  onChangeCeRuleOption: (sno: number, option: number) => void;
   onNext: () => void;
   projectId: number;
 }
@@ -998,14 +1103,21 @@ function ReviewRulesStep({
   analyzeResult,
   selectedRuleKeys,
   onToggleRule,
+  selectedCeRules,
+  onToggleCeRule,
+  onChangeCeRuleOption,
   onNext,
   projectId,
 }: ReviewRulesStepProps) {
+  const triggeredCe = (analyzeResult.triggered_ce_rules || []) as TriggeredCERule[];
+  const hasTriggeredCe = triggeredCe.length > 0;
+
   return (
     <div className="bg-white rounded-lg shadow-card p-6">
       <h3 className="text-sm font-semibold text-navy-900 mb-2">Review Results</h3>
       <p className="text-xs text-navy-500 mb-4">
-        Analyzed {analyzeResult.analyzed_files.length} files · {analyzeResult.total_findings} findings · {analyzeResult.triggered_rules.length} unique rules triggered
+        Analyzed {analyzeResult.analyzed_files.length} files · {analyzeResult.total_findings} findings ·{" "}
+        {hasTriggeredCe ? `${triggeredCe.length} editorial rules detected` : `${analyzeResult.triggered_rules.length} unique rules triggered`}
       </p>
 
       {/* Consolidated export — all files merged into one download */}
@@ -1098,110 +1210,242 @@ function ReviewRulesStep({
         </div>
       </div>
 
-      <div className="flex items-center justify-between mb-4">
-        <span className="text-xs font-medium text-navy-700">Select Rules to Include</span>
-        <div className="space-x-2">
-          <button
-            onClick={() => {
-              const allKeys = new Set(
-                analyzeResult.triggered_rules.map((r: TriggeredIARule) => `${r.element}|${r.subtype}|${r.pattern}`)
-              );
-              onToggleRule("__select_all__");
-              // Toggle all
-              if (selectedRuleKeys.size === analyzeResult.triggered_rules.length) {
-                // Deselect all
-                analyzeResult.triggered_rules.forEach((r: TriggeredIARule) => {
-                  const key = `${r.element}|${r.subtype}|${r.pattern}`;
-                  if (selectedRuleKeys.has(key)) {
-                    onToggleRule(key);
+      {/* Dominant-form Editorial Rules view */}
+      {hasTriggeredCe ? (
+        <div className="space-y-4 mb-6">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-navy-900 uppercase tracking-wide">
+              Detected Editorial Rules ({triggeredCe.length})
+            </span>
+            <div className="space-x-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const allActive = triggeredCe.every((r) => selectedCeRules[r.sno]?.enabled);
+                  for (const r of triggeredCe) {
+                    if (Boolean(selectedCeRules[r.sno]?.enabled) === allActive) {
+                      onToggleCeRule(r.sno);
+                    }
                   }
-                });
-              } else {
-                // Select all
-                analyzeResult.triggered_rules.forEach((r: TriggeredIARule) => {
-                  const key = `${r.element}|${r.subtype}|${r.pattern}`;
-                  if (!selectedRuleKeys.has(key)) {
-                    onToggleRule(key);
-                  }
-                });
-              }
-            }}
-            className="text-xs text-gold-700 hover:text-gold-800 font-medium"
-          >
-            {selectedRuleKeys.size === analyzeResult.triggered_rules.length ? "Deselect All" : "Select All"}
-          </button>
-        </div>
-      </div>
-
-      {(() => {
-        const ticked = analyzeResult.triggered_rules.filter((r: TriggeredIARule) =>
-          selectedRuleKeys.has(`${r.element}|${r.subtype}|${r.pattern}`),
-        );
-        const { conflicts } = deriveFromRows(ticked);
-        if (conflicts.length === 0) return null;
-        return (
-          <div className="mb-4 p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900">
-            <span className="font-semibold">Conflict:</span> two different forms are ticked for checklist rule
-            {conflicts.length === 1 ? " " : "s "}
-            {conflicts.map((n) => `R${n}`).join(", ")}. The first ticked row is used. Untick one so the stylesheet
-            records the form you want.
+                }}
+                className="text-xs text-gold-700 hover:text-gold-800 font-medium cursor-pointer"
+              >
+                {triggeredCe.every((r) => selectedCeRules[r.sno]?.enabled) ? "Deselect All" : "Select All"}
+              </button>
+            </div>
           </div>
-        );
-      })()}
 
-      <div className="overflow-x-auto mb-6">
-        <table className="text-xs border-collapse w-full border border-navy-100">
-          <thead>
-            <tr className="bg-navy-50 border-b border-navy-100">
-              <th className="py-2 px-3 text-left font-medium text-navy-700">
-                <input
-                  type="checkbox"
-                  checked={selectedRuleKeys.size === analyzeResult.triggered_rules.length && analyzeResult.triggered_rules.length > 0}
-                  onChange={() => {}}
-                  className="rounded border-navy-300"
-                />
-              </th>
-              <th className="py-2 px-3 text-left font-medium text-navy-700">Element</th>
-              <th className="py-2 px-3 text-left font-medium text-navy-700">Subtype</th>
-              <th className="py-2 px-3 text-left font-medium text-navy-700">Pattern</th>
-              <th className="py-2 px-3 text-right font-medium text-navy-700">Count</th>
-              <th className="py-2 px-3 text-left font-medium text-navy-700">CE Rule</th>
-            </tr>
-          </thead>
-          <tbody>
-            {analyzeResult.triggered_rules.map((rule: TriggeredIARule, i: number) => {
-              const key = `${rule.element}|${rule.subtype}|${rule.pattern}`;
-              return (
-                <tr key={i} className="border-b border-navy-100 hover:bg-navy-50">
-                  <td className="py-2 px-3">
+          {(() => {
+            const conflicted = triggeredCe.filter((r) => r.conflict);
+            if (conflicted.length === 0) return null;
+            return (
+              <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">Manuscript Variation Detected:</span> The manuscript contains conflicting forms for{" "}
+                  <strong>{conflicted.length} rules</strong> ({conflicted.map((c) => `R${c.sno}`).join(", ")}). The most frequently used (dominant) form has been pre-selected. Click any option button below to adjust.
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="overflow-x-auto rounded-lg border border-navy-100">
+            <table className="text-xs border-collapse w-full">
+              <thead>
+                <tr className="bg-navy-50 border-b border-navy-100 text-navy-700 font-semibold text-[11px]">
+                  <th className="py-2.5 px-3 text-left w-10">
                     <input
                       type="checkbox"
-                      checked={selectedRuleKeys.has(key)}
-                      onChange={() => onToggleRule(key)}
+                      checked={triggeredCe.every((r) => selectedCeRules[r.sno]?.enabled)}
+                      onChange={(e) => {
+                        const allOn = e.target.checked;
+                        for (const r of triggeredCe) {
+                          if (Boolean(selectedCeRules[r.sno]?.enabled) !== allOn) {
+                            onToggleCeRule(r.sno);
+                          }
+                        }
+                      }}
                       className="rounded border-navy-300"
                     />
-                  </td>
-                  <td className="py-2 px-3 font-medium text-navy-800">{rule.element}</td>
-                  <td className="py-2 px-3 text-navy-600">{rule.subtype}</td>
-                  <td className="py-2 px-3 font-mono text-navy-600">{rule.pattern}</td>
-                  <td className="py-2 px-3 text-right">
-                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gold-100 text-gold-700 text-xs font-semibold">
-                      {rule.count}
-                    </span>
-                  </td>
-                  <td className="py-2 px-3 text-navy-600 whitespace-nowrap">
-                    {rule.ce_rule_no ? `R${rule.ce_rule_no} · Option ${rule.ce_option}` : "—"}
-                  </td>
+                  </th>
+                  <th className="py-2.5 px-3 text-left">Editorial Rule</th>
+                  <th className="py-2.5 px-3 text-left">Manuscript Usage &amp; House Style Choice</th>
+                  <th className="py-2.5 px-3 text-right">Status</th>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+              </thead>
+              <tbody className="divide-y divide-navy-50 bg-white">
+                {triggeredCe.map((rule) => {
+                  const currentSetting = selectedCeRules[rule.sno] || { enabled: true, option: rule.dominant_option };
+                  return (
+                    <tr key={rule.sno} className={`hover:bg-slate-50 transition-colors ${!currentSetting.enabled ? "opacity-50" : ""}`}>
+                      <td className="py-3 px-3 align-top">
+                        <input
+                          type="checkbox"
+                          checked={currentSetting.enabled}
+                          onChange={() => onToggleCeRule(rule.sno)}
+                          className="rounded border-navy-300 mt-1"
+                        />
+                      </td>
+                      <td className="py-3 px-3 align-top min-w-[200px]">
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <span className="font-mono font-bold text-xs bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded border border-slate-200">
+                            R{rule.sno}
+                          </span>
+                          <span className="font-semibold text-slate-900 text-xs">{rule.name}</span>
+                        </div>
+                        <span className="text-[10px] text-slate-500 uppercase tracking-wide block">
+                          {rule.group}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 align-top">
+                        <div className="flex flex-wrap gap-1.5 items-center">
+                          {rule.options.map((opt) => {
+                            const isSelected = currentSetting.option === opt.option;
+                            const isDominant = opt.option === rule.dominant_option;
+                            return (
+                              <button
+                                key={opt.option}
+                                type="button"
+                                disabled={!currentSetting.enabled}
+                                onClick={() => onChangeCeRuleOption(rule.sno, opt.option)}
+                                className={`px-2.5 py-1 rounded-md text-xs border text-left transition-all flex items-center gap-1.5 ${
+                                  isSelected
+                                    ? "bg-amber-100 text-amber-950 border-amber-400 font-semibold shadow-2xs ring-1 ring-amber-300"
+                                    : "bg-white hover:bg-slate-50 text-slate-700 border-slate-200"
+                                } disabled:opacity-40`}
+                                title={opt.examples?.length ? `Examples in doc: ${opt.examples.join(", ")}` : undefined}
+                              >
+                                <span>{opt.label}</span>
+                                <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                                  isDominant
+                                    ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
+                                    : "bg-slate-100 text-slate-600"
+                                }`}>
+                                  {opt.count}
+                                </span>
+                                {isDominant && (
+                                  <span className="text-[9px] font-bold uppercase text-emerald-700 tracking-wider">
+                                    ★ Dominant
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {(() => {
+                          const activeOpt = rule.options.find((o) => o.option === currentSetting.option);
+                          if (!activeOpt || !activeOpt.examples || activeOpt.examples.length === 0) return null;
+                          return (
+                            <p className="text-[10px] text-slate-400 mt-1 font-mono truncate max-w-xl">
+                              Manuscript examples: {activeOpt.examples.slice(0, 4).join(" · ")}
+                            </p>
+                          );
+                        })()}
+                      </td>
+                      <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                        {rule.conflict ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                            Conflict ({rule.options.filter(o => o.count > 0).length} forms)
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            Uniform
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        /* Legacy IA fallback table */
+        <div>
+          <div className="flex items-center justify-between mb-4">
+            <span className="text-xs font-medium text-navy-700">Select Rules to Include</span>
+            <div className="space-x-2">
+              <button
+                onClick={() => {
+                  if (selectedRuleKeys.size === analyzeResult.triggered_rules.length) {
+                    analyzeResult.triggered_rules.forEach((r: TriggeredIARule) => {
+                      const key = `${r.element}|${r.subtype}|${r.pattern}`;
+                      if (selectedRuleKeys.has(key)) onToggleRule(key);
+                    });
+                  } else {
+                    analyzeResult.triggered_rules.forEach((r: TriggeredIARule) => {
+                      const key = `${r.element}|${r.subtype}|${r.pattern}`;
+                      if (!selectedRuleKeys.has(key)) onToggleRule(key);
+                    });
+                  }
+                }}
+                className="text-xs text-gold-700 hover:text-gold-800 font-medium"
+              >
+                {selectedRuleKeys.size === analyzeResult.triggered_rules.length ? "Deselect All" : "Select All"}
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto mb-6">
+            <table className="text-xs border-collapse w-full border border-navy-100">
+              <thead>
+                <tr className="bg-navy-50 border-b border-navy-100">
+                  <th className="py-2 px-3 text-left font-medium text-navy-700">
+                    <input
+                      type="checkbox"
+                      checked={selectedRuleKeys.size === analyzeResult.triggered_rules.length && analyzeResult.triggered_rules.length > 0}
+                      onChange={() => {}}
+                      className="rounded border-navy-300"
+                    />
+                  </th>
+                  <th className="py-2 px-3 text-left font-medium text-navy-700">Element</th>
+                  <th className="py-2 px-3 text-left font-medium text-navy-700">Subtype</th>
+                  <th className="py-2 px-3 text-left font-medium text-navy-700">Pattern</th>
+                  <th className="py-2 px-3 text-right font-medium text-navy-700">Count</th>
+                  <th className="py-2 px-3 text-left font-medium text-navy-700">CE Rule</th>
+                </tr>
+              </thead>
+              <tbody>
+                {analyzeResult.triggered_rules.map((rule: TriggeredIARule, i: number) => {
+                  const key = `${rule.element}|${rule.subtype}|${rule.pattern}`;
+                  return (
+                    <tr key={i} className="border-b border-navy-100 hover:bg-navy-50">
+                      <td className="py-2 px-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedRuleKeys.has(key)}
+                          onChange={() => onToggleRule(key)}
+                          className="rounded border-navy-300"
+                        />
+                      </td>
+                      <td className="py-2 px-3 font-medium text-navy-800">{rule.element}</td>
+                      <td className="py-2 px-3 text-navy-600">{rule.subtype}</td>
+                      <td className="py-2 px-3 font-mono text-navy-600">{rule.pattern}</td>
+                      <td className="py-2 px-3 text-right">
+                        <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gold-100 text-gold-700 text-xs font-semibold">
+                          {rule.count}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-navy-600 whitespace-nowrap">
+                        {rule.ce_rule_no ? `R${rule.ce_rule_no} · Option ${rule.ce_option}` : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <button
         onClick={onNext}
-        disabled={selectedRuleKeys.size === 0}
+        disabled={
+          hasTriggeredCe
+            ? Object.values(selectedCeRules).every((r) => !r.enabled)
+            : selectedRuleKeys.size === 0
+        }
         className="inline-flex items-center gap-2 h-9 px-4 text-sm font-medium rounded-md bg-primary text-white hover:bg-[color:var(--color-primary-hover)] border border-primary shadow-subtle transition-all duration-150 disabled:opacity-50"
       >
         Next: Name & Save

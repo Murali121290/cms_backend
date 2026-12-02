@@ -5,7 +5,7 @@
  * Fetches FileRecord[] from GET /projects/{id}/chapters/{id}/files.
  * All 17 action buttons are enabled when db_id is populated from the API.
  */
-import { useState, useMemo, useEffect, useRef, cloneElement } from 'react'
+import { useState, useMemo, useEffect, useRef, cloneElement, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   createColumnHelper,
@@ -21,7 +21,7 @@ import * as Tooltip from '@radix-ui/react-tooltip'
 import {
   ArrowDownToLine, ArrowLeft, BookCheck, ChevronRight, ChevronUp, ChevronDown,
   Code2, Download, ExternalLink, Eye, File, FileCode, FileOutput, FilePen, FileText,
-  FolderOpen, History, Image, Languages, Layers, Loader2, LogIn, LogOut,
+  FolderOpen, History, Image, Languages, Layers, Loader2, Lock, LogIn, LogOut,
   ScanLine, Search, ShieldCheck, Sparkles, Trash2,
   Upload, Wrench, X, CheckCircle2, Archive, ClipboardCheck, Type, FolderArchive, Layout, Printer, BookOpen, RotateCcw,
 } from 'lucide-react'
@@ -44,8 +44,14 @@ import {
   startLanguageEdit,
   startPpdGeneration, startManuscriptAnalysisQa, startPreEditingQa, startPermissionsCheck, startCreditExtraction,
   startBiasScan, startWordToXml, startWordToIndesign, getProcessingStatus, startIndesignToXml, startExtractDesignCss, startExtractDesignStyle, startStyleValidation, startStyleMatchDesign, startViewProof, startInddToProof,
+  startIndesignToXhtml, startXhtmlToIndesign,
 } from '@/api/processing'
-import { deleteFile, downloadFile, generateFigureAssessment, generateFigurePdf } from '@/api/files'
+import { cancelFileLock, deleteFile, downloadFile, downloadWithLock, generateFigureAssessment, generateFigurePdf } from '@/api/files'
+import {
+  CheckinModal, ChapterTimeReportModal, FileLockHistoryModal, ForceReleaseModal, LockElapsed,
+  formatDuration, isEditorLock, lockKindLabel,
+} from '@/features/fileLocks'
+import { getApiErrorMessage } from '@/api/client'
 import { useChapterFilesQuery } from '@/features/projects/useChapterFilesQuery'
 import { uiPaths } from '@/utils/appPaths'
 import { openInWordWithFallback } from '@/utils/openInWord'
@@ -80,6 +86,13 @@ export interface FileRow {
   webdavLocked?: boolean
   webdavLockedBy?: string | null
   webdavLockedAt?: string | null
+  // File lock sessions (download with lock / editor open)
+  lockKind?: string | null
+  lockStartedAt?: string | null
+  lockStageName?: string | null
+  lockedByMe?: boolean
+  canForceRelease?: boolean
+  version?: number
   pageCount?: number
   dpi?: number
   width?: number
@@ -122,6 +135,10 @@ interface ChapterFilePageProps {
   onRevert?: () => void
   prevStageName?: string | null
   isReverting?: boolean
+  /** Rendered as a slim strip directly under the header (the chapter's workflow: assign → hand back → review → move). */
+  workflowStrip?: ReactNode
+  /** Why the viewer can't change files (tooltip on the "View only" chip and disabled buttons). */
+  readOnlyReason?: string
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -255,13 +272,14 @@ const POLL_INTERVAL_MS = 5_000
 const POLL_TIMEOUT_MS = 600_000 // 10 minutes, matches structuring's poll timeout
 
 function IconTooltipButton({
-  title, onClick, className, children, asChild,
+  title, onClick, className, children, asChild, disabled,
 }: {
   title: string
   onClick?: () => void
   className: string
   children: React.ReactElement
   asChild?: boolean
+  disabled?: boolean
 }) {
   return (
     <Tooltip.Provider>
@@ -274,8 +292,9 @@ function IconTooltipButton({
             : (
               <button
                 type="button"
-                onClick={e => { e.stopPropagation(); onClick?.() }}
-                className={`p-1 rounded transition-colors ${className}`}
+                aria-disabled={disabled || undefined}
+                onClick={e => { e.stopPropagation(); if (!disabled) onClick?.() }}
+                className={`p-1 rounded transition-colors ${className} ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
               >
                 {children}
               </button>
@@ -637,6 +656,21 @@ function ProcessingActionsMenu({
           </button>
         )}
 
+        {showAction('indesignToXhtml') && row?.subfolder?.toLowerCase() === 'indesign' && (
+          <button
+            disabled={!fid || !fname.endsWith('.indd')}
+            className={btnCls}
+            onClick={() => fid && setConfirmStep({
+              actionName: 'InDesign to XHTML (Stage R1)',
+              jobFn: () => startIndesignToXhtml(fid),
+              pollFileId: fid,
+              pollProcessType: 'indesign_to_xhtml'
+            })}
+          >
+            <FileCode size={12} className="text-emerald-500" /> Export to XHTML (R1)
+          </button>
+        )}
+
         {showAction('inddToProof') && isIndesignFolder && (
           <button
             disabled={!targetInddFid}
@@ -699,6 +733,21 @@ function ProcessingActionsMenu({
             <FileCode size={12} /> View Proof
           </button>
         )}
+
+        {showAction('xhtmlToIndesign') && (row?.subfolder?.toLowerCase() === 'proof' || row?.subfolder?.toLowerCase() === 'xml') && (
+          <button
+            disabled={!fid || (!fname.endsWith('.xhtml') && !fname.endsWith('.html'))}
+            className={btnCls}
+            onClick={() => fid && setConfirmStep({
+              actionName: 'Apply XHTML to InDesign (Stage R2)',
+              jobFn: () => startXhtmlToIndesign(fid),
+              pollFileId: fid,
+              pollProcessType: 'xhtml_to_indesign'
+            })}
+          >
+            <Layers size={12} className="text-indigo-500" /> Apply to InDesign (R2)
+          </button>
+        )}
       </div>
 
       {confirmStep && (
@@ -747,6 +796,8 @@ export function ChapterFilePage({
   onRevert,
   prevStageName,
   isReverting,
+  workflowStrip,
+  readOnlyReason,
 }: ChapterFilePageProps) {
   const navigate = useNavigate()
   const { isAdmin: isAdminUser } = useRBAC()
@@ -841,6 +892,51 @@ export function ChapterFilePage({
   const queryClient = useQueryClient()
   const [xmlToIndesignFile, setXmlToIndesignFile] = useState<{ id: number; name: string; processType?: 'xml_to_indesign' | 'word_to_indesign' } | null>(null)
   const [artValidationFile, setArtValidationFile] = useState<{ id: number; name: string } | null>(null)
+  // File locks
+  const [checkinRow, setCheckinRow] = useState<FileRow | null>(null)
+  const [forceReleaseRow, setForceReleaseRow] = useState<FileRow | null>(null)
+  const [lockHistoryRow, setLockHistoryRow] = useState<FileRow | null>(null)
+  const [timeReportOpen, setTimeReportOpen] = useState(false)
+  const [lockBusyId, setLockBusyId] = useState<number | null>(null)
+
+  const saveBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a); a.click(); document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  }
+
+  async function handleDownloadWithLock(r: FileRow) {
+    if (!r.db_id || lockBusyId) return
+    setLockBusyId(r.db_id)
+    try {
+      const { blob, filename } = await downloadWithLock(r.db_id, r.file_name)
+      saveBlob(blob, filename)
+      toast.success(`${r.file_name} v${r.version ?? ''} downloaded and locked to you. Upload the new version to release the lock.`)
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Could not lock the file'))
+    } finally {
+      setLockBusyId(null)
+      invalidateFiles()
+    }
+  }
+
+  async function handleCancelLock(r: FileRow) {
+    if (!r.db_id || lockBusyId) return
+    setLockBusyId(r.db_id)
+    try {
+      const res = await cancelFileLock(r.db_id)
+      const took = res.session?.duration_seconds != null ? ` ${formatDuration(res.session.duration_seconds)} recorded.` : ''
+      toast.success(`Lock released, version unchanged.${took}`)
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Could not release the lock'))
+    } finally {
+      setLockBusyId(null)
+      invalidateFiles()
+    }
+  }
 
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({
     template: true,
@@ -900,6 +996,12 @@ export function ChapterFilePage({
         webdavLocked: f.lock?.webdav_locked ?? false,
         webdavLockedBy: f.lock?.webdav_locked_by ?? null,
         webdavLockedAt: f.lock?.webdav_locked_at ?? null,
+        lockKind: f.lock?.lock_kind ?? (f.lock?.is_checked_out ? 'processing' : null),
+        lockStartedAt: f.lock?.lock_started_at ?? f.lock?.checked_out_at ?? null,
+        lockStageName: f.lock?.lock_stage_name ?? null,
+        lockedByMe: f.lock?.locked_by_me ?? false,
+        canForceRelease: f.lock?.can_force_release ?? false,
+        version: f.version,
         pageCount: f.page_count ?? undefined,
         width: f.width ?? undefined,
         height: f.height ?? undefined,
@@ -1203,13 +1305,29 @@ export function ChapterFilePage({
       header: 'Status',
       size: 160,
       cell: ({ row }) => {
-        const { isLocked, lockedBy, lockedAt, webdavLocked, webdavLockedBy, webdavLockedAt } = row.original
+        const { isLocked, lockedBy, webdavLocked, webdavLockedBy, webdavLockedAt, lockKind, lockStartedAt, lockedByMe } = row.original
+        const isProcessing = isLocked && (!lockKind || lockKind === 'processing')
+        const isUserLock = isLocked && !isProcessing
+        const holderName = useUsersStore.getState().getUserDisplayNameByUsername(lockedBy) || lockedBy || 'Unknown'
+        const userLockCls = lockedByMe
+          ? 'bg-sky-50 text-sky-800 border-sky-200'
+          : isEditorLock(lockKind)
+            ? 'bg-violet-50 text-violet-700 border-violet-200'
+            : 'bg-amber-50 text-amber-700 border-amber-200'
         return (
           <div className="flex flex-col gap-1">
-            {isLocked ? (
+            {isProcessing ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap w-fit">
                 <Loader2 size={9} className="animate-spin flex-shrink-0" />
                 Processing…
+              </span>
+            ) : isUserLock ? (
+              <span
+                title={`${lockKindLabel(lockKind)}${row.original.lockStageName ? ` · ${row.original.lockStageName}` : ''}`}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap w-fit ${userLockCls}`}
+              >
+                {isEditorLock(lockKind) ? <FilePen size={9} className="flex-shrink-0" /> : <Lock size={9} className="flex-shrink-0" />}
+                {lockedByMe ? 'Locked by you' : holderName}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap w-fit">
@@ -1217,18 +1335,17 @@ export function ChapterFilePage({
                 Ready
               </span>
             )}
-            {isLocked && (
-              <div className="flex flex-col gap-0.5">
-                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 whitespace-nowrap">
-                  <LogOut size={9} className="flex-shrink-0" />
-                  {useUsersStore.getState().getUserDisplayNameByUsername(lockedBy) || lockedBy || 'Unknown'}
-                </span>
-                {lockedAt && (
-                  <span className="text-[10px] text-muted whitespace-nowrap">{fmtDate(lockedAt)}</span>
-                )}
-              </div>
+            {isUserLock && (
+              <span className="text-[10px] text-muted whitespace-nowrap">
+                {lockKindLabel(lockKind)} · <LockElapsed since={lockStartedAt} />
+              </span>
             )}
-            {webdavLocked && (
+            {isProcessing && (
+              <span className="inline-flex items-center gap-1 text-[10px] text-muted whitespace-nowrap">
+                <LogOut size={9} className="flex-shrink-0" /> {holderName}
+              </span>
+            )}
+            {webdavLocked && !(isUserLock && lockKind === 'editor_word') && (
               <div className="flex flex-col gap-0.5">
                 <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 whitespace-nowrap">
                   <ExternalLink size={9} className="flex-shrink-0" />
@@ -1251,11 +1368,17 @@ export function ChapterFilePage({
         const fid = r.db_id
         const isBackup = activeFolder === 'backup'
         const hideEdit = /\.(xlsx?|indd)$/i.test(r.file_name)
+        const isProcessing = !!r.isLocked && (!r.lockKind || r.lockKind === 'processing')
+        const lockedByOther = !!r.isLocked && !r.lockedByMe
+        const holder = useUsersStore.getState().getUserDisplayNameByUsername(r.lockedBy) || r.lockedBy || 'another user'
+        const myDownloadLock = !!r.isLocked && !!r.lockedByMe && r.lockKind === 'download'
+        const busy = lockBusyId != null && lockBusyId === fid
         return (
           <div className="flex items-center justify-center gap-1">
             {resolvedIsAssigned && !hideEdit && !isBackup && (
               <IconTooltipButton
-                title="Edit"
+                title={lockedByOther ? `Locked by ${holder} — opens read-only` : myDownloadLock ? 'You hold a download lock — upload or cancel it first' : 'Edit'}
+                disabled={myDownloadLock}
                 onClick={() => {
                   const isDocx = /\.docx?$/i.test(r.file_name)
                   if (isDocx && fid) {
@@ -1280,9 +1403,48 @@ export function ChapterFilePage({
                 </a>
               </IconTooltipButton>
             )}
+            {fid && resolvedIsAssigned && !isBackup && !r.isLocked && (
+              <IconTooltipButton
+                title="Download with lock — no one else can replace this file until you upload the new version"
+                disabled={busy}
+                onClick={() => void handleDownloadWithLock(r)}
+                className="text-amber-600 hover:text-amber-700 hover:bg-amber-50"
+              >
+                {busy ? <Loader2 size={13} className="animate-spin" /> : <Lock size={13} />}
+              </IconTooltipButton>
+            )}
+            {fid && myDownloadLock && (
+              <>
+                <IconTooltipButton
+                  title="Upload new version & release lock"
+                  onClick={() => setCheckinRow(r)}
+                  className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
+                >
+                  <Upload size={13} />
+                </IconTooltipButton>
+                <IconTooltipButton
+                  title="Cancel lock (no new version)"
+                  disabled={busy}
+                  onClick={() => void handleCancelLock(r)}
+                  className="text-amber-600 hover:text-amber-700 hover:bg-amber-50"
+                >
+                  {busy ? <Loader2 size={13} className="animate-spin" /> : <LogIn size={13} />}
+                </IconTooltipButton>
+              </>
+            )}
+            {fid && lockedByOther && !isProcessing && r.canForceRelease && (
+              <IconTooltipButton
+                title={`Force release ${holder}'s lock (Admin)`}
+                onClick={() => setForceReleaseRow(r)}
+                className="text-red-600 hover:text-red-700 hover:bg-red-50"
+              >
+                <ShieldCheck size={13} />
+              </IconTooltipButton>
+            )}
             {isAdminUser && !isBackup && (
               <IconTooltipButton
-                title="Delete"
+                title={lockedByOther ? `Locked by ${holder}` : 'Delete'}
+                disabled={lockedByOther}
                 onClick={() => handleDelete(r)}
                 className="text-muted hover:text-text hover:bg-surface"
               >
@@ -1296,7 +1458,7 @@ export function ChapterFilePage({
     col.display({
       id: 'history', header: 'History', size: 70,
       cell: ({ row }) => (
-        <div className="flex items-center justify-center">
+        <div className="flex items-center justify-center gap-0.5">
           <Tooltip.Provider>
             <Tooltip.Root>
               <Tooltip.Trigger asChild>
@@ -1311,10 +1473,19 @@ export function ChapterFilePage({
               <Tooltip.Content side="left" className="bg-text text-card text-[11px] px-2 py-1 rounded">View Meta &amp; Version Details</Tooltip.Content>
             </Tooltip.Root>
           </Tooltip.Provider>
+          {row.original.db_id && (
+            <IconTooltipButton
+              title="Lock & time log"
+              onClick={() => setLockHistoryRow(row.original)}
+              className="text-muted hover:text-text hover:bg-surface"
+            >
+              <Lock size={13} />
+            </IconTooltipButton>
+          )}
         </div>
       ),
     }),
-  ], [dynamicCols, pid, cid, resolvedStageName, resolvedIsAssigned, activeFolder]) // eslint-disable-line
+  ], [dynamicCols, pid, cid, resolvedStageName, resolvedIsAssigned, activeFolder, isAdminUser, lockBusyId]) // eslint-disable-line
 
   const table = useReactTable({
     data: rows,
@@ -1487,7 +1658,7 @@ export function ChapterFilePage({
     }
   }
 
-  async function handleBatchProcess(processType: 'word_to_xml' | 'style_validation' | 'word_to_indesign') {
+  async function handleBatchProcess(processType: 'word_to_xml' | 'style_validation' | 'word_to_indesign' | 'indesign_to_xhtml' | 'xhtml_to_indesign') {
     if (selectedCount === 0 || batchBusy) return
     setBatchBusy(processType)
     try {
@@ -1495,13 +1666,25 @@ export function ChapterFilePage({
         ? startWordToXml
         : processType === 'word_to_indesign'
           ? startWordToIndesign
-          : startStyleValidation
+          : processType === 'indesign_to_xhtml'
+            ? startIndesignToXhtml
+            : processType === 'xhtml_to_indesign'
+              ? startXhtmlToIndesign
+              : startStyleValidation
       await Promise.all(
         selectedRows
           .filter(r => r.db_id)
           .map(r => apiFn(r.db_id!))
       )
-      const label = processType === 'word_to_xml' ? 'Word to XML' : processType === 'word_to_indesign' ? 'Word to InDesign' : 'Style Validation'
+      const label = processType === 'word_to_xml'
+        ? 'Word to XML'
+        : processType === 'word_to_indesign'
+          ? 'Word to InDesign'
+          : processType === 'indesign_to_xhtml'
+            ? 'InDesign to XHTML'
+            : processType === 'xhtml_to_indesign'
+              ? 'XHTML to InDesign'
+              : 'Style Validation'
       toast.success(
         `Successfully started ${label} for ${selectedCount} file(s)`
       )
@@ -1576,8 +1759,11 @@ export function ChapterFilePage({
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-accent text-primary border border-primary/20 flex-shrink-0">{resolvedStageName}</span>
           )}
           {!resolvedIsAssigned && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 flex-shrink-0 shadow-xs">
-              <Download size={10} /> Download Only
+            <span
+              title={readOnlyReason ?? 'Only the assignee, the stage owner or Admin can change files. You can view and download them.'}
+              className="inline-flex items-center gap-1 text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-300 flex-shrink-0 cursor-help dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600"
+            >
+              <Lock size={10} aria-hidden="true" /> View only
             </span>
           )}
         </div>
@@ -1590,6 +1776,26 @@ export function ChapterFilePage({
             className="w-full pl-7 pr-7 py-1.5 text-xs bg-surface border border-border rounded-lg text-text placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-primary/30" />
           {globalFilter && <button onClick={() => setGlobalFilter('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text"><X size={11} /></button>}
         </div>
+
+        {/* Time taken per stage (file lock sessions) */}
+        {pid > 0 && cid > 0 && (
+          <button
+            onClick={() => setTimeReportOpen(true)}
+            title="Time taken on this chapter by stage and person"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-border text-muted hover:text-text hover:bg-surface transition-colors shadow-sm"
+          >
+            <History size={12} /> Time log
+          </button>
+        )}
+        {isAdminUser && (
+          <button
+            onClick={() => navigate('/file-locks')}
+            title="All open file locks (Admin)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-border text-muted hover:text-text hover:bg-surface transition-colors shadow-sm"
+          >
+            <Lock size={12} /> Active locks
+          </button>
+        )}
 
         {/* Bulk Download */}
         {activeFolderConfig[activeFolder]?.allowDownload && (
@@ -1642,6 +1848,36 @@ export function ChapterFilePage({
           </button>
         )}
 
+        {/* Batch InDesign to XHTML - InDesign folder only */}
+        {selectedCount > 0 && activeFolder.toLowerCase() === 'indesign' && isProcessingActionVisibleForStage('indesignToXhtml', resolvedStageName) && (
+          <button
+            onClick={() => void handleBatchProcess('indesign_to_xhtml')}
+            disabled={!!batchBusy}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors shadow-sm
+              ${!batchBusy
+                ? 'border-primary text-primary hover:bg-accent'
+                : 'border-border text-muted opacity-50 cursor-not-allowed'}`}
+          >
+            {batchBusy === 'indesign_to_xhtml' ? <Loader2 size={12} className="animate-spin" /> : <FileCode size={12} />}
+            {batchBusy === 'indesign_to_xhtml' ? 'Processing…' : 'Batch Export to XHTML'}
+          </button>
+        )}
+
+        {/* Batch Apply XHTML to InDesign - Proof folder only */}
+        {selectedCount > 0 && activeFolder.toLowerCase() === 'proof' && isProcessingActionVisibleForStage('xhtmlToIndesign', resolvedStageName) && (
+          <button
+            onClick={() => void handleBatchProcess('xhtml_to_indesign')}
+            disabled={!!batchBusy}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors shadow-sm
+              ${!batchBusy
+                ? 'border-primary text-primary hover:bg-accent'
+                : 'border-border text-muted opacity-50 cursor-not-allowed'}`}
+          >
+            {batchBusy === 'xhtml_to_indesign' ? <Loader2 size={12} className="animate-spin" /> : <Layers size={12} />}
+            {batchBusy === 'xhtml_to_indesign' ? 'Processing…' : 'Batch Apply to InDesign'}
+          </button>
+        )}
+
         {/* Generate Proof + Generate Assessment — Art track only */}
         {activeFolder === 'art' && (() => {
           const only = selectedRows.length === 1 ? selectedRows[0] : null
@@ -1689,10 +1925,11 @@ export function ChapterFilePage({
           <button
             onClick={() => setShowBulkUpload(true)}
             disabled={!resolvedIsAssigned}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white rounded-lg transition-colors shadow-sm
-              ${resolvedIsAssigned ? 'bg-primary hover:bg-primary/90' : 'bg-primary/30 opacity-50 cursor-not-allowed'}`}
+            title={resolvedIsAssigned ? undefined : readOnlyReason ?? 'View only'}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors shadow-sm
+              ${resolvedIsAssigned ? 'text-white bg-primary hover:bg-primary/90' : 'bg-slate-100 text-slate-500 border border-slate-300 shadow-none cursor-not-allowed dark:bg-slate-800 dark:text-slate-400 dark:border-slate-600'}`}
           >
-            <Upload size={12} /> Bulk Upload
+            {resolvedIsAssigned ? <Upload size={12} /> : <Lock size={12} aria-hidden="true" />} Bulk Upload
           </button>
         )}
 
@@ -1739,13 +1976,16 @@ export function ChapterFilePage({
           <button
             onClick={resolvedIsAssigned ? onProceed : undefined}
             disabled={!resolvedIsAssigned}
-            className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white rounded-lg transition-colors shadow-sm
-              ${resolvedIsAssigned ? 'bg-primary hover:bg-primary/90 cursor-pointer' : 'bg-primary/30 opacity-50 cursor-not-allowed'}`}
+            title={resolvedIsAssigned ? undefined : readOnlyReason ?? 'View only'}
+            className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg transition-colors shadow-sm
+              ${resolvedIsAssigned ? 'text-white bg-primary hover:bg-primary/90 cursor-pointer' : 'bg-slate-100 text-slate-500 border border-slate-300 shadow-none cursor-not-allowed dark:bg-slate-800 dark:text-slate-400 dark:border-slate-600'}`}
           >
             Proceed <ChevronRight size={12} />
           </button>
         )}
       </header>
+
+      {workflowStrip}
 
       {/* ══ BODY ═════════════════════════════════════════════════════════════ */}
       <div className="flex flex-1 overflow-hidden">
@@ -2015,7 +2255,7 @@ export function ChapterFilePage({
             </div>
             <div className="max-h-48 overflow-y-auto mb-5 bg-surface rounded-lg p-2.5 space-y-1 divide-y divide-border/40 text-xs">
               {selectedRows.map(r => (
-                <div key={r.file_id || r.file_name} className="py-1 px-1 font-mono text-text truncate">
+                <div key={r.db_id || r.id || r.file_name} className="py-1 px-1 font-mono text-text truncate">
                   {r.file_name}
                 </div>
               ))}
@@ -2053,6 +2293,45 @@ export function ChapterFilePage({
           onComplete={invalidateFiles}
         />
       )}
+
+      {/* ── File locks: check-in, admin release, lock log, chapter time log ── */}
+      {checkinRow?.db_id && (
+        <CheckinModal
+          open
+          onClose={() => setCheckinRow(null)}
+          fileId={checkinRow.db_id}
+          filename={checkinRow.file_name}
+          version={checkinRow.version ?? 1}
+          lockedAt={checkinRow.lockStartedAt}
+          stageName={checkinRow.lockStageName}
+          onDone={invalidateFiles}
+        />
+      )}
+      {forceReleaseRow?.db_id && (
+        <ForceReleaseModal
+          open
+          onClose={() => setForceReleaseRow(null)}
+          fileId={forceReleaseRow.db_id}
+          filename={forceReleaseRow.file_name}
+          holder={useUsersStore.getState().getUserDisplayNameByUsername(forceReleaseRow.lockedBy) || forceReleaseRow.lockedBy}
+          lockKind={forceReleaseRow.lockKind}
+          lockedAt={forceReleaseRow.lockStartedAt}
+          onDone={invalidateFiles}
+        />
+      )}
+      <FileLockHistoryModal
+        fileId={lockHistoryRow?.db_id ?? null}
+        filename={lockHistoryRow?.file_name}
+        onClose={() => setLockHistoryRow(null)}
+      />
+      <ChapterTimeReportModal
+        open={timeReportOpen}
+        onClose={() => setTimeReportOpen(false)}
+        projectId={pid}
+        chapterId={cid}
+        chapterLabel={resolvedChapterLabel}
+        currentStage={resolvedStageName}
+      />
 
       {/* ── Art Validation Modal ────────────────────────────────────────── */}
       {artValidationFile && (

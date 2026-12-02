@@ -42,7 +42,7 @@ def get_te_replacement(rule_id: str, m: re.Match) -> str | None:
         return "B.C."
     # 9. Centuries numeric
     cent_map = {"21st": "twenty-first", "20th": "twentieth", "19th": "nineteenth", "18th": "eighteenth"}
-    if rule_id == "century_numeric":
+    if rule_id.startswith("century_"):
         for n, w in cent_map.items():
             if n in surface.lower():
                 return f"{w} century"
@@ -399,9 +399,11 @@ def get_te_replacement_options(rule_id: str, m: re.Match) -> list[str]:
         slash_m = re.search(r'(\S+)/(\S+)', surface)
         if slash_m:
             return [surface, f"{slash_m.group(1)} per {slash_m.group(2)}"]
-    # Inline list marker
+    # Inline list marker: no fixed list. The per-option values (te_options) are built from
+    # THIS marker's position ("b)" -> "(b)" / "(2)", "2)" -> "(2)" / "(b)"); a fixed list
+    # gave "(1)" for every marker.
     if rule_id.startswith("list_"):
-        return ["(a)", "(1)", "(i)", "a)", "1)", "i)", "A)", "I)"]
+        return []
     # SI units
     _SI = {"mg":("mg","milligram"), "kg":("kg","kilogram"),
            "ml":("ml","mL","millilitre"), "mcg":("mcg","microgram"),

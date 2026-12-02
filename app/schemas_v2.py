@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -24,6 +24,7 @@ class Viewer(BaseModel):
     role: str | None = None
     additional_roles: list[str] = []
     additional_teams: list[str] = []
+    customer_access: list[str] = []
     is_active: bool
     team: str | None = None
     designation: str | None = None
@@ -98,6 +99,14 @@ class LockState(BaseModel):
     webdav_locked: bool = False
     webdav_locked_by: str | None = None
     webdav_locked_at: datetime | None = None
+    # File lock sessions (download-with-lock / editor locks)
+    lock_kind: str | None = None
+    lock_session_id: int | None = None
+    lock_stage_name: str | None = None
+    lock_started_at: datetime | None = None
+    lock_elapsed_seconds: int | None = None
+    locked_by_me: bool = False
+    can_force_release: bool = False
 
 
 class ProjectSummary(BaseModel):
@@ -124,6 +133,7 @@ class ProjectSummary(BaseModel):
     composition: str | None = None
     copyediting_level: str | None = None
     project_manager: str | None = None
+    hybrid_project_manager: str | None = None
     client_project_manager: str | None = None
     sales_person: str | None = None
     priority: str | None = None
@@ -946,6 +956,78 @@ class StylesheetUpdateResponse(BaseModel):
     stylesheet: StylesheetSummary
 
 
+# --- Import edits from the S4C Editorial Style Sheet (.docx) ---
+class DocxImportCandidate(BaseModel):
+    option: int
+    label: str = ""
+    preview: str = ""
+    score: float | None = None
+
+
+class DocxImportChange(BaseModel):
+    id: str
+    section: str                      # rules | words | orgs | abbr | settings
+    kind: str                         # changed | enabled | disabled | unresolved | conflict | added | removed | edited
+    target: str
+    title: str
+    before: str | None = None
+    after: str | None = None
+    detail: str = ""
+    default_selected: bool = True
+    sno: int | None = None
+    option: int | str | None = None
+    current: str | None = None
+    docx_text: str | None = None
+    candidates: list[DocxImportCandidate] = Field(default_factory=list)
+    best_option: int | None = None
+
+
+class DocxImportPreviewResponse(BaseModel):
+    source: Literal["upload", "ce_support"]
+    upload_token: str | None = None
+    filename: str
+    format: Literal["s4c", "customer"]
+    stylesheet_id: int
+    exported_from_id: int | None = None
+    base_hash: str | None = None
+    current_hash: str | None = None
+    stale: bool = False
+    snapshot: bool = False
+    changes: list[DocxImportChange] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class DocxImportApplyRequest(BaseModel):
+    source: Literal["upload", "ce_support"]
+    upload_token: str | None = None
+    filename: str | None = None
+    accepted: list[str] = Field(default_factory=list)
+    resolutions: dict[str, int | str] = Field(default_factory=dict)
+
+
+class DocxImportApplyResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    stylesheet: StylesheetSummary
+    applied: list[str] = Field(default_factory=list)
+
+
+class DocxImportPendingItem(BaseModel):
+    stylesheet_id: int
+    stylesheet_name: str
+    filename: str
+    modified: str
+    change_count: int
+    sha256: str
+
+
+class DocxImportPendingResponse(BaseModel):
+    items: list[DocxImportPendingItem] = Field(default_factory=list)
+
+
+class DocxImportDismissRequest(BaseModel):
+    filename: str
+
+
 class StylesheetDeleteResponse(BaseModel):
     status: Literal["ok"] = "ok"
     deleted_id: int
@@ -985,6 +1067,8 @@ class CERule(BaseModel):
     forms: list[dict[str, str]] = Field(default_factory=list)
     # Rules 92+ (house-style points) are off until a stylesheet turns them on
     default_enabled: bool = True
+    # Projected IA patterns detected by this rule: [{"element", "subtype", "pattern", "option"}]
+    ia_patterns: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class CERulesResponse(BaseModel):
@@ -1008,9 +1092,26 @@ class TriggeredIARule(BaseModel):
     ce_option: int | None = None
 
 
+class TriggeredCERuleOption(BaseModel):
+    option: int
+    label: str
+    count: int
+    examples: list[str] = Field(default_factory=list)
+
+
+class TriggeredCERule(BaseModel):
+    sno: int
+    name: str
+    group: str = ""
+    dominant_option: int
+    conflict: bool = False
+    options: list[TriggeredCERuleOption] = Field(default_factory=list)
+
+
 class AnalyzeFilesForStylesheetResponse(BaseModel):
     analyzed_files: list[dict]
     triggered_rules: list[TriggeredIARule]
+    triggered_ce_rules: list[TriggeredCERule] = Field(default_factory=list)
     total_findings: int
 
 
@@ -1060,6 +1161,11 @@ class DocxStylesheetParseResponse(BaseModel):
 
 class XhtmlSaveRequest(BaseModel):
     html_content: str
+    # Review stage of the page that saves: tagging | reference | te | le. New tracked
+    # changes and comments are stamped with its name (S4c_tagging … S4c_LE).
+    stage: str | None = None
+    # Whether Track Changes was on (an edit saved with it off is recorded in the audit)
+    track_changes: bool | None = None
 
 
 # ─── Comments ─────────────────────────────────────────────────────────────────
@@ -1072,6 +1178,14 @@ class CommentRecord(BaseModel):
     created_at: str
     updated_at: str
     resolved: bool
+    parent_uuid: str | None = None
+    origin: str | None = None
+    stage: str | None = None
+    created_by_name: str | None = None
+    word_date: str | None = None
+    deleted: bool = False
+    deleted_by_name: str | None = None
+    deleted_stage: str | None = None
 
 
 class CommentCreateRequest(BaseModel):
@@ -1079,11 +1193,29 @@ class CommentCreateRequest(BaseModel):
     # saved HTML span without negotiating an id with the server.
     comment_uuid: str
     text: str = ""
+    # Review stage the comment is written on; the Word author becomes S4c_<stage>
+    stage: str | None = None
+
+
+class CommentReplyRequest(BaseModel):
+    comment_uuid: str  # uuid of the new reply (generated by the client)
+    text: str
+    stage: str | None = None
 
 
 class CommentUpdateRequest(BaseModel):
     text: str | None = None
     resolved: bool | None = None
+    stage: str | None = None
+
+
+class ChangesResolveRequest(BaseModel):
+    action: Literal["accept", "reject"]
+    # Which changes: Word revision ids ("w12"), authors ("S4c_tagging") or stages ("tagging")
+    change_ids: list[str] | None = None
+    authors: list[str] | None = None
+    stages: list[str] | None = None
+    stage: str | None = None  # the page doing it (audit)
 
 
 class CommentListResponse(BaseModel):
@@ -1188,6 +1320,7 @@ class ProjectUpdateRequest(BaseModel):
     workflow_name: str | None = None
     client_id: int | None = None
     project_manager: str | None = None
+    hybrid_project_manager: str | None = None
     client_project_manager: str | None = None
     priority: str | None = None
     composition: str | None = None
@@ -1266,6 +1399,30 @@ class ChapterZipUploadResponse(BaseModel):
     skipped: list[ChapterZipSkippedItem]
 
 
+CustodyStatus = Literal["unassigned", "in_progress", "returned_for_review", "qa_approved", "transitioned"]
+
+
+class HandbackChecklistItem(BaseModel):
+    key: str
+    label: str
+    kind: Literal["confirm", "question"] = "confirm"
+
+
+class HandbackChecklistResult(BaseModel):
+    """One answered checklist line, as recorded at hand-back (shown to the reviewer)."""
+    key: str
+    label: str
+    kind: Literal["confirm", "question"] = "confirm"
+    answer: Literal["yes", "no"] | bool | None = None
+    detail: str | None = None
+
+
+class HandbackChecklistAnswer(BaseModel):
+    key: str = Field(max_length=60)
+    answer: Literal["yes", "no"] | bool
+    detail: str | None = Field(default=None, max_length=1000)
+
+
 class WorkspaceItem(BaseModel):
     id: int
     client: str
@@ -1274,6 +1431,7 @@ class WorkspaceItem(BaseModel):
     stage_name: str
     planned_start_date: datetime | None = None
     planned_end_date: datetime | None = None
+    stage_due_date: date | None = None          # planner's stage due day; assignee due dates may not go past it
     actual_start_date: datetime | None = None
     actual_end_date: datetime | None = None
     stage_status: str
@@ -1283,6 +1441,69 @@ class WorkspaceItem(BaseModel):
     manuscript_pages: int | None = 0
     ce_pages: int | None = 0
     project_manager_name: str | None = "-"
+    chapter_label: str | None = None            # "Chapter 01" for numbered chapters, otherwise the stored name
+    client_name: str | None = None              # client company name (client holds the code, e.g. KLUPA02)
+    project_manager_display: str | None = None  # PM first name (falls back to username)
+    # Added for the workspace redesign (all optional so older clients keep working)
+    assignee_name: str | None = None
+    qa_assignee: str | None = None     # QA person: gets the chapter at hand-back ("Assigned to QA") and reviews it
+    workflow: str | None = None
+    next_stage: str | None = None
+    custody_status: CustodyStatus = "unassigned"
+    priority: str = "Normal"
+    assigned_by: str | None = None
+    assignment_notes: str | None = None
+    handback_notes: str | None = None
+    handback_at: datetime | None = None
+    handback_checklist: list[HandbackChecklistItem] = []           # the stage's hand-back checklist (or generic)
+    direct_move: bool = False          # single-person stage: no assign / QA, the owner just moves it on
+    handback_checklist_answers: list[HandbackChecklistResult] = []  # answers at the latest hand-back
+    qa_approved_by: str | None = None
+    qa_approved_at: datetime | None = None
+    rework_notes: str | None = None
+    rework_count: int = 0
+    completion_delay_days: int | None = None  # set when completed: days finished after the planned end (0 = on time)
+    live: bool = True                  # chapter is in this stage now; False = planned row for a later stage
+    project_id: int | None = None      # Project.id / ChapterInfo.id: link to the chapter folder page
+    chapter_id: int | None = None
+    upcoming_from: str | None = None   # when not live: the stage the chapter is in now
+    can_manage: bool | None = None     # per-row override (PM-owned stages: only the project's PM); None = stage's can_manage
+
+
+class ChapterTaskPerson(BaseModel):
+    username: str
+    display_name: str
+    open: int = 0
+    pages: int = 0
+
+
+class ChapterTaskResponse(BaseModel):
+    """The chapter's task in the stage it is in now, for the workflow bar on the chapter page."""
+    chapter_id: int
+    stage_name: str | None = None
+    item: WorkspaceItem | None = None     # None when the stage has no stages_details row yet
+    can_manage: bool = False              # stage owner / lead / Admin: assign, review, move
+    is_assignee: bool = False
+    is_qa: bool = False                   # viewer is the chapter's QA person (may review)
+    can_write: bool = False               # may change the chapter's files: assignee / stage owner or lead / Admin
+    owner_name: str | None = None
+    people: list[ChapterTaskPerson] = []  # who can be assigned in this stage (roles + Admin), lightest load first
+
+
+class ProjectTaskRow(BaseModel):
+    chapter_id: int                       # ChapterInfo.id
+    item: WorkspaceItem                   # the chapter's task in its current stage
+    can_manage: bool = False
+    is_assignee: bool = False
+    is_qa: bool = False
+
+
+class ProjectTasksResponse(BaseModel):
+    """Current-stage tasks for every chapter of a project: drives group moves on the chapter page."""
+    project_id: int
+    tasks: list[ProjectTaskRow] = []
+    people: dict[str, list[ChapterTaskPerson]] = {}   # stage -> assignable people (only stages the viewer manages)
+    owners: dict[str, str | None] = {}                # stage -> stage owner display name
 
 
 class WorkspaceStats(BaseModel):
@@ -1300,8 +1521,11 @@ class UserWorkspaceData(BaseModel):
 
 class TeamMemberWorkspaceData(BaseModel):
     username: str
-    role: str
+    role: str | None = None
     email: str | None = None
+    display_name: str | None = None
+    open_count: int = 0
+    open_pages: int = 0
     stats: WorkspaceStats
     assignments: list[WorkspaceItem]
 
@@ -1326,12 +1550,165 @@ class ManagerWorkspaceData(BaseModel):
     members: list[TeamMemberWorkspaceData]
 
 
+class WorkspaceStageInfo(BaseModel):
+    stage_name: str
+    owner_username: str | None = None
+    owner_name: str | None = None
+    owner_per_project: bool = False    # owner = each chapter's project PM (stage owner is a PM role)
+    group_email: str | None = None
+    sla_days: int | None = None
+    direct_move: bool = False          # single-person stage (Stage Management → Direct move)
+    can_manage: bool = False
+    next_stage: str | None = None      # most common next stage across workflows (items carry their own)
+    previous_stage: str | None = None
+
+
+class WorkspacePerson(BaseModel):
+    username: str
+    display_name: str
+    role: str | None = None
+    stage_names: list[str] = []
+    open_count: int = 0
+    open_pages: int = 0
+    completed_count: int = 0
+
+
+class WorkspaceWorkflow(BaseModel):
+    """A process (WorkflowMaster.workflow_name) with its stages in order, limited to the viewer's stages."""
+    workflow_name: str
+    stages: list[str]
+
+
+class WorkspacePipeline(BaseModel):
+    """Everything the stage-owner board, queue, schedule and team tabs need, scoped to the viewer."""
+    stages: list[WorkspaceStageInfo]
+    items: list[WorkspaceItem]          # open rows in scope + rows completed inside the completed window
+    people: list[WorkspacePerson]
+    completed_window_days: int
+    workflows: list[WorkspaceWorkflow] = []
+
+
 class WorkspaceDashboardResponse(BaseModel):
     role: str
     viewer: Viewer
     user_workspace: UserWorkspaceData | None = None
     teamlead_workspace: TeamLeadWorkspaceData | None = None
     manager_workspace: ManagerWorkspaceData | None = None
+    pipeline: WorkspacePipeline | None = None
+    generated_at: datetime | None = None
+
+
+# ── Workspace task actions (custody lifecycle) ────────────────────────────────
+
+class WorkspaceAssignRequest(BaseModel):
+    assignee: str | None = None
+    qa_assignee: str | None = None    # required when assigning from Unassigned; kept on reassign when omitted
+    priority: Literal["Normal", "High", "Urgent"] | None = None
+    planned_end_date: datetime | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    notify: bool = True
+    expected_custody_status: CustodyStatus | None = None
+
+
+class WorkspaceHandbackRequest(BaseModel):
+    notes: str = Field(min_length=5, max_length=4000)
+    checklist_confirmed: bool = False
+    # Answers to the stage's checklist. Older clients send only checklist_confirmed (generic-list stages only).
+    checklist: list[HandbackChecklistAnswer] | None = Field(default=None, max_length=30)
+    expected_custody_status: CustodyStatus | None = None
+
+
+class WorkspaceReviewRequest(BaseModel):
+    decision: Literal["approve", "rework"]
+    notes: str | None = Field(default=None, max_length=4000)
+    expected_custody_status: CustodyStatus | None = None
+
+
+class WorkspaceSetQaRequest(BaseModel):
+    qa_assignee: str = Field(min_length=1, max_length=150)
+    notify: bool = True
+
+
+class WorkspaceMoveNextRequest(BaseModel):
+    notify: bool = True
+    expected_custody_status: CustodyStatus | None = None
+
+
+class WorkspaceMoveEmail(BaseModel):
+    """Edited hand-off email for a group 'Move to next stage' (defaults come from /chapters/bulk-transition-config)."""
+    to: list[str] = Field(default_factory=list, max_length=50)
+    cc: list[str] = Field(default_factory=list, max_length=50)
+    subject: str = Field(default="", max_length=500)
+    body: str = Field(default="", max_length=20000)
+    shipment_notes: str | None = Field(default=None, max_length=500)
+
+
+class WorkspaceBulkRequest(BaseModel):
+    action: Literal["assign", "handback", "approve", "rework", "move_next"]
+    task_ids: list[int] = Field(min_length=1, max_length=500)
+    assignee: str | None = None
+    qa_assignee: str | None = None    # assign: QA person for every chapter (required for Unassigned ones)
+    notify: bool = True
+    # assign: optional due date for every chapter (capped at each row's stage due date)
+    planned_end_date: datetime | None = None
+    # handback: shared note + checklist, plus an optional extra note per task id; rework: the shared note
+    notes: str | None = Field(default=None, max_length=4000)
+    checklist_confirmed: bool = False
+    item_notes: dict[int, str] | None = None
+    # move_next: one edited hand-off email for all moved chapters instead of one per chapter
+    email: WorkspaceMoveEmail | None = None
+    # handback: checklist answers per stage (selected chapters may span stages)
+    checklist_by_stage: dict[str, list[HandbackChecklistAnswer]] | None = None
+
+
+class WorkspaceBulkResultItem(BaseModel):
+    task_id: int
+    status: Literal["ok", "skipped", "conflict", "forbidden", "error"]
+    message: str | None = None
+    item: WorkspaceItem | None = None
+
+
+class WorkspaceBulkResponse(BaseModel):
+    results: list[WorkspaceBulkResultItem]
+
+
+class WorkspaceActivityEvent(BaseModel):
+    at: datetime | None = None
+    actor: str | None = None
+    kind: str               # custody | planning | other
+    action: str | None = None
+    text: str
+
+
+class WorkspaceActivityResponse(BaseModel):
+    task: WorkspaceItem
+    events: list[WorkspaceActivityEvent]
+
+
+class WorkspaceRecipient(BaseModel):
+    username: str | None = None
+    name: str | None = None
+    email: str
+
+
+class WorkspaceMoveNextPreview(BaseModel):
+    task_id: int
+    from_stage: str
+    next_stage: str | None = None      # None = final stage, the chapter will be marked complete
+    next_owner_username: str | None = None
+    next_owner_name: str | None = None
+    to: list[WorkspaceRecipient]
+    cc: list[WorkspaceRecipient]
+    subject: str
+    late_days: int = 0                 # later planned dates shift by this many days
+
+
+class WorkspaceScheduleResponse(BaseModel):
+    stage_name: str
+    date_from: datetime
+    date_to: datetime
+    items: list[WorkspaceItem]
+    truncated: bool = False
 
 
 class BulkDownloadFileItem(BaseModel):
@@ -1341,6 +1718,22 @@ class BulkDownloadFileItem(BaseModel):
 
 class BulkDownloadPayload(BaseModel):
     files: list[BulkDownloadFileItem]
+
+
+class ProjectBulkDownloadRequest(BaseModel):
+    chapter_ids: list[int]
+    categories: list[str]
+
+
+class ChapterFilesSummaryItem(BaseModel):
+    chapter_id: int
+    number: str
+    title: str | None = None
+    counts: dict[str, int]
+
+
+class ProjectBulkFilesSummaryResponse(BaseModel):
+    chapters: list[ChapterFilesSummaryItem]
 
 
 class BulkTransitionItemPreview(BaseModel):

@@ -1,12 +1,27 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks, Form
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from typing import List, Dict, Any, Optional
 import os
 import re
 import shutil
 import logging
+import mimetypes
+from urllib.parse import quote
 from datetime import datetime, timezone, timedelta
+import zoneinfo
+
+LOCAL_TZ = zoneinfo.ZoneInfo("Asia/Kolkata")
+
+def get_local_now() -> datetime:
+    """Returns the current datetime in the local timezone (Asia/Kolkata)."""
+    return datetime.now(LOCAL_TZ)
+
+def get_local_iso() -> str:
+    """Returns the current local ISO timestamp with timezone."""
+    return get_local_now().isoformat()
+
 
 from app.database import get_db, SessionLocal
 from app.domains.books_on_demand.models import BodJob
@@ -25,6 +40,38 @@ from app.core.config import get_settings
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _resolve_job_eisbn(job: BodJob) -> str:
+    """Resolve the canonical eISBN string for a BOD job."""
+    eisbn = (getattr(job, "eisbn", None) or "").strip()
+    if eisbn:
+        return eisbn
+    for candidate in (job.pdf_filename, job.project_name):
+        if candidate:
+            m_isbn = re.search(r'(\d{10,13})', str(candidate))
+            if m_isbn:
+                return m_isbn.group(1)
+    if job.pdf_filename:
+        return job.pdf_filename.rsplit('.', 1)[0].strip()
+    if job.project_name:
+        return str(job.project_name).strip()
+    return ""
+
+
+def _mark_production_work_started(job: BodJob, db: Session, force: bool = False) -> None:
+    """Mark Production stage as In Progress (pdf_downloaded=True) if the job is in Production."""
+    if job.current_stage_name != "Production":
+        return
+    history = dict(job.stage_history) if job.stage_history else {}
+    prod_data = dict(history.get("Production", {}) or {})
+    if force or not prod_data.get("pdf_downloaded"):
+        prod_data["pdf_downloaded"] = True
+        prod_data["pdf_downloaded_at"] = datetime.now(timezone.utc).isoformat()
+        history["Production"] = prod_data
+        job.stage_history = history
+        flag_modified(job, "stage_history")
+        db.commit()
 
 
 @router.get("/jobs")
@@ -96,7 +143,11 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "dispatched_at": job.dispatched_at,
             "is_fastrack": bool(job.is_fastrack),
             "fastrack_requested_date": job.fastrack_requested_date,
+            "revision": job.revision,
+            "version": job.revision,
+            "reopen_history": job.reopen_history or [],
             "file_history": job.file_history or [],
+            "hold_support_history": job.hold_support_history or [],
             "epubcheck_report_filepath": job.epubcheck_report_filepath,
             "epubcheck_report_filename": os.path.basename(job.epubcheck_report_filepath) if job.epubcheck_report_filepath else None
         }
@@ -152,7 +203,11 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "dispatched_at": job.dispatched_at,
         "is_fastrack": bool(job.is_fastrack),
         "fastrack_requested_date": job.fastrack_requested_date,
+        "revision": job.revision,
+        "version": job.revision,
+        "reopen_history": job.reopen_history or [],
         "file_history": job.file_history or [],
+        "hold_support_history": job.hold_support_history or [],
         "epubcheck_report_filepath": job.epubcheck_report_filepath,
         "epubcheck_report_filename": os.path.basename(job.epubcheck_report_filepath) if job.epubcheck_report_filepath else None,
         "has_history_csv": has_history_csv,
@@ -164,21 +219,8 @@ def download_pdf(job_id: int, db: Session = Depends(get_db)):
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job or not job.pdf_filepath or not os.path.exists(job.pdf_filepath):
         raise HTTPException(status_code=404, detail="PDF not found")
-        
-    # Only track production work start if the job is actually in Production stage
-    if job.current_stage_name == "Production":
-        now_iso = datetime.now(timezone.utc).isoformat()
-        history = dict(job.stage_history) if job.stage_history else {}
-        prod_data = dict(history.get("Production", {}))
-        if not prod_data.get("pdf_downloaded"):
-            prod_data["pdf_downloaded"] = True
-            prod_data["pdf_downloaded_at"] = now_iso
-            history["Production"] = prod_data
-            job.stage_history = history
-            from sqlalchemy.orm.attributes import flag_modified
-            flag_modified(job, "stage_history")
-            db.commit()
 
+    _mark_production_work_started(job, db)
     return FileResponse(path=job.pdf_filepath, filename=job.pdf_filename, media_type='application/pdf')
 
 @router.get("/jobs/{job_id}/download-cover")
@@ -191,25 +233,66 @@ def download_cover(job_id: int, db: Session = Depends(get_db)):
     media_type = 'image/jpeg' if ext in ('.jpg', '.jpeg') else 'image/png' if ext == '.png' else 'application/octet-stream'
     return FileResponse(path=job.cover_filepath, filename=job.cover_filename or "cover.jpg", media_type=media_type)
 
+
+@router.get("/jobs/{job_id}/download-source-zip")
+def download_source_zip(
+    job_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Download Source PDF and Cover Image (when present) bundled as {eisbn}.zip."""
+    import tempfile
+    import zipfile
+
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    has_pdf = bool(job.pdf_filepath and os.path.exists(job.pdf_filepath))
+    has_cover = bool(job.cover_filepath and os.path.exists(job.cover_filepath))
+    if not has_pdf and not has_cover:
+        raise HTTPException(status_code=404, detail="Source PDF and cover image not found on disk")
+
+    eisbn = _resolve_job_eisbn(job) or f"job_{job.id}"
+    zip_filename = f"{eisbn}.zip"
+
+    tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+    tmp_path = tmp_file.name
+    tmp_file.close()
+
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+            if has_pdf:
+                pdf_arcname = job.pdf_filename or os.path.basename(job.pdf_filepath)
+                zipf.write(job.pdf_filepath, pdf_arcname)
+
+            if has_cover:
+                cover_arcname = job.cover_filename or os.path.basename(job.cover_filepath)
+                zipf.write(job.cover_filepath, cover_arcname)
+    except Exception as exc:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise HTTPException(status_code=500, detail=f"Failed to build source ZIP: {exc}")
+
+    _mark_production_work_started(job, db)
+    background_tasks.add_task(os.remove, tmp_path)
+    return FileResponse(
+        path=tmp_path,
+        filename=zip_filename,
+        media_type="application/zip",
+        background=background_tasks,
+    )
+
+
 @router.post("/jobs/{job_id}/start-work")
 def start_work(job_id: int, db: Session = Depends(get_db)):
     """Mark that work on the job in Production has started (e.g. after downloading PDF)."""
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-        
-    if job.current_stage_name == "Production":
-        now_iso = datetime.now(timezone.utc).isoformat()
-        history = dict(job.stage_history) if job.stage_history else {}
-        prod_data = dict(history.get("Production", {}))
-        prod_data["pdf_downloaded"] = True
-        prod_data["pdf_downloaded_at"] = now_iso
-        history["Production"] = prod_data
-        job.stage_history = history
-        from sqlalchemy.orm.attributes import flag_modified
-        flag_modified(job, "stage_history")
-        db.commit()
-        db.refresh(job)
+
+    _mark_production_work_started(job, db, force=True)
+    db.refresh(job)
     return {"message": "Work started", "job": job}
 
 @router.get("/jobs/{job_id}/download-epub")
@@ -263,7 +346,7 @@ def download_history_csv(job_id: int, db: Session = Depends(get_db)):
 def download_dispatch_package(job_id: int, db: Session = Depends(get_db)):
     """
     Builds and downloads the full dispatch package ZIP containing:
-      1. ePub file OR ePDF ({eisbn}_ePub_all.epub)
+      1. ePub file OR ePDF ({eisbn}_1_ePub_all.epub)
       2. history.csv (with WCAG Conformance level)
       3. ACE_report.zip
       4. EPUB-checker_log.txt
@@ -319,7 +402,7 @@ def download_dispatch_package(job_id: int, db: Session = Depends(get_db)):
         elif job.epub_filename:
             eisbn = job.epub_filename.rsplit('.', 1)[0].strip()
 
-    target_epub_entry_name = f"{eisbn}_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
+    target_epub_entry_name = f"{eisbn}_1_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
     target_ace_entry_name = "ACE_report.zip"
     target_epubcheck_entry_name = "EPUB-checker_log.txt"
 
@@ -409,14 +492,7 @@ def get_customer_report(
     
     report = []
     for job in jobs:
-        customer_due = None
-        if job.due_date:
-            customer_due = job.due_date
-            # customer_due = job.due_date + timedelta(days=1)
-        elif job.created_at:
-            is_image = bool(job.pdf_type and "image" in str(job.pdf_type).lower())
-            days = 7 if is_image else 4
-            customer_due = job.created_at + timedelta(days=days)
+        customer_due = job.due_date
 
         report.append({
             "id": job.id,
@@ -440,7 +516,11 @@ def get_customer_report(
             "customer_due_date": customer_due,
             "is_fastrack": bool(job.is_fastrack),
             "fastrack_requested_date": job.fastrack_requested_date,
-            "due_date_history": job.due_date_history
+            "revision": job.revision,
+            "version": job.revision,
+            "reopen_history": job.reopen_history or [],
+            "due_date_history": job.due_date_history,
+            "hold_support_history": job.hold_support_history or []
         })
     return {"jobs": report}
 
@@ -623,6 +703,551 @@ class BodDueDateRequest(BaseModel):
     due_date: str | None
     reason: str
 
+
+class BodHoldSupportRequest(BaseModel):
+    status: str # "Hold", "Support", or "Active"
+    description: str # query reason or resolution notes
+
+
+@router.put("/jobs/{job_id}/hold-support")
+def update_job_hold_support(
+    job_id: int,
+    status: Optional[str] = Form(None),
+    description: Optional[str] = Form(None),
+    files: List[UploadFile] = File(default=[]),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Update job status to Hold, Support, or resolve back to Active with reason, screenshot/file attachments, and history."""
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    target_status = (status or "").strip()
+    valid_statuses = ["Hold", "Support", "Active"]
+    if target_status not in valid_statuses:
+        raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {', '.join(valid_statuses)}")
+
+    desc = (description or "").strip()
+    if not desc:
+        raise HTTPException(status_code=400, detail="Description / query reason or resolution is required.")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    old_status = job.status or "Active"
+    job.status = target_status
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # 1. Update hold_support_history
+    hold_history = list(job.hold_support_history) if job.hold_support_history else []
+
+    # If resolving to Active, save resolution files under the open record's folder if it exists
+    open_record = next((item for item in hold_history if item.get("status") == "Open"), None)
+    if target_status == "Active" and open_record:
+        record_id = open_record.get("id") or f"HS-{job.id}-{len(hold_history)}"
+    else:
+        record_id = f"HS-{job.id}-{len(hold_history) + 1}"
+
+    # Handle attachments (screenshots, images, PDFs, sheets, docs)
+    saved_attachments = []
+    if files:
+        settings = get_settings()
+        upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+        project_name = job.project_name or str(job.id)
+        hold_files_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "hold_attachments", record_id)
+        os.makedirs(hold_files_dir, exist_ok=True)
+
+        allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
+        for upload_file in files:
+            if not upload_file or not upload_file.filename:
+                continue
+            orig_name = os.path.basename(upload_file.filename)
+            _, ext = os.path.splitext(orig_name)
+            if ext.lower() not in allowed_extensions:
+                continue
+
+            safe_filename = f"{record_id}_{orig_name}"
+            dest_path = os.path.join(hold_files_dir, safe_filename)
+            with open(dest_path, "wb") as buffer:
+                shutil.copyfileobj(upload_file.file, buffer)
+
+            file_size = os.path.getsize(dest_path) if os.path.exists(dest_path) else 0
+            saved_attachments.append({
+                "filename": orig_name,
+                "saved_filename": safe_filename,
+                "filepath": dest_path,
+                "size": file_size,
+                "uploaded_at": now_iso
+            })
+
+    if target_status in ["Hold", "Support"]:
+        # If there was an open item of another type or same type, we resolve it first
+        for item in hold_history:
+            if item.get("status") == "Open":
+                item["status"] = "Resolved"
+                item["resolved_at"] = now_iso
+                item["resolved_by"] = full_name
+                item["resolution_notes"] = f"Superceded by {target_status}: {desc}"
+
+        # Create new Hold / Support ticket/record
+        new_record = {
+            "id": record_id,
+            "type": target_status,
+            "status": "Open",
+            "query_reason": desc,
+            "created_by": full_name,
+            "created_at": now_iso,
+            "stage_at_hold": job.current_stage_name,
+            "resolution_notes": None,
+            "resolved_by": None,
+            "resolved_at": None,
+            "attachments": saved_attachments,
+        }
+        hold_history.append(new_record)
+
+        # Unassign the job when placed on Hold or Support
+        job.current_assignee = None
+        history_list = job.assigned_users if isinstance(job.assigned_users, list) else []
+        new_assign_history = list(history_list)
+        new_assign_history.append({
+            "user_id": None,
+            "stage": job.current_stage_name,
+            "time": now_iso,
+            "assigned_by": full_name,
+            "action": f"Unassigned on {target_status}: {desc}"
+        })
+        job.assigned_users = new_assign_history
+        flag_modified(job, "assigned_users")
+
+        # Also clear assignee in current stage_history
+        if job.stage_history:
+            st_history = dict(job.stage_history)
+            if job.current_stage_name in st_history:
+                st_data = dict(st_history[job.current_stage_name])
+                st_data["assignee"] = None
+                st_history[job.current_stage_name] = st_data
+                job.stage_history = st_history
+                flag_modified(job, "stage_history")
+    elif target_status == "Active":
+        # Resolve any currently Open Hold or Support records
+        resolved_any = False
+        for item in hold_history:
+            if item.get("status") == "Open":
+                item["status"] = "Resolved"
+                item["resolved_at"] = now_iso
+                item["resolved_by"] = full_name
+                item["resolution_notes"] = desc
+                if saved_attachments:
+                    existing_att = item.get("resolution_attachments") or []
+                    item["resolution_attachments"] = existing_att + saved_attachments
+                resolved_any = True
+
+        if not resolved_any:
+            # If no open record was found (e.g. legacy), record a resolution entry
+            hold_history.append({
+                "id": record_id,
+                "type": old_status if old_status in ["Hold", "Support"] else "Status Change",
+                "status": "Resolved",
+                "query_reason": "Previously marked as hold/support",
+                "created_by": full_name,
+                "created_at": now_iso,
+                "stage_at_hold": job.current_stage_name,
+                "resolution_notes": desc,
+                "resolved_by": full_name,
+                "resolved_at": now_iso,
+                "resolution_attachments": saved_attachments,
+            })
+
+        # Unassign the job when resolved back to Active (Yet to Start)
+        job.current_assignee = None
+        history_list = job.assigned_users if isinstance(job.assigned_users, list) else []
+        new_assign_history = list(history_list)
+        new_assign_history.append({
+            "user_id": None,
+            "stage": job.current_stage_name,
+            "time": now_iso,
+            "assigned_by": full_name,
+            "action": f"Unassigned on Resolve: {desc}"
+        })
+        job.assigned_users = new_assign_history
+        flag_modified(job, "assigned_users")
+
+        if job.stage_history:
+            st_history = dict(job.stage_history)
+            if job.current_stage_name in st_history:
+                st_data = dict(st_history[job.current_stage_name])
+                st_data["assignee"] = None
+                st_history[job.current_stage_name] = st_data
+                job.stage_history = st_history
+                flag_modified(job, "stage_history")
+
+    job.hold_support_history = hold_history
+    flag_modified(job, "hold_support_history")
+
+    # 2. Also keep timeline entry in due_date_history for unified auditing
+    history_entry = {
+        "field": "Status",
+        "old_status": old_status,
+        "new_status": target_status,
+        "reason": desc,
+        "action": "Resolve" if target_status == "Active" else f"Report {target_status}",
+        "changed_by": full_name,
+        "timestamp": now_iso,
+        "changes": [
+            {
+                "field": "Status",
+                "old": old_status,
+                "new": target_status
+            }
+        ]
+    }
+    due_history = list(job.due_date_history) if job.due_date_history else []
+    due_history.append(history_entry)
+    job.due_date_history = due_history
+    flag_modified(job, "due_date_history")
+
+    db.commit()
+    db.refresh(job)
+
+    return {
+        "status": "success",
+        "job_id": job.id,
+        "new_status": job.status,
+        "hold_support_history": job.hold_support_history,
+        "due_date_history": job.due_date_history
+    }
+
+
+@router.get("/jobs/{job_id}/hold-attachments/{record_id}/{filename}")
+def download_hold_attachment(
+    job_id: int,
+    record_id: str,
+    filename: str,
+    db: Session = Depends(get_db)
+):
+    """Download an attachment uploaded during a Hold / Support ticket."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    project_name = job.project_name or str(job.id)
+    hold_files_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "hold_attachments", record_id)
+
+    safe_target = os.path.basename(filename)
+    dest_path = os.path.join(hold_files_dir, safe_target)
+
+    if not os.path.exists(dest_path):
+        prefixed = f"{record_id}_{safe_target}"
+        dest_path_prefixed = os.path.join(hold_files_dir, prefixed)
+        if os.path.exists(dest_path_prefixed):
+            dest_path = dest_path_prefixed
+
+    # Fallback: if not found directly in record_id folder, search other hold folders for this job
+    if not os.path.exists(dest_path) or not os.path.isfile(dest_path):
+        base_hold_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "hold_attachments")
+        if os.path.exists(base_hold_dir):
+            # Check all subdirectories
+            for sub_dir in os.listdir(base_hold_dir):
+                candidate_dir = os.path.join(base_hold_dir, sub_dir)
+                if os.path.isdir(candidate_dir):
+                    candidate_file = os.path.join(candidate_dir, safe_target)
+                    if os.path.exists(candidate_file) and os.path.isfile(candidate_file):
+                        dest_path = candidate_file
+                        break
+                    # Also try prefixing with sub_dir
+                    candidate_prefixed = os.path.join(candidate_dir, f"{sub_dir}_{safe_target}")
+                    if os.path.exists(candidate_prefixed) and os.path.isfile(candidate_prefixed):
+                        dest_path = candidate_prefixed
+                        break
+
+    if not os.path.exists(dest_path) or not os.path.isfile(dest_path):
+        raise HTTPException(status_code=404, detail="Attachment not found")
+
+    display_name = safe_target
+    if display_name.startswith(f"{record_id}_"):
+        display_name = display_name[len(record_id) + 1:]
+
+    content_type, _ = mimetypes.guess_type(dest_path)
+    viewable_types = {
+        'image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/svg+xml',
+        'application/pdf', 'text/plain'
+    }
+
+    if content_type in viewable_types:
+        ascii_name = display_name.encode('ascii', 'ignore').decode('ascii') or 'file'
+        encoded_name = quote(display_name.encode('utf-8'))
+        headers = {"Content-Disposition": f'inline; filename="{ascii_name}"; filename*=utf-8\'\'{encoded_name}'}
+        return FileResponse(path=dest_path, media_type=content_type, headers=headers)
+
+    return FileResponse(path=dest_path, filename=display_name, media_type=content_type or 'application/octet-stream')
+
+
+class BodReopenRequest(BaseModel):
+    reason: str
+
+
+@router.post("/jobs/{job_id}/reopen")
+def reopen_job(
+    job_id: int,
+    reason: str = Form(...),
+    files: List[UploadFile] = File(default=[]),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """
+    Reopens an already completed job for corrections.
+    Accepts correction reason and optional attachments (image, pdf, excel, docx).
+    Moves the job to QC stage (YTS unassigned) and updates version (R1, R2, ...).
+    """
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    reason_str = (reason or "").strip()
+    if not reason_str:
+        raise HTTPException(status_code=400, detail="Correction Reason is required to reopen the job")
+
+    if job.status != "Completed" and job.current_stage_name != "Archive":
+        raise HTTPException(status_code=400, detail="Only completed jobs can be reopened")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip() if current_user else ""
+    ln = (getattr(current_user, "last_name", None) or "").strip() if current_user else ""
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown")) if current_user else "Unknown"
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # Calculate next version: R1, R2, R3...
+    existing_reopens = list(job.reopen_history) if job.reopen_history else []
+    next_ver_num = len(existing_reopens) + 1
+    new_version = f"R{next_ver_num}"
+
+    # Previous stage/status
+    prev_stage = job.current_stage_name
+    prev_status = job.status
+
+    # Save uploaded files into project directory
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    project_name = job.project_name or str(job.id)
+    reopen_files_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "reopen_attachments", new_version)
+    os.makedirs(reopen_files_dir, exist_ok=True)
+
+    saved_attachments = []
+    allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
+
+    for upload_file in files:
+        if not upload_file or not upload_file.filename:
+            continue
+        orig_name = os.path.basename(upload_file.filename)
+        _, ext = os.path.splitext(orig_name)
+        if ext.lower() not in allowed_extensions:
+            continue
+
+        safe_filename = f"{new_version}_{orig_name}"
+        dest_path = os.path.join(reopen_files_dir, safe_filename)
+        with open(dest_path, "wb") as buffer:
+            shutil.copyfileobj(upload_file.file, buffer)
+
+        file_size = os.path.getsize(dest_path) if os.path.exists(dest_path) else 0
+        saved_attachments.append({
+            "filename": orig_name,
+            "saved_filename": safe_filename,
+            "filepath": dest_path,
+            "size": file_size,
+            "uploaded_at": now_iso
+        })
+
+    # Record in reopen_history
+    reopen_entry = {
+        "revision": new_version,
+        "version": new_version,
+        "reason": reason_str,
+        "reopened_by": full_name,
+        "reopened_at": now_iso,
+        "previous_stage": prev_stage,
+        "previous_status": prev_status,
+        "attachments": saved_attachments
+    }
+    existing_reopens.append(reopen_entry)
+    job.reopen_history = existing_reopens
+    from sqlalchemy.orm.attributes import flag_modified
+    flag_modified(job, "reopen_history")
+
+    job.revision = new_version
+
+    # Move job to stage: QC, status: Active, current_assignee: None (YTS)
+    settings = get_settings()
+    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages = [s.strip() for s in stages_str.split(",")]
+    qc_index = stages.index("QC") if "QC" in stages else 3
+
+    job.current_stage_name = "QC"
+    job.current_stage_index = qc_index
+    job.current_assignee = None
+    job.status = "Active"
+
+    # Preserve previous completed QC stage runs under stage_history without overwriting
+    history = dict(job.stage_history) if job.stage_history else {}
+    qc_data = dict(history.get("QC", {})) if history.get("QC") else {}
+
+    # Extract existing runs list or initialize with the initial run (R0)
+    prev_runs = list(qc_data.get("runs", []))
+    if not prev_runs and qc_data.get("start_time"):
+        # Save original R0 run before resetting
+        prev_runs.append({
+            "version": "R0",
+            "start_time": qc_data.get("start_time"),
+            "end_time": qc_data.get("end_time"),
+            "assignee": qc_data.get("assignee")
+        })
+
+    # Add the current active cycle entry
+    current_run = {
+        "version": new_version,
+        "start_time": now_iso,
+        "end_time": None,
+        "assignee": None
+    }
+    prev_runs.append(current_run)
+
+    # Set QC data with current cycle info and all previous runs preserved
+    qc_data["start_time"] = now_iso
+    qc_data["end_time"] = None
+    qc_data["assignee"] = None
+    qc_data["version"] = new_version
+    qc_data["runs"] = prev_runs
+    history["QC"] = qc_data
+    job.stage_history = history
+    flag_modified(job, "stage_history")
+
+    # Add assignment history entry
+    hist_list = list(job.assigned_users) if job.assigned_users else []
+    hist_list.append({
+        "user_id": None,
+        "stage": "QC",
+        "time": now_iso,
+        "assigned_by": full_name,
+        "action": f"Reopened to QC ({new_version}): {reason}"
+    })
+    job.assigned_users = hist_list
+    flag_modified(job, "assigned_users")
+
+    # Add audit entry in due_date_history
+    audit_entry = {
+        "field": "Reopen",
+        "version": new_version,
+        "old_status": prev_status,
+        "new_status": "Active",
+        "reason": reason_str,
+        "action": f"Reopened ({new_version})",
+        "changed_by": full_name,
+        "timestamp": now_iso,
+        "attachments_count": len(saved_attachments),
+        "changes": [
+            {
+                "field": "Stage",
+                "old": prev_stage,
+                "new": "QC"
+            },
+            {
+                "field": "Status",
+                "old": prev_status,
+                "new": "Active"
+            },
+            {
+                "field": "Revision",
+                "old": job.revision,
+                "new": new_version
+            }
+        ]
+    }
+    due_history = list(job.due_date_history) if job.due_date_history else []
+    due_history.append(audit_entry)
+    job.due_date_history = due_history
+    flag_modified(job, "due_date_history")
+
+    db.commit()
+    db.refresh(job)
+
+    return {
+        "status": "success",
+        "message": f"Job reopened successfully as revision {new_version}",
+        "revision": job.revision,
+        "version": job.revision,
+        "reopen_history": job.reopen_history,
+        "job": {
+            "id": job.id,
+            "revision": job.revision,
+            "version": job.revision,
+            "status": job.status,
+            "current_stage_name": job.current_stage_name,
+            "current_assignee": job.current_assignee,
+            "reopen_history": job.reopen_history,
+            "stage_history": job.stage_history
+        }
+    }
+
+
+@router.get("/jobs/{job_id}/reopen-attachments/{version}/{filename}")
+def download_reopen_attachment(
+    job_id: int,
+    version: str,
+    filename: str,
+    db: Session = Depends(get_db)
+):
+    """Download an attachment uploaded during a job reopen cycle."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    project_name = job.project_name or str(job.id)
+    reopen_files_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "reopen_attachments", version)
+
+    # Sanitize filename
+    safe_target = os.path.basename(filename)
+    dest_path = os.path.join(reopen_files_dir, safe_target)
+
+    # Also search by matching filename without the prefix if needed
+    if not os.path.exists(dest_path):
+        prefixed = f"{version}_{safe_target}"
+        dest_path_prefixed = os.path.join(reopen_files_dir, prefixed)
+        if os.path.exists(dest_path_prefixed):
+            dest_path = dest_path_prefixed
+
+    if not os.path.exists(dest_path) or not os.path.isfile(dest_path):
+        raise HTTPException(status_code=404, detail="Attachment not found")
+
+    display_name = safe_target
+    if display_name.startswith(f"{version}_"):
+        display_name = display_name[len(version) + 1:]
+
+    content_type, _ = mimetypes.guess_type(dest_path)
+    viewable_types = {
+        'image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/svg+xml',
+        'application/pdf', 'text/plain'
+    }
+
+    if content_type in viewable_types:
+        ascii_name = display_name.encode('ascii', 'ignore').decode('ascii') or 'file'
+        encoded_name = quote(display_name.encode('utf-8'))
+        headers = {"Content-Disposition": f'inline; filename="{ascii_name}"; filename*=utf-8\'\'{encoded_name}'}
+        return FileResponse(path=dest_path, media_type=content_type, headers=headers)
+
+    return FileResponse(path=dest_path, filename=display_name, media_type=content_type or 'application/octet-stream')
+
+
 @router.put("/jobs/{job_id}/due-date")
 def update_due_date(
     job_id: int, 
@@ -638,9 +1263,11 @@ def update_due_date(
     new_date = None
     if payload.due_date:
         try:
-            from datetime import datetime
             new_date = datetime.fromisoformat(payload.due_date.replace('Z', '+00:00'))
-            new_date = new_date.replace(tzinfo=None) # Store as naive UTC matching other dates
+            if new_date.tzinfo is None:
+                new_date = new_date.replace(tzinfo=LOCAL_TZ)
+            else:
+                new_date = new_date.astimezone(LOCAL_TZ)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format")
 
@@ -651,7 +1278,8 @@ def update_due_date(
     else:
         full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
 
-    old_str = job.due_date.strftime("%d %b %Y") if job.due_date else None
+    old_due_local = job.due_date.astimezone(LOCAL_TZ) if (job.due_date and job.due_date.tzinfo) else job.due_date
+    old_str = old_due_local.strftime("%d %b %Y") if old_due_local else None
     new_str = new_date.strftime("%d %b %Y") if new_date else None
 
     changes = [
@@ -703,8 +1331,8 @@ def update_job_analysis(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    if job.current_stage_name != "Add job":
-        raise HTTPException(status_code=400, detail="Job analysis can only be updated in 'Add job' stage")
+    if job.current_stage_name != "Job Analysis":
+        raise HTTPException(status_code=400, detail="Job analysis can only be updated in 'Job Analysis' stage")
 
     changes = []
 
@@ -758,19 +1386,23 @@ def update_job_analysis(
             job.eisbn = new_eisbn or None
 
     # 5. Due Date
+    old_due_local = job.due_date.astimezone(LOCAL_TZ) if (job.due_date and job.due_date.tzinfo) else job.due_date
     if payload.due_date is not None and payload.due_date.strip():
         new_due_date = None
         try:
             new_due_date = datetime.fromisoformat(payload.due_date.replace('Z', '+00:00'))
-            new_due_date = new_due_date.replace(tzinfo=None)
+            if new_due_date.tzinfo is None:
+                new_due_date = new_due_date.replace(tzinfo=LOCAL_TZ)
+            else:
+                new_due_date = new_due_date.astimezone(LOCAL_TZ)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format")
 
-        old_ymd = job.due_date.strftime("%Y-%m-%d") if job.due_date else None
+        old_ymd = old_due_local.strftime("%Y-%m-%d") if old_due_local else None
         new_ymd = new_due_date.strftime("%Y-%m-%d") if new_due_date else None
 
         if old_ymd != new_ymd:
-            old_str = job.due_date.strftime("%d %b %Y") if job.due_date else None
+            old_str = old_due_local.strftime("%d %b %Y") if old_due_local else None
             new_str = new_due_date.strftime("%d %b %Y") if new_due_date else None
             changes.append({
                 "field": "Due Date",
@@ -779,20 +1411,20 @@ def update_job_analysis(
             })
             job.due_date = new_due_date
     elif type_changed:
-        calc_due = calculate_bod_due_date(job.pdf_type, job.pdf_page_count, job.created_at)
-        new_due_date = calc_due.replace(tzinfo=None)
-        old_ymd = job.due_date.strftime("%Y-%m-%d") if job.due_date else None
-        new_ymd = new_due_date.strftime("%Y-%m-%d") if new_due_date else None
+        new_due_date = calculate_bod_due_date(job.pdf_type, job.pdf_page_count, job.created_at)
+        new_due_local = new_due_date.astimezone(LOCAL_TZ) if (new_due_date and new_due_date.tzinfo) else new_due_date
+        old_ymd = old_due_local.strftime("%Y-%m-%d") if old_due_local else None
+        new_ymd = new_due_local.strftime("%Y-%m-%d") if new_due_local else None
 
         if old_ymd != new_ymd:
-            old_str = job.due_date.strftime("%d %b %Y") if job.due_date else None
-            new_str = new_due_date.strftime("%d %b %Y") if new_due_date else None
+            old_str = old_due_local.strftime("%d %b %Y") if old_due_local else None
+            new_str = new_due_local.strftime("%d %b %Y") if new_due_local else None
             changes.append({
                 "field": "Due Date",
                 "old": old_str,
                 "new": new_str
             })
-            job.due_date = new_due_date
+            job.due_date = new_due_local
 
     if changes:
         if not payload.due_date_reason or not payload.due_date_reason.strip():
@@ -888,12 +1520,14 @@ def assign_job(
             "action": "Unassigned"
         })
         job.assigned_users = new_history
+        flag_modified(job, "assigned_users")
         
-        history = dict(job.stage_history)
-        stage_data = history.get(job.current_stage_name, {})
+        history = dict(job.stage_history) if job.stage_history else {}
+        stage_data = dict(history.get(job.current_stage_name, {}) or {})
         stage_data["assignee"] = None
         history[job.current_stage_name] = stage_data
         job.stage_history = history
+        flag_modified(job, "stage_history")
         
         db.commit()
         db.refresh(job)
@@ -911,13 +1545,15 @@ def assign_job(
         "assigned_by": assigned_by
     })
     job.assigned_users = new_history
+    flag_modified(job, "assigned_users")
     
     # Update stage history
-    history = dict(job.stage_history)
-    stage_data = history.get(job.current_stage_name, {})
+    history = dict(job.stage_history) if job.stage_history else {}
+    stage_data = dict(history.get(job.current_stage_name, {}) or {})
     stage_data["assignee"] = user_id
     history[job.current_stage_name] = stage_data
     job.stage_history = history
+    flag_modified(job, "stage_history")
     
     db.commit()
     db.refresh(job)
@@ -936,7 +1572,7 @@ def advance_job_stage(job_id: int, background_tasks: BackgroundTasks, db: Sessio
 
 def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Session):
     settings = get_settings()
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
     stages = [s.strip() for s in stages_str.split(",")]
     
     try:
@@ -951,8 +1587,16 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     now_iso = datetime.now(timezone.utc).isoformat()
     history = dict(job.stage_history) if job.stage_history else {}
     current_stage = job.current_stage_name
-    stage_data = history.get(current_stage, {})
+    stage_data = dict(history.get(current_stage, {}) or {})
     stage_data["end_time"] = now_iso
+    if job.current_assignee and not stage_data.get("assignee"):
+        stage_data["assignee"] = job.current_assignee
+    if current_stage == "QC" and "runs" in stage_data:
+        runs = list(stage_data.get("runs", []))
+        if runs:
+            runs[-1]["end_time"] = now_iso
+            runs[-1]["assignee"] = job.current_assignee
+            stage_data["runs"] = runs
     history[current_stage] = stage_data
     
     # If currently at Ready to Dispatch, advancing requires FTP upload success
@@ -969,8 +1613,12 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     job.current_stage_name = new_stage
     
     # Set start time for next stage
-    new_stage_data = history.get(new_stage, {})
+    new_stage_data = dict(history.get(new_stage, {}) or {})
     new_stage_data["start_time"] = now_iso
+
+    # When moving from 'Add job' to 'Job Analysis', recalculate due date from now (move date)
+    if new_stage == "Job Analysis":
+        job.due_date = calculate_bod_due_date(job.pdf_type, job.pdf_page_count, datetime.now(timezone.utc))
     
     from sqlalchemy.orm.attributes import flag_modified
     if new_stage == "Ready to Dispatch":
@@ -1004,8 +1652,8 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
         })
         job.assigned_users = new_history
         flag_modified(job, "assigned_users")
-    elif new_stage == "Production" or current_stage == "QC":
-        # Unassign assignee when moving to Production
+    elif new_stage in ("Production", "QC") or current_stage in ("Production", "QC"):
+        # Unassign assignee when moving to Production or QC so the respective team can pick up fresh
         job.current_assignee = None
         new_stage_data["assignee"] = None
         
@@ -1120,11 +1768,11 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
                 eisbn = job.epub_filename.rsplit('.', 1)[0].strip()
 
         # Target entry names inside the deliverable ZIP:
-        # 1. {eisbn}_ePub_all.epub (or ePDF if only PDF exists)
+        # 1. {eisbn}_1_ePub_all.epub (or ePDF if only PDF exists)
         # 2. history.csv (single-line comma-separated record without line breaks)
         # 3. ACE_report.zip
         # 4. EPUB-checker_log.txt
-        target_epub_entry_name = f"{eisbn}_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
+        target_epub_entry_name = f"{eisbn}_1_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
         target_ace_entry_name = "ACE_report.zip"
         target_epubcheck_entry_name = "EPUB-checker_log.txt"
 
@@ -1160,7 +1808,11 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
             settings.BOD_FTP_USERNAME,
             settings.BOD_FTP_PASSWORD,
             port=getattr(settings, "BOD_FTP_PORT", 21),
-            timeout=getattr(settings, "BOD_FTP_TIMEOUT", 30)
+            timeout=getattr(settings, "BOD_FTP_TIMEOUT", 30),
+            use_tls=getattr(settings, "BOD_FTP_USE_TLS", True),
+            passive=getattr(settings, "BOD_FTP_PASSIVE", True),
+            ssl_verify=getattr(settings, "BOD_FTP_SSL_VERIFY", True),
+            ca_file=getattr(settings, "BOD_FTP_CA_FILE", None) or None
         ) as ftp:
             ftp.ensure_dir(delivery_dir)
             ftp.upload_file(zip_filepath, zip_filename)
@@ -1170,7 +1822,7 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
         return False, f"FTP upload failed: {str(e)}"
 
     # ONLY AFTER FTP SUCCEEDS: Update stage to Archive and status to Completed
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
     stages = [s.strip() for s in stages_str.split(",")]
     archive_index = stages.index("Archive") if "Archive" in stages else len(stages) - 1
 
@@ -1356,9 +2008,34 @@ def upload_epub(
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-        
-    if not file.filename.endswith('.epub'):
-        raise HTTPException(status_code=400, detail="File must be an EPUB")
+
+    upload_filename = os.path.basename(file.filename or "").strip()
+    if not upload_filename.endswith('.epub'):
+        raise HTTPException(status_code=400, detail="File name incorrect. File must be an EPUB (.epub)")
+
+    expected_eisbn = _resolve_job_eisbn(job)
+    expected_filename = f"{expected_eisbn}_1_ePub_all.epub"
+    if not expected_eisbn or upload_filename != expected_filename:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File name incorrect. Expected '{expected_filename}'"
+        )
+
+    # Reject EPUB file if it exceeds 100 MB
+    MAX_EPUB_SIZE_BYTES = 100 * 1024 * 1024  # 100 MB
+    try:
+        file.file.seek(0, os.SEEK_END)
+        file_size = file.file.tell()
+        file.file.seek(0)
+    except Exception:
+        file_size = None
+
+    if file_size is not None and file_size > MAX_EPUB_SIZE_BYTES:
+        size_mb = round(file_size / (1024 * 1024), 2)
+        raise HTTPException(
+            status_code=400,
+            detail=f"EPUB file size ({size_mb} MB) exceeds the maximum allowed limit of 100 MB. Please reduce the file size and try again."
+        )
 
     settings = get_settings()
     upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
@@ -1385,7 +2062,7 @@ def upload_epub(
 
     # If an EPUB already exists for this job, create a backup
     if job.epub_filepath and os.path.exists(job.epub_filepath):
-        timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        timestamp_str = get_local_now().strftime("%Y%m%d_%H%M%S")
         old_basename = os.path.basename(job.epub_filepath)
         name_no_ext, ext = os.path.splitext(old_basename)
         if not ext:
@@ -1402,14 +2079,14 @@ def upload_epub(
             logger.info(f"Backed up existing EPUB to {backup_path}")
             
             # Record in job.file_history
-            now_iso = datetime.now(timezone.utc).isoformat()
+            now_iso = get_local_iso()
             file_hist = list(job.file_history or [])
             file_hist.append({
                 "action": "reupload_backup",
                 "original_filename": old_basename,
                 "backup_filename": backup_filename,
                 "backup_filepath": backup_path,
-                "new_filename": file.filename,
+                "new_filename": upload_filename,
                 "user": user_identifier,
                 "timestamp": now_iso,
                 "stage": job.current_stage_name or "QC",
@@ -1418,12 +2095,12 @@ def upload_epub(
         except Exception as e:
             logger.warning(f"Could not backup existing EPUB before upload: {e}")
     
-    local_path = os.path.join(project_dir, file.filename)
+    local_path = os.path.join(project_dir, upload_filename)
     
     with open(local_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
-    job.epub_filename = file.filename
+    job.epub_filename = upload_filename
     job.epub_filepath = local_path
     
     # Clean up any previously extracted EPUB validator files & project records
@@ -1450,42 +2127,22 @@ def upload_epub(
         logger.warning(f"Could not reset existing EPUB validator data on reupload: {e}")
 
     now_iso = datetime.now(timezone.utc).isoformat()
-    history = dict(job.stage_history)
+    history = dict(job.stage_history or {})
     
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Production,QC,Ready to Dispatch,Archive"
-    stages = [s.strip() for s in stages_str.split(",")]
-    
-    qc_index = stages.index("QC") if "QC" in stages else 2
-    
-    # Auto-advance directly to QC if not already there or past it
-    if job.current_stage_index < qc_index:
-        # End current stage
-        current_stage = job.current_stage_name
-        stage_data = history.get(current_stage, {})
-        stage_data["end_time"] = now_iso
-        history[current_stage] = stage_data
-        
-        # Advance directly to QC
-        job.current_stage_index = qc_index
-        job.current_stage_name = "QC"
-        
-        # Set start time for QC
-        new_stage_data = history.get("QC", {})
-        new_stage_data["start_time"] = now_iso
-        history["QC"] = new_stage_data
-        
-        # Unassign the job
-        job.current_assignee = None
-        
-        # Send email
-        if settings.BOD_MANAGER_EMAIL:
-            send_bod_qc_ready_email(settings.BOD_MANAGER_EMAIL, job.project_name, job.epub_filename or job.pdf_filename)
-            
+    # Record upload in stage history
+    current_stage = job.current_stage_name or "Production"
+    stage_data = history.get(current_stage, {})
+    stage_data["epub_uploaded_at"] = now_iso
+    stage_data["epub_filename"] = file.filename
+    history[current_stage] = stage_data
+
+    # Do NOT auto-advance to QC on upload. The user remains in Production to open the EPUB Validator,
+    # inspect and fix issues, and explicitly click 'Complete Production' when finished.
     job.stage_history = history
     db.commit()
     db.refresh(job)
     
-    return {"message": "EPUB uploaded and moved to QC", "job": job}
+    return {"message": "EPUB uploaded successfully", "job": job}
 
 
 @router.post("/jobs/{job_id}/upload-cover")
@@ -1521,9 +2178,15 @@ def upload_cover(
     if not user_identifier:
         user_identifier = job.current_assignee or "System"
 
+    existing_cover_filename = (
+        (job.cover_filename or "").strip()
+        or (os.path.basename(job.cover_filepath) if job.cover_filepath else "")
+    )
+    uploaded_cover_filename = os.path.basename(file.filename or "").strip()
+
     # Backup existing cover if present
     if job.cover_filepath and os.path.exists(job.cover_filepath):
-        timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        timestamp_str = get_local_now().strftime("%Y%m%d_%H%M%S")
         old_basename = os.path.basename(job.cover_filepath)
         name_no_ext, old_ext = os.path.splitext(old_basename)
         backup_filename = f"{name_no_ext}_{re.sub(r'[^a-zA-Z0-9_-]', '_', user_identifier)}_{timestamp_str}{old_ext}"
@@ -1536,7 +2199,8 @@ def upload_cover(
         except Exception as e:
             logger.warning(f"Could not backup existing cover image: {e}")
 
-    cover_filename = file.filename
+    # Preserve existing cover filename when replacing; use uploaded filename for first-time upload
+    cover_filename = existing_cover_filename or uploaded_cover_filename
     target_cover_path = os.path.join(project_dir, cover_filename)
     with open(target_cover_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
@@ -1551,6 +2215,7 @@ def upload_cover(
     file_hist.append({
         "action": "upload_cover",
         "cover_filename": cover_filename,
+        "uploaded_filename": uploaded_cover_filename,
         "cover_filepath": target_cover_path,
         "user": user_identifier,
         "timestamp": now_iso,
@@ -1626,7 +2291,7 @@ def create_job(
     except Exception as e:
         logger.error(f"Failed to extract page count and type for {file.filename}: {e}")
         
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
     stages = [s.strip() for s in stages_str.split(",")]
     first_stage = stages[0]
     
@@ -1847,7 +2512,7 @@ def sync_qc_reports_and_complete(
     before_dir = os.path.join(bod_project_dir, "_before")
     os.makedirs(before_dir, exist_ok=True)
 
-    timestamp_suffix = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    timestamp_suffix = get_local_now().strftime("%Y%m%d_%H%M%S")
 
     # Move current EPUB to _before if exists
     if job.epub_filepath and os.path.exists(job.epub_filepath):
@@ -1924,31 +2589,21 @@ def sync_qc_reports_and_complete(
     except Exception as e:
         logger.warning(f"EPUBCheck report sync skipped: {e}")
 
-    # 5. Generate history.csv for the job
+    # 5. Generate history.csv for the job (especially important for QC and dispatch)
     try:
         generate_bod_history_csv(job, bod_project_dir)
         logger.info(f"Generated history.csv for job {job.id} ({job.project_name})")
     except Exception as e:
-        logger.warning(f"Could not generate history.csv during QC complete: {e}")
+        logger.warning(f"Could not generate history.csv during stage complete: {e}")
 
     db.commit()
     db.refresh(job)
 
-    # 6. Advance stage to Ready to Dispatch if in QC & auto-assign to BOD Manager
-    if job.current_stage_name == "QC":
-        _advance_job_logic(job, background_tasks, db)
-    else:
-        from app.domains.auth.models import User
-        settings = get_settings()
-        manager_email = getattr(settings, "BOD_MANAGER_EMAIL", None)
-        manager_user = None
-        if manager_email:
-            manager_user = db.query(User).filter(User.email.ilike(manager_email.strip())).first()
-        manager_assignee = manager_user.username if manager_user else (manager_email or "System")
-
-        job.current_assignee = manager_assignee
-        db.commit()
-        db.refresh(job)
+    # 6. Advance stage according to current stage
+    # If in Production: Advance to QC (unassigning production user so QC can pick up)
+    # If in QC: Advance to Ready to Dispatch (auto-assigning to BOD Manager)
+    current_stage = job.current_stage_name
+    _advance_job_logic(job, background_tasks, db)
 
     # Also unassign the EPUB Validator project record
     from app.domains.post_prod.epub_validator.models import EvProject
@@ -1958,10 +2613,59 @@ def sync_qc_reports_and_complete(
     ).first()
     if ev_proj:
         ev_proj.assignee = None
+        # When Production completes, reset the validator status and clear cached reports in DB
+        # so that when the QC specialist opens the EPUB Validator, they generate fresh reports
+        # rather than reusing the old Production report.
+        # NOTE: file_mappings, language, and project history are PRESERVED!
+        if current_stage == "Production":
+            ev_proj.status = "uploaded"
+            ev_proj.validation_status = None
+            ev_proj.latest_validation_file = None
         db.commit()
+
+    # When moving from Production to QC, clean out the validator's report/cache subfolders
+    # (ace, epubcheck, validations, output, summary_cache.json) on disk so QC runs afresh.
+    # The extracted EPUB files and the DB record (including file_mappings) are completely preserved,
+    # so QC will NOT be prompted for file mapping again!
+    if current_stage == "Production":
+        try:
+            for sub in ["ace", "epubcheck", "validations", "output"]:
+                p = os.path.join(validator_project_dir, sub)
+                if os.path.exists(p):
+                    shutil.rmtree(p, ignore_errors=True)
+            summary_json = os.path.join(validator_project_dir, "summary_cache.json")
+            if os.path.exists(summary_json):
+                os.remove(summary_json)
+            logger.info(f"Cleared Production validation caches for '{folder_name}' to ensure fresh QC run")
+        except Exception as e:
+            logger.warning(f"Could not clear validator report subfolders for '{folder_name}': {e}")
+
+    if current_stage == "Production":
+        msg = "Production completed! Verified EPUB and reports stored in BOD folder, backup created, and job moved to QC."
+    elif current_stage == "QC":
+        msg = "QC completed! Verified EPUB and reports stored in BOD folder, backup created, and job moved to Ready to Dispatch."
+    else:
+        msg = f"Stage '{current_stage}' completed and advanced to '{job.current_stage_name}'."
 
     return {
         "status": True,
-        "message": "EPUB and QC reports updated to BOD folder, old files archived to _before, stage moved to Ready to Dispatch, and job unassigned.",
+        "message": msg,
         "job": job
     }
+
+
+@router.post("/send-daily-summary")
+def trigger_daily_summary(
+    date: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    """
+    Manually triggers the daily BOD Job Receipt Summary email for a given date (default today).
+    """
+    from app.domains.books_on_demand.tasks import send_bod_daily_receipt_summary
+    try:
+        res = send_bod_daily_receipt_summary(target_date_str=date)
+        return {"status": True, "data": res}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+

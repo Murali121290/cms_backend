@@ -1,17 +1,18 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
   ArrowLeft, ChevronRight,
   Calendar, Clock, Zap, BookOpen, AlertCircle, CheckCircle2, AlertTriangle,
-  RotateCcw, Layers, User, BookMarked, Info, Edit2, Plus, Bookmark, Mail, Send, Truck, Search, Trash2
+  RotateCcw, Layers, User, BookMarked, Info, Edit2, Plus, Bookmark, Search, Trash2,
+  Download, Upload
 } from 'lucide-react'
 import { ViewSwitcher } from '@/components/ui/ViewSwitcher'
 import { useViewMode } from '@/hooks/useViewMode'
 import { projectsApi } from '@/api/projects'
 import type { Project } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
-import type { Chapter, BulkTransitionConfigResponse } from '@/api/chapters'
+import type { Chapter } from '@/api/chapters'
 import { workflowsApi } from '@/api/workflows'
 import type { WorkflowStage } from '@/api/workflows'
 import { usersApi } from '@/api/users'
@@ -24,12 +25,23 @@ import { FullPageSpinner, Spinner } from '@/components/ui/Spinner'
 import { uiPaths } from '@/utils/appPaths'
 import { useStylesheetsQuery } from '@/features/stylesheets/useStylesheetsQuery'
 import { ProjectInfoModal } from './ProjectInfoModal'
+import { ProjectBookMapModal } from './ProjectBookMapModal'
 import { Modal } from '@/components/ui/Modal'
 import { UploadZone } from '@/components/ui/UploadZone'
 import { getApiErrorMessage } from '@/api/client'
 import { uploadChapterFiles } from '@/api/files'
 import { useRBAC } from '@/hooks/useRBAC'
 import { ROLE_PERMISSIONS } from '@/config/rbacConfig'
+import { BulkDownloadModal } from '@/features/projects/bulk/BulkDownloadModal'
+import { ProjectBulkUploadModal } from '@/features/projects/bulk/ProjectBulkUploadModal'
+import { workspaceApi } from '@/features/workspace/api'
+import type { PickerPerson } from '@/features/workspace/components/AssigneePicker'
+import { GroupMoves } from '@/features/workspace/components/GroupMoves'
+import { CustodyBadge } from '@/features/workspace/components/Primitives'
+import { CUSTODY } from '@/features/workspace/constants'
+import type { CustodyStatus, ProjectTaskRow, WorkspaceItem } from '@/features/workspace/types'
+import { toDayKey } from '@/features/workspace/utils/dates'
+import { bulkActionsFor } from '@/features/workspace/utils/moves'
 
 interface FinalDeliveryFile {
   id: number
@@ -75,20 +87,52 @@ function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
 
 type StageInfo = { due: string; sla: number | null }
 
+function getLocalTodayStr(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function extractDueDateStr(due: string | null | undefined): string {
+  if (!due) return ''
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(due.trim())
+  if (isoMatch) return isoMatch[1]
+  const parsed = new Date(due)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`
+}
+
 function isDelayed(ch: Chapter, plannedDueDates?: Map<string, StageInfo>): boolean {
   if (ch.status === 'complete') return false
   const due = (ch.stage_name && plannedDueDates)
     ? (plannedDueDates.get(`${ch.chapters}||${ch.stage_name}`)?.due ?? ch.due_date)
     : ch.due_date
-  return !!due && new Date(due) < new Date()
+  const dueStr = extractDueDateStr(due)
+  return !!dueStr && dueStr < getLocalTodayStr()
 }
 
 // Effective due = planned_end_date for the chapter's current stage (dynamic), falling back to chapter.due_date
 function getEffectiveDue(ch: Chapter, plannedDueDates: Map<string, StageInfo>): { due: string | null; delayed: boolean } {
   const info = ch.stage_name ? plannedDueDates.get(`${ch.chapters}||${ch.stage_name}`) : undefined
   const due = info?.due ?? ch.due_date
-  const delayed = !!due && ch.status !== 'complete' && new Date(due) < new Date()
+  const dueStr = extractDueDateStr(due)
+  const delayed = !!dueStr && ch.status !== 'complete' && dueStr < getLocalTodayStr()
   return { due, delayed }
+}
+
+/** chapter||stage → planned due date of the first-created stages_details row (the planner's date). */
+function buildDueDateMap(details: { chapters: string; stage_name: string; planned_end_date?: string | null; sla?: number | null; created_at: string }[]): Map<string, StageInfo> {
+  const sorted = [...details].sort(
+    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+  )
+  const dueDateMap = new Map<string, StageInfo>()
+  for (const d of sorted) {
+    if (!d.planned_end_date) continue
+    const key = `${d.chapters}||${d.stage_name}`
+    if (dueDateMap.has(key)) continue
+    const due = d.planned_end_date.split('T')[0]
+    dueDateMap.set(key, { due, sla: d.sla } as StageInfo)
+  }
+  return dueDateMap
 }
 
 function formatDate(d: string | null | undefined): string {
@@ -106,9 +150,9 @@ function statusMeta(status: string): { cls: string; label: string } {
   }
 }
 
-function cardBorderCls(ch: Chapter): string {
+function cardBorderCls(ch: Chapter, plannedDueDates?: Map<string, StageInfo>): string {
   if (ch.status === 'complete') return 'border-l-4 border-l-emerald-500'
-  if (isDelayed(ch)) return 'border-l-4 border-l-red-500'
+  if (isDelayed(ch, plannedDueDates)) return 'border-l-4 border-l-red-500'
   if (ch.priority === 'Fast Track') return 'border-l-4 border-l-purple-500'
   if (ch.status === 'In-progress') return 'border-l-4 border-l-amber-400'
   if (ch.status === 'Hold') return 'border-l-4 border-l-slate-400'
@@ -153,12 +197,12 @@ function normalizeRole(role: string): string {
   return role.toLowerCase().replace(/\s+/g, '')
 }
 
-// True if `userRole` should be assignable/highlighted for `stageName`, given the
-// stage → role-name mapping fetched from stagesApi. Stages with no roles mapped
-// impose no restriction (fail open) so untouched stages keep working as before.
+// True if a user with `userRole` may be assigned to `stageName`: their Role (User Management)
+// must be one of the stage's Roles (Stage Management) — no exceptions, the server enforces the
+// same rule. Stages with no roles mapped impose no restriction (fail open).
 function isRoleAllowedForStage(userRole: string, stageName: string | null | undefined, stageRolesMap: Map<string, string[]>): boolean {
   if (!userRole) return false
-  if (isPrivilegedRole(userRole)) return true
+  if (normalizeRole(userRole) === 'admin') return true // Admin role: every stage
   if (!stageName) return true
   const stageRoles = stageRolesMap.get(stageName)
   if (!stageRoles || stageRoles.length === 0) return true
@@ -511,101 +555,6 @@ function FilterAssigneeDropdown({
   )
 }
 
-function StageSelectDropdown({
-  value,
-  onChange,
-  stages,
-  placeholder = 'Select stage...'
-}: {
-  value: string
-  onChange: (val: string) => void
-  stages: string[]
-  placeholder?: string
-}) {
-  const [isOpen, setIsOpen] = useState(false)
-  const popoverRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    function onClickOutside(e: MouseEvent) {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    if (isOpen) document.addEventListener('mousedown', onClickOutside)
-    return () => document.removeEventListener('mousedown', onClickOutside)
-  }, [isOpen])
-
-  const currentDisplay = value || placeholder
-
-  return (
-    <div className="relative flex items-center" ref={popoverRef}>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation()
-          setIsOpen(prev => !prev)
-        }}
-        className={`flex items-center justify-between min-w-[140px] text-xs bg-card border rounded-lg pl-3 pr-8 py-1.5 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 transition-colors ${isOpen ? 'border-primary ring-1 ring-primary/40' : 'border-border'} cursor-pointer shadow-sm hover:shadow-md`}
-        title={currentDisplay}
-      >
-        <span className="flex items-center flex-1 min-w-0 overflow-hidden">
-          <span className="truncate leading-tight block w-full text-left">{currentDisplay}</span>
-        </span>
-        <span className="pointer-events-none absolute right-2.5 text-muted transition-transform duration-200 flex-shrink-0" style={{ transform: isOpen ? 'rotate(180deg)' : 'none' }}>▾</span>
-      </button>
-
-      {isOpen && (
-        <div className="absolute top-[calc(100%+8px)] left-0 min-w-[180px] bg-card border border-border shadow-[0_12px_40px_-8px_rgba(0,0,0,0.15)] rounded-xl py-1.5 z-[100] max-h-64 flex flex-col backdrop-blur-3xl ring-1 ring-black/5 animate-in fade-in slide-in-from-top-2 duration-200">
-          <div className="px-1.5 pb-1 mb-1 border-b border-border/50 shrink-0">
-            <button
-              type="button"
-              className="w-full text-left px-2.5 py-1.5 text-[11px] text-muted-foreground hover:bg-muted/40 hover:text-foreground rounded-md transition-all flex items-center gap-2 group"
-              onClick={(e) => {
-                e.stopPropagation()
-                setIsOpen(false)
-                if (value !== '') onChange('')
-              }}
-            >
-              <div className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${value === '' ? 'text-primary' : 'text-transparent'}`}>
-                {value === '' && <CheckCircle2 size={12} strokeWidth={3} />}
-              </div>
-              <span className="group-hover:translate-x-0.5 transition-transform duration-200">{placeholder}</span>
-            </button>
-          </div>
-
-          <div className="px-1.5 flex flex-col gap-0.5 overflow-y-auto">
-            {stages.map(s => {
-              const isSelected = value === s
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  className={`w-full text-left px-2.5 py-1.5 text-[11px] transition-all rounded-md flex items-center gap-2 group ${isSelected
-                    ? 'bg-primary/10 text-primary font-medium'
-                    : 'text-foreground hover:bg-muted/40'
-                    }`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setIsOpen(false)
-                    if (value !== s) onChange(s)
-                  }}
-                >
-                  <div className={`w-4 h-4 rounded flex items-center justify-center shrink-0 transition-colors ${isSelected ? 'text-primary' : 'text-transparent'
-                    }`}>
-                    {isSelected && <CheckCircle2 size={12} strokeWidth={3} />}
-                    {!isSelected && <Layers size={12} strokeWidth={2} className="opacity-0 group-hover:opacity-40 text-muted-foreground transition-opacity" />}
-                  </div>
-                  <span className={`truncate transition-transform duration-200 ${!isSelected && 'group-hover:translate-x-0.5'}`}>{s}</span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
 // ── Chapter Card ───────────────────────────────────────────────────────────────
 
 interface ChapterCardProps {
@@ -613,17 +562,79 @@ interface ChapterCardProps {
   users: AppUser[]
   plannedDueDates: Map<string, StageInfo>
   stageRolesMap: Map<string, string[]>
+  stageDetails?: any[]
   onAssigneeChange: (chapter: Chapter, val: string) => Promise<boolean>
   onViewDetails: (chapter: Chapter) => void
+  onOpenDelaySummary?: (chapter: Chapter) => void
   onDelete?: (chapter: Chapter) => void
   canDelete?: boolean
+  /** The chapter's task in its current stage (custody + notes). */
+  task?: ProjectTaskRow
+  /** Group selection: undefined = no checkbox (the viewer has no group move on this chapter). */
+  selected?: boolean
+  onToggleSelect?: (on: boolean) => void
+  /** Direct-move stage: open the Move-to-next-stage dialog for this chapter. */
+  onMove?: () => void
 }
 
-function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, onAssigneeChange, onViewDetails, onDelete, canDelete }: ChapterCardProps) {
+function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove }: ChapterCardProps) {
   const [updating, setUpdating] = useState(false)
 
   const status = statusMeta(chapter.status)
   const { due: effectiveDue, delayed } = getEffectiveDue(chapter, plannedDueDates)
+
+  // Compute delayed stages for this chapter (only previous completed stages and current active stage)
+  const delayedStagesList = useMemo(() => {
+    if (!stageDetails || stageDetails.length === 0) return []
+    const todayStr = getLocalTodayStr()
+    const chDetails = stageDetails.filter((d: any) => d.chapters === chapter.chapters)
+    const sorted = [...chDetails].sort((a: any, b: any) => (a.id || 0) - (b.id || 0))
+
+    // Determine current active stage index:
+    // First stage matching chapter.stage_name, or first uncompleted stage
+    let activeIdx = -1
+    if (chapter.stage_name) {
+      activeIdx = sorted.findIndex(s => s.stage_name?.trim().toLowerCase() === chapter.stage_name?.trim().toLowerCase())
+    }
+    if (activeIdx === -1) {
+      activeIdx = sorted.findIndex(s => {
+        const st = (s.stage_status || '').toLowerCase()
+        return st !== 'completed' && st !== 'complete' && !s.actual_end_date
+      })
+    }
+    if (activeIdx === -1) {
+      activeIdx = sorted.length - 1
+    }
+
+    const list: { stageName: string; delayDays: number; wasCompletedWithDelay: boolean }[] = []
+    sorted.forEach((s, idx) => {
+      // Ignore future stages (stages occurring after the current active stage)
+      if (idx > activeIdx) return
+
+      const sEnd = s.planned_end_date ? s.planned_end_date.split('T')[0] : ''
+      const aEnd = s.actual_end_date ? s.actual_end_date.split('T')[0] : ''
+      const isCompleted = Boolean(aEnd || (s.stage_status || '').toLowerCase() === 'completed')
+
+      if (isCompleted && sEnd && aEnd && aEnd > sEnd) {
+        // Previous stage completed with delay
+        const diff = Math.floor((new Date(aEnd).getTime() - new Date(sEnd).getTime()) / (1000 * 60 * 60 * 24))
+        list.push({
+          stageName: s.stage_name,
+          delayDays: Math.max(1, diff),
+          wasCompletedWithDelay: true,
+        })
+      } else if (!isCompleted && idx === activeIdx && sEnd && sEnd < todayStr) {
+        // Current active stage is overdue
+        const diff = Math.floor((new Date(todayStr).getTime() - new Date(sEnd).getTime()) / (1000 * 60 * 60 * 24))
+        list.push({
+          stageName: s.stage_name,
+          delayDays: Math.max(1, diff),
+          wasCompletedWithDelay: false,
+        })
+      }
+    })
+    return list
+  }, [stageDetails, chapter.chapters, chapter.stage_name])
 
   async function handleAssignee(val: string) {
     setUpdating(true)
@@ -632,12 +643,21 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, onAssigne
   }
 
   return (
-    <div className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md ${cardBorderCls(chapter)}`}>
+    <div className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md ${cardBorderCls(chapter, plannedDueDates)} ${selected ? 'ring-2 ring-primary' : ''}`}>
 
       {/* Header */}
       <div className="px-4 pt-3.5 pb-2.5">
         <div className="flex items-start justify-between gap-2 mb-1">
-          <div className="min-w-0 cursor-pointer" onClick={() => onViewDetails(chapter)}>
+          {selected !== undefined && (
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={e => onToggleSelect?.(e.target.checked)}
+              aria-label={`Select ${chapter.chapter_title || chapter.chapters}`}
+              className="mt-0.5 size-4 flex-shrink-0 cursor-pointer accent-primary"
+            />
+          )}
+          <div className="min-w-0 flex-1 cursor-pointer" onClick={() => onViewDetails(chapter)}>
             <div className="flex items-center gap-1.5">
               <p className="text-xs font-bold text-primary uppercase tracking-wide hover:underline">{chapter.chapters}</p>
               {(chapter.revision ?? 1) > 1 && (
@@ -657,7 +677,11 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, onAssigne
                   {chapter.stage_name}
                 </span>
               )}
-              <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${status.cls}`}>{status.label}</span>
+              {task ? (
+                <CustodyBadge status={task.item.custody_status} direct={task.item.direct_move} />
+              ) : (
+                <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${status.cls}`}>{status.label}</span>
+              )}
               {canDelete && onDelete && (
                 <button
                   type="button"
@@ -670,13 +694,27 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, onAssigne
               )}
             </div>
             {delayed && (
-              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200">
-                <AlertCircle size={8} /> Delayed
-              </span>
+              <div className="flex flex-col items-end">
+                <span
+                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200"
+                >
+                  <AlertCircle size={8} /> Delayed
+                </span>
+                {(() => {
+                  const currentOverdue = delayedStagesList.find(ds => !ds.wasCompletedWithDelay)
+                  return currentOverdue ? (
+                    <span className="text-[10px] font-medium text-red-600 dark:text-red-400 mt-0.5 whitespace-nowrap">
+                      {currentOverdue.delayDays} day{currentOverdue.delayDays > 1 ? 's' : ''} overdue
+                    </span>
+                  ) : null
+                })()}
+              </div>
             )}
-            {!delayed && Object.keys(chapter.delayed_stages ?? {}).length > 0 && (
-              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200">
-                <AlertCircle size={8} /> {Object.keys(chapter.delayed_stages!).length} stage{Object.keys(chapter.delayed_stages!).length > 1 ? 's' : ''} delayed
+            {!delayed && delayedStagesList.length > 0 && (
+              <span
+                className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200"
+              >
+                <AlertCircle size={8} /> {delayedStagesList.length} stage{delayedStagesList.length > 1 ? 's' : ''} delayed
               </span>
             )}
           </div>
@@ -791,6 +829,46 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, onAssigne
         </div>
       )}
 
+      {/* Delayed Stages Breakdown directly on the card (only shows previous stages completed late) */}
+      {(() => {
+        const completedWithDelayList = delayedStagesList.filter(ds => ds.wasCompletedWithDelay)
+        if (completedWithDelayList.length === 0) return null
+
+        return (
+          <div className="mx-4 my-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs">
+            <div className="flex items-center gap-1.5 font-bold text-amber-700 dark:text-amber-300 mb-1.5">
+              <AlertCircle size={13} className="flex-shrink-0" />
+              <span>Delay Summary</span>
+            </div>
+            <ul className="space-y-1 pl-1">
+              {completedWithDelayList.map((ds, idx) => (
+                <li key={idx} className="flex items-start gap-1.5 text-[11px] leading-tight text-amber-800 dark:text-amber-200">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 mt-1 flex-shrink-0" />
+                  <span>
+                    <strong className="font-semibold text-text">{ds.stageName}</strong>:{' '}
+                    <span className="text-amber-700 dark:text-amber-400 font-medium">
+                      Completed with {ds.delayDays} day{ds.delayDays > 1 ? 's' : ''} delay
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      })()}
+
+      {/* Custody notes: what the assignee handed back / what the reviewer asked to fix */}
+      {task?.item.custody_status === 'returned_for_review' && task.item.handback_notes && (
+        <p className="mx-4 mb-2 rounded-lg border-l-[3px] border-l-violet-500 bg-background px-2 py-1.5 text-[11px] text-muted line-clamp-3">
+          <b className="text-text">Handed back:</b> {task.item.handback_notes}
+        </p>
+      )}
+      {task?.item.custody_status === 'in_progress' && task.item.rework_count > 0 && task.item.rework_notes && (
+        <p className="mx-4 mb-2 rounded-lg border-l-[3px] border-l-amber-500 bg-background px-2 py-1.5 text-[11px] text-muted line-clamp-3">
+          <b className="text-text">Rework ×{task.item.rework_count}:</b> {task.item.rework_notes}
+        </p>
+      )}
+
       {/* Fields */}
       <div className="px-4 pb-3 space-y-1.5 text-xs flex-1">
 
@@ -798,7 +876,42 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, onAssigne
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <User size={11} className="text-muted flex-shrink-0" />
-            <AssigneeSelect value={chapter.current_assignee_name} users={users} onChange={handleAssignee} disabled={updating} updating={updating} stageName={chapter.stage_name} stageRolesMap={stageRolesMap} />
+            {task ? (
+              // Direct-move stage: no worker/QA — the stage owner just moves it on.
+              task.item.direct_move ? (
+                selected !== undefined && onMove ? (
+                  <button type="button" onClick={onMove} className="text-[11px] font-semibold text-primary hover:underline">
+                    Move to {task.item.next_stage ?? 'next stage'} →
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-muted italic">In stage · direct move</span>
+                )
+              ) :
+              // Workspace-run chapter: worker + QA are set together (tick → Assign), so the QA person is never skipped.
+              task.item.custody_status === 'unassigned' ? (
+                selected !== undefined ? (
+                  <button
+                    type="button"
+                    onClick={() => onToggleSelect?.(true)}
+                    title="Selects this chapter — then use “Assign to…” in the bar below to pick the worker and QA person"
+                    className="text-[11px] font-semibold text-primary hover:underline"
+                  >
+                    Assign worker + QA
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-muted italic">Unassigned</span>
+                )
+              ) : (
+                <span className="flex flex-col text-[11px] leading-tight">
+                  <span><span className="text-muted">Worker:</span> <span className="text-text">{getUserDisplayName(task.item.assignee_name, users)}</span></span>
+                  {task.item.qa_assignee && (
+                    <span><span className="text-muted">QA:</span> <span className="text-text">{getUserDisplayName(task.item.qa_assignee, users)}</span></span>
+                  )}
+                </span>
+              )
+            ) : (
+              <AssigneeSelect value={chapter.current_assignee_name} users={users} onChange={handleAssignee} disabled={updating} updating={updating} stageName={chapter.stage_name} stageRolesMap={stageRolesMap} />
+            )}
           </div>
           <div className="flex items-center gap-1 flex-shrink-0">
             <Calendar size={11} className={delayed ? 'text-red-500' : 'text-muted'} />
@@ -824,8 +937,11 @@ export function ProjectWorkflow() {
   const { roles, viewer, canAccess } = useRBAC()
   const showBatchButtons = roles.some(role => {
     const r = role.toLowerCase()
-    return r === 'admin' || r === 'xml operator' || r === 'xml manager'
+    return r === 'admin' || r === 'xml operator' || r === 'xml manager' || isPrivilegedRole(role)
   })
+
+  const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false)
+  const [bulkUploadOpen, setBulkUploadOpen] = useState(false)
 
   const [project, setProject] = useState<Project | null>(null)
   const [chapters, setChapters] = useState<Chapter[]>([])
@@ -838,6 +954,8 @@ export function ProjectWorkflow() {
   const [combineSelectedChapterIds, setCombineSelectedChapterIds] = useState<Set<number>>(new Set())
   const [users, setUsers] = useState<AppUser[]>([])
   const [plannedDueDates, setPlannedDueDates] = useState<Map<string, StageInfo>>(new Map())
+  const [allStageDetails, setAllStageDetails] = useState<any[]>([])
+  const [delayModalChapter, setDelayModalChapter] = useState<Chapter | null>(null)
   // Maps WMS chapter number (e.g. "01") → CMS chapter DB id for correct navigation
   const [cmsChapterIdMap, setCmsChapterIdMap] = useState<Map<string, number>>(new Map())
   const [loading, setLoading] = useState(true)
@@ -845,6 +963,7 @@ export function ProjectWorkflow() {
 
   const [isInfoOpen, setIsInfoOpen] = useState(false)
   const [isEditOpen, setIsEditOpen] = useState(false)
+  const [isBookMapOpen, setIsBookMapOpen] = useState(false)
 
 
   const stylesheetsQuery = useStylesheetsQuery(id || null)
@@ -877,23 +996,16 @@ export function ProjectWorkflow() {
   const [filterAssignee, setFilterAssignee] = useState('')
   const [filterStage, setFilterStage] = useState('')
   const [filterStatus, setFilterStatus] = useState('')
+  // Group moves: custody of each chapter's current-stage task (Unassigned → In progress → Review → Ready).
+  const [filterCustody, setFilterCustody] = useState<CustodyStatus | 'direct' | ''>('')
+  const [groupSelected, setGroupSelected] = useState<Set<number>>(new Set()) // task (stages_details) ids
+  const tasksQuery = useQuery({
+    queryKey: ['project-tasks', id],
+    queryFn: () => workspaceApi.projectTasks(id),
+    enabled: Boolean(id),
+  })
 
-  const [bulkStage, setBulkStage] = useState('')
-  const [bulkAssignee, setBulkAssignee] = useState('')
-  const [bulkAssigning, setBulkAssigning] = useState(false)
   const [batchProcessing, setBatchProcessing] = useState(false)
-  const [bulkAssignModalOpen, setBulkAssignModalOpen] = useState(false)
-  const [selectedBulkChapterIds, setSelectedBulkChapterIds] = useState<Set<number>>(new Set())
-
-  // Group Proceed state
-  const [groupProceedStage, setGroupProceedStage] = useState('')
-  const [groupProceedModalOpen, setGroupProceedModalOpen] = useState(false)
-  const [selectedGroupProceedChapterIds, setSelectedGroupProceedChapterIds] = useState<Set<number>>(new Set())
-  const [groupProceedConfig, setGroupProceedConfig] = useState<BulkTransitionConfigResponse | null>(null)
-  const [loadingGroupProceedConfig, setLoadingGroupProceedConfig] = useState(false)
-  const [executingGroupProceed, setExecutingGroupProceed] = useState(false)
-  const [sendEmailToggle, setSendEmailToggle] = useState(true)
-  const [groupShipmentNotes, setGroupShipmentNotes] = useState('')
 
   const [batchModalType, setBatchModalType] = useState<'word_to_xml' | 'word_to_indesign' | 'style_validation' | 'structuring' | 'xml_to_indesign' | 'indesign_to_xml' | null>(null)
   const [batchSelectedChapterIds, setBatchSelectedChapterIds] = useState<Set<number>>(new Set())
@@ -902,23 +1014,6 @@ export function ProjectWorkflow() {
   // Chapter Deletion state
   const [chapterToDelete, setChapterToDelete] = useState<Chapter | null>(null)
   const [deletingChapter, setDeletingChapter] = useState(false)
-
-  useEffect(() => {
-    if (!groupProceedModalOpen || !groupProceedStage || selectedGroupProceedChapterIds.size === 0) {
-      setGroupProceedConfig(null)
-      return
-    }
-    setLoadingGroupProceedConfig(true)
-    chaptersApi.getBulkTransitionConfig({
-      stage_name: groupProceedStage,
-      chapter_ids: Array.from(selectedGroupProceedChapterIds),
-    })
-      .then(config => {
-        setGroupProceedConfig(config)
-      })
-      .catch(() => toast.error('Failed to load stage transition configuration'))
-      .finally(() => setLoadingGroupProceedConfig(false))
-  }, [groupProceedModalOpen, groupProceedStage, selectedGroupProceedChapterIds])
 
   useEffect(() => {
     if ((batchModalType === 'xml_to_indesign' || batchModalType === 'word_to_indesign') && !batchTemplateId) {
@@ -973,6 +1068,7 @@ export function ProjectWorkflow() {
         ])
 
         setChapters(chs)
+        setAllStageDetails(details || [])
         setStageRolesMap(new Map((allStages || []).map(s => [s.stage_name, s.roles])))
 
         // Fetch all system workflows to allow track workflow selection
@@ -1011,18 +1107,7 @@ export function ProjectWorkflow() {
         }
         setCmsChapterIdMap(idMap)
 
-        const sorted = [...details].sort(
-          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-        )
-        const dueDateMap = new Map<string, StageInfo>()
-        for (const d of sorted) {
-          if (!d.planned_end_date) continue
-          const key = `${d.chapters}||${d.stage_name}`
-          if (dueDateMap.has(key)) continue
-          const due = d.planned_end_date.split('T')[0]
-          dueDateMap.set(key, { due, sla: d.sla })
-        }
-        setPlannedDueDates(dueDateMap)
+        setPlannedDueDates(buildDueDateMap(details))
       })
       .catch(() => toast.error('Failed to load project'))
       .finally(() => setLoading(false))
@@ -1033,7 +1118,7 @@ export function ProjectWorkflow() {
     .filter(c => c.chapters === 'Design')
     .sort(sortChapters), [chapters])
   const manuscriptChapters = useMemo(() => chapters
-    .filter(c => c.chapters !== 'Design' && !c.chapters.toLowerCase().includes('art'))
+    .filter(c => c.chapters !== 'Design' && c.chapters.trim().toLowerCase() !== 'ce support' && !c.chapters.toLowerCase().includes('art'))
     .sort(sortChapters), [chapters])
   const artChapters = useMemo(() => chapters
     .filter(c => c.chapters.toLowerCase().includes('art'))
@@ -1108,72 +1193,96 @@ export function ProjectWorkflow() {
     return Array.from(set).sort()
   }, [activeChapters])
 
+  // ── Group moves (custody) ──
+  const taskByChapter = useMemo(
+    () => new Map((tasksQuery.data?.tasks ?? []).map(t => [t.chapter_id, t])),
+    [tasksQuery.data],
+  )
+  const taskById = useMemo(
+    () => new Map((tasksQuery.data?.tasks ?? []).map(t => [t.item.id, t])),
+    [tasksQuery.data],
+  )
+  const viewerName = viewer?.username ?? ''
+  const groupActionsOf = useCallback(
+    (item: WorkspaceItem) => bulkActionsFor(item, { viewer: viewerName, canManage: taskById.get(item.id)?.can_manage ?? false }),
+    [taskById, viewerName],
+  )
+  // Chapters in a direct-move (single-person) stage are just "In stage" — they skip the worker/QA columns.
+  const custodyOf = useCallback((ch: Chapter): CustodyStatus | 'direct' | undefined => {
+    const item = taskByChapter.get(ch.id)?.item
+    if (!item) return undefined
+    return item.direct_move && item.custody_status !== 'transitioned' ? 'direct' : item.custody_status
+  }, [taskByChapter])
+  const custodyCounts = useMemo(() => {
+    const scope = activeChapters.filter(c => !filterStage || c.stage_name === filterStage)
+    const n = (s: CustodyStatus | 'direct') => scope.filter(c => custodyOf(c) === s).length
+    return { direct: n('direct'), unassigned: n('unassigned'), in_progress: n('in_progress'), returned_for_review: n('returned_for_review'), qa_approved: n('qa_approved') }
+  }, [activeChapters, filterStage, custodyOf])
+  const [moveRequest, setMoveRequest] = useState<{ action: 'move_next'; nonce: number } | null>(null)
+
   const filtered = useMemo(() => activeChapters
     .filter(ch => {
       if (filterAssignee && ch.current_assignee_name !== filterAssignee) return false
       if (filterStage && ch.stage_name !== filterStage) return false
       if (filterStatus === '__delayed__' && !isDelayed(ch, plannedDueDates)) return false
       if (filterStatus && filterStatus !== '__delayed__' && ch.status !== filterStatus) return false
+      if (filterCustody && custodyOf(ch) !== filterCustody) return false
       return true
     })
     .sort(sortChapters)
-    , [activeChapters, filterAssignee, filterStage, filterStatus, plannedDueDates])
+    , [activeChapters, filterAssignee, filterStage, filterStatus, filterCustody, custodyOf, plannedDueDates])
 
-  // Chapters currently sitting in the stage picked for bulk assignment, ascending by chapter number
-  const bulkTargets = useMemo(
-    () => bulkStage
-      ? activeChapters
-        .filter(c => c.stage_name === bulkStage)
-        .sort(sortChapters)
-      : [],
-    [activeChapters, bulkStage]
+  // Tasks on screen that the viewer may move as a group
+  const selectableTaskIds = useMemo(
+    () => filtered
+      .map(ch => taskByChapter.get(ch.id)?.item)
+      .filter((t): t is WorkspaceItem => Boolean(t) && groupActionsOf(t as WorkspaceItem).length > 0)
+      .map(t => t.id),
+    [filtered, taskByChapter, groupActionsOf],
   )
+  const allVisibleSelected = selectableTaskIds.length > 0 && selectableTaskIds.every(tid => groupSelected.has(tid))
 
-  // Ids of chapters in the picked stage that have no assignee yet
-  const unassignedBulkIds = useMemo(
-    () => new Set(bulkTargets.filter(c => !c.current_assignee_name).map(c => c.id)),
-    [bulkTargets]
-  )
+  // Drop selections that are no longer movable (after a refresh) and start fresh when the view changes.
+  useEffect(() => {
+    setGroupSelected(prev => {
+      if (!prev.size) return prev
+      const next = new Set([...prev].filter(tid => {
+        const row = taskById.get(tid)
+        return row && groupActionsOf(row.item).length > 0
+      }))
+      return next.size === prev.size ? prev : next
+    })
+  }, [taskById, groupActionsOf])
+  useEffect(() => { setGroupSelected(new Set()) }, [activeTab, filterStage])
+  useEffect(() => { setFilterCustody('') }, [activeTab])
 
-  const isOnlyUnassignedSelected = unassignedBulkIds.size > 0
-    && selectedBulkChapterIds.size === unassignedBulkIds.size
-    && [...selectedBulkChapterIds].every(id => unassignedBulkIds.has(id))
+  const toggleGroupTask = (taskId: number, on: boolean) => setGroupSelected(prev => {
+    const next = new Set(prev)
+    if (on) next.add(taskId)
+    else next.delete(taskId)
+    return next
+  })
 
-  // Subset of bulkTargets the user has checked off in the Group Assign modal
-  const selectedBulkChapters = useMemo(
-    () => bulkTargets.filter(c => selectedBulkChapterIds.has(c.id)),
-    [bulkTargets, selectedBulkChapterIds]
-  )
+  const groupPeopleFor = useCallback((stageNames: string[]): PickerPerson[] => {
+    const byUser = new Map<string, PickerPerson>()
+    stageNames.forEach(s => (tasksQuery.data?.people[s] ?? []).forEach(p => byUser.set(p.username, { username: p.username, open: p.open, pages: p.pages })))
+    return [...byUser.values()].sort((a, b) => a.open - b.open || a.pages - b.pages || a.username.localeCompare(b.username))
+  }, [tasksQuery.data])
 
-  // Helper to resolve chapters assigned to the current logged-in user in a given stage
-  const getMyAssignedChapterIdsForStage = (stg: string): Set<number> => {
-    if (!stg) return new Set()
-    const uName = viewer?.username?.trim()
-    if (!uName) return new Set()
-    const myAssigned = activeChapters.filter(
-      c => c.stage_name === stg &&
-        c.current_assignee_name &&
-        c.current_assignee_name.trim().toLowerCase() === uName.toLowerCase()
-    )
-    return new Set(myAssigned.map(c => c.id))
+  async function refreshAfterGroupMove() {
+    void tasksQuery.refetch()
+    const projectCode = project?.code || project?.project_code || ''
+    if (!projectCode) return
+    const [chs, details] = await Promise.all([
+      chaptersApi.getByProject(projectCode).catch(() => null),
+      stageDetailsApi.listByProject(projectCode).catch(() => null),
+    ])
+    if (chs) setChapters(chs)
+    if (details) {
+      setAllStageDetails(details)
+      setPlannedDueDates(buildDueDateMap(details))
+    }
   }
-
-  // Group Proceed targets (only chapters assigned to the currently logged-in user in the selected stage)
-  const groupProceedTargets = useMemo(
-    () => {
-      if (!groupProceedStage) return []
-      const uName = viewer?.username?.trim().toLowerCase()
-      if (!uName) return []
-      return activeChapters
-        .filter(c =>
-          c.stage_name === groupProceedStage &&
-          c.current_assignee_name &&
-          c.current_assignee_name.trim().toLowerCase() === uName
-        )
-        .sort(sortChapters)
-    },
-    [activeChapters, groupProceedStage, viewer?.username]
-  )
 
   // Next sequential chapter number, zero-padded (e.g. "06") — chapters must be added in order, no gaps
   const nextChapterNumber = useMemo(() => {
@@ -1234,99 +1343,9 @@ export function ProjectWorkflow() {
         }
       }
       return true
-    } catch {
-      if (!opts?.silent) toast.error('Failed to update assignee')
+    } catch (err) {
+      if (!opts?.silent) toast.error(getApiErrorMessage(err, 'Failed to update assignee'))
       return false
-    }
-  }
-
-  async function handleBulkAssign() {
-    if (!bulkStage || selectedBulkChapters.length === 0) return
-    setBulkAssigning(true)
-    const results = await Promise.all(
-      selectedBulkChapters.map(c => handleAssigneeChange(c, bulkAssignee, { silent: true }))
-    )
-    setBulkAssigning(false)
-    setBulkAssignModalOpen(false)
-    const succeeded = results.filter(Boolean).length
-    const failed = results.length - succeeded
-    if (failed === 0) {
-      toast.success(`Assigned ${succeeded} chapter${succeeded !== 1 ? 's' : ''} in ${bulkStage} to ${bulkAssignee ? getUserDisplayName(bulkAssignee, users) : 'Unassigned'}`)
-    } else {
-      toast.error(`Assigned ${succeeded}/${results.length} chapters — ${failed} failed`)
-    }
-    setBulkStage('')
-    setBulkAssignee('')
-    setSelectedBulkChapterIds(new Set())
-  }
-
-  async function handleGroupProceedSubmit() {
-    if (!groupProceedStage || selectedGroupProceedChapterIds.size === 0) return
-    setExecutingGroupProceed(true)
-    try {
-      const res = await chaptersApi.bulkTransitionExecute({
-        stage_name: groupProceedStage,
-        chapter_ids: Array.from(selectedGroupProceedChapterIds),
-        send_email: sendEmailToggle,
-        shipment_notes: groupShipmentNotes.trim() || undefined,
-      })
-      toast.success(`Successfully transitioned ${res.transitioned_count} chapter(s) to their next stage.`)
-      setGroupProceedModalOpen(false)
-      // Refresh chapters list
-      const refreshed = await chaptersApi.getByProject(project?.code || project?.project_code || '')
-      setChapters(refreshed)
-    } catch (err: any) {
-      toast.error(getApiErrorMessage(err, 'Failed to execute group proceed'))
-    } finally {
-      setExecutingGroupProceed(false)
-    }
-  }
-
-  async function handleBatchProcess(processType: string) {
-    if (selectedBulkChapters.length === 0 || !project) return
-    setBatchProcessing(true)
-    try {
-      const response = await fetch(`/api/v2/projects/${project.id}/batch-jobs`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          process_type: processType,
-          chapter_ids: selectedBulkChapters.map(c => c.id),
-          mode: 'style',
-          options: processType === 'structuring'
-            ? {
-              structuring_method: 'manual',
-              tag_set: (project?.client_name && (project.client_name.toLowerCase().includes('springer') || project.client_name.toLowerCase() === 'spr')) ? 'springer' : 'lww'
-            }
-            : undefined
-        })
-      })
-      const result = await response.json()
-      if (response.ok && result.success) {
-        let label = 'Word to XML'
-        if (processType === 'style_validation') label = 'Style Validation'
-        else if (processType === 'structuring') label = 'Word Structuring'
-        else if (processType === 'word_to_indesign') label = 'Word to InDesign'
-        else if (processType === 'xml_to_indesign') label = 'XML to InDesign'
-        else if (processType === 'indesign_to_xml') label = 'InDesign to Final'
-        toast.success(`Triggered ${label} for ${result.triggered_count} chapters.`)
-        setBulkAssignModalOpen(false)
-
-        // Refresh chapters list
-        const chsRes = await chaptersApi.getByProject(project?.code || project?.project_code || '')
-        setChapters(chsRes)
-      } else {
-        toast.error(result.message || 'Failed to trigger batch processing')
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'An error occurred during batch processing')
-    } finally {
-      setBatchProcessing(false)
-      setBulkStage('')
-      setBulkAssignee('')
-      setSelectedBulkChapterIds(new Set())
     }
   }
 
@@ -1406,11 +1425,28 @@ export function ProjectWorkflow() {
     setAddChapterError(null)
     try {
       if (activeTab === 'design') {
-        const designChapter = designChapters[0]
+        let designChapter = designChapters[0]
+        const targetWf = selectedTrackWf || activeWorkflowName
         if (!designChapter) {
-          setAddChapterError('Design track is not enabled for this project.')
-          return
+          // If the Design chapter was deleted, create it automatically with the selected/locked workflow
+          const created = await projectsApi.createChapter(id, {
+            number: 'Design',
+            title: 'Design'
+          })
+          if (targetWf) {
+            await chaptersApi.updateTrackWorkflow(id, 'design', targetWf).catch(() => {})
+          }
+          designChapter = {
+            id: created.chapter.id,
+            chapters: 'Design',
+            chapter_title: 'Design',
+            project: project?.code || project?.project_code || '',
+            workflow: targetWf || '',
+          } as Chapter
+        } else if (selectedTrackWf && selectedTrackWf !== activeWorkflowName) {
+          await chaptersApi.updateTrackWorkflow(id, 'design', selectedTrackWf).catch(() => {})
         }
+
         await uploadChapterFiles({
           projectId: id,
           chapterId: designChapter.id,
@@ -1479,7 +1515,7 @@ export function ProjectWorkflow() {
     }
   }
 
-  const hasFilters = filterAssignee || filterStage || filterStatus
+  const hasFilters = filterAssignee || filterStage || filterStatus || filterCustody
 
   if (loading) return <FullPageSpinner />
   if (!project) return (
@@ -1639,7 +1675,8 @@ export function ProjectWorkflow() {
                 </button>
                 <button
                   onClick={() => {
-                    if (project.project_manager !== viewer?.username && !canAccess(['admin'])) {
+                    const isPm = project.project_manager === viewer?.username || project.hybrid_project_manager === viewer?.username
+                    if (!isPm && !canAccess(['admin'])) {
                       toast.error('Only the assigned Project Manager can open planning.')
                       return
                     }
@@ -1654,6 +1691,13 @@ export function ProjectWorkflow() {
                   className="p-1 rounded text-muted hover:text-primary hover:bg-surface transition-colors"
                 >
                   <Calendar size={14} />
+                </button>
+                <button
+                  onClick={() => setIsBookMapOpen(true)}
+                  title="Book Map"
+                  className="p-1 rounded text-muted hover:text-primary hover:bg-surface transition-colors"
+                >
+                  <BookMarked size={14} />
                 </button>
               </div>
             </div>
@@ -1775,10 +1819,41 @@ export function ProjectWorkflow() {
 
         {/* ── Summary Widgets ── */}
         <div className="flex flex-wrap gap-3">
-          <SummaryWidget label="Total" value={summary.total} icon={BookOpen} iconCls="bg-blue-50    text-blue-600" onClick={() => setFilterStatus('')} active={filterStatus === ''} />
+          <SummaryWidget label="Total" value={summary.total} icon={BookOpen} iconCls="bg-blue-50    text-blue-600" onClick={() => { setFilterStatus(''); setFilterCustody('') }} active={filterStatus === '' && filterCustody === ''} />
           {summary.yts > 0 && <SummaryWidget label="YTS" value={summary.yts} icon={Clock} iconCls="bg-indigo-50 text-indigo-600" onClick={() => setFilterStatus(prev => prev === 'Received' ? '' : 'Received')} active={filterStatus === 'Received'} />}
           {summary.delayed > 0 && <SummaryWidget label="Delayed" value={summary.delayed} icon={AlertCircle} iconCls="bg-red-50   text-red-600" onClick={() => setFilterStatus(prev => prev === '__delayed__' ? '' : '__delayed__')} active={filterStatus === '__delayed__'} />}
-          <SummaryWidget label="In Progress" value={summary.inProg} icon={RotateCcw} iconCls="bg-amber-50   text-amber-600" onClick={() => setFilterStatus(prev => prev === 'In-progress' ? '' : 'In-progress')} active={filterStatus === 'In-progress'} />
+          {tasksQuery.data && custodyCounts.direct > 0 && (
+            <SummaryWidget
+              label="In stage (direct move)"
+              value={custodyCounts.direct}
+              icon={Layers}
+              iconCls="bg-slate-100 text-slate-600"
+              onClick={() => setFilterCustody(prev => prev === 'direct' ? '' : 'direct')}
+              active={filterCustody === 'direct'}
+            />
+          )}
+          {tasksQuery.data ? (
+            // Custody of each chapter in its current stage — click to work one column at a time.
+            // A direct-move stage on its own shows only "In stage" (no worker / QA steps).
+            (filterStage && custodyCounts.direct > 0) ? null : ([
+              ['unassigned', Clock, 'bg-amber-50 text-amber-600'],
+              ['in_progress', RotateCcw, 'bg-blue-50 text-blue-600'],
+              ['returned_for_review', RotateCcw, 'bg-violet-50 text-violet-600'],
+              ['qa_approved', CheckCircle2, 'bg-emerald-50 text-emerald-600'],
+            ] as const).map(([key, icon, cls]) => (
+              <SummaryWidget
+                key={key}
+                label={CUSTODY[key].label}
+                value={custodyCounts[key]}
+                icon={icon}
+                iconCls={cls}
+                onClick={() => setFilterCustody(prev => prev === key ? '' : key)}
+                active={filterCustody === key}
+              />
+            ))
+          ) : (
+            <SummaryWidget label="In Progress" value={summary.inProg} icon={RotateCcw} iconCls="bg-amber-50   text-amber-600" onClick={() => setFilterStatus(prev => prev === 'In-progress' ? '' : 'In-progress')} active={filterStatus === 'In-progress'} />
+          )}
           {summary.hold > 0 && <SummaryWidget label="Hold" value={summary.hold} icon={AlertCircle} iconCls="bg-slate-50 text-slate-600" onClick={() => setFilterStatus(prev => prev === 'Hold' ? '' : 'Hold')} active={filterStatus === 'Hold'} />}
           {summary.inQuery > 0 && <SummaryWidget label="In-query" value={summary.inQuery} icon={BookOpen} iconCls="bg-blue-50  text-blue-700" onClick={() => setFilterStatus(prev => prev === 'In-query' ? '' : 'In-query')} active={filterStatus === 'In-query'} />}
           <SummaryWidget label="Completed" value={summary.complete} icon={CheckCircle2} iconCls="bg-emerald-50 text-emerald-600" onClick={() => setFilterStatus(prev => prev === 'complete' ? '' : 'complete')} active={filterStatus === 'complete'} />
@@ -1800,72 +1875,27 @@ export function ProjectWorkflow() {
 
           {hasFilters && (
             <button
-              onClick={() => { setFilterAssignee(''); setFilterStage(''); setFilterStatus('') }}
+              onClick={() => { setFilterAssignee(''); setFilterStage(''); setFilterStatus(''); setFilterCustody('') }}
               className="flex items-center gap-1 text-xs text-danger hover:underline"
             >
               <RotateCcw size={11} /> Clear
             </button>
           )}
 
-          <span className="w-px h-5 bg-border mx-1" />
-
-          {/* Group Assign */}
-          <span className="text-xs text-muted flex items-center gap-1 mr-1">
-            <Layers size={11} /> Group Assign
-          </span>
-
-          <StageSelectDropdown
-            value={bulkStage}
-            onChange={val => { setBulkStage(val); setBulkAssignee(''); setSelectedBulkChapterIds(new Set()) }}
-            stages={orderedStages.map(s => s.stage_name)}
-            placeholder="Select stage…"
-          />
-
-          <button
-            onClick={() => {
-              setSelectedBulkChapterIds(new Set(bulkTargets.map(c => c.id)))
-              setBulkAssignModalOpen(true)
-            }}
-            disabled={!bulkStage || bulkTargets.length === 0}
-            className="text-xs font-medium px-3 py-1.5 rounded-lg bg-primary text-white disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors"
-          >
-            {bulkStage ? `Select chapters (${bulkTargets.length})` : 'Assign'}
-          </button>
-
-          <span className="w-px h-5 bg-border mx-1" />
-
-          {/* Group Proceed */}
-          <span className="text-xs text-muted flex items-center gap-1 mr-1">
-            <Send size={11} /> Group Proceed
-          </span>
-
-          <StageSelectDropdown
-            value={groupProceedStage}
-            onChange={val => {
-              setGroupProceedStage(val)
-              const uName = viewer?.username?.trim().toLowerCase()
-              const assigned = activeChapters.filter(
-                c => c.stage_name === val &&
-                  c.current_assignee_name &&
-                  c.current_assignee_name.trim().toLowerCase() === uName
-              )
-              setSelectedGroupProceedChapterIds(new Set(assigned.map(c => c.id)))
-            }}
-            stages={orderedStages.map(s => s.stage_name)}
-            placeholder="Select stage…"
-          />
-
-          <button
-            onClick={() => {
-              setSelectedGroupProceedChapterIds(new Set(groupProceedTargets.map(c => c.id)))
-              setGroupProceedModalOpen(true)
-            }}
-            disabled={!groupProceedStage || groupProceedTargets.length === 0}
-            className="text-xs font-medium px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1"
-          >
-            <Send size={11} />
-            {groupProceedStage ? `Proceed (${groupProceedTargets.length})` : 'Proceed'}
-          </button>
+          {/* Group moves: tick chapters (or select all) → action bar at the bottom */}
+          {selectableTaskIds.length > 0 && (
+            <>
+              <span className="w-px h-5 bg-border mx-1" />
+              <button
+                type="button"
+                onClick={() => setGroupSelected(allVisibleSelected ? new Set() : new Set(selectableTaskIds))}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Layers size={12} />
+                {allVisibleSelected ? 'Clear selection' : `Select all (${selectableTaskIds.length})`}
+              </button>
+            </>
+          )}
 
           {showBatchButtons && activeTab === 'manuscript' && (
             <>
@@ -2002,6 +2032,44 @@ export function ProjectWorkflow() {
               >
                 Combine Book
               </button>
+              <button
+                type="button"
+                onClick={() => setBulkDownloadOpen(true)}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text flex items-center gap-1.5 transition-colors"
+              >
+                <Download size={13} />
+                Bulk Download
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkUploadOpen(true)}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text flex items-center gap-1.5 transition-colors"
+              >
+                <Upload size={13} />
+                Bulk Upload
+              </button>
+            </>
+          )}
+
+          {showBatchButtons && activeTab === 'art' && (
+            <>
+              <span className="w-px h-5 bg-border mx-1" />
+              <button
+                type="button"
+                onClick={() => setBulkDownloadOpen(true)}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text flex items-center gap-1.5 transition-colors"
+              >
+                <Download size={13} />
+                Bulk Download
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkUploadOpen(true)}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text flex items-center gap-1.5 transition-colors"
+              >
+                <Upload size={13} />
+                Bulk Upload
+              </button>
             </>
           )}
 
@@ -2019,7 +2087,7 @@ export function ProjectWorkflow() {
               {hasFilters ? 'No chapters match your filters' : 'No chapters found for this project'}
             </p>
             {hasFilters && (
-              <button onClick={() => { setFilterAssignee(''); setFilterStage(''); setFilterStatus('') }}
+              <button onClick={() => { setFilterAssignee(''); setFilterStage(''); setFilterStatus(''); setFilterCustody('') }}
                 className="mt-3 text-xs text-primary hover:underline flex items-center gap-1">
                 <RotateCcw size={11} /> Clear filters
               </button>
@@ -2034,8 +2102,30 @@ export function ProjectWorkflow() {
                   <ChapterCard key={ch.id} chapter={ch} users={users}
                     plannedDueDates={plannedDueDates}
                     stageRolesMap={stageRolesMap}
-                    onAssigneeChange={handleAssigneeChange}
+                    stageDetails={allStageDetails}
+                    task={taskByChapter.get(ch.id)}
+                    selected={(() => {
+                      const t = taskByChapter.get(ch.id)?.item
+                      return t && groupActionsOf(t).length > 0 ? groupSelected.has(t.id) : undefined
+                    })()}
+                    onToggleSelect={on => {
+                      const t = taskByChapter.get(ch.id)?.item
+                      if (t) toggleGroupTask(t.id, on)
+                    }}
+                    onMove={() => {
+                      // Direct-move stage: open the move dialog for just this chapter.
+                      const t = taskByChapter.get(ch.id)?.item
+                      if (!t) return
+                      setGroupSelected(new Set([t.id]))
+                      setMoveRequest({ action: 'move_next', nonce: Date.now() })
+                    }}
+                    onAssigneeChange={async (c, v) => {
+                      const ok = await handleAssigneeChange(c, v)
+                      void tasksQuery.refetch()
+                      return ok
+                    }}
                     onViewDetails={openChapter}
+                    onOpenDelaySummary={setDelayModalChapter}
                     canDelete={canAccess(['admin'])}
                     onDelete={setChapterToDelete} />
                 ))}
@@ -2049,7 +2139,7 @@ export function ProjectWorkflow() {
                   const sm = statusMeta(ch.status)
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
-                    <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch)}`}>
+                    <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch, plannedDueDates)}`}>
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-bold text-primary uppercase">{ch.chapters}</span>
                         <div className="flex items-center gap-1">
@@ -2080,7 +2170,18 @@ export function ProjectWorkflow() {
                             stageRolesMap={stageRolesMap}
                           />
                         </div>
-                        <span className={`flex-shrink-0 ${delayed ? 'text-red-500 font-semibold' : ''}`}>{formatDate(due)}</span>
+                        {delayed ? (
+                          <button
+                            type="button"
+                            onClick={e => { e.stopPropagation(); setDelayModalChapter(ch) }}
+                            title="View delayed stages summary"
+                            className="flex-shrink-0 text-red-500 font-semibold hover:underline"
+                          >
+                            {formatDate(due)}
+                          </button>
+                        ) : (
+                          <span className="flex-shrink-0">{formatDate(due)}</span>
+                        )}
                       </div>
                     </div>
                   )
@@ -2096,7 +2197,7 @@ export function ProjectWorkflow() {
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
                     <div key={ch.id} onClick={() => openChapter(ch)}
-                      className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch).replace('border-l-4', 'border-l-[3px]')}`}>
+                      className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch, plannedDueDates).replace('border-l-4', 'border-l-[3px]')}`}>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
                         <span className="text-xs font-bold text-primary uppercase w-8">{ch.chapters}</span>
                         {(ch.revision ?? 1) > 1 && (
@@ -2119,7 +2220,18 @@ export function ProjectWorkflow() {
                         stageName={ch.stage_name}
                         stageRolesMap={stageRolesMap}
                       />
-                      <span className={`text-xs flex-shrink-0 ${delayed ? 'text-red-600 font-semibold' : 'text-muted'}`}>{formatDate(due)}</span>
+                      {delayed ? (
+                        <button
+                          type="button"
+                          onClick={e => { e.stopPropagation(); setDelayModalChapter(ch) }}
+                          title="View delayed stages summary"
+                          className="text-xs flex-shrink-0 text-red-600 font-semibold hover:underline"
+                        >
+                          {formatDate(due)}
+                        </button>
+                      ) : (
+                        <span className="text-xs flex-shrink-0 text-muted">{formatDate(due)}</span>
+                      )}
                       {canAccess(['admin']) && (
                         <button
                           type="button"
@@ -2179,9 +2291,17 @@ export function ProjectWorkflow() {
                           <td className={`px-4 py-3 text-xs whitespace-nowrap ${delayed ? 'text-red-600 font-semibold' : 'text-muted'}`}>{formatDate(due)}</td>
                           <td className="px-4 py-3 text-xs text-center text-muted">{ch.manuscript_pages ?? '—'}</td>
                           <td className="px-4 py-3 text-center">
-                            {delayed
-                              ? <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200">Delayed</span>
-                              : <span className="text-[10px] text-muted">—</span>}
+                            {delayed ? (
+                              <button
+                                type="button"
+                                onClick={e => { e.stopPropagation(); setDelayModalChapter(ch) }}
+                                className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 transition-colors"
+                              >
+                                Delayed
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-muted">—</span>
+                            )}
                           </td>
                           {canAccess(['admin']) && (
                             <td className="px-4 py-3 text-center" onClick={e => e.stopPropagation()}>
@@ -2227,365 +2347,146 @@ export function ProjectWorkflow() {
         }}
       />
 
-      {/* Group Assign — pick chapters + assignee */}
-      <Modal
-        isOpen={bulkAssignModalOpen}
-        onClose={() => { if (!bulkAssigning) setBulkAssignModalOpen(false) }}
-        title="Group Assign Chapters"
-        description={`Choose which chapters in "${bulkStage}" to assign. Each chapter's due date updates based on the stage SLA.`}
-        footer={
-          <div className="flex gap-3 justify-end items-center">
-            {bulkStage && bulkStage.toLowerCase().includes('manuscript') && (
-              <>
-                <button
-                  onClick={() => handleBatchProcess('style_validation')}
-                  disabled={batchProcessing || selectedBulkChapters.length === 0}
-                  className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2"
-                >
-                  {batchProcessing && <Spinner size="sm" />}
-                  Batch Style Validation
-                </button>
-                <button
-                  onClick={() => handleBatchProcess('word_to_xml')}
-                  disabled={batchProcessing || selectedBulkChapters.length === 0}
-                  className="px-4 py-2 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2"
-                >
-                  {batchProcessing && <Spinner size="sm" />}
-                  Batch Word to XML
-                </button>
-              </>
-            )}
-            {bulkStage && bulkStage.toLowerCase() === 'pre-editing' && (
-              <button
-                onClick={() => handleBatchProcess('structuring')}
-                disabled={batchProcessing || selectedBulkChapters.length === 0}
-                className="px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2"
-              >
-                {batchProcessing && <Spinner size="sm" />}
-                Batch Structuring
-              </button>
-            )}
-            {bulkStage && bulkStage.toLowerCase().includes('xml') && (
-              <button
-                onClick={() => handleBatchProcess('xml_to_indesign')}
-                disabled={batchProcessing || selectedBulkChapters.length === 0}
-                className="px-4 py-2 text-sm font-medium text-white bg-purple-600 hover:bg-purple-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2"
-              >
-                {batchProcessing && <Spinner size="sm" />}
-                Batch XML to InDesign
-              </button>
-            )}
-            {bulkStage && bulkStage.toLowerCase().includes('design') && (
-              <button
-                onClick={() => handleBatchProcess('indesign_to_xml')}
-                disabled={batchProcessing || selectedBulkChapters.length === 0}
-                className="px-4 py-2 text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2"
-              >
-                {batchProcessing && <Spinner size="sm" />}
-                Batch InDesign to Word
-              </button>
-            )}
-            {bulkStage && (bulkStage.toLowerCase().includes('word 2 indesign') || bulkStage.toLowerCase().includes('word to indesign')) && (
-              <>
-                <button
-                  onClick={() => handleBatchProcess('style_validation')}
-                  disabled={batchProcessing || selectedBulkChapters.length === 0}
-                  className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2"
-                >
-                  {batchProcessing && <Spinner size="sm" />}
-                  Batch Style Validation
-                </button>
-                <button
-                  onClick={() => handleBatchProcess('word_to_indesign')}
-                  disabled={batchProcessing || selectedBulkChapters.length === 0}
-                  className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2"
-                >
-                  {batchProcessing && <Spinner size="sm" />}
-                  Batch Word to InDesign
-                </button>
-              </>
-            )}
-            <button
-              onClick={() => setBulkAssignModalOpen(false)}
-              disabled={bulkAssigning || batchProcessing}
-              className="px-4 py-2 text-sm font-medium text-text bg-background border border-border rounded-lg hover:bg-surface transition-colors disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleBulkAssign}
-              disabled={bulkAssigning || selectedBulkChapters.length === 0}
-              className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
-            >
-              {bulkAssigning && <Spinner size="sm" />}
-              {bulkAssigning ? 'Assigning…' : `Assign ${selectedBulkChapters.length} chapter${selectedBulkChapters.length !== 1 ? 's' : ''}`}
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-muted mb-1">Assign to</label>
-            <AssigneeSelect widthCls="w-full" value={bulkAssignee || null} users={users} onChange={setBulkAssignee} stageName={bulkStage} stageRolesMap={stageRolesMap} />
-          </div>
+      {/* Book Map Modal */}
+      {project && (
+        <ProjectBookMapModal
+          isOpen={isBookMapOpen}
+          onClose={() => setIsBookMapOpen(false)}
+          project={project}
+          onSuccess={() => {
+            if (id) {
+              projectsApi.getById(id).then(res => {
+                const updated = (res as any)?.project || res
+                if (updated?.id) setProject(updated)
+              }).catch(() => { })
+            }
+          }}
+        />
+      )}
 
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-medium text-muted">
-                Chapters ({selectedBulkChapters.length}/{bulkTargets.length} selected)
-              </label>
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setSelectedBulkChapterIds(
-                    isOnlyUnassignedSelected ? new Set() : new Set(unassignedBulkIds)
-                  )}
-                  disabled={unassignedBulkIds.size === 0}
-                  className="text-xs text-primary hover:underline disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
-                >
-                  {isOnlyUnassignedSelected ? 'Deselect unassigned' : 'Select unassigned'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedBulkChapterIds(
-                    selectedBulkChapterIds.size === bulkTargets.length
-                      ? new Set()
-                      : new Set(bulkTargets.map(c => c.id))
-                  )}
-                  className="text-xs text-primary hover:underline"
-                >
-                  {selectedBulkChapterIds.size === bulkTargets.length ? 'Deselect all' : 'Select all'}
-                </button>
-              </div>
-            </div>
-            <div className="max-h-64 overflow-y-auto border border-border rounded-lg divide-y divide-border">
-              {bulkTargets.map(c => (
-                <label key={c.id} className="flex items-center gap-2.5 px-3 py-2 text-sm cursor-pointer hover:bg-surface">
-                  <input
-                    type="checkbox"
-                    checked={selectedBulkChapterIds.has(c.id)}
-                    onChange={() => {
-                      setSelectedBulkChapterIds(prev => {
-                        const next = new Set(prev)
-                        if (next.has(c.id)) next.delete(c.id)
-                        else next.add(c.id)
-                        return next
-                      })
-                    }}
-                    className="rounded border-border"
-                  />
-                  <span className="font-semibold text-primary text-xs uppercase w-8 flex-shrink-0">{c.chapters}</span>
-                  <span className="truncate text-text flex-1 min-w-0">{c.chapter_title || c.chapters}</span>
-                  <span className={`text-xs flex-shrink-0 ${c.current_assignee_name ? 'text-muted' : 'text-muted/60 italic'}`}>
-                    {c.current_assignee_name ? getUserDisplayName(c.current_assignee_name, users) : 'Unassigned'}
-                  </span>
-                </label>
-              ))}
-            </div>
-          </div>
-        </div>
-      </Modal>
+      {/* Chapter Delay Summary Modal */}
+      {delayModalChapter && (
+        <Modal
+          isOpen={delayModalChapter !== null}
+          onClose={() => setDelayModalChapter(null)}
+          title={`Stage Progression: ${delayModalChapter.chapters === 'FM' ? 'Front matter' : delayModalChapter.chapters === 'BM' ? 'Back matter' : /^\d+$/.test(delayModalChapter.chapters) ? `Chapter ${delayModalChapter.chapters}` : delayModalChapter.chapters}`}
+          size="lg"
+        >
+          {(() => {
+            const todayStr = getLocalTodayStr()
+            const chName = delayModalChapter.chapters
+            // Filter all stage details for this specific chapter
+            const chDetails = allStageDetails.filter((d: any) => d.chapters === chName)
+            const sorted = [...chDetails].sort((a: any, b: any) => (a.id || 0) - (b.id || 0))
 
-      {/* Group Proceed Modal */}
-      <Modal
-        isOpen={groupProceedModalOpen}
-        onClose={() => { if (!executingGroupProceed) setGroupProceedModalOpen(false) }}
-        title="Group Proceed Chapters to Next Stage"
-        description={`Advance selected chapters from stage "${groupProceedStage}" to their next workflow stage. Email notifications will be sent automatically based on stage configuration.`}
-        footer={
-          <div className="flex gap-3 justify-end items-center">
-            <button
-              onClick={() => setGroupProceedModalOpen(false)}
-              disabled={executingGroupProceed}
-              className="px-4 py-2 text-sm font-medium text-text bg-background border border-border rounded-lg hover:bg-surface transition-colors disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleGroupProceedSubmit}
-              disabled={executingGroupProceed || selectedGroupProceedChapterIds.size === 0 || loadingGroupProceedConfig}
-              className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
-            >
-              {executingGroupProceed && <Spinner size="sm" />}
-              <Send size={14} />
-              {executingGroupProceed ? 'Proceeding…' : `Proceed ${selectedGroupProceedChapterIds.size} chapter${selectedGroupProceedChapterIds.size !== 1 ? 's' : ''}`}
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-4">
-          {/* Chapter Selection */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-semibold text-text">
-                Select Chapters in Stage ({selectedGroupProceedChapterIds.size}/{groupProceedTargets.length} selected)
-              </label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedGroupProceedChapterIds(getMyAssignedChapterIdsForStage(groupProceedStage))}
-                  className="text-xs text-emerald-600 hover:underline font-medium"
-                >
-                  Select assigned to me ({getMyAssignedChapterIdsForStage(groupProceedStage).size})
-                </button>
-                <span className="text-border">|</span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedGroupProceedChapterIds(
-                    selectedGroupProceedChapterIds.size === groupProceedTargets.length
-                      ? new Set()
-                      : new Set(groupProceedTargets.map(c => c.id))
-                  )}
-                  className="text-xs text-primary hover:underline font-medium"
-                >
-                  {selectedGroupProceedChapterIds.size === groupProceedTargets.length ? 'Deselect all' : 'Select all'}
-                </button>
-              </div>
-            </div>
+            const delayedStages: {
+              stageName: string
+              delayDays: number
+              wasCompletedWithDelay: boolean
+            }[] = []
 
-            <div className="max-h-56 overflow-y-auto border border-border rounded-lg divide-y divide-border">
-              {groupProceedTargets.length === 0 ? (
-                <div className="p-4 text-center text-xs text-muted">
-                  No chapters in stage "{groupProceedStage}" are currently assigned to you ({viewer?.username}).
+            let activeIdx = -1
+            if (delayModalChapter.stage_name) {
+              activeIdx = sorted.findIndex(s => s.stage_name?.trim().toLowerCase() === delayModalChapter.stage_name?.trim().toLowerCase())
+            }
+            if (activeIdx === -1) {
+              activeIdx = sorted.findIndex(s => {
+                const st = (s.stage_status || '').toLowerCase()
+                return st !== 'completed' && st !== 'complete' && !s.actual_end_date
+              })
+            }
+            if (activeIdx === -1) {
+              activeIdx = sorted.length - 1
+            }
+
+            sorted.forEach((s, idx) => {
+              if (idx > activeIdx) return
+
+              const sEnd = s.planned_end_date ? s.planned_end_date.split('T')[0] : ''
+              const aEnd = s.actual_end_date ? s.actual_end_date.split('T')[0] : ''
+              const isCompleted = Boolean(aEnd || (s.stage_status || '').toLowerCase() === 'completed')
+
+              if (isCompleted && sEnd && aEnd && aEnd > sEnd) {
+                const diff = Math.floor((new Date(aEnd).getTime() - new Date(sEnd).getTime()) / (1000 * 60 * 60 * 24))
+                delayedStages.push({
+                  stageName: s.stage_name,
+                  delayDays: Math.max(1, diff),
+                  wasCompletedWithDelay: true,
+                })
+              } else if (!isCompleted && idx === activeIdx && sEnd && sEnd < todayStr) {
+                const diff = Math.floor((new Date(todayStr).getTime() - new Date(sEnd).getTime()) / (1000 * 60 * 60 * 24))
+                delayedStages.push({
+                  stageName: s.stage_name,
+                  delayDays: Math.max(1, diff),
+                  wasCompletedWithDelay: false,
+                })
+              }
+            })
+
+            const { due: effectiveDue } = getEffectiveDue(delayModalChapter, plannedDueDates)
+
+            return (
+              <div className="space-y-4">
+                {/* Header Info */}
+                <div className="p-3.5 rounded-xl bg-surface border border-border/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-text">
+                        {delayModalChapter.chapters === 'FM' ? 'Front matter' : delayModalChapter.chapters === 'BM' ? 'Back matter' : /^\d+$/.test(delayModalChapter.chapters) ? `Chapter ${delayModalChapter.chapters}` : delayModalChapter.chapters}
+                      </span>
+                      {project && (
+                        <span className="font-mono text-muted">• {project.code || project.project_code}</span>
+                      )}
+                    </div>
+                    <p className="text-muted mt-1">
+                      Active Stage: <strong className="text-text">{delayModalChapter.stage_name || '—'}</strong> | Due Date:{' '}
+                      <strong className="text-text font-mono">{formatDate(effectiveDue)}</strong>
+                    </p>
+                  </div>
+
+                  {delayedStages.length > 0 && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30">
+                      <AlertTriangle size={13} />{' '}
+                      {delayedStages.length === 1
+                        ? '1 stage delayed'
+                        : `${delayedStages.length} stages delayed`}
+                    </span>
+                  )}
                 </div>
-              ) : (
-                groupProceedTargets.map(c => (
-                  <label key={c.id} className="flex items-center gap-2.5 px-3 py-2 text-sm cursor-pointer hover:bg-surface">
-                    <input
-                      type="checkbox"
-                      checked={selectedGroupProceedChapterIds.has(c.id)}
-                      onChange={() => {
-                        setSelectedGroupProceedChapterIds(prev => {
-                          const next = new Set(prev)
-                          if (next.has(c.id)) next.delete(c.id)
-                          else next.add(c.id)
-                          return next
-                        })
-                      }}
-                      className="rounded border-border"
-                    />
-                    <span className="font-semibold text-primary text-xs uppercase w-8 flex-shrink-0">
-                      {c.chapters === "00" ? "Book" : c.chapters}
-                    </span>
-                    <span className="truncate text-text flex-1 min-w-0 font-medium">
-                      {(c.chapters === "00" && !c.chapter_title) ? "Book" : (c.chapter_title || c.chapters)}
-                    </span>
-                    <span className="text-xs text-muted font-medium bg-surface px-2 py-0.5 rounded border border-border">
-                      {c.workflow || 'Default'}
-                    </span>
-                  </label>
-                ))
-              )}
-            </div>
-          </div>
 
-          {/* Dynamic Next Stage Preview Table */}
-          {loadingGroupProceedConfig ? (
-            <div className="flex items-center justify-center py-6 gap-2 text-xs text-muted">
-              <Spinner size="sm" /> Resolving next stage workflows...
-            </div>
-          ) : groupProceedConfig && (
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-text flex items-center gap-1">
-                <ChevronRight size={14} className="text-emerald-600" />
-                Transition Destinations Preview
-              </label>
-              <div className="border border-border rounded-lg overflow-hidden bg-surface/30">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-surface border-b border-border font-semibold text-muted">
-                    <tr>
-                      <th className="px-3 py-2">Chapter</th>
-                      <th className="px-3 py-2">Workflow</th>
-                      <th className="px-3 py-2">Current Stage</th>
-                      <th className="px-3 py-2">Next Stage</th>
-                      <th className="px-3 py-2">Target Due Date</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {(groupProceedConfig?.chapters || groupProceedConfig?.preview_items || []).map(item => (
-                      <tr key={item.chapter_id} className="hover:bg-accent/20">
-                        <td className="px-3 py-2 font-semibold text-primary uppercase">
-                          {(item.chapter_number === "00" || item.chapter_num === "00") ? "Book" : (item.chapter_number || item.chapter_num)}
-                        </td>
-                        <td className="px-3 py-2 text-muted">{item.workflow_name}</td>
-                        <td className="px-3 py-2 text-text font-medium">{item.current_stage}</td>
-                        <td className="px-3 py-2">
-                          {item.next_stage ? (
-                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                              {item.next_stage}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
-                              ✓ Final Stage (Complete)
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-text font-medium">
-                          {item.next_stage_due_date || '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                {/* Delay Warning Callout */}
+                {delayedStages.length > 0 ? (
+                  <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/25 flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300">
+                    <AlertTriangle size={16} className="text-red-600 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="font-bold">
+                        {delayedStages.length === 1
+                          ? '1 stage delayed:'
+                          : `${delayedStages.length} stages delayed:`}
+                      </strong>
+                      <ul className="list-disc list-inside mt-1.5 space-y-1 font-medium">
+                        {delayedStages.map((ds, idx) => (
+                          <li key={idx}>
+                            <span className="font-bold">{ds.stageName}</span>:{" "}
+                            {ds.wasCompletedWithDelay
+                              ? `Completed with ${ds.delayDays} day${ds.delayDays === 1 ? '' : 's'} delay`
+                              : `${ds.delayDays} day${ds.delayDays === 1 ? '' : 's'} overdue`}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-6 text-center text-muted text-xs">
+                    <CheckCircle2 size={28} className="mx-auto mb-2 text-emerald-500 opacity-60" />
+                    No stages are currently delayed for this chapter.
+                  </div>
+                )}
               </div>
-            </div>
-          )}
-
-          {/* Shipment Notes Query Section */}
-          {sendEmailToggle && (
-            <div className="border border-border rounded-xl p-3 bg-surface/40 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label htmlFor="bulkShipmentNotes" className="text-xs font-semibold text-text flex items-center gap-1.5">
-                  <Truck size={14} className="text-emerald-600 flex-shrink-0" />
-                  <span>Any shipment notes available?</span>
-                </label>
-                <span className="text-[10px] text-muted font-medium bg-surface px-2 py-0.5 rounded border border-border">
-                  Optional
-                </span>
-              </div>
-              <input
-                id="bulkShipmentNotes"
-                type="text"
-                value={groupShipmentNotes}
-                onChange={e => setGroupShipmentNotes(e.target.value)}
-                placeholder="e.g. Batch 01 priority ingest, Dispatched to client via FTP, etc."
-                className="w-full text-xs px-3 py-2 bg-background border border-border rounded-lg text-text placeholder:text-muted/60 focus:outline-none focus:ring-1 focus:ring-emerald-500 transition"
-              />
-              <p className="text-[11px] text-muted">
-                {groupShipmentNotes.trim()
-                  ? "✓ Notes will be populated across all transitioned chapters in the notification table."
-                  : 'Leave blank to display as "—" in the email notification table.'}
-              </p>
-            </div>
-          )}
-
-          {/* Email Notification Section */}
-          <div className="border border-border rounded-xl p-3 bg-surface/40 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-text">
-                <input
-                  type="checkbox"
-                  checked={sendEmailToggle}
-                  onChange={e => setSendEmailToggle(e.target.checked)}
-                  className="rounded border-border text-emerald-600 focus:ring-emerald-500"
-                />
-                <Mail size={14} className="text-emerald-600" />
-                Send Email Notification on Stage Transition
-              </label>
-              {(groupProceedConfig?.has_config || groupProceedConfig?.has_email_config) && (
-                <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded font-semibold">
-                  Configured via JSON
-                </span>
-              )}
-            </div>
-            {sendEmailToggle && (
-              <p className="text-[11px] text-muted pl-6">
-                Recipients and email template will be automatically fetched from the client stage transition JSON configuration.
-              </p>
-            )}
-          </div>
-        </div>
-      </Modal>
+            )
+          })()}
+        </Modal>
+      )}
 
       {/* Dedicated Batch Modal */}
       <Modal
@@ -2756,7 +2657,12 @@ export function ProjectWorkflow() {
             </button>
             <button
               onClick={handleCreateChapter}
-              disabled={addingChapter || !newChapterFile || (activeTab === 'design' && !designChapters[0])}
+              disabled={
+                addingChapter ||
+                !newChapterFile ||
+                (activeTab === 'design' && !designChapters[0] && !activeWorkflowName && !selectedTrackWf) ||
+                ((activeTab === 'manuscript' || activeTab === 'art') && !activeWorkflowName && !selectedTrackWf)
+              }
               className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
               {addingChapter && <Spinner size="sm" />}
@@ -2780,44 +2686,37 @@ export function ProjectWorkflow() {
                   <option key={cat.key} value={cat.key}>{cat.label}</option>
                 ))}
               </select>
-              {!designChapters[0] && (
-                <p className="text-[11px] text-danger mt-1">
-                  Design track is not enabled for this project.
-                </p>
-              )}
             </div>
           )}
 
-          {(activeTab === 'manuscript' || activeTab === 'art') && (
-            <div>
-              <label className="block text-xs font-semibold text-text mb-1">
-                {activeTab === 'manuscript' ? 'Manuscript Track Workflow' : 'Art Track Workflow'}
-              </label>
-              {activeWorkflowName ? (
-                <div className="w-full text-sm bg-surface border border-border rounded-lg px-3 py-2 text-text font-semibold flex items-center justify-between">
-                  <span>{activeWorkflowName}</span>
-                  <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded font-semibold uppercase tracking-wider">
-                    🔒 Locked
-                  </span>
-                </div>
-              ) : (
-                <select
-                  value={selectedTrackWf}
-                  onChange={e => setSelectedTrackWf(e.target.value)}
-                  disabled={addingChapter}
-                  className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 disabled:opacity-60 font-medium"
-                >
-                  <option value="">-- Select Workflow --</option>
-                  {(allWorkflowNames || []).map(name => (
-                    <option key={name} value={name}>{name}</option>
-                  ))}
-                </select>
-              )}
-              <p className="text-[11px] text-muted mt-1">
-                This workflow is locked and assigned to all newly uploaded {activeTab === 'manuscript' ? 'manuscript' : 'art'} chapters.
-              </p>
-            </div>
-          )}
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">
+              {activeTab === 'manuscript' ? 'Manuscript Track Workflow' : activeTab === 'art' ? 'Art Track Workflow' : 'Design Track Workflow'}
+            </label>
+            {activeWorkflowName ? (
+              <div className="w-full text-sm bg-surface border border-border rounded-lg px-3 py-2 text-text font-semibold flex items-center justify-between">
+                <span>{activeWorkflowName}</span>
+                <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded font-semibold uppercase tracking-wider">
+                  🔒 Locked
+                </span>
+              </div>
+            ) : (
+              <select
+                value={selectedTrackWf}
+                onChange={e => setSelectedTrackWf(e.target.value)}
+                disabled={addingChapter}
+                className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 disabled:opacity-60 font-medium"
+              >
+                <option value="">-- Select Workflow --</option>
+                {(allWorkflowNames || []).map(name => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            )}
+            <p className="text-[11px] text-muted mt-1">
+              This workflow is locked and assigned to all newly uploaded {activeTab === 'manuscript' ? 'manuscript' : activeTab === 'art' ? 'art' : 'design'} chapters.
+            </p>
+          </div>
 
           <div>
             <label className="block text-xs font-medium text-muted mb-1">
@@ -2994,6 +2893,42 @@ export function ProjectWorkflow() {
         confirmLabel={deletingChapter ? "Deleting..." : "Delete"}
         loading={deletingChapter}
       />
+
+      {/* Group moves: Unassigned → In progress → Assigned to QA → Ready to move → next stage */}
+      {tasksQuery.data && (
+        <GroupMoves
+          tasks={tasksQuery.data.tasks.map(t => t.item)}
+          selected={groupSelected}
+          onSelected={setGroupSelected}
+          actionsOf={groupActionsOf}
+          peopleFor={groupPeopleFor}
+          ownerOf={stage => tasksQuery.data?.owners[stage]}
+          nameOf={u => (u ? getUserDisplayName(u, users) : 'Unassigned')}
+          todayKey={toDayKey(new Date())}
+          onDone={() => void refreshAfterGroupMove()}
+          openAction={moveRequest}
+        />
+      )}
+
+      {/* Bulk Download & Bulk Upload Modals */}
+      {project && (
+        <>
+          <BulkDownloadModal
+            isOpen={bulkDownloadOpen}
+            onClose={() => setBulkDownloadOpen(false)}
+            projectId={project.id}
+            chapters={chapters}
+            initialTrack={activeTab === 'art' ? 'art' : 'manuscript'}
+          />
+          <ProjectBulkUploadModal
+            isOpen={bulkUploadOpen}
+            onClose={() => setBulkUploadOpen(false)}
+            projectId={project.id}
+            chapters={chapters}
+            initialTrack={activeTab === 'art' ? 'art' : 'manuscript'}
+          />
+        </>
+      )}
 
     </div>
   )

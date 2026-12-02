@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, RefreshCw, ChevronRight, ChevronDown, ArrowLeft, XCircle, Upload, CheckCircle2, Layers, AlertCircle, User, Search, Filter, FolderOpen, ArrowRight, Trash2, LayoutGrid, List, Clock, Download, Sparkles, Calendar, Edit3, ArrowUp, ArrowDown, ArrowUpDown, X, Send, Loader2, Zap, History, FileText } from 'lucide-react'
+import { Plus, RefreshCw, ChevronRight, ChevronDown, ArrowLeft, XCircle, Upload, CheckCircle2, CheckCircle, Layers, AlertCircle, User, Search, Filter, FolderOpen, ArrowRight, Trash2, LayoutGrid, List, Clock, Download, Sparkles, Calendar, Edit3, ArrowUp, ArrowDown, ArrowUpDown, X, Send, Loader2, Zap, History, FileText, PauseCircle, HelpCircle, RotateCcw, Paperclip, FileSpreadsheet, Image as ImageIcon } from 'lucide-react'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useRBAC } from '@/hooks/useRBAC'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -10,7 +10,12 @@ import { Dropdown } from '@/components/ui/Dropdown'
 import { toast } from '@/store/useToastStore'
 import api from '@/api/client'
 import { getUserDisplayName as formatUserDisplayName } from '@/utils/userUtils'
-import { formatDateTime, formatDate, parseUtcDate } from '@/utils/dateUtils'
+import { formatDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/utils/dateUtils'
+import {
+  calculateDefaultBodDueDate,
+  getChronologicalStageTimeline as buildChronologicalStageTimeline,
+  resolveBodJobEisbn,
+} from './bodTimelineUtils'
 
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
@@ -35,7 +40,7 @@ export function BodInternalPage() {
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('')
-  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'total_intake' | 'total_backlog' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
+  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
   const [assigneeFilter, setAssigneeFilter] = useState('all')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list')
@@ -54,11 +59,13 @@ export function BodInternalPage() {
 
   // History Drawer state
   const [historyJob, setHistoryJob] = useState<any | null>(null)
-  const [historyActiveTab, setHistoryActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files'>('stage')
+  const [historyActiveTab, setHistoryActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files' | 'status' | 'reopen'>('stage')
+  const [drawerHoldSupportFilter, setDrawerHoldSupportFilter] = useState<'all' | 'Hold' | 'Support'>('all')
 
   // Table heading filters & sorting
   const [colFilters, setColFilters] = useState({
     name: '',
+    revision: 'all',
     fastrack: 'all',
     pages: '',
     type: 'all',
@@ -75,6 +82,8 @@ export function BodInternalPage() {
 
   // Delete Modal states
   const [showDeleteModal, setShowDeleteModal] = useState<number | null>(null)
+  const [missingCoverDownloadJob, setMissingCoverDownloadJob] = useState<any>(null)
+  const [isDownloadingSourceZip, setIsDownloadingSourceZip] = useState(false)
 
   // Dispatch Confirmation Modal states
   const [confirmDispatchModal, setConfirmDispatchModal] = useState<{
@@ -297,6 +306,13 @@ export function BodInternalPage() {
 
   // Calculate metrics
   const isJobCompleted = (job: any) => job.status === 'Completed' || job.current_stage_name === 'Archive'
+  const isJobRevised = (job: any) => Boolean(job.revision) || (job.reopen_history && job.reopen_history.length > 0)
+
+  // Build chronological sequence of stage events (without artificial grouping, preserving full cycle progression)
+  const getChronologicalStageTimeline = (jobObj: any) => {
+    if (!jobObj) return []
+    return buildChronologicalStageTimeline(jobObj, isJobCompleted(jobObj))
+  }
 
   const getCompletedDate = (job: any): string | null => {
     const history = job.stage_history || {}
@@ -485,6 +501,7 @@ export function BodInternalPage() {
 
   const hasColFilters = Boolean(
     colFilters.name ||
+    (colFilters.revision && colFilters.revision !== 'all') ||
     (colFilters.fastrack && colFilters.fastrack !== 'all') ||
     colFilters.pages ||
     (colFilters.type && colFilters.type !== 'all') ||
@@ -500,6 +517,7 @@ export function BodInternalPage() {
   const clearColFilters = () => {
     setColFilters({
       name: '',
+      revision: 'all',
       fastrack: 'all',
       pages: '',
       type: 'all',
@@ -553,7 +571,7 @@ export function BodInternalPage() {
     const matchesAssignee = effectiveAssigneeFilter === 'all'
       || (effectiveAssigneeFilter === 'unassigned' ? !currentAssignee : currentAssignee === effectiveAssigneeFilter)
 
-    const matchesDate = cardFilter === 'fastrack' ? true : matchesDateFilter(j)
+    const matchesDate = (cardFilter === 'fastrack' || cardFilter === 'hold' || cardFilter === 'support' || cardFilter === 'reopen') ? true : matchesDateFilter(j)
 
     return matchesSearch && matchesAssignee && matchesDate
   })
@@ -574,6 +592,13 @@ export function BodInternalPage() {
   // Fastrack count: completely independent of date filter, counts active fastrack jobs
   const fastrackJobsCount = jobs.filter(j => !isJobCompleted(j) && Boolean(j.is_fastrack)).length
 
+  // Hold & Support counts: active jobs on Hold or Support
+  const holdJobsCount = jobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
+  const supportJobsCount = jobs.filter(j => !isJobCompleted(j) && j.status === 'Support').length
+
+  // Reopen count: active jobs that have been reopened (have revision / reopen history)
+  const reopenJobsCount = jobs.filter(j => !isJobCompleted(j) && (Boolean(j.revision) || (j.reopen_history && j.reopen_history.length > 0))).length
+
   // Metric card counts computed dynamically from baseJobs
   const totalJobs = baseJobs.length
   const totalIntakeJobs = baseJobs.filter(j => isDateInPreset(j.created_at, datePreset === 'all' ? 'today' : datePreset)).length
@@ -584,11 +609,19 @@ export function BodInternalPage() {
   const completedOnTime = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'On-time').length
   const completedDelay = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Delay').length
 
-  // Fresh: means Add job stage, split into Today and Previous days
-  const freshAllJobs = activeJobs.filter(j => j.current_stage_name === 'Add job')
-  const freshTotal = freshAllJobs.length
-  const freshTodayJobs = freshAllJobs.filter(j => isCreatedToday(j.created_at)).length
-  const freshPreviousJobs = freshAllJobs.filter(j => !isCreatedToday(j.created_at)).length
+  // Add job stage (FTP fetched, awaiting CSV match)
+  const addJobStageJobs = activeJobs.filter(j => j.current_stage_name === 'Add job')
+  const addJobTotal = addJobStageJobs.length
+
+  // Job Analysis stage (CSV matched or manually advanced)
+  const analysisAllJobs = activeJobs.filter(j => j.current_stage_name === 'Job Analysis')
+  const analysisTotal = analysisAllJobs.length
+  const analysisTodayJobs = analysisAllJobs.filter(j => isCreatedToday(j.created_at)).length
+  const analysisPreviousJobs = analysisAllJobs.filter(j => !isCreatedToday(j.created_at)).length
+
+  // Legacy alias for fresh filters
+  const freshAllJobs = analysisAllJobs.length > 0 ? analysisAllJobs : addJobStageJobs
+  const freshTotal = analysisTotal + addJobTotal
 
   // Production: sub divided into YTS (pending PDF download) and In Progress (PDF downloaded)
   const prodJobs = activeJobs.filter(j => j.current_stage_name === 'Production')
@@ -651,7 +684,7 @@ export function BodInternalPage() {
 
   activeJobs.forEach(job => {
     if (job.due_date) {
-      if (overdueRefDate && isOverdue(job.due_date, overdueRefDate)) overdueJobs++
+      if (overdueRefDate && job.status !== 'Hold' && !isJobRevised(job) && isOverdue(job.due_date, overdueRefDate)) overdueJobs++
       if (isDueTomorrow(job.due_date)) dueSoonJobs++
     }
   })
@@ -663,23 +696,54 @@ export function BodInternalPage() {
     }
   })
 
-  // Quick download PDF handler (starts work if in production)
-  const handleDownloadPdf = async (e: React.MouseEvent, job: any) => {
-    e.stopPropagation()
+  // Download PDF & Cover ZIP handler (starts work if in production)
+  const executeDownloadSourceZip = async (job: any) => {
+    setIsDownloadingSourceZip(true)
     try {
-      const response = await api.get(`/bod/jobs/${job.id}/download-pdf`, { responseType: 'blob' })
+      const eisbn = resolveBodJobEisbn(job) || `job_${job.id}`
+      const response = await api.get(`/bod/jobs/${job.id}/download-source-zip`, { responseType: 'blob' })
       const url = window.URL.createObjectURL(new Blob([response.data]))
       const link = document.createElement('a')
       link.href = url
-      link.setAttribute('download', job.pdf_filename)
+      link.setAttribute('download', `${eisbn}.zip`)
       document.body.appendChild(link)
       link.click()
       link.parentNode?.removeChild(link)
-      toast.success("PDF downloaded. Work in progress.")
+      window.URL.revokeObjectURL(url)
+      toast.success(
+        job.current_stage_name === 'Production'
+          ? `Downloaded ${eisbn}.zip. Work in progress.`
+          : `Downloaded ${eisbn}.zip`
+      )
+      setMissingCoverDownloadJob(null)
       fetchJobs()
-    } catch (err) {
-      toast.error("Failed to download PDF")
+    } catch (err: any) {
+      let errMsg = "Failed to download ZIP"
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text()
+          const parsed = JSON.parse(text)
+          if (parsed?.detail) errMsg = parsed.detail
+        } catch {
+          // keep default
+        }
+      } else if (err?.response?.data?.detail) {
+        errMsg = err.response.data.detail
+      }
+      toast.error(errMsg)
+    } finally {
+      setIsDownloadingSourceZip(false)
     }
+  }
+
+  const handleDownloadPdf = (e: React.MouseEvent, job: any) => {
+    e.stopPropagation()
+    const hasCover = Boolean(job.cover_filename || job.cover_filepath)
+    if (!hasCover) {
+      setMissingCoverDownloadJob(job)
+      return
+    }
+    executeDownloadSourceZip(job)
   }
 
   // Download dispatch package (ZIP containing EPUB, history.csv, ACE, EPUBCheck)
@@ -703,7 +767,7 @@ export function BodInternalPage() {
           const text = await err.response.data.text()
           const json = JSON.parse(text)
           if (json.detail) errMsg = json.detail
-        } catch (_) {}
+        } catch (_) { }
       } else if (err.response?.data?.detail) {
         errMsg = err.response.data.detail
       }
@@ -752,16 +816,46 @@ export function BodInternalPage() {
       }
     }
 
-    const isOverdueJob = isOverdue(job.due_date)
+    const isOverdueJob = !isJobRevised(job) && isOverdue(job.due_date)
     const isTomorrowJob = isDueTomorrow(job.due_date)
 
+    if (job.status === 'Hold') {
+      return {
+        label: 'Hold',
+        badgeClass: 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200 font-bold',
+        sublabel: 'Customer Query',
+        isOverdue: isOverdueJob,
+        isTomorrow: isTomorrowJob,
+      }
+    }
+
+    if (job.status === 'Support') {
+      return {
+        label: 'Support',
+        badgeClass: 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200 font-bold',
+        sublabel: 'Internal Help',
+        isOverdue: isOverdueJob,
+        isTomorrow: isTomorrowJob,
+      }
+    }
+
     if (job.current_stage_name === 'Add job') {
+      return {
+        label: 'Awaiting CSV',
+        badgeClass: 'bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400 font-bold',
+        sublabel: 'Add job',
+        isOverdue: false,
+        isTomorrow: false,
+      }
+    }
+
+    if (job.current_stage_name === 'Job Analysis') {
       const addedToday = isCreatedToday(job.created_at)
       return {
-        label: addedToday ? 'Fresh (Today)' : 'Fresh (Backlog)',
+        label: addedToday ? 'Analysis (Today)' : 'Analysis (Backlog)',
         badgeClass: addedToday
-          ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400 font-bold'
-          : 'bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400',
+          ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-600 dark:text-cyan-400 font-bold'
+          : 'bg-cyan-500/10 border-cyan-500/20 text-cyan-600 dark:text-cyan-400',
         sublabel: addedToday ? 'Added Today' : 'Backlog',
         isOverdue: isOverdueJob,
         isTomorrow: isTomorrowJob,
@@ -825,10 +919,11 @@ export function BodInternalPage() {
   const getStagePercent = (job: any) => {
     if (isJobCompleted(job)) return 100
     if (job.current_stage_name === 'Add job') return 10
-    if (job.current_stage_name === 'Production') return 35
-    if (job.current_stage_name === 'QC') return 65
+    if (job.current_stage_name === 'Job Analysis') return 25
+    if (job.current_stage_name === 'Production') return 50
+    if (job.current_stage_name === 'QC') return 75
     if (job.current_stage_name === 'Ready to Dispatch') return 90
-    return Math.min(95, Math.round((job.current_stage_index / 4) * 100))
+    return Math.min(95, Math.round((job.current_stage_index / 5) * 100))
   }
 
   const getStatusBadgeClass = (job: any) => getJobStatusInfo(job).badgeClass
@@ -842,16 +937,24 @@ export function BodInternalPage() {
       matchesFilter = true
     } else if (cardFilter === 'fastrack') {
       matchesFilter = !jobCompleted && Boolean(j.is_fastrack)
+    } else if (cardFilter === 'hold') {
+      matchesFilter = !jobCompleted && j.status === 'Hold'
+    } else if (cardFilter === 'support') {
+      matchesFilter = !jobCompleted && j.status === 'Support'
+    } else if (cardFilter === 'reopen') {
+      matchesFilter = !jobCompleted && (Boolean(j.revision) || (j.reopen_history && j.reopen_history.length > 0))
     } else if (cardFilter === 'total_intake') {
       matchesFilter = isDateInPreset(j.created_at, datePreset === 'all' ? 'today' : datePreset)
     } else if (cardFilter === 'total_backlog') {
       matchesFilter = !isDateInPreset(j.created_at, datePreset === 'all' ? 'today' : datePreset)
-    } else if (cardFilter === 'fresh_all' || (cardFilter as any) === 'fresh') {
+    } else if (cardFilter === 'add_job_all') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Add job'
-    } else if (cardFilter === 'fresh_today') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Add job' && isCreatedToday(j.created_at)
-    } else if (cardFilter === 'fresh_previous') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Add job' && !isCreatedToday(j.created_at)
+    } else if (cardFilter === 'analysis_all' || cardFilter === 'fresh_all' || (cardFilter as any) === 'fresh') {
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis'
+    } else if (cardFilter === 'analysis_today' || cardFilter === 'fresh_today') {
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && isCreatedToday(j.created_at)
+    } else if (cardFilter === 'analysis_previous' || cardFilter === 'fresh_previous') {
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && !isCreatedToday(j.created_at)
     } else if (cardFilter === 'prod_all') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Production'
     } else if (cardFilter === 'prod_yts') {
@@ -867,7 +970,7 @@ export function BodInternalPage() {
     } else if (cardFilter === 'ready_to_dispatch') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch'
     } else if (cardFilter === 'overdue') {
-      matchesFilter = Boolean(overdueRefDate && !jobCompleted && isOverdue(j.due_date, overdueRefDate))
+      matchesFilter = Boolean(overdueRefDate && !jobCompleted && j.status !== 'Hold' && !isJobRevised(j) && isOverdue(j.due_date, overdueRefDate))
     } else if (cardFilter === 'today_due') {
       matchesFilter = isDateInPreset(j.due_date, datePreset === 'all' ? 'today' : datePreset)
     } else if (cardFilter === 'tomorrow_due') {
@@ -890,6 +993,17 @@ export function BodInternalPage() {
       const matchName = (j.pdf_filename && j.pdf_filename.toLowerCase().includes(q)) ||
         (j.epub_filename && j.epub_filename.toLowerCase().includes(q))
       if (!matchName) return false
+    }
+
+    if (colFilters.revision && colFilters.revision !== 'all') {
+      const v = (j.revision || '').toLowerCase()
+      if (colFilters.revision === 'reopened') {
+        if (!j.revision && (!j.reopen_history || j.reopen_history.length === 0)) return false
+      } else if (colFilters.revision === 'original') {
+        if (j.revision || (j.reopen_history && j.reopen_history.length > 0)) return false
+      } else if (v !== colFilters.revision.toLowerCase()) {
+        return false
+      }
     }
 
     if (colFilters.fastrack && colFilters.fastrack !== 'all') {
@@ -949,6 +1063,10 @@ export function BodInternalPage() {
         if (!isInProgress) return false
       } else if (colFilters.status === 'ready_to_dispatch') {
         if (jobCompleted || j.current_stage_name !== 'Ready to Dispatch') return false
+      } else if (colFilters.status === 'hold') {
+        if (jobCompleted || j.status !== 'Hold') return false
+      } else if (colFilters.status === 'support') {
+        if (jobCompleted || j.status !== 'Support') return false
       }
     }
 
@@ -1003,6 +1121,9 @@ export function BodInternalPage() {
       if (sortField === 'name') {
         valA = (a.pdf_filename || '').toLowerCase()
         valB = (b.pdf_filename || '').toLowerCase()
+      } else if (sortField === 'revision') {
+        valA = (a.revision || '').toLowerCase()
+        valB = (b.revision || '').toLowerCase()
       } else if (sortField === 'fastrack') {
         valA = a.is_fastrack ? 1 : 0
         valB = b.is_fastrack ? 1 : 0
@@ -1223,7 +1344,7 @@ export function BodInternalPage() {
             {/* 1. Overdue */}
             <div
               onClick={() => setCardFilter(cardFilter === 'overdue' ? 'all' : 'overdue')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'overdue' ? 'border-red-500/60 ring-2 ring-red-500/20 bg-red-500/[0.04]' : 'border-border/80 hover:border-red-500/40'}`}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'overdue' ? 'border-red-500/60 ring-2 ring-red-500/20' : 'border-border/80 hover:border-red-500/40'}`}
             >
               <div className="flex items-center justify-between">
                 <span className="text-[9px] text-red-500 font-bold uppercase tracking-wider">Overdue</span>
@@ -1237,13 +1358,13 @@ export function BodInternalPage() {
               </div>
             </div>
 
-            {/* 2. Today / Selected Date Due */}
+            {/* 2. Today / Selected Date Due (Light Butter #FEF3C7) */}
             <div
               onClick={() => setCardFilter(cardFilter === 'today_due' ? 'all' : 'today_due')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'today_due' ? 'border-amber-500/60 ring-2 ring-amber-500/20 bg-amber-500/[0.04]' : 'border-border/80 hover:border-amber-500/40'}`}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'today_due' ? 'border-[#FCD34D] ring-2 ring-[#FEF3C7]/60 bg-[#FEF3C7] dark:bg-[#78350F]/30' : 'border-border/80 hover:border-[#FCD34D]'}`}
             >
               <div className="flex items-center justify-between">
-                <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold uppercase tracking-wider truncate">
+                <span className="text-[9px] text-[#B45309] dark:text-[#FDE68A] font-bold uppercase tracking-wider truncate">
                   {datePreset === 'today' || datePreset === 'all'
                     ? 'Today Due'
                     : datePreset === 'tomorrow'
@@ -1258,13 +1379,13 @@ export function BodInternalPage() {
                               ? 'Yesterday Due'
                               : 'Period Due'}
                 </span>
-                <div className="p-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded">
-                  <Calendar size={12} />
+                <div className="p-1 bg-[#FEF3C7] text-[#B45309] dark:bg-[#78350F]/50 dark:text-[#FDE68A] rounded">
+                  <Calendar size={12} className="text-[#D97706] dark:text-[#FBBF24]" />
                 </div>
               </div>
               <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-bold text-amber-600 dark:text-amber-400 leading-none">{todayDueJobs}</span>
-                <span className="text-[8px] text-amber-600/80 dark:text-amber-400/80 truncate">
+                <span className="text-lg font-bold text-[#92400E] dark:text-[#FEF3C7] leading-none">{todayDueJobs}</span>
+                <span className="text-[8px] text-[#B45309]/80 dark:text-[#FDE68A]/80 truncate">
                   {datePreset === 'today' || datePreset === 'all'
                     ? 'Due today'
                     : datePreset === 'tomorrow'
@@ -1285,7 +1406,7 @@ export function BodInternalPage() {
             {/* 3. Today / Selected Date Receipt */}
             <div
               onClick={() => setCardFilter(cardFilter === 'total_intake' ? 'all' : 'total_intake')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'total_intake' ? 'border-primary/60 ring-2 ring-primary/20 bg-primary/[0.04]' : 'border-border/80 hover:border-primary/40'}`}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'total_intake' ? 'border-primary/60 ring-2 ring-primary/20' : 'border-border/80 hover:border-primary/40'}`}
             >
               <div className="flex items-center justify-between">
                 <span className="text-[9px] text-primary font-bold uppercase tracking-wider truncate">
@@ -1474,7 +1595,7 @@ export function BodInternalPage() {
           </div>
         </div>
 
-        {/* Row 2: Stages (Total, Fresh, Production, QC, Ready to Dispatch) */}
+        {/* Row 2: Workflow Stages */}
         <div>
           <div className="flex items-center justify-between mb-1 px-0.5">
             <span className="text-[10px] font-bold tracking-wider uppercase text-muted flex items-center gap-1.5">
@@ -1483,117 +1604,116 @@ export function BodInternalPage() {
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-2">
-            {/* Group the first 3 columns (spans 3 cols to align under Overdue + Today Due + Today Receipt = 3 cols) */}
-            <div className="col-span-1 sm:col-span-2 lg:col-span-2 xl:col-span-3 grid grid-cols-12 gap-2">
-              {/* 1. Fastrack (3 of 12 cols = 25%, independent of date filter) */}
-              <div
-                onClick={() => setCardFilter(cardFilter === 'fastrack' ? 'all' : 'fastrack')}
-                className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-12 sm:col-span-3 min-h-[62px] ${cardFilter === 'fastrack' ? 'border-amber-500/60 ring-2 ring-amber-500/20 bg-amber-500/[0.04]' : 'border-border/80 hover:border-amber-500/40'}`}
-                title="Click to view all active Fastrack jobs (independent of date filter)"
-              >
-                <div className="flex items-center justify-between pb-1 border-b border-border/50">
-                  <div className="flex items-center gap-1">
-                    <div className="p-0.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded">
-                      <Zap size={11} className="fill-amber-500 text-amber-500" />
-                    </div>
-                    <span className="text-[9px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider truncate">Fastrack</span>
+            {/* 1. Total Jobs (Spans 1 col, under Overdue) */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'total_all' || cardFilter === 'all' ? 'all' : 'total_all')}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${(cardFilter === 'total_all' || (cardFilter === 'all' && hasActiveFilters)) ? 'border-primary/60 ring-2 ring-primary/20' : 'border-border/80 hover:border-primary/40'}`}
+              title="Show all jobs"
+            >
+              <div className="flex items-center justify-between pb-1 border-b border-border/50">
+                <div className="flex items-center gap-1">
+                  <div className="p-0.5 bg-primary/10 text-primary rounded">
+                    <Layers size={11} />
                   </div>
-                </div>
-                <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                  <span className="text-lg font-bold text-amber-600 dark:text-amber-400 leading-none">{fastrackJobsCount}</span>
-                  <span className="text-[8px] text-amber-600/80 dark:text-amber-400/80 truncate">Active</span>
+                  <span className="text-[9px] font-bold text-primary uppercase tracking-wider truncate">Total</span>
                 </div>
               </div>
-
-              {/* 2. Total titles (reduced width: 3 of 12 cols = 25%) */}
-              <div
-                onClick={() => setCardFilter(cardFilter === 'total_all' || cardFilter === 'all' ? 'all' : 'total_all')}
-                className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-12 sm:col-span-3 min-h-[62px] ${(cardFilter === 'total_all' || (cardFilter === 'all' && !hasActiveFilters)) ? 'border-primary/60 ring-2 ring-primary/20 bg-primary/[0.03]' : 'border-border/80 hover:border-primary/40'}`}
-              >
-                <div className="flex items-center justify-between pb-1 border-b border-border/50">
-                  <div className="flex items-center gap-1">
-                    <div className="p-0.5 bg-primary/10 text-primary rounded">
-                      <Layers size={11} />
-                    </div>
-                    <span className="text-[9px] font-bold text-primary uppercase tracking-wider truncate">Total titles</span>
-                  </div>
-                </div>
-                <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                  <span className="text-lg font-bold text-text leading-none">{totalJobs}</span>
-                </div>
-              </div>
-
-              {/* 3. Job Analysis (increased width: 6 of 12 cols = 50%) */}
-              <div
-                className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm col-span-12 sm:col-span-6 min-h-[62px] ${cardFilter.startsWith('fresh') ? 'border-amber-500/60 ring-2 ring-amber-500/20' : 'border-border/80 hover:border-amber-500/30'}`}
-              >
-                <div className="flex items-center justify-between pb-1 border-b border-border/50">
-                  <div
-                    onClick={() => setCardFilter(cardFilter === 'fresh_all' ? 'all' : 'fresh_all')}
-                    className="flex items-center gap-1 cursor-pointer select-none group/title"
-                    title="Show all Fresh jobs"
-                  >
-                    <div className="p-0.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded group-hover/title:bg-amber-500/20 transition-colors">
-                      <Plus size={11} />
-                    </div>
-                    <span className="text-[9px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider group-hover/title:underline truncate">Job Analysis</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'fresh_all' ? 'all' : 'fresh_all')}
-                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 ${cardFilter === 'fresh_all' ? 'bg-amber-600 text-white' : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20'}`}
-                    title="Show all Fresh (Add job) jobs"
-                  >
-                    Total {freshTotal}
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'fresh_previous' ? 'all' : 'fresh_previous')}
-                    className={`px-2 py-1 rounded text-left transition-all border ${cardFilter === 'fresh_previous' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
-                    title="Fresh jobs added in previous days"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[8px] font-bold uppercase tracking-wider text-amber-600/80 dark:text-amber-400/80 flex items-center gap-1 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400/60 shrink-0"></span>
-                        Backlog
-                      </span>
-                      <span className="text-xs font-bold text-text shrink-0">{freshPreviousJobs}</span>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'fresh_today' ? 'all' : 'fresh_today')}
-                    className={`px-2 py-1 rounded text-left transition-all border ${cardFilter === 'fresh_today' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
-                    title="Fresh jobs added today"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[8px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
-                        Today
-                      </span>
-                      <span className="text-xs font-bold text-text shrink-0">{freshTodayJobs}</span>
-                    </div>
-                  </button>
-                </div>
+              <div className="flex items-baseline justify-between mt-1 pt-0.5">
+                <span className="text-lg font-bold text-text leading-none">{totalJobs}</span>
+                <span className="text-[8px] text-primary/80 truncate">All jobs</span>
               </div>
             </div>
 
-            {/* Container for Production & QC: exactly spanning 3 cols to fit under Date Filters (3 cols) */}
-            <div className="col-span-1 sm:col-span-2 lg:col-span-2 xl:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {/* 3. Production: subdivided into YTS and In Progress */}
+            {/* 2. Add Job Stage (Spans 1 col, under Today Due) */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'add_job_all' ? 'all' : 'add_job_all')}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'add_job_all' ? 'border-blue-400 ring-2 ring-blue-300/40 dark:bg-blue-950/40' : 'border-border/80 hover:border-blue-500/40'}`}
+              title="Jobs fetched from FTP awaiting CSV match"
+            >
+              <div className="flex items-center justify-between pb-1 border-b border-border/50">
+                <div className="flex items-center gap-1">
+                  <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded">
+                    <FileText size={11} />
+                  </div>
+                  <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider truncate">Add Job</span>
+                </div>
+              </div>
+              <div className="flex items-baseline justify-between mt-1 pt-0.5">
+                <span className="text-lg font-bold text-text leading-none">{addJobTotal}</span>
+                <span className="text-[8px] text-blue-600/80 dark:text-blue-400/80 truncate">Awaiting CSV</span>
+              </div>
+            </div>
+
+            {/* 3. Job Analysis (Spans 1 col, under Today Receipt) */}
+            <div
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter.startsWith('analysis') || cardFilter.startsWith('fresh') ? 'border-cyan-500/60 ring-2 ring-cyan-500/20' : 'border-border/80 hover:border-cyan-500/30'}`}
+            >
+              <div className="flex items-center justify-between pb-1 border-b border-border/50">
+                <div
+                  onClick={() => setCardFilter(cardFilter === 'analysis_all' ? 'all' : 'analysis_all')}
+                  className="flex items-center gap-1 cursor-pointer select-none group/title"
+                  title="Show all Job Analysis jobs"
+                >
+                  <div className="p-0.5 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 rounded group-hover/title:bg-cyan-500/20 transition-colors">
+                    <Plus size={11} />
+                  </div>
+                  <span className="text-[9px] font-bold text-cyan-600 dark:text-cyan-400 uppercase tracking-wider group-hover/title:underline truncate">Job Analysis</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCardFilter(cardFilter === 'analysis_all' ? 'all' : 'analysis_all')}
+                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 ${cardFilter === 'analysis_all' ? 'bg-cyan-600 text-white' : 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20'}`}
+                  title="Show all Job Analysis jobs"
+                >
+                  Total {analysisTotal}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCardFilter(cardFilter === 'analysis_previous' ? 'all' : 'analysis_previous')}
+                  className={`px-2 py-1 rounded text-left transition-all border ${cardFilter === 'analysis_previous' ? 'bg-cyan-500/10 border-cyan-500/40 ring-1 ring-cyan-500/30' : 'bg-background/60 border-border/60 hover:border-cyan-500/30 hover:bg-accent/40'}`}
+                  title="Job Analysis jobs added in previous days"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[8px] font-bold uppercase tracking-wider text-cyan-600/80 dark:text-cyan-400/80 flex items-center gap-1 truncate">
+                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400/60 shrink-0"></span>
+                      Backlog
+                    </span>
+                    <span className="text-xs font-bold text-text shrink-0">{analysisPreviousJobs}</span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCardFilter(cardFilter === 'analysis_today' ? 'all' : 'analysis_today')}
+                  className={`px-2 py-1 rounded text-left transition-all border ${cardFilter === 'analysis_today' ? 'bg-cyan-500/10 border-cyan-500/40 ring-1 ring-cyan-500/30' : 'bg-background/60 border-border/60 hover:border-cyan-500/30 hover:bg-accent/40'}`}
+                  title="Job Analysis jobs added today"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[8px] font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 flex items-center gap-1 truncate">
+                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-500 animate-pulse shrink-0"></span>
+                      Today
+                    </span>
+                    <span className="text-xs font-bold text-text shrink-0">{analysisTodayJobs}</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            {/* Container for Production & QC: exactly spanning 3 cols to align under Date Filters (cols 4, 5, 6) */}
+            <div className="col-span-1 sm:col-span-2 lg:col-span-2 xl:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+              {/* 4. Production: subdivided into YTS and In Progress */}
               <div
-                className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] ${cardFilter.startsWith('prod_') ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-border/80 hover:border-purple-500/30'}`}
+                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('prod_') ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-border/80 hover:border-purple-500/30'}`}
               >
-                <div className="flex items-center justify-between pb-1 border-b border-border/50">
+                <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
                   <div
                     onClick={() => setCardFilter(cardFilter === 'prod_all' ? 'all' : 'prod_all')}
-                    className="flex items-center gap-1 cursor-pointer select-none group/title"
+                    className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
                     title="Show all Production jobs"
                   >
-                    <div className="p-0.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded group-hover/title:bg-purple-500/20 transition-colors">
+                    <div className="p-0.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded group-hover/title:bg-purple-500/20 transition-colors shrink-0">
                       <RefreshCw size={11} />
                     </div>
                     <span className="text-[9px] font-bold text-purple-600 dark:text-purple-400 uppercase tracking-wider group-hover/title:underline truncate">Production</span>
@@ -1601,57 +1721,57 @@ export function BodInternalPage() {
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'prod_all' ? 'all' : 'prod_all')}
-                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 ${cardFilter === 'prod_all' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20'}`}
+                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'prod_all' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20'}`}
                     title="Show all Production jobs"
                   >
                     Total {prodTotal}
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1 pt-1">
+                <div className="grid grid-cols-2 gap-1 pt-1 min-w-0">
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'prod_yts' ? 'all' : 'prod_yts')}
-                    className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'prod_yts' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'prod_yts' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
                     title="Assigned, pending PDF download"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[8px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1 truncate">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 dark:text-amber-400 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
                         YTS
                       </span>
-                      <span className="text-xs font-bold text-text">{prodYtsJobs}</span>
+                      <span className="text-xs font-bold text-text shrink-0">{prodYtsJobs}</span>
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'prod_in_progress' ? 'all' : 'prod_in_progress')}
-                    className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'prod_in_progress' ? 'bg-purple-500/10 border-purple-500/40 ring-1 ring-purple-500/30' : 'bg-background/60 border-border/60 hover:border-purple-500/30 hover:bg-accent/40'}`}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'prod_in_progress' ? 'bg-purple-500/10 border-purple-500/40 ring-1 ring-purple-500/30' : 'bg-background/60 border-border/60 hover:border-purple-500/30 hover:bg-accent/40'}`}
                     title="Work started, PDF downloaded"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[8px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 flex items-center gap-1 truncate">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-purple-600 dark:text-purple-400 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse shrink-0"></span>
-                        In Progress
+                        IN PROGRESS
                       </span>
-                      <span className="text-xs font-bold text-text">{prodInProgressJobs}</span>
+                      <span className="text-xs font-bold text-text shrink-0">{prodInProgressJobs}</span>
                     </div>
                   </button>
                 </div>
               </div>
 
-              {/* 4. QC: subdivided into YTS and In Progress */}
+              {/* 5. QC: subdivided into YTS and In Progress */}
               <div
-                className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] ${cardFilter.startsWith('qc_') ? 'border-blue-500/60 ring-2 ring-blue-500/20' : 'border-border/80 hover:border-blue-500/30'}`}
+                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('qc_') ? 'border-blue-500/60 ring-2 ring-blue-500/20' : 'border-border/80 hover:border-blue-500/30'}`}
               >
-                <div className="flex items-center justify-between pb-1 border-b border-border/50">
+                <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
                   <div
                     onClick={() => setCardFilter(cardFilter === 'qc_all' ? 'all' : 'qc_all')}
-                    className="flex items-center gap-1 cursor-pointer select-none group/title"
+                    className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
                     title="Show all QC jobs"
                   >
-                    <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded group-hover/title:bg-blue-500/20 transition-colors">
+                    <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded group-hover/title:bg-blue-500/20 transition-colors shrink-0">
                       <CheckCircle2 size={11} />
                     </div>
                     <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider group-hover/title:underline truncate">QC</span>
@@ -1659,66 +1779,161 @@ export function BodInternalPage() {
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'qc_all' ? 'all' : 'qc_all')}
-                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 ${cardFilter === 'qc_all' ? 'bg-blue-600 text-white' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20'}`}
+                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'qc_all' ? 'bg-blue-600 text-white' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20'}`}
                     title="Show all QC jobs"
                   >
                     Total {qcTotal}
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1 pt-1">
+                <div className="grid grid-cols-2 gap-1 pt-1 min-w-0">
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'qc_yts' ? 'all' : 'qc_yts')}
-                    className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'qc_yts' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'qc_yts' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
                     title="Unassigned in QC"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[8px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 dark:text-amber-400 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
                         YTS
                       </span>
-                      <span className="text-xs font-bold text-text">{qcYtsJobs}</span>
+                      <span className="text-xs font-bold text-text shrink-0">{qcYtsJobs}</span>
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'qc_in_progress' ? 'all' : 'qc_in_progress')}
-                    className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'qc_in_progress' ? 'bg-blue-500/10 border-blue-500/40 ring-1 ring-blue-500/30' : 'bg-background/60 border-border/60 hover:border-blue-500/30 hover:bg-accent/40'}`}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'qc_in_progress' ? 'bg-blue-500/10 border-blue-500/40 ring-1 ring-blue-500/30' : 'bg-background/60 border-border/60 hover:border-blue-500/30 hover:bg-accent/40'}`}
                     title="Assigned in QC"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[8px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-1 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse"></span>
-                        In Progress
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-blue-600 dark:text-blue-400 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0"></span>
+                        IN PROGRESS
                       </span>
-                      <span className="text-xs font-bold text-text">{qcInProgressJobs}</span>
+                      <span className="text-xs font-bold text-text shrink-0">{qcInProgressJobs}</span>
                     </div>
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* 5. Ready to Dispatch (Aligns under Dispatched = 2 cols) */}
+            {/* 6. Ready to Dispatch (Aligns under Dispatched = 2 cols, Soft Emerald #D1FAE5) */}
             <div
               onClick={() => setCardFilter(cardFilter === 'ready_to_dispatch' ? 'all' : 'ready_to_dispatch')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 sm:col-span-1 lg:col-span-1 xl:col-span-2 min-h-[62px] ${cardFilter === 'ready_to_dispatch' ? 'border-emerald-500/60 ring-2 ring-emerald-500/20 bg-emerald-500/[0.03]' : 'border-border/80 hover:border-emerald-500/40'}`}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 sm:col-span-1 lg:col-span-1 xl:col-span-2 min-h-[62px] ${cardFilter === 'ready_to_dispatch' ? 'border-[#6EE7B7] ring-2 ring-[#D1FAE5]/60 bg-[#D1FAE5] dark:bg-[#064E3B]/30' : 'border-border/80 hover:border-[#6EE7B7]'}`}
             >
               <div className="flex items-center justify-between pb-1 border-b border-border/50">
                 <div className="flex items-center gap-1">
-                  <div className="p-0.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded">
-                    <Send size={11} />
+                  <div className="p-0.5 bg-[#D1FAE5] text-[#047857] dark:bg-[#064E3B]/50 dark:text-[#A7F3D0] rounded">
+                    <Send size={11} className="text-[#059669] dark:text-[#6EE7B7]" />
                   </div>
-                  <span className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Ready to Dispatch</span>
+                  <span className="text-[9px] font-bold text-[#065F46] dark:text-[#A7F3D0] uppercase tracking-wider">Ready to Dispatch</span>
                 </div>
-                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-[#D1FAE5] text-[#065F46] dark:bg-[#064E3B]/50 dark:text-[#A7F3D0]">
                   Total {dispatchTotal}
                 </span>
               </div>
               <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                <span className="text-lg font-bold text-text leading-none">{dispatchTotal}</span>
-                <span className="text-[8px] text-muted truncate">Awaiting FTP Delivery</span>
+                <span className="text-lg font-bold text-[#064E3B] dark:text-[#ECFDF5] leading-none">{dispatchTotal}</span>
+                <span className="text-[8px] text-[#047857]/80 dark:text-[#A7F3D0]/80 truncate">Awaiting FTP Delivery</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Row 3: Special Status & Priority (Fastrack, Hold, Support, Reopen) */}
+        <div>
+          <div className="flex items-center justify-between mb-1 px-0.5">
+            <span className="text-[10px] font-bold tracking-wider uppercase text-muted flex items-center gap-1.5">
+              <AlertCircle size={12} className="text-amber-500" />
+              Special Attention & Status
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            {/* 1. Fastrack */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'fastrack' ? 'all' : 'fastrack')}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'fastrack' ? 'border-amber-500/60 ring-2 ring-amber-500/20 bg-amber-500/[0.04]' : 'border-border/80 hover:border-amber-500/40'}`}
+              title="Click to view all active Fastrack jobs"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg">
+                  <Zap size={16} className="fill-amber-500 text-amber-500" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Fastrack</span>
+                  <span className="text-[9px] text-muted">Priority Delivery Required</span>
+                </div>
+              </div>
+              <div className="text-right">
+                <span className="text-xl font-bold text-amber-600 dark:text-amber-400 leading-none">{fastrackJobsCount}</span>
+                <span className="text-[9px] text-amber-600/80 dark:text-amber-400/80 block mt-0.5">Active</span>
+              </div>
+            </div>
+
+            {/* 2. Hold */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'hold' ? 'all' : 'hold')}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'hold' ? 'border-sky-400 ring-2 ring-sky-300/40 dark:bg-sky-950/30' : 'border-border/80 hover:border-sky-300'}`}
+              title="Click to view all active jobs on Hold (Customer Query)"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-[#E0F2FE] text-sky-800 dark:bg-sky-950/50 dark:text-sky-300 rounded-lg">
+                  <PauseCircle size={16} className="text-sky-600 dark:text-sky-400" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-sky-800 dark:text-sky-300 uppercase tracking-wider block">Hold</span>
+                  <span className="text-[9px] text-muted">Customer Query / Clarification</span>
+                </div>
+              </div>
+              <div className="text-right">
+                <span className="text-xl font-bold text-sky-900 dark:text-sky-200 leading-none">{holdJobsCount}</span>
+                <span className="text-[9px] text-sky-700/80 dark:text-sky-400/80 block mt-0.5">Customer</span>
+              </div>
+            </div>
+
+            {/* 3. Support (Powder Blue #BFDBFE theme) */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'support' ? 'all' : 'support')}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'support' ? 'border-blue-400 ring-2 ring-blue-300/50 bg-[#BFDBFE] dark:bg-blue-950/30' : 'border-border/80 hover:border-blue-300'}`}
+              title="Click to view all active jobs on Support (Internal Help)"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-[#BFDBFE] text-blue-800 dark:bg-blue-950/50 dark:text-blue-300 rounded-lg">
+                  <HelpCircle size={16} className="text-blue-600 dark:text-blue-400" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-blue-900 dark:text-blue-300 uppercase tracking-wider block">Support</span>
+                  <span className="text-[9px] text-muted">Internal Technical Help</span>
+                </div>
+              </div>
+              <div className="text-right">
+                <span className="text-xl font-bold text-blue-950 dark:text-blue-200 leading-none">{supportJobsCount}</span>
+                <span className="text-[9px] text-blue-700/80 dark:text-blue-400/80 block mt-0.5">Internal</span>
+              </div>
+            </div>
+
+            {/* 4. Reopen (Pastel Apricot #FCE4D6 theme - correction cycles R1, R2) */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'reopen' ? 'all' : 'reopen')}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'reopen' ? 'border-[#F8B88B] ring-2 ring-[#FCE4D6]/60 bg-[#FCE4D6] dark:bg-[#7C2D12]/30' : 'border-border/80 hover:border-[#F8B88B]'}`}
+              title="Click to view all reopened jobs undergoing correction"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-[#FCE4D6] text-[#C2410C] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA] rounded-lg">
+                  <RotateCcw size={16} className="text-[#EA580C] dark:text-[#FDBA74]" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-[#9A3412] dark:text-[#FED7AA] uppercase tracking-wider block">Revise</span>
+                  <span className="text-[9px] text-muted">Revise Cycle</span>
+                </div>
+              </div>
+              <div className="text-right">
+                <span className="text-xl font-bold text-[#7C2D12] dark:text-[#FFEDD5] leading-none">{reopenJobsCount}</span>
+                <span className="text-[9px] text-[#C2410C]/80 dark:text-[#FDBA74]/80 block mt-0.5">Active</span>
               </div>
             </div>
           </div>
@@ -1790,16 +2005,23 @@ export function BodInternalPage() {
                         className="w-3.5 h-3.5 rounded border-border text-emerald-600 focus:ring-emerald-500 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                       />
                     </th>
-                    <th onClick={() => handleSort('name')} className="px-2 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[17%] overflow-hidden">
+                    <th onClick={() => handleSort('name')} className="px-2 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[15%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Job Name</span>
                         {renderSortIcon('name')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('fastrack')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7%] text-center overflow-hidden">
+                    <th onClick={() => handleSort('revision')} className="px-1 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[6%] text-center overflow-hidden">
                       <div className="flex items-center justify-center gap-0.5">
-                        <Zap size={10} className="text-amber-500 fill-amber-500" />
-                        <span className="truncate">Fastrack</span>
+                        <RotateCcw size={11} className="text-rose-500" />
+                        <span className="truncate font-bold">Revision</span>
+                        {renderSortIcon('revision')}
+                      </div>
+                    </th>
+                    <th onClick={() => handleSort('fastrack')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7.5%] text-center overflow-hidden">
+                      <div className="flex items-center justify-center gap-0.5">
+                        <Zap size={11} className="text-amber-500 fill-amber-500" />
+                        <span className="truncate font-bold">Fastrack</span>
                         {renderSortIcon('fastrack')}
                       </div>
                     </th>
@@ -1839,13 +2061,13 @@ export function BodInternalPage() {
                         {renderSortIcon('dispatchedDate')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('assignee')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[12%] overflow-hidden">
+                    <th onClick={() => handleSort('assignee')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[10.5%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Assignee</span>
                         {renderSortIcon('assignee')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('progress')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[11%] overflow-hidden">
+                    <th onClick={() => handleSort('progress')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[10%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Progress</span>
                         {renderSortIcon('progress')}
@@ -1884,6 +2106,20 @@ export function BodInternalPage() {
                           </button>
                         )}
                       </div>
+                    </th>
+
+                    {/* Revision filter */}
+                    <th className="px-1 py-1 font-normal overflow-visible">
+                      <Dropdown
+                        options={[
+                          { value: 'all', label: 'All' },
+                          { value: 'reopened', label: 'Reopened' },
+                          { value: 'original', label: 'Original' },
+                        ]}
+                        value={colFilters.revision}
+                        onChange={(val) => setColFilters(prev => ({ ...prev, revision: val }))}
+                        className="h-[26px] py-0 px-1 text-[11px] font-medium bg-background/90 hover:bg-background border-border/80 rounded-md shadow-xs truncate text-center"
+                      />
                     </th>
 
                     {/* Fastrack filter */}
@@ -2033,6 +2269,7 @@ export function BodInternalPage() {
                         options={[
                           { value: 'all', label: 'All Stages' },
                           { value: 'Add job', label: 'Add job' },
+                          { value: 'Job Analysis', label: 'Job Analysis' },
                           { value: 'Production', label: 'Production' },
                           { value: 'QC', label: 'QC' },
                           { value: 'Ready to Dispatch', label: 'Ready to Dispatch' },
@@ -2049,6 +2286,8 @@ export function BodInternalPage() {
                       <Dropdown
                         options={[
                           { value: 'all', label: 'All Status' },
+                          { value: 'hold', label: 'Hold' },
+                          { value: 'support', label: 'Support' },
                           { value: 'fresh', label: 'Fresh' },
                           { value: 'yts', label: 'YTS' },
                           { value: 'in_progress', label: 'In-Progress' },
@@ -2148,6 +2387,18 @@ export function BodInternalPage() {
                               </p>
                             )}
                           </td>
+                          <td className="px-1 py-2 text-center overflow-hidden">
+                            {(job.revision) ? (
+                              <span
+                                className="inline-block font-mono font-bold px-2 py-0.5 rounded text-xs bg-[#FCE4D6] border border-[#F8B88B] text-[#9A3412] dark:bg-[#7C2D12]/40 dark:border-[#9A3412] dark:text-[#FED7AA] tracking-wider shadow-2xs"
+                                title={`Revision: ${job.revision}`}
+                              >
+                                {job.revision}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-muted/60">—</span>
+                            )}
+                          </td>
                           <td className="px-1.5 py-2 text-center overflow-hidden" onClick={(e) => e.stopPropagation()}>
                             <div className="flex flex-col items-center gap-0.5">
                               <button
@@ -2157,13 +2408,13 @@ export function BodInternalPage() {
                                   handleFastrackClick(e, job)
                                 }}
                                 disabled={completed || togglingFastrackId === job.id}
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border transition-all select-none ${completed
-                                    ? job.is_fastrack
-                                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
-                                      : 'bg-background/40 border-border/40 text-muted/50 opacity-50 cursor-not-allowed'
-                                    : job.is_fastrack
-                                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
-                                      : 'bg-background/80 border-border/70 text-muted hover:text-text hover:border-border hover:bg-muted/30 cursor-pointer'
+                                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-bold border transition-all select-none shadow-2xs ${completed
+                                  ? job.is_fastrack
+                                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
+                                    : 'bg-background/40 border-border/40 text-muted/50 opacity-50 cursor-not-allowed'
+                                  : job.is_fastrack
+                                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
+                                    : 'bg-background/80 border-border/70 text-muted hover:text-text hover:border-border hover:bg-muted/30 cursor-pointer'
                                   }`}
                                 title={
                                   completed
@@ -2174,9 +2425,9 @@ export function BodInternalPage() {
                                 }
                               >
                                 {togglingFastrackId === job.id ? (
-                                  <Loader2 size={10} className="animate-spin text-amber-500" />
+                                  <Loader2 size={12} className="animate-spin text-amber-500" />
                                 ) : (
-                                  <Zap size={10} className={job.is_fastrack ? "text-amber-500 fill-amber-500" : "text-muted/60"} />
+                                  <Zap size={12} className={job.is_fastrack ? "text-amber-500 fill-amber-500" : "text-muted/60"} />
                                 )}
                                 <span>{job.is_fastrack ? "Fastrack" : "Normal"}</span>
                               </button>
@@ -2203,7 +2454,7 @@ export function BodInternalPage() {
                               if (isManager) {
                                 e.stopPropagation()
                                 setShowEditDueDateModal(job)
-                                setNewDueDate(job.due_date ? (parseUtcDate(job.due_date)?.toISOString().slice(0, 10) || '') : '')
+                                setNewDueDate(job.due_date ? formatLocalYmd(job.due_date) : '')
                                 setDueDateReason('')
                               }
                             }}
@@ -2256,9 +2507,9 @@ export function BodInternalPage() {
                               )
                             })()}
                           </td>
-                          <td className="px-1.5 py-2 overflow-visible" onClick={(e) => e.stopPropagation()}>
+                          <td className="px-1 py-2 overflow-visible" onClick={(e) => e.stopPropagation()}>
                             <div className="flex items-center gap-1 text-muted min-w-0">
-                              <User size={12} className="text-muted/70 shrink-0" />
+                              <User size={11} className="text-muted/70 shrink-0" />
                               <div className="min-w-0 flex-1 truncate">
                                 <Dropdown
                                   variant="inline"
@@ -2266,18 +2517,18 @@ export function BodInternalPage() {
                                   searchPlaceholder="Search assignees..."
                                   value={currentAssignee || ''}
                                   onChange={(val) => assignUser(job.id, val)}
-                                  className="bg-transparent border-0 text-primary font-medium p-0 hover:text-primary-hover w-full shadow-none h-auto min-h-0 focus:border-transparent focus:ring-0 text-[11px] truncate"
+                                  className="bg-transparent border-0 text-primary font-medium p-0 hover:text-primary-hover w-full shadow-none h-auto min-h-0 focus:border-transparent focus:ring-0 text-[10.5px] truncate"
                                   options={assigneeOptions}
                                 />
                               </div>
                             </div>
                           </td>
-                          <td className="px-1.5 py-2 overflow-hidden">
-                            <div className="flex items-center justify-between text-[9px] text-muted font-bold mb-1">
+                          <td className="px-1 py-2 overflow-hidden">
+                            <div className="flex items-center justify-between text-[8.5px] text-muted font-bold mb-0.5">
                               <span className="truncate">{job.current_stage_name}</span>
-                              <span className="shrink-0 ml-1">{percent}%</span>
+                              <span className="shrink-0 ml-0.5">{percent}%</span>
                             </div>
-                            <div className="h-1.5 w-full bg-border rounded-full overflow-hidden">
+                            <div className="h-1 w-full bg-border rounded-full overflow-hidden">
                               <div
                                 className="h-full bg-primary transition-all duration-500 rounded-full"
                                 style={{ width: `${percent}%` }}
@@ -2431,7 +2682,7 @@ export function BodInternalPage() {
                         <button
                           onClick={(e) => handleDownloadPdf(e, job)}
                           className="p-1.5 text-muted hover:text-primary hover:bg-primary/10 rounded transition-colors"
-                          title="Download PDF (Starts Work in Production)"
+                          title="Download PDF & Cover ZIP (Starts Work in Production)"
                         >
                           <Download size={15} />
                         </button>
@@ -2472,12 +2723,12 @@ export function BodInternalPage() {
                             }}
                             disabled={isJobCompleted(job) || togglingFastrackId === job.id}
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border transition-all select-none ${isJobCompleted(job)
-                                ? job.is_fastrack
-                                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
-                                  : 'bg-background/40 border-border/40 text-muted/50 opacity-50 cursor-not-allowed'
-                                : job.is_fastrack
-                                  ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
-                                  : 'bg-background/80 border-border/70 text-muted hover:text-text hover:border-border hover:bg-muted/30 cursor-pointer'
+                              ? job.is_fastrack
+                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
+                                : 'bg-background/40 border-border/40 text-muted/50 opacity-50 cursor-not-allowed'
+                              : job.is_fastrack
+                                ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
+                                : 'bg-background/80 border-border/70 text-muted hover:text-text hover:border-border hover:bg-muted/30 cursor-pointer'
                               }`}
                             title={
                               isJobCompleted(job)
@@ -2544,7 +2795,7 @@ export function BodInternalPage() {
                           if (isManager) {
                             e.stopPropagation()
                             setShowEditDueDateModal(job)
-                            setNewDueDate(job.due_date ? (parseUtcDate(job.due_date)?.toISOString().slice(0, 10) || '') : '')
+                            setNewDueDate(job.due_date ? formatLocalYmd(job.due_date) : '')
                             setDueDateReason('')
                           }
                         }}
@@ -2849,6 +3100,60 @@ export function BodInternalPage() {
         )
       }
 
+      {/* Missing Cover Confirmation Modal */}
+      {missingCoverDownloadJob && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          onClick={() => !isDownloadingSourceZip && setMissingCoverDownloadJob(null)}
+        >
+          <div
+            className="bg-card w-full max-w-md rounded-xl shadow-2xl border border-border overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-amber-500/5">
+              <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
+                <AlertCircle size={20} />
+                <h3 className="text-base font-bold m-0 text-text">Cover Missing</h3>
+              </div>
+              <button
+                onClick={() => setMissingCoverDownloadJob(null)}
+                className="text-muted hover:text-text p-1 rounded-lg transition-colors"
+                disabled={isDownloadingSourceZip}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-6 space-y-2 text-sm text-text/90">
+              <p className="m-0">
+                Cover image is missing for <span className="font-semibold text-text">{missingCoverDownloadJob.pdf_filename}</span>.
+              </p>
+              <p className="m-0 text-xs text-muted">
+                Only the PDF will be included in <span className="font-mono font-semibold text-text">{resolveBodJobEisbn(missingCoverDownloadJob) || `job_${missingCoverDownloadJob.id}`}.zip</span>. Do you want to download anyway or cancel?
+              </p>
+            </div>
+            <div className="px-6 py-4 border-t border-border flex justify-end gap-3 bg-muted/5">
+              <button
+                type="button"
+                onClick={() => setMissingCoverDownloadJob(null)}
+                disabled={isDownloadingSourceZip}
+                className="px-3.5 py-1.5 bg-background border border-border hover:bg-accent text-text font-semibold rounded-lg transition-colors text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => executeDownloadSourceZip(missingCoverDownloadJob)}
+                disabled={isDownloadingSourceZip}
+                className="px-4 py-1.5 bg-primary text-white font-semibold rounded-lg hover:bg-primary/90 transition-colors flex items-center gap-1.5 text-xs shadow-xs"
+              >
+                {isDownloadingSourceZip ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                {isDownloadingSourceZip ? 'Downloading...' : 'Download Anyway'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit Due Date Modal */}
       {
         showEditDueDateModal && (
@@ -2872,11 +3177,12 @@ export function BodInternalPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          const isImg = (showEditDueDateModal.pdf_type || '').toLowerCase().includes('image')
-                          const days = isImg ? 6 : 3
-                          const base = showEditDueDateModal.created_at ? new Date(showEditDueDateModal.created_at) : new Date()
-                          const result = new Date(base.getTime() + days * 24 * 60 * 60 * 1000)
-                          setNewDueDate(result.toISOString().slice(0, 10))
+                          setNewDueDate(
+                            calculateDefaultBodDueDate(
+                              showEditDueDateModal.pdf_type,
+                              showEditDueDateModal.created_at
+                            )
+                          )
                         }}
                         className="text-[11px] text-primary hover:underline font-semibold"
                         title="Calculate based on: Text (3 days) | Image (6 days)"
@@ -2960,11 +3266,10 @@ export function BodInternalPage() {
               <div className="bg-muted/30 border border-border/60 rounded-lg p-2.5 text-xs text-muted flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-text">Current Status:</span>
-                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                    fastrackModalJob.is_fastrack 
-                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40' 
-                      : 'bg-muted text-muted-foreground'
-                  }`}>
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${fastrackModalJob.is_fastrack
+                    ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40'
+                    : 'bg-muted text-muted-foreground'
+                    }`}>
                     {fastrackModalJob.is_fastrack ? 'Fastrack Active' : 'Normal Priority'}
                   </span>
                 </div>
@@ -3122,25 +3427,25 @@ export function BodInternalPage() {
               {historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) =>
                 (!h.changes || h.changes.length === 0) || h.changes.some((c: any) => c.field === 'Due Date')
               ) && (
-                <button
-                  onClick={() => setHistoryActiveTab('duedate')}
-                  className={`pb-2.5 text-xs font-bold transition-colors border-b-2 ${historyActiveTab === 'duedate' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
-                    }`}
-                >
-                  Due Date History
-                </button>
-              )}
+                  <button
+                    onClick={() => setHistoryActiveTab('duedate')}
+                    className={`pb-2.5 text-xs font-bold transition-colors border-b-2 ${historyActiveTab === 'duedate' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
+                      }`}
+                  >
+                    Due Date History
+                  </button>
+                )}
               {historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) =>
                 h.changes && h.changes.some((c: any) => c.field === 'Priority' || c.field === 'Fastrack Date')
               ) && (
-                <button
-                  onClick={() => setHistoryActiveTab('priority')}
-                  className={`pb-2.5 text-xs font-bold transition-colors border-b-2 ${historyActiveTab === 'priority' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
-                    }`}
-                >
-                  Priority History
-                </button>
-              )}
+                  <button
+                    onClick={() => setHistoryActiveTab('priority')}
+                    className={`pb-2.5 text-xs font-bold transition-colors border-b-2 ${historyActiveTab === 'priority' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
+                      }`}
+                  >
+                    Priority History
+                  </button>
+                )}
               {historyJob.file_history && Array.isArray(historyJob.file_history) && historyJob.file_history.length > 0 && (
                 <button
                   onClick={() => setHistoryActiveTab('files')}
@@ -3150,60 +3455,97 @@ export function BodInternalPage() {
                   File History
                 </button>
               )}
+              {((historyJob.hold_support_history && historyJob.hold_support_history.length > 0) || (historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) =>
+                h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))
+              ))) && (
+                  <button
+                    onClick={() => setHistoryActiveTab('status')}
+                    className={`pb-2.5 text-xs font-bold transition-colors border-b-2 flex items-center gap-1.5 ${historyActiveTab === 'status' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
+                      }`}
+                  >
+                    Hold & Support History
+                    {historyJob.hold_support_history && historyJob.hold_support_history.length > 0 && (
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-accent border border-border text-text font-mono font-normal">
+                        {historyJob.hold_support_history.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+              {((historyJob.reopen_history && historyJob.reopen_history.length > 0) || (historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) =>
+                h.field === 'Reopen' || (h.changes && h.changes.some((c: any) => c.field === 'Reopen'))
+              ))) && (
+                  <button
+                    onClick={() => setHistoryActiveTab('reopen')}
+                    className={`pb-2.5 text-xs font-bold transition-colors border-b-2 flex items-center gap-1.5 ${historyActiveTab === 'reopen' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
+                      }`}
+                  >
+                    Reopen History
+                    {historyJob.reopen_history && historyJob.reopen_history.length > 0 && (
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 font-mono font-bold">
+                        {historyJob.reopen_history.length}
+                      </span>
+                    )}
+                  </button>
+                )}
             </div>
 
             {/* Tab Contents */}
             <div className="flex-1 overflow-y-auto p-5 custom-scrollbar space-y-3">
               {historyActiveTab === 'stage' && (
                 <div className="space-y-3">
-                  {Object.keys(historyJob.stage_history || {})
-                    .filter(stageName => {
-                      const data = historyJob.stage_history[stageName]
-                      return stageName === historyJob.current_stage_name || Boolean(data?.start_time || data?.end_time)
-                    })
-                    .map((stageName, idx) => {
-                      const data = historyJob.stage_history[stageName]
-                      const isCurrent = stageName === historyJob.current_stage_name && !isJobCompleted(historyJob)
-                      return (
-                        <div
-                          key={idx}
-                          className={`p-3.5 rounded-xl border transition-all ${isCurrent
-                            ? 'bg-primary/5 border-primary/30 shadow-xs ring-1 ring-primary/10'
-                            : 'bg-background/80 border-border'
-                            }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`w-2 h-2 rounded-full ${isCurrent ? 'bg-primary animate-pulse' : 'bg-emerald-500'
-                                  }`}
-                              />
-                              <span className="text-xs font-bold text-text">{stageName}</span>
-                            </div>
-                            {isCurrent && (
-                              <span className="text-[10px] bg-primary/10 text-primary font-bold px-2 py-0.5 rounded-full">
-                                In Progress
+                  {getChronologicalStageTimeline(historyJob).map((event: any, idx: number) => {
+                    const isCurrent = event.isCurrent
+                    return (
+                      <div
+                        key={idx}
+                        className={`p-3.5 rounded-xl border transition-all ${isCurrent
+                          ? 'bg-primary/5 border-primary/30 shadow-xs ring-1 ring-primary/10'
+                          : 'bg-background/80 border-border'
+                          }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-2 h-2 rounded-full ${isCurrent ? 'bg-primary animate-pulse' : 'bg-emerald-500'
+                                }`}
+                            />
+                            <span className="text-xs font-bold text-text">{event.stageName}</span>
+                            {event.cycleVersion && (
+                              <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400">
+                                {event.cycleVersion}
                               </span>
                             )}
                           </div>
-                          <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px] text-muted border-t border-border/50 pt-2">
-                            <div>
-                              <span className="block text-[9px] uppercase tracking-wider text-muted-foreground">Started</span>
-                              <span className="font-medium text-text">{data?.start_time ? formatDateTime(data.start_time) : '-'}</span>
-                            </div>
-                            <div>
-                              <span className="block text-[9px] uppercase tracking-wider text-muted-foreground">Completed</span>
-                              <span className="font-medium text-text">{data?.end_time ? formatDateTime(data.end_time) : (isCurrent ? 'Ongoing' : '-')}</span>
-                            </div>
-                          </div>
-                          {data?.assignee && (
-                            <div className="mt-2 text-[11px] text-muted">
-                              Assignee: <span className="font-medium text-text">{getUserDisplayName(data.assignee)}</span>
-                            </div>
+                          {isCurrent && (
+                            <span className="text-[10px] bg-primary/10 text-primary font-bold px-2 py-0.5 rounded-full">
+                              In Progress
+                            </span>
                           )}
                         </div>
-                      )
-                    })}
+
+                        <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px] text-muted border-t border-border/50 pt-2">
+                          <div>
+                            <span className="block text-[9px] uppercase tracking-wider text-muted-foreground">Started</span>
+                            <span className="font-medium text-text">{event.startTime ? formatDateTime(event.startTime) : '-'}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[9px] uppercase tracking-wider text-muted-foreground">Completed</span>
+                            <span className="font-medium text-text">{event.endTime ? formatDateTime(event.endTime) : (isCurrent ? 'Ongoing' : '-')}</span>
+                          </div>
+                        </div>
+
+                        {event.dispatchedBy ? (
+                          <div className="mt-2 text-[11px] text-muted flex items-center gap-1.5">
+                            <Send size={12} className="text-emerald-600 dark:text-emerald-400" /> Dispatched by: <span className="font-medium text-text">{getUserDisplayName(event.dispatchedBy)}</span>
+                          </div>
+                        ) : event.assignee ? (
+                          <div className="mt-2 text-[11px] text-muted">
+                            Assignee: <span className="font-medium text-text">{getUserDisplayName(event.assignee)}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
 
@@ -3380,6 +3722,338 @@ export function BodInternalPage() {
                       </p>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {historyActiveTab === 'status' && (
+                <div className="space-y-4">
+                  {/* 1. Structured Hold & Support Resolution History */}
+                  {historyJob.hold_support_history && Array.isArray(historyJob.hold_support_history) && historyJob.hold_support_history.length > 0 ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 mb-2 pb-1 border-b border-border/40">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                          Hold & Support Tickets ({historyJob.hold_support_history.length})
+                        </span>
+                        {/* Filter Buttons: Hold and Support */}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDrawerHoldSupportFilter(drawerHoldSupportFilter === 'Hold' ? 'all' : 'Hold')}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${drawerHoldSupportFilter === 'Hold'
+                              ? 'bg-sky-600 text-white border-sky-600 shadow-xs ring-1 ring-sky-400'
+                              : 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200 hover:bg-sky-100'
+                              }`}
+                            title={drawerHoldSupportFilter === 'Hold' ? 'Click to show both Hold and Support' : 'Click to filter Hold only'}
+                          >
+                            Hold {historyJob.hold_support_history.filter((h: any) => h.type === 'Hold').length > 0 && `(${historyJob.hold_support_history.filter((h: any) => h.type === 'Hold').length})`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDrawerHoldSupportFilter(drawerHoldSupportFilter === 'Support' ? 'all' : 'Support')}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${drawerHoldSupportFilter === 'Support'
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-xs ring-1 ring-blue-400'
+                              : 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200 hover:bg-blue-200'
+                              }`}
+                            title={drawerHoldSupportFilter === 'Support' ? 'Click to show both Hold and Support' : 'Click to filter Support only'}
+                          >
+                            Support {historyJob.hold_support_history.filter((h: any) => h.type === 'Support').length > 0 && `(${historyJob.hold_support_history.filter((h: any) => h.type === 'Support').length})`}
+                          </button>
+                        </div>
+                      </div>
+                      {[...historyJob.hold_support_history]
+                        .filter((record: any) => drawerHoldSupportFilter === 'all' || record.type === drawerHoldSupportFilter)
+                        .reverse()
+                        .map((record: any, idx: number) => {
+                          const isOpen = record.status === 'Open'
+                          const isHold = record.type === 'Hold'
+                          const isSupport = record.type === 'Support'
+
+                          return (
+                            <div
+                              key={record.id || idx}
+                              className={`bg-background border rounded-lg p-3.5 space-y-3 ${isOpen
+                                ? isHold
+                                  ? 'border-sky-400 ring-1 ring-sky-300/40'
+                                  : 'border-blue-400 ring-1 ring-blue-300/40'
+                                : 'border-border'
+                                }`}
+                            >
+                              {/* Header */}
+                              <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
+                                <div className="flex items-center gap-2">
+                                  <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isHold
+                                    ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
+                                    : isSupport
+                                      ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
+                                      : 'bg-accent border-border text-text'
+                                    }`}>
+                                    {record.type}
+                                  </span>
+                                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${isOpen
+                                    ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 animate-pulse'
+                                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    }`}>
+                                    {isOpen ? '● Pending / Open' : '✓ Resolved'}
+                                  </span>
+                                </div>
+                                <span className="text-[11px] font-mono text-muted">
+                                  {record.id}
+                                </span>
+                              </div>
+
+                              {/* Query Reason */}
+                              <div className="space-y-1">
+                                <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">Query / Reason</p>
+                                <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
+                                  {record.query_reason}
+                                </p>
+                                <p className="text-[10px] text-muted m-0 pt-0.5">
+                                  Reported by <strong className="text-text/90">{record.created_by || 'Unknown'}</strong> at stage "{record.stage_at_hold || historyJob.current_stage_name}" • {formatDateTime(record.created_at)}
+                                </p>
+                              </div>
+
+                              {/* Attachments for query */}
+                              {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                                <div className="space-y-1.5 pt-1 border-t border-border/40">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
+                                    <Paperclip size={11} className="text-amber-500" />
+                                    Attached Screenshots / Files ({record.attachments.length})
+                                  </p>
+                                  <div className="space-y-1.5">
+                                    {record.attachments.map((att: any, aIdx: number) => {
+                                      const downloadUrl = `/api/v2/bod/jobs/${historyJob.id}/hold-attachments/${record.id}/${encodeURIComponent(att.saved_filename || att.filename)}`
+                                      const ext = (att.filename || '').split('.').pop()?.toLowerCase()
+                                      const isImg = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)
+                                      const isPdf = ext === 'pdf'
+                                      const isViewable = isImg || isPdf || ext === 'txt'
+                                      const isSheet = ['xlsx', 'xls', 'csv'].includes(ext)
+
+                                      return (
+                                        <a
+                                          key={aIdx}
+                                          href={downloadUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          {...(!isViewable ? { download: att.filename } : {})}
+                                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-background border border-border hover:border-amber-500/40 hover:bg-amber-500/5 transition-all group/att"
+                                        >
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            <div className="p-1 rounded bg-muted/20 text-muted group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 group-hover/att:bg-amber-500/10 shrink-0">
+                                              {isImg ? <ImageIcon size={13} /> : isSheet ? <FileSpreadsheet size={13} /> : <FileText size={13} />}
+                                            </div>
+                                            <div className="min-w-0">
+                                              <p className="text-xs font-medium text-text group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 truncate m-0">
+                                                {att.filename}
+                                              </p>
+                                              <p className="text-[10px] text-muted m-0">
+                                                {((att.size || 0) / 1024).toFixed(1)} KB
+                                              </p>
+                                            </div>
+                                          </div>
+                                          <Download size={13} className="text-muted group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 shrink-0" />
+                                        </a>
+                                      )
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Resolution Details */}
+                              {record.status === 'Resolved' && (
+                                <div className="space-y-1 bg-emerald-500/5 p-2.5 rounded border border-emerald-500/20">
+                                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
+                                    <CheckCircle size={12} /> Resolution Notes
+                                  </p>
+                                  <p className="text-xs text-text leading-relaxed m-0 break-words font-sans">
+                                    {record.resolution_notes || <span className="text-muted italic">No resolution notes recorded</span>}
+                                  </p>
+                                  <p className="text-[10px] text-muted m-0 pt-0.5">
+                                    Resolved by <strong className="text-text/90">{record.resolved_by || 'Unknown'}</strong> • {formatDateTime(record.resolved_at)}
+                                  </p>
+                                  {record.resolution_attachments && Array.isArray(record.resolution_attachments) && record.resolution_attachments.length > 0 && (
+                                    <div className="space-y-1 pt-1.5 border-t border-emerald-500/20">
+                                      <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
+                                        <Paperclip size={11} /> Resolution Attachments ({record.resolution_attachments.length})
+                                      </p>
+                                      <div className="space-y-1">
+                                        {record.resolution_attachments.map((att: any, aIdx: number) => {
+                                          const downloadUrl = `/api/v2/bod/jobs/${historyJob.id}/hold-attachments/${record.id}/${encodeURIComponent(att.saved_filename || att.filename)}`
+                                          const ext = (att.filename || '').split('.').pop()?.toLowerCase()
+                                          const isViewable = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'pdf', 'txt'].includes(ext)
+                                          return (
+                                            <a
+                                              key={aIdx}
+                                              href={downloadUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              {...(!isViewable ? { download: att.filename } : {})}
+                                              className="flex items-center justify-between gap-2 p-1.5 rounded bg-background border border-emerald-500/20 hover:border-emerald-500/40 text-xs transition-all"
+                                            >
+                                              <span className="truncate text-[11px] font-medium text-text">{att.filename}</span>
+                                              <Download size={12} className="text-muted shrink-0" />
+                                            </a>
+                                          )
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                    </div>
+                  ) : null}
+
+                  {/* 2. Timeline fallback / Status transitions */}
+                  {historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
+                    <div className="space-y-2 pt-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-muted block">
+                        Status Change Activity Log
+                      </span>
+                      {[...historyJob.due_date_history]
+                        .filter((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status')))
+                        .reverse()
+                        .map((historyItem: any, idx: number) => (
+                          <div key={idx} className="bg-background border border-border rounded-xl p-3.5 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-text">Status Change</span>
+                              <span className="text-[11px] text-muted font-medium">
+                                {formatDateTime(historyItem.timestamp)}
+                              </span>
+                            </div>
+                            <div className="space-y-1 pt-1 border-t border-border/50">
+                              {historyItem.changes ? (
+                                historyItem.changes.filter((c: any) => c.field === 'Status').map((change: any, cIdx: number) => (
+                                  <div key={cIdx} className="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <span className="text-muted line-through text-[11px]">{String(change.old)}</span>
+                                    <span className="text-muted text-[10px]">→</span>
+                                    <span className="font-semibold text-primary text-[11px]">{String(change.new)}</span>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                  <span className="text-muted line-through text-[11px]">{String(historyItem.old_value)}</span>
+                                  <span className="text-muted text-[10px]">→</span>
+                                  <span className="font-semibold text-primary text-[11px]">{String(historyItem.new_value)}</span>
+                                </div>
+                              )}
+                            </div>
+                            {historyItem.reason && (
+                              <p className="text-xs text-text/80 m-0 break-words bg-muted/20 p-2 rounded-lg">
+                                <span className="text-muted font-medium">Reason / Note:</span> {historyItem.reason}
+                              </p>
+                            )}
+                            <p className="text-[10px] text-muted m-0">
+                              Changed By: <span className="font-medium text-text">{historyItem.changed_by || 'Unknown'}</span>
+                            </p>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {historyActiveTab === 'reopen' && (
+                <div className="space-y-3">
+                  {historyJob.reopen_history && Array.isArray(historyJob.reopen_history) && historyJob.reopen_history.length > 0 ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 mb-2 pb-1 border-b border-border/40">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-muted flex items-center gap-1.5">
+                          <RotateCcw size={12} className="text-rose-500" />
+                          Reopen ({historyJob.reopen_history.length})
+                        </span>
+                        <span className="text-[10px] text-muted font-medium">
+                          Current Revision: <strong className="text-rose-600 dark:text-rose-400 font-mono">{historyJob.revision || 'R0'}</strong>
+                        </span>
+                      </div>
+
+                      {[...historyJob.reopen_history].reverse().map((record: any, idx: number) => (
+                        <div
+                          key={idx}
+                          className="bg-background border border-rose-500/30 rounded-xl p-3.5 space-y-3 ring-1 ring-rose-500/10 shadow-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-400">
+                                {record.revision}
+                              </span>
+                              <span className="text-[10px] font-semibold text-muted">
+                                Current Stage: <strong className="text-text">{historyJob.current_stage_name || 'QC'} {historyJob.status === 'Hold' ? '(Hold)' : historyJob.status === 'Support' ? '(Support)' : historyJob.current_assignee ? '(In Progress)' : '(Yet to Start)'}</strong>
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-muted">
+                              {formatDateTime(record.reopened_at)}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">Correction / Reason</p>
+                            <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
+                              {record.reason}
+                            </p>
+                            <p className="text-[10px] text-muted m-0 pt-0.5">
+                              Reopened by <strong className="text-text/90">{record.reopened_by || 'Unknown'}</strong>
+                              {record.previous_stage ? ` from stage "${record.previous_stage}"` : ''}
+                            </p>
+                          </div>
+
+                          {/* Attached Files */}
+                          {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                            <div className="space-y-1.5 pt-1 border-t border-border/40">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
+                                <Paperclip size={11} className="text-rose-500" />
+                                Attached Files ({record.attachments.length})
+                              </p>
+                              <div className="space-y-1.5">
+                                {record.attachments.map((att: any, aIdx: number) => {
+                                  const rev = record.revision
+                                  const downloadUrl = `/api/v2/bod/jobs/${historyJob.id}/reopen-attachments/${rev}/${encodeURIComponent(att.saved_filename || att.filename)}`
+                                  const ext = (att.filename || '').split('.').pop()?.toLowerCase()
+                                  const isImg = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)
+                                  const isPdf = ext === 'pdf'
+                                  const isViewable = isImg || isPdf || ext === 'txt'
+                                  const isSheet = ['xlsx', 'xls', 'csv'].includes(ext)
+
+                                  return (
+                                    <a
+                                      key={aIdx}
+                                      href={downloadUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      {...(!isViewable ? { download: att.filename } : {})}
+                                      className="flex items-center justify-between gap-2 p-2 rounded-lg bg-background border border-border hover:border-rose-500/40 hover:bg-rose-500/5 transition-all group/att"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <div className="p-1 rounded bg-muted/20 text-muted group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 group-hover/att:bg-rose-500/10 shrink-0">
+                                          {isImg ? <ImageIcon size={13} /> : isSheet ? <FileSpreadsheet size={13} /> : <FileText size={13} />}
+                                        </div>
+                                        <div className="min-w-0">
+                                          <p className="text-xs font-medium text-text group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 truncate m-0">
+                                            {att.filename}
+                                          </p>
+                                          {att.size ? (
+                                            <p className="text-[10px] text-muted m-0">
+                                              {(att.size / 1024).toFixed(1)} KB
+                                            </p>
+                                          ) : null}
+                                        </div>
+                                      </div>
+                                      <Download size={13} className="text-muted group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 shrink-0 mr-1" />
+                                    </a>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-center py-8 text-muted text-xs">
+                      No reopen history recorded yet for this job.
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -49,14 +49,14 @@ export interface ResolvedRule {
   custom_template?: string;
 }
 
-/** Catalog default, then IA-row option, then the stylesheet's explicit setting. */
+/** Catalog default, then IA-row option (if any), then the stylesheet's explicit setting. */
 export function resolveRule(
   rule: CERule,
-  derived: Record<number, DerivedOption>,
-  settings: CERuleSettings,
+  derived?: Record<number, DerivedOption>,
+  settings?: CERuleSettings,
 ): ResolvedRule {
-  const explicit = settings[String(rule.sno)] ?? {};
-  const fromRow = derived[rule.sno];
+  const explicit = settings?.[String(rule.sno)] ?? {};
+  const fromRow = derived?.[rule.sno];
   return {
     enabled: explicit.enabled ?? rule.default_enabled ?? true,
     option: explicit.option ?? fromRow?.option ?? 1,
@@ -70,13 +70,13 @@ export function resolveRule(
 export function updateSetting(
   settings: CERuleSettings,
   rule: CERule,
-  derived: Record<number, DerivedOption>,
+  derived: Record<number, DerivedOption> | undefined,
   field: keyof CERuleSetting,
   value: boolean | number | string,
 ): CERuleSettings {
   const inherited: Record<string, unknown> = {
     enabled: rule.default_enabled ?? true,
-    option: derived[rule.sno]?.option ?? 1,
+    option: derived?.[rule.sno]?.option ?? 1,
     severity: rule.severity,
   };
   const key = String(rule.sno);
@@ -123,6 +123,8 @@ export const HOUSE_STYLE_PRESETS: HouseStylePreset[] = [
       112: { option: 1, enabled: true }, // future to present tense
       124: { option: 1, enabled: true }, // nonpossessive medical eponyms
       125: { option: 1, enabled: true }, // editorial red flags & permissions
+      128: { option: 1, enabled: true }, // 21st century
+      133: { option: 1, enabled: true }, // 6 mg/hr
     },
   },
   {
@@ -134,7 +136,7 @@ export const HOUSE_STYLE_PRESETS: HouseStylePreset[] = [
       6: { option: 3 }, // 25 percent
       5: { option: 1 }, // 25 °C
       14: { option: 1 }, // 10–15 closed en-dash
-      13: { option: 2 }, // 0–99 spelled
+      13: { option: 1 }, // spell out small numbers (CMOS: zero to one hundred)
       17: { option: 2 }, // October 10, 2026
       19: { option: 1 }, // 3:30 p.m.
       35: { option: 1 }, // e.g., & vs.
@@ -149,10 +151,13 @@ export const HOUSE_STYLE_PRESETS: HouseStylePreset[] = [
       6: { option: 1 }, // 25% closed
       5: { option: 2 }, // 25°C closed
       14: { option: 2 }, // 10 to 15
-      13: { option: 3 }, // Numerals for all
+      13: { option: 2 }, // Numerals for all
       17: { option: 2 }, // October 10, 2026
       19: { option: 3 }, // 3:30 PM / 3:30 pm
       35: { option: 1 }, // e.g.,
+      117: { option: 1 }, // run-in lists (a), (b)
+      142: { option: 1 }, // P value: italic capital P
+      143: { option: 1 }, // mm Hg spaced
     },
   },
   {
@@ -166,7 +171,7 @@ export const HOUSE_STYLE_PRESETS: HouseStylePreset[] = [
       14: { option: 4 }, // 10 – 15 spaced
       13: { option: 1 }, // 0–9 spelled
       17: { option: 1 }, // 10 October 2026
-      19: { option: 2 }, // 3:30 pm
+      19: { option: 3 }, // 3:30 pm
       35: { option: 2 }, // e.g. & vs
     },
   },
@@ -183,6 +188,8 @@ export const HOUSE_STYLE_PRESETS: HouseStylePreset[] = [
       17: { option: 2 }, // October 10, 2026
       19: { option: 1 }, // 3:30 p.m.
       35: { option: 1 }, // e.g.,
+      117: { option: 1 }, // run-in lists (a), (b)
+      142: { option: 2 }, // p value: italic lower case p
     },
   },
   {
@@ -194,9 +201,9 @@ export const HOUSE_STYLE_PRESETS: HouseStylePreset[] = [
       6: { option: 1 }, // 25%
       5: { option: 1 }, // 25 °C
       14: { option: 1 }, // 10–15
-      13: { option: 3 }, // numerals throughout
+      13: { option: 2 }, // numerals throughout
       17: { option: 1 }, // 10 October 2026
-      19: { option: 4 }, // 15:30 24h
+      19: { option: 2 }, // 15:30 24h
       35: { option: 1 }, // e.g.,
     },
   },

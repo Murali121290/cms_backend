@@ -12,7 +12,26 @@ from manuscript_core.rules.te_point_replacements import get_te_replacement
 
 QUERY = "QUERY"
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
-_SENTENCE_START_RE = re.compile(r"(?:^|[.!?]\s+|\n)\s*$")
+# Start of a sentence or paragraph: nothing before, or end punctuation (with closing quotes /
+# brackets) then space, or a line break; leading structure tags (<P>, <TXT>) are skipped.
+_SENTENCE_START_RE = re.compile(r"(?:\A|[.!?][\"”’)\]]*\s+|\n)\s*(?:<[^>]+>\s*)*\Z")
+_TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+_TEENS = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+
+
+def _num_words(n: int) -> str | None:
+    """English words for 0–99 ("forty-two"); None above."""
+    if 0 <= n <= 9:
+        return _ONES[n]
+    if 10 <= n <= 19:
+        return _TEENS[n - 10]
+    if 20 <= n <= 99:
+        return _TENS[n // 10] + (f"-{_ONES[n % 10]}" if n % 10 else "")
+    return None
+
+
+def _at_sentence_start(m: re.Match) -> bool:
+    return bool(_SENTENCE_START_RE.search(m.string[:m.start()]))
 _ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
 _SUP = str.maketrans("0123456789-+", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺")
 _SUB = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
@@ -49,6 +68,10 @@ def _opts(o1=None, o2=None, o3=None, o4=None, o5=None, o6=None, **kwargs) -> dic
         d["6"] = o6
     d.update(kwargs)
     return d
+
+
+# Statistics that cannot exceed 1: p, r, R², α, β (APA drops their leading zero)
+_BOUNDED_STAT_RE = re.compile(r"(?:\b[pPrR]|R2|R²|[αβ]|\balpha|\bbeta)\s*[=<>≤≥]\s*$")
 
 
 def _unless_same(opts: dict, surface: str) -> dict:
@@ -112,7 +135,7 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
     nums = _NUM_RE.findall(s)
 
     # R6 percentage: 25% / 25 % / 25 percent / 25 per cent / 25 percentage points / percentage
-    sentence_start = bool(_SENTENCE_START_RE.search(_before(m, 80)))
+    sentence_start = _at_sentence_start(m)
     if rule_id in ("percent_symbol", "percent_word", "per_cent_word", "percent_number_word"):
         w_us = "Percent" if sentence_start else "percent"
         w_uk = "Per cent" if sentence_start else "per cent"
@@ -175,16 +198,26 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
 
     # R13 number style: one to nine spelled out, numerals for 10 and above,
     # Option 3 spells out a number that begins a sentence.
-    sentence_start = bool(_SENTENCE_START_RE.search(_before(m, 80)))
+    sentence_start = _at_sentence_start(m)
     if rule_id in ("num_single_numeral", "num_double_numeral") and s.isdigit():
         n = int(s)
+        if sentence_start and re.match(r"\s+[A-Za-z]", m.string[m.end():]):
+            # A number never opens a sentence: spelled out and capitalised ("Four patients").
+            # (A number standing alone, "8", is a list or page number: left as is.)
+            word = _num_words(n)
+            cap = word[0].upper() + word[1:] if word else None
+            return _opts(cap, None, cap)
         if 1 <= n <= 9:
-            return _opts(_ONES[n], None, _ONES[n] if sentence_start else None)
+            return _opts(_ONES[n], None, None)
         return _opts()
     if rule_id in ("num_single_spelled", "num_double_spelled"):
         n = _words_to_int(s)
-        if n is None or sentence_start:
+        if n is None:
             return _opts()
+        if sentence_start:
+            # Spelled at a sentence start is right for every option; only the capital is checked.
+            cap = s[0].upper() + s[1:]
+            return _opts(cap, cap, cap)  # equal to the surface = compliant
         return _opts(str(n) if n >= 10 else None, str(n), None)
     if rule_id in ("num_zero_numeral", "num_zero_spelled"):
         return _opts()
@@ -351,10 +384,11 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
         return _opts(fix, None, QUERY) if fix else _opts(None, None, QUERY)
 
     # R35 Latin abbreviations: roman with comma / roman without comma / English / UK forms
+    # Option 6 (AMA): English in running text; "eg," / "ie," / "vs" in parentheses (house_style.contextualize)
     if rule_id in ("latin_eg_nodots", "latin_eg_dots"):
-        return _unless_same(_opts("e.g.,", "e.g.", "for example,", "eg.", "eg"), s)
+        return _unless_same(_opts("e.g.,", "e.g.", "for example,", "eg.", "eg", "for example,"), s)
     if rule_id in ("latin_ie_nodots", "latin_ie_dots"):
-        return _unless_same(_opts("i.e.,", "i.e.", "that is,", "ie.", "ie"), s)
+        return _unless_same(_opts("i.e.,", "i.e.", "that is,", "ie.", "ie", "that is,"), s)
     if rule_id == "latin_etc_nodot":
         return _opts("etc.", None, "and so forth")
     if rule_id == "latin_etc_dot":
@@ -362,7 +396,46 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
     if rule_id == "latin_etal_nodot":
         return _opts("et al.", "et al.", "et al.")
     if rule_id.startswith("versus_"):
-        return _unless_same(_opts("vs.", "vs", "versus", "v."), s)
+        return _unless_same(_opts("vs.", "vs", "versus", "v.", "vs", "versus"), s)
+
+    # R31 First-Use Abbreviation Definition / R34 Heading / R81 Table
+    if rule_id in ("abbrev_body", "abbrev_heading", "abbrev_table", "abbrev_caption"):
+        abbr = s.strip()
+        expansion = None
+        try:
+            from app.processing.language_editing.abbreviations import (
+                get_abbreviation_expansion,
+                _dnu_data,
+            )
+            # 1. Check Do Not Use notations (e.g. 10 U, QD, etc.)
+            dnu_rules = _dnu_data().get("rules", [])
+            for dnu in dnu_rules:
+                pat = dnu.get("pattern")
+                if pat and re.search(pat, m.string):
+                    sugg = dnu.get("suggestion_1") or dnu.get("intended_meaning")
+                    if sugg:
+                        return _opts(sugg, None, QUERY)
+
+            # 2. Get abbreviation expansion from language editing module
+            expansion = get_abbreviation_expansion(abbr, m.string, m.start())
+        except Exception:
+            expansion = None
+
+        if expansion:
+            clean_exp = re.sub(r'^(?:The|the|A|a|An|an)\s+', '', expansion).strip()
+            if rule_id == "abbrev_heading":
+                return _opts(abbr, clean_exp, QUERY)
+            elif rule_id == "abbrev_table":
+                return _opts(f"{abbr}: {clean_exp}", clean_exp, QUERY)
+            else:
+                return _opts(f"{clean_exp} ({abbr})", None, clean_exp)
+        else:
+            if rule_id == "abbrev_heading":
+                return _opts(abbr, None, QUERY)
+            elif rule_id == "abbrev_table":
+                return _opts(abbr, None, QUERY)
+            else:
+                return _opts(None, None, None)
 
     # R4 unit abbreviation consistency: symbol after a number. Option 2 (the form the
     # manuscript uses most) is filled in document-wide by the analyzer.
@@ -513,12 +586,14 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
             slash, spelled = fm
             return _unless_same(_opts(slash, spelled, QUERY), s)
 
-    # R11 Leading zero: 0.5 vs .5
+    # R138 Leading zero: 0.5 vs .5. Option 2 (APA) drops the zero only for values that
+    # cannot exceed 1 (correlations, alpha, proportions written as r = / α = ...).
     if rule_id in ("leading_zero_missing", "leading_zero_present"):
         dm = re.search(r"0?(\.\d+)", s)
         if dm:
             dec = dm.group(1)
-            return _unless_same(_opts(f"0{dec}", dec, QUERY), s)
+            bounded = bool(_BOUNDED_STAT_RE.search(_before(m, 16)))
+            return _unless_same(_opts(f"0{dec}", dec if bounded else f"0{dec}", QUERY), s)
 
     # R13 Ordinals spelled out: first-ninth are correct when one to nine are spelled out
     if rule_id == "ordinal_spelled":
@@ -543,10 +618,94 @@ def get_te_replacements_by_option(rule_id: str, m: re.Match) -> dict:
         label_dot = "B.C." if is_bc else "A.D."
         return _unless_same(_opts(label_nodot, label_dot, QUERY), s)
 
-    # Quotation marks: curly vs straight
+    # Quotation marks: curly vs straight (R131)
     if rule_id.startswith("quote_"):
         inside = s.strip('\"\'\u201c\u201d\u2018\u2019')
-        return _unless_same(_opts(f"“{inside}”", f'\"{inside}\"', QUERY), s)
+        return _unless_same(_opts(f"“{inside}”", f'\"{inside}\"', f"‘{inside}’"), s)
+
+    # R126: "Ch 9" / "Ch. 9" / "Chap. 9" -> "Chapter 9" (option 1) / "chapter 9" (option 2)
+    if rule_id == "ref_chapter_abbr" and nums:
+        return _opts(f"Chapter {nums[0]}", f"chapter {nums[0]}", QUERY)
+
+    # R126 Other Element References
+    if any(rule_id.startswith(p) for p in ("ref_box_", "cap_box_", "ref_chart", "cap_chart", "ref_section", "ref_chapter", "ref_diagram", "ref_image", "ref_illustration")):
+        parts = s.split()
+        if len(parts) >= 2:
+            cap = f"{parts[0].capitalize()} {' '.join(parts[1:])}"
+            low = f"{parts[0].lower()} {' '.join(parts[1:])}"
+            return _unless_same(_opts(cap, low, QUERY), s)
+        return _unless_same(_opts(s.capitalize(), s.lower(), QUERY), s)
+
+    # R127 Auxiliary Verbs in Headings and Captions
+    if rule_id.startswith("aux_verb_"):
+        return _opts(QUERY, None, QUERY)
+
+    # R128 Century Style
+    if rule_id.startswith("century_"):
+        plural = "centuries" if "centuries" in s.lower() else "century"
+        _ORD_WORDS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth",
+                      7: "seventh", 8: "eighth", 9: "ninth", 10: "tenth", 11: "eleventh", 12: "twelfth",
+                      13: "thirteenth", 14: "fourteenth", 15: "fifteenth", 16: "sixteenth",
+                      17: "seventeenth", 18: "eighteenth", 19: "nineteenth", 20: "twentieth",
+                      21: "twenty-first", 22: "twenty-second"}
+        if nums:
+            n = int(nums[0])
+            suff = "st" if n % 10 == 1 and n % 100 != 11 else "nd" if n % 10 == 2 and n % 100 != 12 else "rd" if n % 10 == 3 and n % 100 != 13 else "th"
+            num_form = f"{n}{suff} {plural}"
+            spelled_form = f"{_ORD_WORDS.get(n, f'{n}{suff}')} {plural}"
+            return _unless_same(_opts(num_form, spelled_form, QUERY), s)
+        for num_val, word_val in _ORD_WORDS.items():
+            if word_val in s.lower():
+                suff = "st" if num_val % 10 == 1 and num_val % 100 != 11 else "nd" if num_val % 10 == 2 and num_val % 100 != 12 else "rd" if num_val % 10 == 3 and num_val % 100 != 13 else "th"
+                return _unless_same(_opts(f"{num_val}{suff} {plural}", f"{word_val} {plural}", QUERY), s)
+        return _opts(s, s, QUERY)
+
+    # R129 "-fold" Style
+    if rule_id.startswith("fold_"):
+        _FOLD_WORDS = {1: "onefold", 2: "twofold", 3: "threefold", 4: "fourfold", 5: "fivefold",
+                       6: "sixfold", 7: "sevenfold", 8: "eightfold", 9: "ninefold", 10: "tenfold"}
+        if nums:
+            n = int(nums[0])
+            o1 = _FOLD_WORDS.get(n, f"{n}-fold") if n < 10 else f"{n}-fold"
+            o2 = f"{n}-fold"
+            return _unless_same(_opts(o1, o2, QUERY), s)
+        return _opts(s, s, QUERY)
+
+    # R130 "times" Style
+    if rule_id.startswith("times_"):
+        if nums:
+            n = int(nums[0])
+            word = _ONES[n] if n < 10 else str(n)
+            return _unless_same(_opts(f"{n} times", f"{word} times", QUERY), s)
+        if "twice" in s.lower():
+            return _unless_same(_opts("2 times", "two times", QUERY), s)
+        return _opts(s, s, QUERY)
+
+    # R132 Paragraph End Punctuation
+    if rule_id == "para_no_full_stop":
+        return _opts(QUERY, None, QUERY)
+
+    # R133 "per" and Slash
+    if rule_id in ("per_word", "virgule_slash"):
+        if rule_id == "per_word":
+            return _unless_same(_opts(None, "/", QUERY), s)
+        return _unless_same(_opts(None, "/", QUERY), s)
+
+    # R134 Spaced Hyphens
+    if rule_id == "spaced_hyphens":
+        return _unless_same(_opts("—", " – ", QUERY), s)
+
+    # R135 Spelling Variety
+    if rule_id in ("spelling_uk", "spelling_us"):
+        return _opts(get_te_replacement(rule_id, m), None, QUERY)
+
+    # R136 Wrong Usage and Typos
+    if rule_id == "wrong_usage":
+        return _opts(get_te_replacement(rule_id, m), None, QUERY)
+
+    # R137 Clinical Jargon and Euphemisms
+    if rule_id in ("clinical_jargon", "death_euphemism", "subject_terms"):
+        return _opts(get_te_replacement(rule_id, m), None, QUERY)
 
     # R70 Heading Capitalisation:
     # Option 1: Sentence case

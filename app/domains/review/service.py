@@ -158,6 +158,7 @@ def build_review_page_state(
     wopi_base_url: str,
     extract_document_structure_func,
     get_rules_loader_func,
+    access_token: str | None = None,
 ):
     resolved = resolve_processed_target(db, file_id=file_id)
     processed_path = resolved["processed_path"]
@@ -234,13 +235,8 @@ def build_review_page_state(
     style_list = sorted(styles)
     char_style_list = sorted(char_styles)
 
-    wopi_src = f"{wopi_base_url}/wopi/files/{file_id}/structuring"
-    wopi_src_encoded = urllib.parse.quote(wopi_src, safe="")
-    collabora_url = (
-        f"{collabora_public_url}/browser/dist/cool.html"
-        f"?WOPISrc={wopi_src_encoded}"
-        f"&lang=en"
-    )
+    from app.integrations.wopi import access_token as wopi_token
+    collabora_url = wopi_token.collabora_url(collabora_public_url, f"{wopi_base_url}/wopi/files/{file_id}/structuring", access_token)
 
     tag_set = (
         "springer"
@@ -362,6 +358,21 @@ def save_changes(
         raise HTTPException(status_code=500, detail=f"Failed to save changes: {str(exc)}")
 
 
+_COMMENT_UUID_NS = None
+
+
+def word_comment_uuid(file_id: int, word_comment_id) -> str:
+    """Deterministic uuid for a comment that came with the Word file."""
+    import uuid as _uuid
+    global _COMMENT_UUID_NS
+    if _COMMENT_UUID_NS is None:
+        _COMMENT_UUID_NS = _uuid.uuid5(_uuid.NAMESPACE_DNS, "cms.comments")
+    return str(_uuid.uuid5(_COMMENT_UUID_NS, f"file:{file_id}|wc:{word_comment_id}"))
+
+
+_SENTINEL_RE = re.compile(r'<span data-word-comment-(?:start|end)="[^"]*"></span>')
+
+
 def import_word_comments_into_xhtml(
     *,
     db: Session,
@@ -371,187 +382,145 @@ def import_word_comments_into_xhtml(
     logger,
 ) -> str:
     """
-    Read native Word comments from the DOCX and:
-      1. Upsert each into the `comments` table for this file. Idempotent — keyed
-         on a deterministic UUID derived from (file_id, Word comment id), so
-         re-importing the same DOCX does not duplicate or overwrite rows.
-      2. Wrap every paragraph covered by a Word comment's range in a
-         <span data-comment-id="UUID"> in the XHTML so the in-browser editor
-         renders the comment highlight and the panel finds it.
+    Carry the Word file's comments into the CMS and the editor.
 
-    Granularity is paragraph-level (matches the export side). Sub-paragraph
-    ranges in Word are widened to the paragraph(s) they cover.
+      1. Read word/comments.xml + commentsExtended.xml (author, initials, date, text,
+         reply parent, resolved) and upsert one `comments` row per Word comment.
+         Rows are matched by their Word id first (a comment added on a review page
+         and saved keeps its own uuid), then by the deterministic uuid. Existing
+         rows are never overwritten (edits made in the CMS win) and soft-deleted
+         rows stay deleted.
+      2. The converter marks every Word comment range with empty
+         <span data-word-comment-start|end="w:id"> markers. Each run between a
+         comment's markers (also across paragraphs) gets a
+         <span class="tc-comment" data-comment-id="uuid"> inside it, so the editor
+         shows the exact text the comment is on. Replies have no mark of their own:
+         they hang under their parent and are written back next to it on save.
+      3. The markers are removed.
     """
-    import uuid as _uuid
-    from lxml import etree
     import lxml.html
-
-    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-    def qn(tag: str) -> str:
-        return f"{{{W}}}{tag}"
-
-    try:
-        from docx import Document
-        from docx.opc.constants import RELATIONSHIP_TYPE as RT
-        doc = Document(docx_path)
-    except Exception as e:
-        logger.warning(f"Word-comment import: could not open {docx_path}: {e}")
-        return xhtml_content
-
-    comments_part = None
-    for rel in doc.part.rels.values():
-        if rel.reltype == RT.COMMENTS:
-            comments_part = rel.target_part
-            break
-    if comments_part is None:
-        return xhtml_content
-
-    try:
-        comments_root = etree.fromstring(comments_part.blob)
-    except Exception as e:
-        logger.warning(f"Word-comment import: could not parse comments.xml: {e}")
-        return xhtml_content
-
-    word_comments: Dict[str, Dict[str, str]] = {}
-    for cmt in comments_root.findall(qn("comment")):
-        cid = cmt.get(qn("id"))
-        if cid is None:
-            continue
-        word_comments[cid] = {
-            "author": cmt.get(qn("author")) or "Unknown",
-            "text": "".join(t.text or "" for t in cmt.iter(qn("t"))).strip(),
-        }
-    if not word_comments:
-        return xhtml_content
-
-    # Walk paragraphs in document order, tracking which comment ranges are open.
-    # A range can span multiple paragraphs — each one gets a span wrapper.
-    body = doc.element.body
-    open_ids: set = set()
-    bookmark_for_comment_id: Dict[str, list] = {}
-
-    def first_bookmark(p_el) -> Optional[str]:
-        for bm in p_el.iter(qn("bookmarkStart")):
-            name = bm.get(qn("name"))
-            if name:
-                return name
-        return None
-
-    for p_el in body.iter(qn("p")):
-        opens_in = set()
-        closes_in = set()
-        for child in p_el.iter():
-            if child.tag == qn("commentRangeStart"):
-                cid = child.get(qn("id"))
-                if cid is not None:
-                    opens_in.add(cid)
-                    open_ids.add(cid)
-            elif child.tag == qn("commentRangeEnd"):
-                cid = child.get(qn("id"))
-                if cid is not None:
-                    closes_in.add(cid)
-
-        covering = open_ids | opens_in
-        if covering:
-            bm = first_bookmark(p_el)
-            if bm:
-                for cid in covering:
-                    if cid in word_comments:
-                        bookmark_for_comment_id.setdefault(cid, []).append(bm)
-
-        for cid in closes_in:
-            open_ids.discard(cid)
-
-    if not bookmark_for_comment_id:
-        return xhtml_content
-
-    NAMESPACE = _uuid.uuid5(_uuid.NAMESPACE_DNS, "cms.comments")
-
-    def uuid_for(word_comment_id: str) -> str:
-        return str(_uuid.uuid5(NAMESPACE, f"file:{file_id}|wc:{word_comment_id}"))
-
-    uuid_for_wid = {cid: uuid_for(cid) for cid in bookmark_for_comment_id.keys()}
-
-    # Upsert: insert if missing, leave existing rows alone so user edits in the
-    # in-browser editor are not clobbered by a re-import.
     from app.models import Comment as CommentModel
+    from app.processing.word_comments import read_word_comments
+
+    has_sentinels = "data-word-comment-" in (xhtml_content or "")
+    word_comments = read_word_comments(docx_path)
+    if not word_comments:
+        return _SENTINEL_RE.sub("", xhtml_content) if has_sentinels else xhtml_content
+
     try:
-        existing_rows = (
-            db.query(CommentModel)
-            .filter(
-                CommentModel.file_id == file_id,
-                CommentModel.comment_uuid.in_(list(uuid_for_wid.values())),
-            )
-            .all()
-        )
-        existing_uuids = {r.comment_uuid for r in existing_rows}
-        inserted = 0
-        for cid, meta in word_comments.items():
-            u = uuid_for_wid.get(cid)
-            if not u or u in existing_uuids:
-                continue
-            db.add(
-                CommentModel(
-                    file_id=file_id,
-                    comment_uuid=u,
-                    text=meta["text"],
-                    author_name=meta["author"],
-                    resolved=False,
+        rows = db.query(CommentModel).filter(CommentModel.file_id == file_id).all()
+    except Exception as e:
+        logger.warning(f"Word-comment import: could not read comments: {e}")
+        rows = []
+    uuid_of_wid: Dict[str, str] = {}
+    by_uuid = {r.comment_uuid: r for r in rows}
+    for r in rows:
+        if r.word_comment_id is not None:
+            uuid_of_wid.setdefault(str(r.word_comment_id), r.comment_uuid)
+    for wc in word_comments:
+        uuid_of_wid.setdefault(wc.wid, word_comment_uuid(file_id, wc.wid))
+
+    try:
+        changed = False
+        for wc in word_comments:
+            u = uuid_of_wid[wc.wid]
+            parent_uuid = uuid_of_wid.get(wc.parent_wid) if wc.parent_wid else None
+            row = by_uuid.get(u)
+            if row is None:
+                row = CommentModel(
+                    file_id=file_id, comment_uuid=u, text=wc.text, author_name=wc.author,
+                    resolved=wc.done, parent_uuid=parent_uuid, word_comment_id=int(wc.wid),
+                    origin="word", initials=wc.initials or None, word_date=wc.date or None,
                 )
-            )
-            inserted += 1
-        if inserted:
+                db.add(row)
+                by_uuid[u] = row
+                changed = True
+                continue
+            # Fill in what older imports did not store; never overwrite CMS edits
+            if row.word_comment_id is None:
+                row.word_comment_id = int(wc.wid)
+                changed = True
+            if row.parent_uuid is None and parent_uuid:
+                row.parent_uuid = parent_uuid
+                changed = True
+            if row.origin is None:
+                row.origin = "word"
+                row.word_date = row.word_date or wc.date or None
+                row.initials = row.initials or wc.initials or None
+                changed = True
+        if changed:
             db.commit()
-            logger.info(f"Imported {inserted} Word comment(s) into DB for file {file_id}")
     except Exception as e:
         logger.warning(f"Word-comment import: DB upsert failed: {e}", exc_info=True)
         try:
             db.rollback()
         except Exception:
             pass
-        # Continue — we can still annotate the XHTML even if the DB write failed,
-        # but realistically the panel won't show anything without the rows. Bail.
+
+    if not has_sentinels:
         return xhtml_content
 
-    # Wrap matching XHTML paragraphs with <span data-comment-id="UUID">.
+    reply_wids = {wc.wid for wc in word_comments if wc.parent_wid}
+    hidden = {u for u, r in by_uuid.items() if getattr(r, "deleted_at", None) is not None}
     try:
-        cleaned_content = re.sub(r'^\s*<\?xml[^>]*\?>', '', xhtml_content) if isinstance(xhtml_content, str) else xhtml_content
-        root = lxml.html.fromstring(cleaned_content)
+        cleaned = re.sub(r'^\s*<\?xml[^>]*\?>', '', xhtml_content)
+        root = lxml.html.fromstring(cleaned)
     except Exception as e:
         logger.warning(f"Word-comment import: could not parse XHTML: {e}")
-        return xhtml_content
+        return _SENTINEL_RE.sub("", xhtml_content)
 
-    block_by_bm: Dict[str, Any] = {}
+    open_ids: list[str] = []
+    wrapped: set[str] = set()
+    pending_next: list[str] = []      # point comments: attach to the next run
+    last_run = None
+    marks: list[tuple[Any, list[str]]] = []
+    sentinels = []
     for el in root.iter():
-        bm = el.get("data-bookmark")
-        if bm and bm not in block_by_bm:
-            block_by_bm[bm] = el
+        if not isinstance(el.tag, str):
+            continue
+        s_id = el.get("data-word-comment-start")
+        e_id = el.get("data-word-comment-end")
+        if s_id is not None:
+            sentinels.append(el)
+            if s_id not in reply_wids and s_id not in open_ids:
+                open_ids.append(s_id)
+            continue
+        if e_id is not None:
+            sentinels.append(el)
+            if e_id in open_ids:
+                open_ids.remove(e_id)
+                if e_id not in wrapped:
+                    if last_run is not None:
+                        marks.append((last_run, [e_id]))
+                        wrapped.add(e_id)
+                    else:
+                        pending_next.append(e_id)
+            continue
+        if el.tag == "span" and el.get("data-run"):
+            ids = list(open_ids) + pending_next
+            pending_next = []
+            if ids:
+                marks.append((el, ids))
+                wrapped.update(ids)
+            last_run = el
 
-    wrapped = 0
-    for cid, bms in bookmark_for_comment_id.items():
-        u = uuid_for_wid[cid]
-        for bm in bms:
-            block = block_by_bm.get(bm)
-            if block is None:
+    n_wrapped = 0
+    for run_el, wids in marks:
+        for wid in wids:
+            u = uuid_of_wid.get(wid)
+            if not u or u in hidden:
                 continue
-            # Idempotent: if an inner span already carries this UUID, skip.
-            if block.xpath(f'.//span[@data-comment-id="{u}"]'):
-                continue
-            span = lxml.html.Element(
-                "span",
-                attrib={"data-comment-id": u, "class": "tc-comment"},
-            )
-            span.text = block.text
-            block.text = None
-            for child in list(block):
+            span = lxml.html.Element("span", attrib={"data-comment-id": u, "class": "tc-comment"})
+            span.text = run_el.text
+            run_el.text = None
+            for child in list(run_el):
                 span.append(child)
-            block.append(span)
-            wrapped += 1
-
-    if not wrapped:
-        return xhtml_content
-
-    logger.info(f"Wrapped {wrapped} XHTML paragraph(s) with Word-comment spans for file {file_id}")
+            run_el.append(span)
+            n_wrapped += 1
+    for el in sentinels:
+        el.drop_tag()
+    if n_wrapped:
+        logger.info(f"Anchored {len(wrapped)} Word comment(s) to their text for file {file_id}")
     return lxml.html.tostring(root, encoding="unicode")
 
 
@@ -671,6 +640,38 @@ def _build_export_docx_with_comments(
     return tmp_path
 
 
+def _sync_comments_for_export(db: Session, *, file_id: int, source_path: str, in_place: bool) -> Optional[str]:
+    """Export copy with deleted comments removed and replies / resolved / authors current.
+
+    Returns the path of the copy (``source_path`` itself when ``in_place``), or None when
+    the file has no CMS comments in it.
+    """
+    import shutil
+    import tempfile
+    from docx import Document
+    from app.processing.word_comments import (
+        normalize_comment_markers, referenced_comment_ids, remove_comment_markers, write_comment_parts,
+    )
+    records = comment_records_for_save(db, file_id)
+    if not any(r.wid is not None for r in records):
+        return None
+    target = source_path
+    if not in_place:
+        fd, target = tempfile.mkstemp(suffix=".docx", prefix="export_comments_")
+        os.close(fd)
+        shutil.copyfile(source_path, target)
+    doc = Document(target)
+    deleted = {r.uuid for r in records if r.deleted}
+    gone = {r.wid for r in records if r.wid is not None and (r.deleted or r.parent_uuid in deleted)}
+    remove_comment_markers(doc, gone)
+    normalize_comment_markers(doc)
+    doc.save(target)
+    present = referenced_comment_ids(doc)
+    assigned = {r.uuid: r.wid for r in records if r.wid is not None and str(r.wid) in present}
+    write_comment_parts(target, records, assigned)
+    return target
+
+
 def get_export_payload(db: Session, *, file_id: int, logger):
     resolved = resolve_processed_target(db, file_id=file_id)
     processed_path = resolved["processed_path"]
@@ -683,18 +684,31 @@ def get_export_payload(db: Session, *, file_id: int, logger):
     # If any comments exist for this file, build a copy with native Word
     # comments injected. Source of truth lives in the DB; the on-disk DOCX
     # stays clean so re-saves don't accumulate stale comment XML.
+    # Comments are written into the .docx on every review-page save (comments.xml,
+    # replies, resolved state, S4c_* authors). Export only adds what the file does not
+    # carry yet (a comment created after the last save) and purges comments deleted
+    # since then, on a temp copy, so nothing is duplicated.
     enriched_path = None
     try:
         from app.models import Comment
         stored_comments = db.query(Comment).filter(Comment.file_id == file_id).all()
         if stored_comments:
-            xhtml_path = _get_xhtml_path(processed_path)
-            enriched_path = _build_export_docx_with_comments(
-                processed_path=processed_path,
-                xhtml_path=xhtml_path,
-                comments=stored_comments,
-                logger=logger,
-            )
+            from app.processing.word_comments import read_word_comments
+            in_file = {wc.wid for wc in read_word_comments(processed_path)}
+            missing = [c for c in stored_comments
+                       if c.deleted_at is None and not c.parent_uuid
+                       and (c.word_comment_id is None or str(c.word_comment_id) not in in_file)]
+            if missing:
+                enriched_path = _build_export_docx_with_comments(
+                    processed_path=processed_path,
+                    xhtml_path=_get_xhtml_path(processed_path),
+                    comments=missing,
+                    logger=logger,
+                )
+            enriched_path = _sync_comments_for_export(
+                db, file_id=file_id, source_path=enriched_path or processed_path,
+                in_place=enriched_path is not None,
+            ) or enriched_path
     except Exception as e:
         logger.warning(f"Comment injection failed; falling back to plain DOCX: {e}", exc_info=True)
         enriched_path = None
@@ -742,6 +756,131 @@ def _get_xhtml_path(processed_path: str) -> str:
     return os.path.join(xhtml_dir, f"{base_name}.html")
 
 
+def _docx_has_comment_ranges(docx_path: str) -> bool:
+    import zipfile
+    try:
+        with zipfile.ZipFile(docx_path) as z:
+            return b"commentRangeStart" in z.read("word/document.xml")
+    except Exception:
+        return False
+
+
+def comment_records_for_save(db: Session, file_id: int) -> list:
+    """The file's CMS comments as the delta engine needs them (word_comments.CommentRecord)."""
+    from app.models import Comment as CommentModel
+    from app.processing.word_comments import CommentRecord
+    from app.core.review_stages import initials_for
+    rows = db.query(CommentModel).filter(CommentModel.file_id == file_id).all()
+    out = []
+    for r in rows:
+        if not r.comment_uuid:
+            continue
+        date = r.word_date
+        if not date and r.created_at:
+            date = r.created_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        out.append(CommentRecord(
+            uuid=r.comment_uuid, text=r.text or "", author=r.author_name or "S4c",
+            initials=r.initials or initials_for(r.author_name), date=date or "",
+            parent_uuid=r.parent_uuid, resolved=bool(r.resolved), deleted=r.deleted_at is not None,
+            wid=r.word_comment_id,
+        ))
+    return out
+
+
+def persist_comment_ids(db: Session, file_id: int, assignments: Dict[str, int]) -> None:
+    """Store the w:id each comment got in the saved .docx, so it keeps it next time."""
+    if not assignments:
+        return
+    from app.models import Comment as CommentModel
+    rows = (db.query(CommentModel)
+            .filter(CommentModel.file_id == file_id, CommentModel.comment_uuid.in_(list(assignments)))
+            .all())
+    changed = False
+    for r in rows:
+        wid = assignments.get(r.comment_uuid)
+        if wid is not None and r.word_comment_id != int(wid):
+            r.word_comment_id = int(wid)
+            changed = True
+    if changed:
+        db.commit()
+
+
+def record_review_audit(db: Session, *, file_id: int, stage: Optional[str], action: str, user=None,
+                        comment_uuid: Optional[str] = None, change_id: Optional[str] = None,
+                        detail: Optional[str] = None, commit: bool = True) -> None:
+    """One line of the review audit trail (who did what on which stage)."""
+    try:
+        from app.models import ReviewChangeAudit
+        from app.core.review_stages import normalize_stage
+        name = None
+        if user is not None:
+            try:
+                from app.domains.auth.security import get_user_full_name
+                name = get_user_full_name(user)
+            except Exception:
+                name = None
+            name = name or getattr(user, "username", None)
+        db.add(ReviewChangeAudit(
+            file_id=file_id, stage=normalize_stage(stage) or stage, action=action,
+            comment_uuid=comment_uuid, change_id=change_id, detail=detail,
+            user_id=getattr(user, "id", None), user_name=name,
+        ))
+        if commit:
+            db.commit()
+    except Exception as e:
+        logger.warning(f"Review audit write failed: {e}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
+def resolve_tracked_changes(db: Session, *, file_id: int, action: str, change_ids=None, authors=None,
+                            stages=None, user=None, logger=None) -> Dict[str, Any]:
+    """Accept / reject tracked changes in the saved .docx (new file version)."""
+    from docx import Document
+    from app.core.review_stages import stage_author
+    from app.processing.tracked_changes_resolve import resolve_tracked_changes_in_doc
+
+    log = logger or globals().get("logger")
+    resolved = resolve_processed_target(db, file_id=file_id)
+    file_record = resolved["file_record"]
+    path = resolved["processed_path"] if os.path.exists(resolved["processed_path"]) else file_record.path
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Processed DOCX file not found")
+    names = list(authors or [])
+    for st in stages or []:
+        a = stage_author(st)
+        if a:
+            names.append(a)
+    if not names and not change_ids:
+        raise HTTPException(status_code=400, detail="Name the changes: change_ids, authors or stages")
+
+    doc = Document(path)
+    count = resolve_tracked_changes_in_doc(doc, action, change_ids=change_ids or [], authors=names)
+    if count:
+        from app.domains.files import version_service
+        try:
+            version_service.archive_existing_file(db, existing_file=file_record, base_path=os.path.dirname(path),
+                                                  uploaded_by_id=getattr(user, "id", None))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to archive the file: {e}")
+        tmp = path + ".resolve.tmp"
+        doc.save(tmp)
+        os.replace(tmp, path)
+        from app.utils.timezone import now_ist_naive
+        file_record.version += 1
+        file_record.uploaded_at = now_ist_naive()
+        db.commit()
+        invalidate_ref_review_cache(path, logger=log)
+        try:
+            from app.domains.processing.technical_editor_service import RESULTS_DIR
+            (RESULTS_DIR / f"{file_id}_scan.json").unlink(missing_ok=True)
+        except Exception:
+            pass
+    return {"status": "ok", "count": count, "file_id": file_record.id}
+
+
 def _augment_with_word_comments(
     *,
     db: Session,
@@ -757,6 +896,19 @@ def _augment_with_word_comments(
     INSERT-only DB strategy. If the XHTML didn't change, this is essentially a
     cheap DOCX peek (early-exits when no `word/comments.xml` part is present).
     """
+    # XHTML cached before comment ranges were anchored has neither the range
+    # markers nor comment spans: convert again once when the file has comments.
+    if ("data-word-comment-" not in (xhtml_content or "") and "data-comment-id" not in (xhtml_content or "")
+            and _docx_has_comment_ranges(docx_path)):
+        try:
+            fresh = DocxToXhtmlRunsEngine().convert(docx_path, file_id=file_id)
+            if '<style class="docx-styles"' in xhtml_content and '<style class="docx-styles"' not in fresh:
+                m = re.search(r'<style class="docx-styles">.*?</style>\s*', xhtml_content, re.S)
+                if m:
+                    fresh = m.group(0) + fresh
+            xhtml_content = fresh
+        except Exception as e:
+            logger.warning(f"Re-conversion for comment ranges failed: {e}")
     try:
         new_content = import_word_comments_into_xhtml(
             db=db,
@@ -962,12 +1114,17 @@ def save_xhtml_and_convert(
         div_inline_pattern = re.compile(rf'<div(\s+[^>]*)data-xml-tag="({inline_tags})"([^>]*)>(.*?)</div>', re.DOTALL | re.IGNORECASE)
         inner_body = div_inline_pattern.sub(r'<span\1data-xml-tag="\2"\3>\4</span>', inner_body)
 
-        # Merge adjacent consecutive track changes insertion spans into a single span
+        # Merge adjacent tracked insertions into one, only when they are the same element
+        # type by the same author on the same date (merging across authors used to give
+        # one reviewer's text to another, and closed an <ins> with </span>).
         prev_body = ""
-        merge_pattern = re.compile(r'(<(?:span|ins)[^>]*class="[^"]*tc-insert[^"]*"[^>]*>)(.*?)</(?:span|ins)>\s*<(?:span|ins)[^>]*class="[^"]*tc-insert[^"]*"[^>]*>(.*?)</(?:span|ins)>', re.DOTALL | re.IGNORECASE)
+        merge_pattern = re.compile(
+            r'<(?P<tag>ins|span)(?P<attrs>[^>]*class="[^"]*tc-insert[^"]*"[^>]*)>(?P<a>(?:(?!</?(?P=tag)\b).)*?)</(?P=tag)>'
+            r'\s*<(?P=tag)(?P=attrs)>(?P<b>(?:(?!</?(?P=tag)\b).)*?)</(?P=tag)>',
+            re.DOTALL | re.IGNORECASE)
         while prev_body != inner_body:
             prev_body = inner_body
-            inner_body = merge_pattern.sub(r'\1\2\3</span>', inner_body)
+            inner_body = merge_pattern.sub(lambda m: f"<{m.group('tag')}{m.group('attrs')}>{m.group('a')}{m.group('b')}</{m.group('tag')}>", inner_body)
 
         # Escape non-standard named HTML entities for strict XML validation in web browsers
         entity_map = {
@@ -1007,7 +1164,9 @@ def save_xhtml_and_convert(
 
         # 3. Patch in-place directly on the existing file path!
         engine = XhtmlToDocxDeltaEngine()
-        engine.convert(xhtml_path, processed_path, username=username)
+        engine.convert(xhtml_path, processed_path, username=username,
+                       comment_records=comment_records_for_save(db, file_id))
+        persist_comment_ids(db, file_id, getattr(engine, "comment_assignments", {}) or {})
         logger.info(f"Style-patched DOCX version {file_record.version + 1} in-place: {processed_path}")
 
         # Update the mtime of xhtml_path to match or be newer than processed_path's mtime to ensure cache hit on reload
@@ -1202,31 +1361,17 @@ def save_xhtml_delta_and_convert(
         with open(xhtml_path, "w", encoding="utf-8") as f:
             f.write(cached_html)
 
-        # Load AQ / editor comments keyed by uuid so the delta engine can
-        # emit matching <w:comment> bodies for every <span data-comment-id>
-        # it finds. Without this the export would keep the range markers
-        # but Word would show empty balloons (or drop them entirely).
-        comments_by_uuid: Dict[str, str] = {}
-        try:
-            from app import models as _models
-            rows = (
-                db.query(_models.Comment)
-                .filter(_models.Comment.file_id == file_id)
-                .all()
-            )
-            for row in rows:
-                if row.comment_uuid:
-                    comments_by_uuid[row.comment_uuid] = row.text or ""
-        except Exception as cmt_err:
-            logger.warning(f"Failed to load comments for export: {cmt_err}")
-
-        # 2. Patch in-place directly on the existing file path!
-        XhtmlToDocxDeltaEngine().convert(
+        # Every CMS comment (Word originals, page comments, replies, deleted ones):
+        # the engine writes comments.xml / commentsExtended.xml / people.xml from
+        # them and keeps each comment's Word id stable across saves.
+        engine = XhtmlToDocxDeltaEngine()
+        engine.convert(
             xhtml_path,
             source_path,
             username=username,
-            comments_by_uuid=comments_by_uuid,
+            comment_records=comment_records_for_save(db, file_id),
         )
+        persist_comment_ids(db, file_id, getattr(engine, "comment_assignments", {}) or {})
         logger.info(f"Delta-patched DOCX version {file_record.version + 1} in-place: {source_path}")
 
         # Update the mtime of xhtml_path to match or be newer than source_path's mtime to ensure cache hit on reload

@@ -180,6 +180,15 @@ def adjust_findings(findings: list[dict], profile: dict) -> list[dict]:
     spelled_in_text = unit_style.get("time_in_text") == "spelled"
     for f in findings:
         rid = f.get("rule_id") or ""
+        if abbrevs and rid.startswith("quantity_"):
+            # Table time-unit steps (quantity.py) follow the profile's abbreviation set
+            parts = (f.get("ce_steps") or {}).get("parts") or {}
+            for st in (f.get("ce_steps") or {}).get("steps") or ():
+                unit, cur = st.get("unit"), parts.get(st.get("part"), "")
+                if unit and abbrevs.get(unit) and cur.strip() != "s":
+                    from manuscript_core.rules.quantity import time_gap  # noqa: PLC0415
+                    want = time_gap(cur) + abbrevs[unit]
+                    st["to"] = {**st["to"], "1": None if cur == want else want}
         if no_spell and f.get("ce_rule_no") in (31, 34, 81) and f.get("surface") in no_spell:
             f["option_replacements"] = {"1": f.get("surface"), "2": f.get("surface"), "3": f.get("surface")}
         unit = _TIME_RULE_TO_UNIT.get(rid)

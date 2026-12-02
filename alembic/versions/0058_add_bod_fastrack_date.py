@@ -25,7 +25,7 @@ def upgrade() -> None:
         if 'fastrack_requested_date' not in columns:
             op.add_column(
                 'bod_jobs',
-                sa.Column('fastrack_requested_date', sa.DateTime(), nullable=True)
+                sa.Column('fastrack_requested_date', sa.DateTime(timezone=True), nullable=True)
             )
 
 

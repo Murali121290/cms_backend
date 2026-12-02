@@ -222,72 +222,74 @@ def process_cross_references(doc: Document) -> None:
             if not regex.search(text):
                 continue
                 
-            # Iterate over runs to preserve formatting
-            # We must iterate a copy because we might modify the list of runs
-            
-            # --- Better Implementation below ---
-            # 1. Capture existing state
-            original_runs = []
-            for r in para.runs:
-                original_runs.append({
-                    "text": r.text,
-                    "style": r.style,
-                    "bold": r.bold,
-                    "italic": r.italic,
-                    "underline": r.underline,
-                    "superscript": r.font.superscript if r.font else None,
-                    "subscript": r.font.subscript if r.font else None,
-                    "strike": r.font.strike if r.font else None,
-                    "font": r.font.name if r.font else None,
-                    "size": r.font.size if r.font else None,
-                    "color": r.font.color.rgb if r.font and r.font.color else None,
-                    "highlight": r.font.highlight_color if r.font else None
-                })
-            
-            # 2. Remove only run elements, preserving bookmarks/footnotes/field codes
-            p_elem = para._p
-            for r_elem in list(p_elem.findall(qn('w:r'))):
-                p_elem.remove(r_elem)
+            _split_cross_reference_runs(para, regex, style_name)
 
-            # 3. Rebuild with Splitting
-            for run_data in original_runs:
-                text_chunk = run_data["text"]
-                matches = list(regex.finditer(text_chunk))
-                
-                if not matches:
-                    # No cross-ref in this run, restore as is
-                    new_run = para.add_run(text_chunk)
-                    # Restore props
-                    _restore_run_props(new_run, run_data)
-                else:
-                    # Split this run's text
-                    cursor = 0
-                    for m in matches:
-                        m_start, m_end = m.span()
-                        
-                        # Pre-match text (inherit origin props)
-                        if m_start > cursor:
-                            r = para.add_run(text_chunk[cursor:m_start])
-                            _restore_run_props(r, run_data)
-                        
-                        # Match text (Apply XREF style, but keep boldness if it was bold?)
-                        # Usually Xref style overrides, but let's keep bold/italic valid if implicit.
-                        r_match = para.add_run(text_chunk[m_start:m_end])
-                        try:
-                            r_match.style = style_name
-                        except: pass
-                        # Optional: Force keep bold if original was bold? 
-                        # Usually character style handles format. User asked to "retain".
-                        # If original was bold, we should probably keep it bold even if Hyperlinked.
-                        if run_data["bold"]: r_match.bold = True
-                        if run_data["italic"]: r_match.italic = True
-                        
-                        cursor = m_end
-                    
-                    # Post-match text
-                    if cursor < len(text_chunk):
-                        r = para.add_run(text_chunk[cursor:])
-                        _restore_run_props(r, run_data)
+
+# Run children that are plain text: such a run can be split; anything else (a drawing,
+# OLE equation, comment reference, footnote reference, field code, symbol) stays whole.
+_PLAIN_RUN_CHILDREN = {qn("w:rPr"), qn("w:t")}
+
+
+def _split_cross_reference_runs(para, regex, style_name: str) -> None:
+    """Give cross-reference matches their character style by splitting ONLY the text runs
+    that contain a match, in place. Everything else in the paragraph keeps its position:
+    images, OLE equations, OMML, comment ranges and references, tracked changes
+    (runs inside w:ins / w:del are not touched), hyperlinks, bookmarks and fields.
+    """
+    from copy import deepcopy
+
+    style_id = None
+    try:
+        style_id = para.part.document.styles[style_name].style_id
+    except Exception:
+        style_id = None
+
+    for r_elem in list(para._p.findall(qn("w:r"))):
+        if any(child.tag not in _PLAIN_RUN_CHILDREN for child in r_elem):
+            continue
+        t_elems = r_elem.findall(qn("w:t"))
+        text = "".join(t.text or "" for t in t_elems)
+        if not text:
+            continue
+        matches = list(regex.finditer(text))
+        if not matches:
+            continue
+        rpr = r_elem.find(qn("w:rPr"))
+        pieces = []
+        cursor = 0
+        for m in matches:
+            if m.start() > cursor:
+                pieces.append((text[cursor:m.start()], False))
+            if m.end() > m.start():
+                pieces.append((text[m.start():m.end()], True))
+            cursor = m.end()
+        if cursor < len(text):
+            pieces.append((text[cursor:], False))
+
+        anchor = r_elem
+        for chunk, is_xref in pieces:
+            new_r = deepcopy(r_elem)
+            for child in list(new_r):
+                if child.tag == qn("w:t"):
+                    new_r.remove(child)
+            t = new_r.makeelement(qn("w:t"), {})
+            t.text = chunk
+            t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            new_r.append(t)
+            if is_xref and style_id:
+                new_rpr = new_r.find(qn("w:rPr"))
+                if new_rpr is None:
+                    new_rpr = new_r.makeelement(qn("w:rPr"), {})
+                    new_r.insert(0, new_rpr)
+                for old in new_rpr.findall(qn("w:rStyle")):
+                    new_rpr.remove(old)
+                rstyle = new_rpr.makeelement(qn("w:rStyle"), {qn("w:val"): style_id})
+                new_rpr.insert(0, rstyle)  # w:rStyle is the first child of w:rPr
+            anchor.addnext(new_r)
+            anchor = new_r
+        r_elem.getparent().remove(r_elem)
+        del rpr
+
 
 def _restore_run_props(run, data):
     # Helper to restore ALL formatting

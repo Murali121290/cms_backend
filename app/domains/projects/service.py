@@ -169,7 +169,7 @@ def create_project_with_initial_files(
             if first_stage_row:
                 first_stage = first_stage_row.stage_name
 
-        for virt_num, virt_title in [("Design", "Design"), ("CE support", "CE support")]:
+        for virt_num, virt_title in [("Design", "Design")]:
             chapter = models.ChapterInfo(
                 client=db_project.division_code or "",
                 project=db_project.project_code or "",
@@ -256,7 +256,7 @@ def create_project_with_initial_files(
         if first_stage_row:
             first_stage = first_stage_row.stage_name
 
-    for virt_num, virt_title in [("Design", "Design"), ("CE support", "CE support")]:
+    for virt_num, virt_title in [("Design", "Design")]:
         chapter = models.ChapterInfo(
             client=db_project.division_code or "",
             project=db_project.project_code or "",

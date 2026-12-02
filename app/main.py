@@ -37,6 +37,17 @@ app.include_router(language_edit.router)
 from app.routers import term_lists
 app.include_router(term_lists.router)
 app.include_router(api_v2.router, prefix="/api/v2", tags=["API v2"])
+from app.routers import workspace_v2
+app.include_router(workspace_v2.router)  # /api/v2/workspace — stage custody lifecycle + schedule
+from app.routers import file_locks
+app.include_router(file_locks.router, prefix="/api/v2", tags=["File Locks"])  # download-with-lock, editor sessions
+
+
+@app.on_event("startup")
+async def start_file_lock_sweeper():
+    """Close editor locks whose browser stopped sending heartbeats (crash, closed laptop)."""
+    import asyncio
+    app.state.file_lock_sweeper = asyncio.create_task(file_locks.sweeper_loop())
 
 app.include_router(users.router, prefix=f"{settings.API_V1_STR}/users", tags=["Users"])
 app.include_router(projects.router, prefix=f"{settings.API_V1_STR}/projects", tags=["Projects"])
@@ -87,6 +98,14 @@ app.include_router(epub_validator, prefix="/api/v2", tags=["EPUB Validator"])
 from app.domains.post_prod.ppt_builder import router as ppt_builder
 app.include_router(ppt_builder, prefix="/api/v2", tags=["PPT Builder"])
 
+# EOC/EOL Question Validator Router (Backlist Hub)
+from app.domains.post_prod.eoc_validator import router as eoc_validator
+app.include_router(eoc_validator, prefix="/api/v2", tags=["EOC Validator"])
+
+# EOC Builder Router (Backlist Hub)
+from app.domains.post_prod.eoc_builder import router as eoc_builder
+app.include_router(eoc_builder, prefix="/api/v2", tags=["EOC Builder"])
+
 # XML Conversion Router
 from app.domains.post_prod.xml_conversion.router import router as xml_conversion_router
 app.include_router(xml_conversion_router, prefix="/api/v2/post-prod", tags=["XML Conversion"])
@@ -99,6 +118,7 @@ app.include_router(journals_router, prefix="/api", tags=["Journal Production Fal
 # Books on Demand Router
 from app.domains.books_on_demand.router import router as bod_router
 app.include_router(bod_router, prefix="/api/v2/bod", tags=["Books on Demand"])
+app.include_router(bod_router, prefix="/api/bod", tags=["Books on Demand Fallback"], include_in_schema=False)
 # Web PDF Processor Router
 from app.domains.post_prod.web_pdf_processor.router import router as web_pdf_processor
 app.include_router(web_pdf_processor, prefix="/api/v2", tags=["Web PDF Processor"])
@@ -196,6 +216,76 @@ def init_data():
             db.commit()
         except Exception:
             db.rollback()
+
+        # Workspace redesign (alembic 0072 + 0073). Kept here too so the app works before the
+        # migrations run. The unique (project, chapters, stage_name) index is migration-only because
+        # it needs the duplicate pre-check.
+        if db.bind.dialect.name == "postgresql":
+            for stmt in [
+                "ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS group_email VARCHAR(255)",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS custody_status VARCHAR(30)",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS assigned_by VARCHAR(150)",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS assignment_notes TEXT",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS handback_notes TEXT",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS handback_at TIMESTAMPTZ",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS qa_approved_by VARCHAR(150)",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS qa_approved_at TIMESTAMPTZ",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS rework_notes TEXT",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS rework_count INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS priority VARCHAR(10) NOT NULL DEFAULT 'Normal'",
+                "UPDATE stages_details SET custody_status = CASE WHEN stage_status = 'Completed' THEN 'transitioned' "
+                "WHEN COALESCE(assignee_name, '') <> '' THEN 'in_progress' ELSE 'unassigned' END WHERE custody_status IS NULL",
+                "CREATE INDEX IF NOT EXISTS ix_stages_details_assignee ON stages_details (assignee_name)",
+                "CREATE INDEX IF NOT EXISTS ix_stages_details_stage_status ON stages_details (stage_name, stage_status)",
+                "CREATE INDEX IF NOT EXISTS ix_stages_details_project_chapter ON stages_details (project, chapters)",
+                "CREATE INDEX IF NOT EXISTS ix_stages_details_stage_end ON stages_details (stage_name, actual_end_date)",
+                "CREATE INDEX IF NOT EXISTS ix_stages_details_stage_custody ON stages_details (stage_name, custody_status)",
+                # File lock sessions (alembic 0074); the table itself comes from create_all below.
+                "ALTER TABLE files ADD COLUMN IF NOT EXISTS lock_kind VARCHAR(30)",
+                "ALTER TABLE files ADD COLUMN IF NOT EXISTS active_lock_session_id INTEGER",
+                # QA person per stage row (alembic 0077)
+                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS qa_assignee VARCHAR(150)",
+                "CREATE INDEX IF NOT EXISTS ix_stages_details_qa_assignee ON stages_details (qa_assignee)",
+            ]:
+                try:
+                    db.execute(text(stmt))
+                    db.commit()
+                except Exception:
+                    db.rollback()
+
+            # Direct-move stages (alembic 0082): seeded only when the column is first created.
+            try:
+                has_direct = db.execute(text(
+                    "SELECT 1 FROM information_schema.columns WHERE table_name = 'stage_master' AND column_name = 'direct_move'"
+                )).first()
+                if not has_direct:
+                    db.execute(text("ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS direct_move BOOLEAN NOT NULL DEFAULT false"))
+                    db.execute(text("UPDATE stage_master SET direct_move = true "
+                                    "WHERE LOWER(stage_name) IN ('job initiation', 'manuscript analysis')"))
+                    db.commit()
+            except Exception as e:
+                db.rollback()
+                logging.getLogger(__name__).warning("direct_move column setup failed: %s", e)
+
+            # Per-stage hand-back checklist (alembic 0076). Defaults are seeded only when the column is first
+            # added, so a stage an admin later sets back to the generic list stays that way.
+            try:
+                exists = db.execute(text(
+                    "SELECT 1 FROM information_schema.columns WHERE table_name = 'stage_master' AND column_name = 'handback_checklist'"
+                )).first()
+                if not exists:
+                    import json as _json
+                    from app.domains.workflow.stage_service import DEFAULT_HANDBACK_CHECKLISTS
+                    db.execute(text("ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS handback_checklist JSON NOT NULL DEFAULT '[]'"))
+                    for stage_name, items in DEFAULT_HANDBACK_CHECKLISTS.items():
+                        db.execute(
+                            text("UPDATE stage_master SET handback_checklist = CAST(:items AS JSON) WHERE LOWER(stage_name) = LOWER(:name)"),
+                            {"items": _json.dumps(items), "name": stage_name},
+                        )
+                    db.commit()
+            except Exception as e:
+                db.rollback()
+                logging.getLogger(__name__).warning("handback_checklist column setup failed: %s", e)
 
         try:
             Base.metadata.create_all(bind=engine)

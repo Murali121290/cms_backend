@@ -22,13 +22,51 @@ import {
   ShieldAlert,
   ArrowRight,
   Sparkles,
+  Check,
+  Pencil,
+  Highlighter,
+  Crosshair,
+  EyeOff,
+  Undo2,
+  ScanSearch,
 } from "lucide-react";
 import { FindReplaceMasterCard } from "./FindReplaceMasterCard";
 import { ChangesReviewPanel } from "@/features/editor";
 import type { CommentRecord } from "@/api/comments";
 import type { CERule, StylesheetSummary } from "@/types/api";
 
-export type RightDockTab = "findings" | "inspector" | "queries" | "rules" | "tracked";
+export type RightDockTab = "findings" | "inspector" | "queries" | "rules" | "tracked" | "applied";
+
+/** A fix applied in this session (for the Applied changes tab: Locate / Revert). */
+export interface AppliedChangeEntry {
+  key: string;
+  changeId: string;
+  tracked: boolean;
+  original: string;
+  replacement: string;
+  para_index: number;
+  match_start: number;
+  ruleNo?: number | null;
+  ruleLabel?: string;
+  fingerprint?: string;
+  at: number;
+}
+
+/** The selected option deletes the text (an empty replacement, e.g. a removed ®). */
+export function isDeleteFix(f: any): boolean {
+  return f?.ce_status === "error" && f?.suggestion === "" && !f?.replacement;
+}
+
+/** "italic" / "roman" / "bold" / "not bold" label for a formatting fix. */
+export function formatLabel(fmt: { italic?: boolean; bold?: boolean } | null | undefined): string | null {
+  if (!fmt) return null;
+  const parts: string[] = [];
+  if (fmt.italic === true) parts.push("italic");
+  if (fmt.italic === false) parts.push("roman");
+  if (fmt.bold === true) parts.push("bold");
+  if (fmt.bold === false) parts.push("not bold");
+  return parts.length ? parts.join(", ") : null;
+}
 
 export interface UnifiedFindReplaceSidebarProps {
   findings: any[];
@@ -70,6 +108,8 @@ export interface UnifiedFindReplaceSidebarProps {
   onPostComment?: (customText?: string) => void;
   onToggleResolveComment?: (uuid: string, currentResolved: boolean) => void;
   onDeleteComment?: (uuid: string) => void;
+  /** Shared comments panel (threads, replies, restore, stage history); replaces the list below the composer */
+  commentsPanel?: React.ReactNode;
   filterUnresolved?: boolean;
   onToggleFilterUnresolved?: () => void;
   selectedEditorText?: string;
@@ -80,6 +120,25 @@ export interface UnifiedFindReplaceSidebarProps {
   onActiveTabChange?: (tab: RightDockTab) => void;
   rules?: CERule[];
   onQuickFixFinding?: (finding: any) => void;
+  onOpenInlinePopover?: (idx: number) => void;
+  onHighlightFinding?: (finding: any) => void;
+  onIgnoreFinding?: (finding: any) => void;
+  onReloadRules?: () => void;
+  isReloadingRules?: boolean;
+  onRescanChapter?: () => void;
+  isRescanning?: boolean;
+  /** Locate: scroll the manuscript to the finding. */
+  onLocateFinding?: (idx: number) => void;
+  /** Delete the finding's text (replace with nothing). */
+  onDeleteFinding?: (finding: any) => void;
+  /** Re-check the paragraph(s) at the cursor / selection on the current text. */
+  onRecheckSelection?: () => void;
+  isRechecking?: boolean;
+  /** Fixes applied in this session, newest first. */
+  appliedChanges?: AppliedChangeEntry[];
+  onLocateApplied?: (entry: AppliedChangeEntry) => void;
+  onRevertApplied?: (entry: AppliedChangeEntry) => void;
+  onRevertRule?: (ruleNo: number) => void;
 }
 
 export function UnifiedFindReplaceSidebar({
@@ -122,6 +181,7 @@ export function UnifiedFindReplaceSidebar({
   onPostComment,
   onToggleResolveComment,
   onDeleteComment,
+  commentsPanel,
   filterUnresolved = false,
   onToggleFilterUnresolved,
   selectedEditorText = "",
@@ -131,6 +191,21 @@ export function UnifiedFindReplaceSidebar({
   onActiveTabChange,
   rules = [],
   onQuickFixFinding,
+  onOpenInlinePopover,
+  onHighlightFinding,
+  onIgnoreFinding,
+  onReloadRules,
+  isReloadingRules = false,
+  onRescanChapter,
+  isRescanning = false,
+  onLocateFinding,
+  onDeleteFinding,
+  onRecheckSelection,
+  isRechecking = false,
+  appliedChanges = [],
+  onLocateApplied,
+  onRevertApplied,
+  onRevertRule,
 }: UnifiedFindReplaceSidebarProps) {
   const [internalTab, setInternalTab] = useState<RightDockTab>("findings");
   const activeTab = externalTab ?? internalTab;
@@ -147,13 +222,20 @@ export function UnifiedFindReplaceSidebar({
     let redFlags = 0;
     let eponyms = 0;
     let houseStyle = 0;
+    let abbreviations = 0;
     let inSsCount = 0;
 
     findings.forEach((f: any) => {
       const isRf = f.ce_rule_no === 125 || f.category === "red_flag" || f.rule_id === "red_flag";
       const isEp = f.ce_rule_no === 124 || f.rule_id === "eponyms";
+      const isAb =
+        f.ce_rule_no === 31 ||
+        f.rule_id?.startsWith("abbrev_") ||
+        (f.rule_label && f.rule_label.toLowerCase().includes("abbrev"));
+
       if (isRf) redFlags++;
       else if (isEp) eponyms++;
+      else if (isAb) abbreviations++;
       else houseStyle++;
 
       if (f.in_stylesheet === true) inSsCount++;
@@ -164,6 +246,7 @@ export function UnifiedFindReplaceSidebar({
       redFlags,
       eponyms,
       houseStyle,
+      abbreviations,
       in_stylesheet: inSsCount,
     };
   }, [findings]);
@@ -243,7 +326,7 @@ export function UnifiedFindReplaceSidebar({
     <aside className="w-96 md:w-[420px] xl:w-[460px] bg-white border-l border-slate-200 flex flex-col min-h-0 shrink-0 z-20 shadow-md">
       {/* 1. Header with Consolidated 4-Tab Navigation */}
       <div className="p-2 border-b border-slate-200 bg-slate-50/90 flex items-center justify-between gap-1 shrink-0">
-        <nav className="grid grid-cols-4 gap-1 p-1 bg-slate-200/80 rounded-xl text-xs font-semibold text-slate-600 flex-1 mr-1">
+        <nav className="grid grid-cols-5 gap-1 p-1 bg-slate-200/80 rounded-xl text-xs font-semibold text-slate-600 flex-1 mr-1">
           {/* TAB 1: FINDINGS */}
           <button
             type="button"
@@ -325,6 +408,23 @@ export function UnifiedFindReplaceSidebar({
               {rules.length || 106}
             </span>
           </button>
+
+          {/* TAB 5: APPLIED CHANGES (Locate / Revert one fix or all of a rule) */}
+          <button
+            type="button"
+            onClick={() => handleTabChange("applied")}
+            className={`py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all text-center cursor-pointer ${
+              activeTab === "applied"
+                ? "bg-white text-slate-900 shadow-xs font-bold"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+            title="Fixes applied in this session: locate or revert one, or all of a rule"
+          >
+            <span className="truncate text-[11px]">Applied</span>
+            <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-900">
+              {appliedChanges.length}
+            </span>
+          </button>
         </nav>
 
         <button
@@ -346,16 +446,40 @@ export function UnifiedFindReplaceSidebar({
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {/* Search & Category Filter Controls */}
           <div className="p-3 border-b border-slate-200 bg-white space-y-2 shrink-0">
-            {/* Search Input */}
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
-              <input
-                type="text"
-                placeholder="Search occurrences, context, or rules..."
-                value={searchTerm}
-                onChange={(e) => onSearchChange(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:bg-white transition-all"
-              />
+            {/* Search Input and Action Buttons */}
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Search occurrences, context, or rules..."
+                  value={searchTerm}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:bg-white transition-all"
+                />
+              </div>
+              {onReloadRules && (
+                <button
+                  type="button"
+                  onClick={onReloadRules}
+                  disabled={isReloadingRules}
+                  className="p-1.5 bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-500 hover:text-emerald-700 rounded-lg transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  title="Reload updated rules from active stylesheet"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isReloadingRules ? "animate-spin text-emerald-600" : ""}`} />
+                </button>
+              )}
+              {onRecheckSelection && (
+                <button
+                  type="button"
+                  onClick={onRecheckSelection}
+                  disabled={isRechecking}
+                  className="p-1.5 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 text-slate-500 hover:text-indigo-700 rounded-lg transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  title="Re-check the paragraph at the cursor (or the selected paragraphs) on the current text"
+                >
+                  <ScanSearch className={`w-3.5 h-3.5 ${isRechecking ? "animate-pulse text-indigo-600" : ""}`} />
+                </button>
+              )}
             </div>
 
             {/* Category Filter Chips */}
@@ -370,6 +494,17 @@ export function UnifiedFindReplaceSidebar({
                 }`}
               >
                 All ({counts.all})
+              </button>
+              <button
+                type="button"
+                onClick={() => onCategoryFilterChange("abbreviations")}
+                className={`px-2.5 py-0.5 rounded-full transition-all cursor-pointer whitespace-nowrap font-bold ${
+                  categoryFilter === "abbreviations"
+                    ? "bg-indigo-600 text-white"
+                    : "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200"
+                }`}
+              >
+                Abbreviations ({counts.abbreviations})
               </button>
               <button
                 type="button"
@@ -398,7 +533,7 @@ export function UnifiedFindReplaceSidebar({
                 onClick={() => onCategoryFilterChange("style")}
                 className={`px-2.5 py-0.5 rounded-full transition-all cursor-pointer whitespace-nowrap ${
                   categoryFilter === "style"
-                    ? "bg-indigo-600 text-white font-bold"
+                    ? "bg-sky-600 text-white font-bold"
                     : "bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200"
                 }`}
               >
@@ -448,39 +583,126 @@ export function UnifiedFindReplaceSidebar({
                 const isSelected = selectedIndex === idx;
                 const isRedFlag = f.ce_rule_no === 125 || f.category === "red_flag" || f.rule_id === "red_flag";
                 const isEponym = f.ce_rule_no === 124 || f.rule_id === "eponyms";
+                const isAbbrev =
+                  f.ce_rule_no === 31 ||
+                  f.rule_id?.startsWith("abbrev_") ||
+                  (f.rule_label && f.rule_label.toLowerCase().includes("abbrev"));
+
+                const catStyle = isAbbrev
+                  ? { border: "border-l-indigo-500", text: "text-indigo-600", bg: "bg-indigo-50/30" }
+                  : isRedFlag
+                  ? { border: "border-l-rose-500", text: "text-rose-700", bg: "bg-rose-50/30" }
+                  : isEponym
+                  ? { border: "border-l-amber-500", text: "text-amber-800", bg: "bg-amber-50/30" }
+                  : { border: "border-l-sky-500", text: "text-sky-700", bg: "bg-sky-50/30" };
+
+                const displayCategory = isAbbrev
+                  ? "ABBREVIATIONS"
+                  : isRedFlag
+                  ? "RED FLAG"
+                  : isEponym
+                  ? "EPONYM"
+                  : f.ce_rule_name || f.rule_label || "HOUSE STYLE";
+
+                let problemLabel: string | null = f.problem_label || null;
+                if (isAbbrev && !problemLabel) {
+                  if (f.ce_status === "error" || f.ce_rule_name?.includes("First-Use") || f.replacement) {
+                    problemLabel = "FIRST USE";
+                  } else if (f.ce_status === "compliant") {
+                    problemLabel = "LATER USE";
+                  }
+                }
+                if (isRedFlag && !problemLabel) {
+                  problemLabel = "DO NOT USE";
+                }
 
                 return (
                   <div
                     key={`${f.para_index}-${f.match_start}-${idx}`}
                     onClick={() => {
                       onSelectIndex(idx);
-                      handleTabChange("inspector");
                     }}
-                    className={`p-3 rounded-xl border transition-all cursor-pointer text-xs ${
+                    className={`p-3.5 rounded-2xl border transition-all cursor-pointer border-l-4 ${catStyle.border} ${
                       isSelected
-                        ? "bg-white border-indigo-500 shadow-sm ring-1 ring-indigo-500"
-                        : "bg-white border-slate-200 hover:border-slate-300 hover:shadow-2xs"
+                        ? "bg-white border-indigo-400 shadow-md ring-2 ring-indigo-400/50"
+                        : "bg-white border-slate-200 hover:border-slate-300 hover:shadow-xs"
                     }`}
                   >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`font-mono font-bold text-[10px] px-1.5 py-0.2 rounded border ${
-                            isRedFlag
-                              ? "bg-rose-100 text-rose-800 border-rose-300"
-                              : isEponym
-                              ? "bg-amber-100 text-amber-800 border-amber-300"
-                              : "bg-sky-100 text-sky-800 border-sky-300"
-                          }`}
-                        >
-                          {f.ce_rule_no ? `R${f.ce_rule_no}` : f.rule_label || "Rule"}
+                    {/* Card Header: Category + Problem Label + Rule Badge + Para */}
+                    <div className="flex items-center justify-between gap-1.5 mb-2">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className={`text-[11px] font-bold uppercase tracking-wide truncate ${catStyle.text}`}>
+                          {displayCategory}
                         </span>
-                        <span className="text-[10px] text-slate-400 font-medium">
-                          ¶ {f.para_index}
+                        {problemLabel && (
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider border ${
+                              isRedFlag
+                                ? "bg-rose-100 text-rose-700 border-rose-300"
+                                : isAbbrev && problemLabel === "FIRST USE"
+                                ? "bg-indigo-100 text-indigo-800 border-indigo-200"
+                                : "bg-slate-100 text-slate-700 border-slate-200"
+                            }`}
+                          >
+                            {problemLabel}
+                          </span>
+                        )}
+                        <span
+                          className="font-mono text-[9.5px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 font-semibold"
+                          title={(f.ce_rule_nos?.length ?? 0) > 1 ? "One combined fix covering every rule on this text" : undefined}
+                        >
+                          {(f.ce_rule_nos?.length ?? 0) > 1
+                            ? f.ce_rule_nos.map((n: number) => `R${n}`).join(" · ")
+                            : f.ce_rule_no ? `R${f.ce_rule_no}` : f.rule_id || "R"}
                         </span>
                       </div>
 
-                      {/* Quick Fix Button */}
+                      <span className="text-[11px] text-slate-400 font-mono shrink-0">
+                        Para {f.para_index !== undefined ? f.para_index + 1 : 1}
+                      </span>
+                    </div>
+
+                    {/* Diff Row: Surface -> Replacement */}
+                    <div className="flex items-center gap-2 flex-wrap font-mono text-xs mb-2">
+                      <span className="font-semibold text-rose-600 line-through bg-rose-50 px-1.5 py-0.5 rounded border border-rose-100/60 truncate max-w-[150px]">
+                        {f.surface}
+                      </span>
+                      {(f.replacement || f.suggestion) && (
+                        <>
+                          <span className="text-slate-400 font-normal">→</span>
+                          <span
+                            className={`font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60 truncate max-w-[180px] ${
+                              f.replacement_format?.italic ? "italic" : ""
+                            } ${f.replacement_format?.bold ? "font-extrabold" : ""}`}
+                          >
+                            {f.replacement || f.suggestion}
+                          </span>
+                        </>
+                      )}
+                      {isDeleteFix(f) && (
+                        <>
+                          <span className="text-slate-400 font-normal">→</span>
+                          <span className="font-semibold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200/60">
+                            (deleted)
+                          </span>
+                        </>
+                      )}
+                      {formatLabel(f.replacement_format) && (
+                        <span className="text-[10px] font-sans font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                          {formatLabel(f.replacement_format)}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Context sentence */}
+                    {f.context && (
+                      <p className="text-[11px] text-slate-600 leading-snug line-clamp-2 mb-2.5 font-normal">
+                        {f.context}
+                      </p>
+                    )}
+
+                    {/* Action Buttons Bar: Accept / Delete | Locate | Ignore | Edit | Delete text | Highlight | Inspect */}
+                    <div className="flex items-center gap-1.5 pt-2 border-t border-slate-100 flex-wrap">
                       {(f.replacement || f.suggestion) && !isRedFlag && (
                         <button
                           type="button"
@@ -490,45 +712,117 @@ export function UnifiedFindReplaceSidebar({
                             if (onQuickFixFinding) onQuickFixFinding(f);
                             else onReplaceAndNext(f.replacement || f.suggestion, true);
                           }}
-                          className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 transition-colors flex items-center gap-1 cursor-pointer"
-                          title="Apply house style fix in 1-click"
+                          className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                          title="Accept and apply house style replacement into document"
                         >
-                          <Zap className="w-2.5 h-2.5 text-emerald-600" />
-                          <span>Quick Fix</span>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Accept</span>
+                        </button>
+                      )}
+                      {isDeleteFix(f) && !isRedFlag && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectIndex(idx);
+                            onQuickFixFinding?.(f);
+                          }}
+                          className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                          title="Delete this text (the house style removes it)"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
                         </button>
                       )}
 
-                      {f.ia_element && (
-                        <span className="text-[10px] font-bold text-sky-800 bg-sky-50 border border-sky-200 px-1.5 py-0.2 rounded truncate max-w-[130px]" title={`IA Rule: ${f.ia_element} (${f.ia_pattern || f.ia_subtype})`}>
-                          IA: {f.ia_element}
-                        </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectIndex(idx);
+                          onLocateFinding?.(idx);
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg border border-indigo-200 bg-indigo-50/60 hover:bg-indigo-100 text-indigo-800 flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Locate: scroll the manuscript to this text"
+                      >
+                        <Crosshair className="w-3 h-3 text-indigo-600" />
+                        <span>Locate</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectIndex(idx);
+                          if (onIgnoreFinding) onIgnoreFinding(f);
+                          else onSkipNext();
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Ignore this finding (kept ignored after save and re-scan)"
+                      >
+                        <EyeOff className="w-3 h-3 text-slate-500" />
+                        <span>Ignore</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectIndex(idx);
+                          if (onOpenInlinePopover) onOpenInlinePopover(idx);
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Edit occurrence text via inline popover"
+                      >
+                        <Pencil className="w-3 h-3 text-slate-500" />
+                        <span>Edit</span>
+                      </button>
+
+                      {onDeleteFinding && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectIndex(idx);
+                            onDeleteFinding(f);
+                          }}
+                          className="px-2 py-1 text-xs font-medium rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Delete this text (replace with nothing)"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete text</span>
+                        </button>
                       )}
 
-                      {isRedFlag && (
-                        <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.2 rounded">
-                          AQ Required
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectIndex(idx);
+                          if (onHighlightFinding) onHighlightFinding(f);
+                          else onHighlightAndNext();
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg border border-amber-200 bg-amber-50/60 hover:bg-amber-100 text-amber-800 flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Mark occurrence for manual review"
+                      >
+                        <Highlighter className="w-3 h-3 text-amber-600" />
+                        <span>Highlight</span>
+                      </button>
+
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectIndex(idx);
+                          handleTabChange("inspector");
+                        }}
+                        className="p-1 text-slate-400 hover:text-indigo-600 transition-colors"
+                        title="Open in Inspector for Checklist Options"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-
-                    {/* Term Replacement Comparison */}
-                    <div className="flex items-center gap-1.5 font-mono text-[11px] mb-1">
-                      <span className="text-rose-700 line-through bg-rose-50 px-1 py-0.2 rounded font-semibold truncate max-w-[150px]">
-                        {f.surface}
-                      </span>
-                      {(f.replacement || f.suggestion) && (
-                        <>
-                          <span className="text-slate-400">→</span>
-                          <span className="text-emerald-800 bg-emerald-50 px-1 py-0.2 rounded font-bold truncate max-w-[150px]">
-                            {f.replacement || f.suggestion}
-                          </span>
-                        </>
-                      )}
-                    </div>
-
-                    <p className="text-[11px] text-slate-500 leading-snug truncate" title={f.suggestion || f.rule_label}>
-                      {f.suggestion ? `Suggestion: "${f.suggestion}"` : f.rule_label || "Formatting deviates from house style standard."}
-                    </p>
                   </div>
                 );
               })
@@ -591,6 +885,7 @@ export function UnifiedFindReplaceSidebar({
               onSelectedRuleFilterChange?.(selectedRuleFilter === rule ? null : rule)
             }
             isFilteredByRule={Boolean(selectedRuleFilter)}
+            onOpenInlinePopover={onOpenInlinePopover}
           />
 
           <div className="text-center pt-2">
@@ -675,6 +970,9 @@ export function UnifiedFindReplaceSidebar({
             </div>
           </div>
 
+          {commentsPanel ? (
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">{commentsPanel}</div>
+          ) : (<>
           {/* Filter Header */}
           <div className="flex items-center justify-between px-1 text-xs text-slate-500">
             <span>
@@ -774,6 +1072,7 @@ export function UnifiedFindReplaceSidebar({
                 </div>
               ))
           )}
+          </>)}
         </div>
       )}
 
@@ -814,7 +1113,10 @@ export function UnifiedFindReplaceSidebar({
                 const setting = (activeStylesheet?.ce_rules as any)?.[String(rule.sno)] || (activeStylesheet?.ce_rules as any)?.[rule.sno];
                 const isEnabled = setting ? setting.enabled !== false : rule.default_enabled !== false;
                 const activeOptIdx = setting?.option ?? 1;
-                const activeOptionLabel = rule.options?.[activeOptIdx - 1] || `Option ${activeOptIdx}`;
+                const form = rule.forms?.[activeOptIdx - 1];
+                const activeOptionLabel = form?.label || rule.options?.[activeOptIdx - 1] || `Option ${activeOptIdx}`;
+                const activePreview = form?.preview;
+                const patternCount = rule.ia_patterns?.length ?? 0;
                 const violationCount = findings.filter((f: any) => f.ce_rule_no === rule.sno).length;
 
                 return (
@@ -865,15 +1167,27 @@ export function UnifiedFindReplaceSidebar({
 
                     {/* Active House Style Option from Stylesheet */}
                     {activeStylesheet && (
-                      <div className="p-2 rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-between text-[11px]">
-                        <span className="text-slate-500 font-medium">House Style Choice:</span>
-                        <span className={`font-semibold px-2 py-0.5 rounded ${
-                          isEnabled
-                            ? "bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono text-[10.5px]"
-                            : "bg-slate-200 text-slate-600"
-                        }`}>
-                          {isEnabled ? activeOptionLabel : "Disabled in Stylesheet"}
-                        </span>
+                      <div className="p-2 rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-between text-[11px] gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-slate-500 font-medium shrink-0">House Style Choice:</span>
+                          <span className={`font-semibold px-2 py-0.5 rounded truncate ${
+                            isEnabled
+                              ? "bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono text-[10.5px]"
+                              : "bg-slate-200 text-slate-600"
+                          }`}>
+                            {isEnabled ? activeOptionLabel : "Disabled in Stylesheet"}
+                          </span>
+                          {isEnabled && activePreview && (
+                            <span className="font-mono text-[10px] bg-slate-200 text-slate-800 px-1 rounded shrink-0">
+                              {activePreview}
+                            </span>
+                          )}
+                        </div>
+                        {patternCount > 0 && (
+                          <span className="text-[10px] text-slate-400 font-medium shrink-0">
+                            {patternCount} pattern{patternCount === 1 ? "" : "s"}
+                          </span>
+                        )}
                       </div>
                     )}
 
@@ -892,11 +1206,101 @@ export function UnifiedFindReplaceSidebar({
       {/* ----------------------------------------------------------------- */}
       {/* PANE 5: TRACKED CHANGES REVIEW TAB                               */}
       {/* ----------------------------------------------------------------- */}
+      {activeTab === "applied" && (
+        <AppliedChangesPane
+          entries={appliedChanges}
+          onLocate={onLocateApplied}
+          onRevert={onRevertApplied}
+          onRevertRule={onRevertRule}
+        />
+      )}
+
       {activeTab === "tracked" && (
         <div className="flex-1 min-h-0 overflow-y-auto p-3">
           <ChangesReviewPanel editor={editorRef.current?.editor} />
         </div>
       )}
     </aside>
+  );
+}
+
+/** Fixes applied in this session: Locate, Revert one (without undoing later edits), or Revert all of a rule. */
+function AppliedChangesPane({
+  entries,
+  onLocate,
+  onRevert,
+  onRevertRule,
+}: {
+  entries: AppliedChangeEntry[];
+  onLocate?: (e: AppliedChangeEntry) => void;
+  onRevert?: (e: AppliedChangeEntry) => void;
+  onRevertRule?: (ruleNo: number) => void;
+}) {
+  const byRule = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const e of entries) if (e.ruleNo) m.set(e.ruleNo, (m.get(e.ruleNo) ?? 0) + 1);
+    return Array.from(m.entries()).sort((a, b) => b[1] - a[1]);
+  }, [entries]);
+
+  if (!entries.length) {
+    return (
+      <div className="flex-1 p-6 text-center text-xs text-slate-500">
+        No fixes applied yet. Fixes you accept appear here; you can locate or revert any one of them.
+      </div>
+    );
+  }
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+      {byRule.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pb-2 border-b border-slate-200">
+          {byRule.map(([no, count]) => (
+            <button
+              key={no}
+              type="button"
+              onClick={() => onRevertRule?.(no)}
+              className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 flex items-center gap-1 cursor-pointer"
+              title={`Revert all ${count} fix(es) of R${no} (e.g. applied with the wrong option)`}
+            >
+              <Undo2 className="w-3 h-3" /> Revert all R{no} ({count})
+            </button>
+          ))}
+        </div>
+      )}
+      {entries.map((e) => (
+        <div key={`${e.key}-${e.changeId}`} className="p-3 rounded-xl border border-slate-200 bg-white">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+              {e.ruleNo ? `R${e.ruleNo}` : "Edit"} {e.ruleLabel ? `· ${e.ruleLabel}` : ""}
+            </span>
+            <span className="text-[10.5px] text-slate-400 font-mono">Para {e.para_index + 1}</span>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap font-mono text-xs mb-2">
+            <span className="text-rose-600 line-through bg-rose-50 px-1.5 py-0.5 rounded">{e.original}</span>
+            <span className="text-slate-400">→</span>
+            <span className="text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded font-bold">
+              {e.replacement === "" ? "(deleted)" : e.replacement}
+            </span>
+            {!e.tracked && <span className="text-[10px] font-sans text-slate-500">(Track Changes off)</span>}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onLocate?.(e)}
+              className="px-2.5 py-1 text-xs font-medium rounded-lg border border-indigo-200 bg-indigo-50/60 hover:bg-indigo-100 text-indigo-800 flex items-center gap-1 cursor-pointer"
+            >
+              <Crosshair className="w-3 h-3" /> Locate
+            </button>
+            <button
+              type="button"
+              onClick={() => onRevert?.(e)}
+              className="px-2.5 py-1 text-xs font-medium rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 flex items-center gap-1 cursor-pointer"
+              title="Take back only this fix; later edits stay. The finding is offered again."
+            >
+              <Undo2 className="w-3 h-3" /> Revert
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }

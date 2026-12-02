@@ -106,13 +106,17 @@ def contextualize(rule_id: str, opts: dict, seg: Segment, start: int, end: int) 
     # R8: spell out Greek in running text only; symbols stay in tables, figures, equations.
     if rule_id in ("greek_lowercase", "greek_uppercase") and is_table_or_caption(seg):
         opts["2"] = surface  # symbol kept: compliant
-    # R35: English forms in running text; abbreviations stay inside parentheses.
-    if parenthetical:
+    # R35: English forms in running text; abbreviations stay inside parentheses
+    # (option 3 with points, option 6 AMA without points: eg, ie, vs).
+    if parenthetical or is_table_or_caption(seg):
         if rule_id in _LATIN_ABBR:
             abbr = _LATIN_ABBR[rule_id]
             opts["3"] = None if surface == abbr else abbr
+            bare = abbr.replace(".", "")
+            opts["6"] = None if surface == bare else bare
         elif rule_id.startswith("versus_"):
             opts["3"] = None if surface == "vs." else "vs."
+            opts["6"] = None if surface == "vs" else "vs"
     return opts
 
 
@@ -152,19 +156,42 @@ _CMP_WORDS = re.compile(r"\b(greater|more|less|fewer)\s+than\s+(or\s+equal\s+to\
 _OP_TIGHT = re.compile(r"(?<=\d)(?: ?([+=]) ?)(?=\d)")
 
 
+_CMP_CLOSED = re.compile(r"(?<![<>=!\w])([<>≤≥~])(?=\d)")
+_CMP_WORD_FORM = {"<": "less than ", ">": "greater than ", "≤": "less than or equal to ",
+                  "≥": "greater than or equal to ", "~": "approximately "}
+_STAT_BEFORE = re.compile(r"\b[pPnNtFrR]\s*$")
+
+
+def _cmp_symbol_zone(seg: Segment, pos: int) -> bool:
+    """Option 5 (AMA/APA): symbols in parentheses, tables and figures; words in running text."""
+    return is_table_or_caption(seg) or in_parentheses(seg.text, pos)
+
+
 def detect_comparison_variants(seg: Segment) -> Iterable[Finding]:
     if seg.source != "table":
         for m in _matches(_CMP_SPACED, seg):
-            if re.search(r"\b[pPnNtFrR]\s*$", seg.text[:m.start()]):
+            if _STAT_BEFORE.search(seg.text[:m.start()]):
                 continue  # p < .05: statistical notation keeps its spaces (R25)
             sym = m.group(1)
+            opt5 = sym if _cmp_symbol_zone(seg, m.start()) else _CMP_WORD_FORM[sym]
             yield _emit(seg, m.start(), m.end(), "cmp_num_spaced", "Comparison symbol spacing",
-                        _o(None, None, QUERY, sym), "comparison_style")
+                        _o(None, None, QUERY, sym, opt5), "comparison_style")
+    # R7 option 5: a closed symbol (>5, ~10) in running text is written out
+    for m in _matches(_CMP_CLOSED, seg):
+        if _STAT_BEFORE.search(seg.text[:m.start()]):
+            continue
+        sym = m.group(1)
+        # In parentheses / tables the symbol is the house form (compliant); this finding also
+        # supersedes the broad cmp_gt_sym / cmp_tilde flags on the same character.
+        opt5 = sym if _cmp_symbol_zone(seg, m.start()) else _CMP_WORD_FORM[sym]
+        yield _emit(seg, m.start(), m.end(), "cmp_text_symbol", "Comparison symbol in running text",
+                    _o(None, None, QUERY, None, opt5), "comparison_style")
     for m in _matches(_CMP_WORDS, seg):
         word, eq = m.group(1).lower(), bool(m.group(2))
         sym = ("≥" if eq else ">") if word in ("greater", "more") else ("≤" if eq else "<")
+        opt5 = sym if _cmp_symbol_zone(seg, m.start()) else None
         yield _emit(seg, m.start(), m.end(), "cmp_words_num", "Comparison written out",
-                    _o(None, None, QUERY, sym), "comparison_style")
+                    _o(None, None, QUERY, sym, opt5), "comparison_style")
     for m in _matches(_OP_TIGHT, seg):
         if m.group(0) == f" {m.group(1)} ":
             continue
@@ -706,18 +733,57 @@ def detect_structure(seg: Segment) -> Iterable[Finding]:
 # ---------------------------------------------------------------------------
 # Captions and source lines (caption segments are excluded from the TE pass)
 # ---------------------------------------------------------------------------
-_FIG_PART = re.compile(r"\(([a-h])\)")
+_FIG_PART = re.compile(r"\(([a-hA-H])\)")
+_FIG_PART_BARE = re.compile(r"(?<=[.;:]\s)([A-H])(\.)?(?=\s+[A-Z][a-z])")
+# R142 p values: the letter before "= .03", "< .001", or "P value"
+_P_VALUE = re.compile(r"(?<![\w.])([pP])(?=\s*[=<>≤≥]\s*[0-9.]|\s+values?\b)")
+# R143 pressure unit
+_MMHG = re.compile(r"\bmm\s?Hg\b")
+
+
+def detect_p_value_style(seg: Segment) -> Iterable[Finding]:
+    """R142: P/p, italic/roman. Options: 1 P italic, 2 p italic, 3 P roman, 4 p roman."""
+    for m in _matches(_P_VALUE, seg):
+        s = m.group(1)
+        opts = _same_none(_o("P", "p", "P", "p"), s)
+        fmts = {"1": {"italic": True}, "2": {"italic": True}, "3": {"italic": False}, "4": {"italic": False}}
+        italic = seg.is_italic(m.start(), m.end()) if hasattr(seg, "is_italic") else None
+        yield build_finding(seg, m.start(), m.end(), "p_value_style", "P value style", "p_value_style",
+                            option_replacements=opts, option_formats=fmts,
+                            current_format={"italic": italic} if italic is not None else None)
+
+
+def detect_pressure_unit(seg: Segment) -> Iterable[Finding]:
+    """R143: mm Hg (AMA, spaced) / mmHg (closed)."""
+    for m in _matches(_MMHG, seg):
+        yield _emit(seg, m.start(), m.end(), "pressure_unit", "mm Hg / mmHg",
+                    _same_none(_o("mm Hg", "mmHg", QUERY), m.group(0)), "pressure_unit")
 _SOURCE_LEAD = re.compile(r"^\s*(?:Source\s*[-–:]\s*|Sources?:\s*)?(Reproduced from|Reprinted from|Adapted from|Modified from|"
                           r"Courtesy of|Data from|From)\b[:\s]", re.IGNORECASE)
 _SOURCE_STOCK = re.compile(r"\b(?:Wikipedia|Wikimedia(?: Commons)?|Shutterstock|iStock(?:photo)?|Getty Images|Adobe Stock)\b")
 _CONTINUED = re.compile(r"\((?:Cont(?:inued)?\.?|cont\.|Cont['’]d|cont['’]d|CONTINUED|Continued)\)|\bcont['’]d\b")
 
 
+def _part_label_finding(seg: Segment, start: int, end: int, letter: str, period: str = "") -> Finding:
+    """R114 options: 1 (A), 2 (a), 3 query, 4 bold (A), 5 (A) not bold, 6 bold A without parentheses."""
+    surface = seg.text[start:end]
+    up, low = f"({letter.upper()})", f"({letter.lower()})"
+    bare = f"{letter.upper()}{period}"
+    opts = _same_none(_o(up, low, QUERY, up, up, bare), surface)
+    fmts = {"4": {"bold": True}, "5": {"bold": False}, "6": {"bold": True}}
+    bold = seg.is_bold(start, end) if hasattr(seg, "is_bold") else None
+    return build_finding(seg, start, end, "figure_part_label", "Figure part label", "figure_part",
+                         option_replacements=opts, option_formats=fmts,
+                         current_format={"bold": bold} if bold is not None else None)
+
+
 def detect_caption_house_style(seg: Segment) -> Iterable[Finding]:
     text = seg.text
     for m in _FIG_PART.finditer(text):
-        yield _emit(seg, m.start(), m.end(), "figure_part_label", "Figure part label",
-                    _o(f"({m.group(1).upper()})", None, QUERY), "figure_part")
+        yield _part_label_finding(seg, m.start(), m.end(), m.group(1))
+    # Bare part labels after a sentence in the caption: "… block. A. Two-to-one …"
+    for m in _FIG_PART_BARE.finditer(text):
+        yield _part_label_finding(seg, m.start(1), m.end(2) if m.group(2) else m.end(1), m.group(1), m.group(2) or "")
     m = _SOURCE_LEAD.match(text)
     if m:
         lead = m.group(1)
@@ -776,6 +842,46 @@ def document_pass(findings: list[Finding], segments: list[Segment]) -> list[Find
         else:
             seen_marks.add(key)
             f.option_replacements = {**f.option_replacements, "2": None}
+
+    # Author-defined abbreviations across segments (e.g. Doctor of Nursing Practice (DNP))
+    author_defs: dict[str, str] = {}
+    def_rx = re.compile(r'\b([A-Z][A-Za-z0-9\-]+(?:\s+[A-Za-z0-9\-]+){1,6})\s*\(([A-Z]{2,})\)')
+    for seg in segments:
+        for m in def_rx.finditer(seg.text):
+            exp_text = re.sub(r'^(?:The|the|A|a|An|an)\s+', '', m.group(1)).strip()
+            abbr_text = m.group(2).strip()
+            if abbr_text not in author_defs:
+                author_defs[abbr_text] = exp_text
+
+    # R31: Abbreviation first-use per chapter.
+    # The first mention in a chapter carries the expansion in Option 1; subsequent
+    # mentions keep the abbreviation (Option 1 = None, compliant per house style).
+    seen_abbr_first_use: set[tuple[int, str]] = set()
+    for f in ordered:
+        if f.rule_id != "abbrev_body":
+            continue
+        abbr = f.surface
+        key = (f.chapter_index, abbr)
+
+        # If author defined it in manuscript and Option 1 has no expansion yet:
+        if abbr in author_defs and not (f.option_replacements and f.option_replacements.get("1")):
+            exp = author_defs[abbr]
+            f.option_replacements = {**f.option_replacements, "1": f"{exp} ({abbr})", "2": None, "3": exp}
+
+        if key in seen_abbr_first_use:
+            # Subsequent occurrence in this chapter: keep abbreviation under Option 1
+            f.option_replacements = {**f.option_replacements, "1": None}
+            f.ce_status = "compliant"
+            f.suggestion = None
+            f.replacement = None
+        else:
+            # First occurrence in this chapter
+            seen_abbr_first_use.add(key)
+            opt1 = (f.option_replacements or {}).get("1")
+            if opt1 and opt1 != abbr:
+                f.suggestion = opt1
+                f.replacement = opt1
+                f.ce_status = "error"
     # R119: avoid chapters with only one or two H1 headings.
     h1: dict[int, list[Segment]] = defaultdict(list)
     for seg in segments:
@@ -787,6 +893,42 @@ def document_pass(findings: list[Finding], segments: list[Segment]) -> list[Find
             extra.append(_emit(seg, 0, min(len(seg.text), 60), "heading_h1_count",
                                f"Only {len(segs)} H1 heading(s) in this chapter", _o(QUERY, None, QUERY), "heading_content"))
     return extra
+
+
+# ---------------------------------------------------------------------------
+# R139 units in ranges; R140 circa
+# ---------------------------------------------------------------------------
+_REPEAT_UNITS = ("%", "°C", "°F", "°")  # repeated with each number (25%–30%)
+_ONCE_UNITS = ("mm Hg", "mmol", "mEq", "mcg", "μg", "µg", "kDa", "mg", "kg", "mL", "dL", "μL", "µL", "cm", "mm",
+               "km", "min", "IU", "Hz", "g", "L", "m", "h", "s")
+_UNIT_ALT = "|".join(re.escape(u) for u in sorted(_REPEAT_UNITS + _ONCE_UNITS, key=len, reverse=True))
+_NUM = r"\d+(?:\.\d+)?"
+_RSEP = r"(\s?[–-]\s?|\s+to\s+)"
+_UNIT_ONCE_RE = re.compile(rf"(?<![\d.,\-–/])({_NUM}){_RSEP}({_NUM})(\s?)({_UNIT_ALT})(?![\w%°])")
+_UNIT_TWICE_RE = re.compile(rf"(?<![\d.,\-–/])({_NUM})(\s?)({_UNIT_ALT}){_RSEP}({_NUM})\s?\3(?![\w%°])")
+_CIRCA_RE = re.compile(r"(?<![\w.])(circa|ca\.?|c\.?)\s(?=\d{3,4}\b)")
+
+
+def detect_number_extras(seg: Segment) -> Iterable[Finding]:
+    for m in _matches(_UNIT_ONCE_RE, seg):
+        a, sep, b, sp, u = m.groups()
+        if u in _REPEAT_UNITS:
+            both = f"{a}{sp}{u}{sep}{b}{sp}{u}"
+            opts = _o(both, both, QUERY)
+        else:
+            space = sp or " "
+            opts = _o(None, f"{a}{space}{u}{sep}{b}{space}{u}", QUERY)
+        yield _emit(seg, m.start(), m.end(), "unitrep_single", "Unit in a range", opts, "unit_range_style")
+    for m in _matches(_UNIT_TWICE_RE, seg):
+        a, sp, u, sep, b = m.groups()
+        if u in _REPEAT_UNITS:
+            continue  # already repeated: right for every option
+        opts = _o(f"{a}{sep}{b}{sp or ' '}{u}", None, QUERY)
+        yield _emit(seg, m.start(), m.end(), "unitrep_repeated", "Unit repeated in a range", opts, "unit_range_style")
+    for m in _matches(_CIRCA_RE, seg):
+        s = m.group(0)
+        yield _emit(seg, m.start(), m.end(), "circa_style", "Circa",
+                    _same_none(_o("ca ", "c. ", "circa "), s), "circa_style")
 
 
 # Order matters only for overlap resolution; all run on unexcluded body/table segments.
@@ -801,4 +943,7 @@ HOUSE_STYLE_DETECTORS = [
     detect_heading_case,
     detect_text_house_style,
     detect_structure,
+    detect_number_extras,
+    detect_p_value_style,
+    detect_pressure_unit,
 ]

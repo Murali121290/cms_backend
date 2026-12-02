@@ -38,11 +38,22 @@ _GENERIC_SUB_RULES = {
     "range_to", "range_endash", "range_hyphen",
     # Broad detectors that the CE checklist detectors refine (p<0.05, 2 x 10^5,
     # 25KGS, TBD): suppressed where they overlap a more specific finding.
-    "cmp_gt_sym", "cmp_lt_sym", "abbrev_body", "leading_zero_present",
+    "cmp_gt_sym", "cmp_lt_sym", "cmp_tilde", "abbrev_body", "leading_zero_present",
     "unit_mg_abbr", "unit_kg_abbr", "unit_ml_abbr", "unit_mcg_abbr", "unit_mm_abbr",
     "unit_cm_abbr", "unit_km_abbr", "unit_hour_h", "unit_hour_hr", "unit_min_abbr",
     "unit_sec_s", "unit_sec_abbr", "thousands_nosep",
 }
+
+
+# Findings that check a different aspect of the same text (R139 unit repetition in
+# "10-15 mg"): they never suppress the range / number findings they overlap.
+_NON_SUPPRESSING_RULES = {
+    "unitrep_single", "unitrep_repeated",
+    # punctuation / sentence checks whose span takes in neighbouring words
+    "para_no_full_stop", "list_punct", "lowercase_after_colon", "caps_after_colon",
+    "serial_comma_missing", "serial_comma_present",
+}
+_MAX_SUPPRESSING_SPAN = 40  # chars: longer findings are paragraph/sentence checks
 
 
 def resolve_finding_overlaps(findings: list[Finding]) -> list[Finding]:
@@ -54,6 +65,26 @@ def resolve_finding_overlaps(findings: list[Finding]) -> list[Finding]:
     """
     if not findings:
         return []
+
+    # A combined quantity finding (rules/quantity.py) carries every rule on its span as a
+    # step; the single-purpose findings it replaces there are dropped, other rules stay.
+    from manuscript_core.rules.quantity import SUPERSEDED_PREFIXES
+    quantity_spans: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    time_spans: dict[int, list[tuple[int, int]]] = defaultdict(list)  # carry a table time-unit step
+    for f in findings:
+        if f.rule_id.startswith("quantity_"):
+            quantity_spans[f.para_index].append((f.match_start, f.match_end))
+            if any("unit" in s for s in ((f.ce_steps or {}).get("steps") or ())):
+                time_spans[f.para_index].append((f.match_start, f.match_end))
+
+    def _superseded(f: Finding) -> bool:
+        if f.rule_id.startswith("quantity_") or not f.rule_id.startswith(SUPERSEDED_PREFIXES):
+            return False
+        spans = time_spans if f.rule_id == "si_nonsi_rename" else quantity_spans
+        return any(a < f.match_end and f.match_start < b for a, b in spans.get(f.para_index, ()))
+
+    if quantity_spans:
+        findings = [f for f in findings if not _superseded(f)]
 
     grouped: dict[int, list[Finding]] = defaultdict(list)
     for f in findings:
@@ -70,10 +101,14 @@ def resolve_finding_overlaps(findings: list[Finding]) -> list[Finding]:
         group.sort(key=lambda f: (f.match_start, -(f.match_end - f.match_start)))
 
         # Identify compound/specific findings
+        # Paragraph- and sentence-level findings (no end punctuation, heading checks, duplicates)
+        # cover long spans; they are a different kind of check and never suppress the word- and
+        # number-level findings inside them.
         compound_spans = [
             (f.match_start, f.match_end, f.rule_id)
             for f in group
-            if f.rule_id not in _GENERIC_SUB_RULES
+            if f.rule_id not in _GENERIC_SUB_RULES and f.rule_id not in _NON_SUPPRESSING_RULES
+            and (f.match_end - f.match_start) <= _MAX_SUPPRESSING_SPAN
         ]
 
         kept: list[Finding] = []

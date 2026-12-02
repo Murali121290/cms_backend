@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class StatusPayload(BaseModel):
     active_status: bool
@@ -9,8 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.domains.workflow import crud
+from app.domains.auth.security import get_current_user_from_cookie
+from app.domains.workflow import access, crud, stage_service
+from app.domains.workflow.access import require_admin_actor, require_workflow_actor
 from app.domains.workflow.models import StageDetail, StageMaster
+# Re-exported: api_v2 and older code import this from here.
+from app.domains.workflow.stage_service import resolve_stage_owner_by_designation  # noqa: F401
 from app.domains.workflow.schemas import (
     RolesMasterCreate, RolesMasterResponse, RolesMasterUpdate,
     StageMasterCreate, StageMasterResponse, StageMasterUpdate,
@@ -121,13 +125,29 @@ AVAILABLE_PROCESSING_ACTIONS = [
         "key": "indesignToXml",
         "label": "InDesign to XML",
         "description": "Extract structured XML from an InDesign document",
-        "icon": "FileCode"
+        "icon": "FileCode",
+        "category": "Layout & Proofing"
+    },
+    {
+        "key": "indesignToXhtml",
+        "label": "InDesign to XHTML (Stage R1)",
+        "description": "Export InDesign layout to editable XHTML proof for author review (stored strictly in Proof folder)",
+        "icon": "FileCode",
+        "category": "Layout & Proofing"
+    },
+    {
+        "key": "xhtmlToIndesign",
+        "label": "Apply XHTML to InDesign (Stage R2)",
+        "description": "Apply reviewed XHTML corrections back into InDesign layout and regenerate proof",
+        "icon": "Layers",
+        "category": "Layout & Proofing"
     },
     {
         "key": "viewProof",
         "label": "View Proof",
         "description": "Inspect and view rendered page proof PDF",
-        "icon": "Eye"
+        "icon": "Eye",
+        "category": "Layout & Proofing"
     }
 ]
 
@@ -190,16 +210,31 @@ def get_processing_actions_mapping(db: Session = Depends(get_db)):
     from sqlalchemy import select
     stages = list(db.execute(select(StageMaster).order_by(StageMaster.id)).scalars().all())
     mapping: dict[str, list[str]] = {a["key"]: [] for a in AVAILABLE_PROCESSING_ACTIONS}
+    computed_stages = []
     for stage in stages:
-        for action in (stage.processing_actions or []):
+        actions = list(stage.processing_actions or [])
+        # Auto-include roundtrip actions if stage already has wordToIndesign
+        if "wordToIndesign" in actions:
+            if "indesignToXhtml" not in actions:
+                actions.append("indesignToXhtml")
+            if "xhtmlToIndesign" not in actions:
+                actions.append("xhtmlToIndesign")
+        for action in actions:
             if action in mapping:
-                mapping[action].append(stage.stage_name)
+                if stage.stage_name not in mapping[action]:
+                    mapping[action].append(stage.stage_name)
             else:
                 mapping[action] = [stage.stage_name]
+        computed_stages.append({
+            "id": stage.id,
+            "stage_name": stage.stage_name,
+            "active_status": stage.active_status,
+            "processing_actions": actions
+        })
     return {
         "definitions": AVAILABLE_PROCESSING_ACTIONS,
         "mapping": mapping,
-        "stages": [{"id": s.id, "stage_name": s.stage_name, "active_status": s.active_status, "processing_actions": s.processing_actions} for s in stages]
+        "stages": computed_stages
     }
 
 
@@ -291,14 +326,125 @@ def set_stage_status(stage_id_or_name: str, payload: StatusPayload, db: Session 
 
 # ── StageDetail Endpoints ─────────────────────────────────────────────────────
 
+def _ensure_stage_edit_rights(db: Session, user, stage_names) -> None:
+    """Legacy v1 rule: anyone with the edit_assignee permission (team leads, managers, PMs, admins —
+    the same check the UI already applied client-side), otherwise only managers of those stages."""
+    from app.domains.auth.rbac_config import has_permission
+    from app.domains.workflow.access import ensure_can_manage
+    if has_permission(user, "edit_assignee"):
+        return
+    ensure_can_manage(db, user, stage_names)
+
+
 @router.post("/stage-details", response_model=StageDetailResponse, status_code=status.HTTP_201_CREATED)
-def create_stage_detail(data: StageDetailCreate, db: Session = Depends(get_db)):
+def create_stage_detail(data: StageDetailCreate, db: Session = Depends(get_db), actor=Depends(require_workflow_actor)):
+    _ensure_stage_edit_rights(db, actor, [data.stage_name])
     return crud.create_stage_detail(db, data)
 
 
+def _filter_stage_details_for_viewer(
+    db: Session,
+    viewer,
+    skip: int = 0,
+    limit: int = 500,
+) -> List[StageDetail]:
+    """Scope stage details cleanly by deleted status and logged-in user's customer_access."""
+    from sqlalchemy import false, func, or_, select
+    from app.domains.clients.models import Client
+    from app.domains.projects.models import Project
+
+    deleted_codes = {
+        code for (code,) in db.query(Project.project_code).filter(Project.is_deleted == True).all() if code  # noqa: E712
+    }
+
+    is_admin_viewer = access._is_admin_role(viewer) or any(
+        "admin" in (getattr(r, "name", "") or "").lower()
+        for r in (getattr(viewer, "roles", None) or [])
+    )
+
+    stmt = select(StageDetail)
+    if deleted_codes:
+        stmt = stmt.where(~StageDetail.project.in_(deleted_codes))
+
+    def _attach_titles(rows: List[StageDetail]) -> List[StageDetail]:
+        codes = {r.project for r in rows if r.project}
+        if not codes:
+            return rows
+        title_map = {
+            pcode: ptitle
+            for pcode, ptitle in db.query(Project.project_code, Project.project_title).filter(
+                Project.project_code.in_(codes)
+            ).all()
+            if pcode and ptitle
+        }
+        for r in rows:
+            setattr(r, "project_title", title_map.get(r.project))
+        return rows
+
+    if is_admin_viewer:
+        return _attach_titles(list(db.execute(stmt.offset(skip).limit(limit)).scalars().all()))
+
+    allowed_raw = [
+        c.strip()
+        for c in (getattr(viewer, "customer_access", None) or [])
+        if isinstance(c, str) and c.strip()
+    ]
+    if not allowed_raw:
+        return []
+
+    allowed_tokens = {c.lower() for c in allowed_raw}
+    allowed_client_ids: set[int] = set()
+
+    for client_row in db.query(Client.id, Client.company, Client.division, Client.name_company).all():
+        cid, comp, div, name_comp = client_row
+        row_tokens = {
+            t.strip().lower()
+            for t in (comp, div, name_comp)
+            if isinstance(t, str) and t.strip()
+        }
+        if row_tokens & allowed_tokens:
+            allowed_client_ids.add(cid)
+            allowed_tokens.update(row_tokens)
+
+    known_project_codes: set[str] = set()
+    allowed_project_codes: set[str] = set()
+    for proj_row in db.query(Project.project_code, Project.client_id, Project.client_name, Project.division_code).filter(
+        Project.is_deleted != True  # noqa: E712
+    ).all():
+        pcode, cid, cname, dcode = proj_row
+        if not pcode:
+            continue
+        known_project_codes.add(pcode)
+        if cid in allowed_client_ids:
+            allowed_project_codes.add(pcode)
+            continue
+        if any(isinstance(val, str) and val.strip().lower() in allowed_tokens for val in (cname, dcode)):
+            allowed_project_codes.add(pcode)
+
+    orphan_client_expr = func.lower(func.trim(func.coalesce(StageDetail.client, ""))).in_(allowed_tokens)
+    if known_project_codes:
+        orphan_filter = (~StageDetail.project.in_(known_project_codes)) & orphan_client_expr
+    else:
+        orphan_filter = orphan_client_expr
+
+    if allowed_project_codes:
+        stmt = stmt.where(or_(StageDetail.project.in_(allowed_project_codes), orphan_filter))
+    else:
+        stmt = stmt.where(orphan_filter if allowed_tokens else false())
+
+    return _attach_titles(list(db.execute(stmt.offset(skip).limit(limit)).scalars().all()))
+
+
 @router.get("/stage-details", response_model=List[StageDetailResponse])
-def list_stage_details(skip: int = 0, limit: int = 500, db: Session = Depends(get_db)):
-    return crud.get_stage_details(db, skip=skip, limit=limit)
+def list_stage_details(
+    skip: int = 0,
+    limit: int = 500,
+    db: Session = Depends(get_db),
+    viewer=Depends(get_current_user_from_cookie),
+):
+    if viewer is None:
+        return crud.get_stage_details(db, skip=skip, limit=limit)
+    return _filter_stage_details_for_viewer(db, viewer, skip=skip, limit=limit)
 
 
 @router.get("/stage-details/{detail_id}", response_model=StageDetailResponse)
@@ -310,7 +456,11 @@ def get_stage_detail(detail_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/stage-details/{detail_id}", response_model=StageDetailResponse)
-def update_stage_detail(detail_id: int, data: StageDetailUpdate, db: Session = Depends(get_db)):
+def update_stage_detail(detail_id: int, data: StageDetailUpdate, db: Session = Depends(get_db), actor=Depends(require_workflow_actor)):
+    existing = crud.get_stage_detail(db, detail_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Stage detail not found")
+    _ensure_stage_edit_rights(db, actor, {existing.stage_name, data.stage_name or existing.stage_name})
     updated = crud.update_stage_detail(db, detail_id, data)
     if not updated:
         raise HTTPException(status_code=404, detail="Stage detail not found")
@@ -318,7 +468,7 @@ def update_stage_detail(detail_id: int, data: StageDetailUpdate, db: Session = D
 
 
 @router.delete("/stage-details/{detail_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_stage_detail(detail_id: int, db: Session = Depends(get_db)):
+def delete_stage_detail(detail_id: int, db: Session = Depends(get_db), actor=Depends(require_admin_actor)):
     if not crud.delete_stage_detail(db, detail_id):
         raise HTTPException(status_code=404, detail="Stage detail not found")
 
@@ -347,6 +497,7 @@ def _send_planning_approved_email(
     from app.database import SessionLocal
     from app.domains.projects.models import Project
     from app.domains.clients.models import Client
+    from app.domains.chapters.service import count_book_chapters
     from app.domains.workflow.models import StageDetail, StageMaster, WorkflowMaster
     from app.domains.workflow.transition_settings_api import _get_raw_config_for_client
     from app.domains.auth.models import User
@@ -462,26 +613,45 @@ def _send_planning_approved_email(
         if not pm_name:
             pm_name = pm_ident
 
+        # Resolve Hybrid PM
+        hybrid_pm_email = None
+        hybrid_pm_ident = getattr(project, "hybrid_project_manager", None)
+        if hybrid_pm_ident:
+            h_u = db.query(User).filter(
+                or_(User.username == hybrid_pm_ident, User.email == hybrid_pm_ident)
+            ).first()
+            if h_u and h_u.email:
+                hybrid_pm_email = h_u.email.strip()
+
         configured_cc = planning_cfg.get("cc") or ["{project_manager_email}"]
         for item in configured_cc:
-            if item == "{project_manager_email}" and pm_email:
-                if pm_email.lower() not in seen_cc:
+            if item == "{project_manager_email}":
+                if pm_email and pm_email.lower() not in seen_cc:
                     seen_cc.add(pm_email.lower())
                     final_cc.append(pm_email)
+                if hybrid_pm_email and hybrid_pm_email.lower() not in seen_cc:
+                    seen_cc.add(hybrid_pm_email.lower())
+                    final_cc.append(hybrid_pm_email)
             elif item and "@" in item and "{" not in item:
                 if item.lower() not in seen_cc:
                     seen_cc.add(item.lower())
                     final_cc.append(item.strip())
 
-        # Always ensure Project Manager is added in CC if not already present
+        # Always ensure Project Manager and Hybrid Project Manager are added in CC if not already present
         if pm_email and pm_email.lower() not in seen_cc:
             seen_cc.add(pm_email.lower())
             final_cc.append(pm_email)
+        if hybrid_pm_email and hybrid_pm_email.lower() not in seen_cc:
+            seen_cc.add(hybrid_pm_email.lower())
+            final_cc.append(hybrid_pm_email)
 
-        # 4. Fetch planning schedule details
-        sds = db.query(StageDetail).filter(
-            StageDetail.project == project.project_code
-        ).order_by(StageDetail.chapters.asc(), StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
+        # 4. Fetch planning schedule details (exclude non-chapter virtual folders like CE support)
+        sds = [
+            s for s in db.query(StageDetail).filter(
+                StageDetail.project == project.project_code
+            ).order_by(StageDetail.chapters.asc(), StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
+            if (s.chapters or "").strip().lower() != "ce support"
+        ]
 
         # Format helpers
         def _fmt_date(dt, default: Optional[str] = None):
@@ -520,7 +690,7 @@ def _send_planning_approved_email(
             ("copyright_year", "Copyright Year", project.copyright_year),
             ("manuscript_pages", "Manuscript Pages", project.manuscript_pages),
             ("estimated_pages", "Estimated Pages", project.estimated_pages),
-            ("chapter_count", "Chapter Count", project.chapter_count),
+            ("chapter_count", "Chapter Count", count_book_chapters(project.chapters) if project.chapters else project.chapter_count),
             ("isbn_no", "ISBN No", project.isbn_no),
             ("billing_type", "Billing Type", project.billing_type),
             ("alt_text", "Alt Text", project.alt_text),
@@ -592,26 +762,78 @@ def _send_planning_approved_email(
             trk = _get_track_name(s.chapters)
             track_data[trk][s.stage_name].append(s)
 
-        # Standard display order for tracks
-        track_display_order = ["Manuscripts", "Art Tracks", "Design"]
-        available_tracks = [t for t in track_display_order if t in track_data]
+        # Standard display order for tracks (always include Manuscripts, Design, and Art Tracks)
+        track_display_order = ["Manuscripts", "Design", "Art Tracks"]
+        available_tracks = list(track_display_order)
         for t in track_data.keys():
             if t not in available_tracks:
                 available_tracks.append(t)
+
+        # Track workflow and customization resolution
+        proj_fd = getattr(project, "file_details", None) or {}
+        if not isinstance(proj_fd, dict):
+            proj_fd = {}
+        track_wfs = proj_fd.get("track_workflows") or {}
+        skipped_stages_cfg = proj_fd.get("skipped_stages") or {}
+
+        # Cache workflow stages by workflow_name
+        wf_cache = {}
+        if wf_name:
+            wf_cache[wf_name] = wf_stages
+
+        def _resolve_track_key(trk_name: str) -> str:
+            lower = trk_name.lower()
+            if "art" in lower:
+                return "art"
+            if "design" in lower:
+                return "design"
+            return "manuscript"
+
+        def _order_workflow_stages(stages_list: list) -> list[str]:
+            """Orders workflow stages topologically using previous_stage -> next_stage chain."""
+            if not stages_list:
+                return []
+            by_name = {s.stage_name: s for s in stages_list}
+            first_stage = next((s for s in stages_list if not s.previous_stage), stages_list[0])
+            ordered = []
+            visited = set()
+            curr = first_stage
+            while curr and curr.stage_name not in visited:
+                ordered.append(curr.stage_name)
+                visited.add(curr.stage_name)
+                curr = by_name.get(curr.next_stage) if curr.next_stage else None
+            for s in stages_list:
+                if s.stage_name not in visited:
+                    ordered.append(s.stage_name)
+                    visited.add(s.stage_name)
+            return ordered
+
+        def _get_active_stages_for_track(trk_name: str) -> list[str]:
+            trk_key = _resolve_track_key(trk_name)
+            trk_wf = track_wfs.get(trk_key) or wf_name
+            if not trk_wf:
+                return []
+            if trk_wf not in wf_cache:
+                wf_cache[trk_wf] = db.query(WorkflowMaster).filter(
+                    WorkflowMaster.workflow_name == trk_wf
+                ).all()
+            stages = _order_workflow_stages(wf_cache[trk_wf])
+            # Filter out customized skipped stages for this track
+            skipped = set(skipped_stages_cfg.get(trk_key) or [])
+            return [s for s in stages if s not in skipped]
 
         sched_html_blocks = []
         sched_text_blocks = []
 
         for trk_name in available_tracks:
-            stages_map = track_data[trk_name]
-            if not stages_map:
-                continue
+            stages_map = track_data.get(trk_name, {})
 
-            # Stage ordering
-            stage_order = [w.stage_name for w in wf_stages if w.stage_name in stages_map]
-            for st in stages_map.keys():
-                if st not in stage_order:
-                    stage_order.append(st)
+            # Stage ordering: strictly only include stages that belong to this track's active workflow and not skipped
+            active_track_stages = _get_active_stages_for_track(trk_name)
+            if active_track_stages:
+                stage_order = [s for s in active_track_stages if s in stages_map]
+            else:
+                stage_order = [w.stage_name for w in wf_stages if w.stage_name in stages_map]
 
             trk_html_rows = []
             trk_text_rows = []
@@ -656,8 +878,8 @@ def _send_planning_approved_email(
             # Badge color / icon per track
             track_colors = {
                 "Manuscripts": "#2563eb",
+                "Design": "#d97706",
                 "Art Tracks": "#059669",
-                "Design": "#d97706"
             }
             trk_color = track_colors.get(trk_name, "#4f46e5")
 
@@ -864,6 +1086,8 @@ def create_planning_rows(
 
     details = []
     for item in payload.items:
+        if (item.chapters or "").strip().lower() == "ce support":
+            continue
         existing = db.execute(
             select(StageDetail).where(
                 StageDetail.project == payload.project,
@@ -974,44 +1198,11 @@ class AssignPayload(BaseModel):
 
 
 @router.post("/stage-details/project/{project}/chapter/{chapters}/stage/{stage_name}/assign", response_model=Optional[StageDetailResponse])
-def assign_stage(project: str, chapters: str, stage_name: str, payload: AssignPayload, db: Session = Depends(get_db)):
-    from sqlalchemy import select
-    from datetime import datetime
-    db_detail = db.execute(
-        select(StageDetail)
-        .where(
-            StageDetail.project == project,
-            StageDetail.chapters == chapters,
-            StageDetail.stage_name == stage_name
-        )
-    ).scalars().first()
-    
-    if not db_detail:
-        db_detail = StageDetail(
-            client=project,
-            project=project,
-            chapters=chapters,
-            stage_name=stage_name,
-            workflow="Workflow1",
-        )
-        db.add(db_detail)
-    
-    db_detail.assignee_name = payload.assignee_name
-    if not db_detail.actual_start_date and not db_detail.actual_end_date:
-        if payload.dt:
-            try:
-                dt_val = datetime.fromisoformat(payload.dt.replace("Z", "+00:00"))
-                if dt_val.tzinfo is not None:
-                    dt_val = dt_val.replace(tzinfo=None)
-                db_detail.actual_start_date = dt_val
-            except ValueError:
-                db_detail.actual_start_date = datetime.now(timezone.utc)
-        else:
-            db_detail.actual_start_date = datetime.now(timezone.utc)
-        
-    db.commit()
-    db.refresh(db_detail)
-    return db_detail
+def assign_stage(project: str, chapters: str, stage_name: str, payload: AssignPayload,
+                 db: Session = Depends(get_db), actor=Depends(require_workflow_actor)):
+    _ensure_stage_edit_rights(db, actor, [stage_name])
+    return stage_service.assign_stage(db, project=project, chapters=chapters, stage_name=stage_name,
+                                      assignee=payload.assignee_name, dt=payload.dt, actor=actor.username)
 
 
 class AssignmentTarget(BaseModel):
@@ -1022,148 +1213,15 @@ class AssignmentTarget(BaseModel):
 
 class BulkAssignPayload(BaseModel):
     assignee_name: Optional[str]
-    targets: List[AssignmentTarget]
+    targets: List[AssignmentTarget] = Field(max_length=stage_service.MAX_BULK_TARGETS)
     dt: Optional[str] = None
 
 
 @router.post("/stage-details/bulk-assign", response_model=List[StageDetailResponse])
-def bulk_assign_stages(payload: BulkAssignPayload, db: Session = Depends(get_db)):
-    from sqlalchemy import select
-    from datetime import datetime
-    
-    updated_details = []
-    
-    assign_time = datetime.now(timezone.utc)
-    if payload.dt:
-        try:
-            assign_time = datetime.fromisoformat(payload.dt.replace("Z", "+00:00"))
-            if assign_time.tzinfo is not None:
-                assign_time = assign_time.replace(tzinfo=None)
-        except ValueError:
-            pass
-            
-    for target in payload.targets:
-        db_detail = db.execute(
-            select(StageDetail)
-            .where(
-                StageDetail.project == target.project,
-                StageDetail.chapters == target.chapters,
-                StageDetail.stage_name == target.stage_name
-            )
-        ).scalars().first()
-        
-        if not db_detail:
-            db_detail = StageDetail(
-                client=target.project,
-                project=target.project,
-                chapters=target.chapters,
-                stage_name=target.stage_name,
-                workflow="Workflow1",
-            )
-            db.add(db_detail)
-            
-        db_detail.assignee_name = payload.assignee_name
-        if not db_detail.actual_start_date and not db_detail.actual_end_date:
-            db_detail.actual_start_date = assign_time
-        updated_details.append(db_detail)
-        
-    db.commit()
-    for d in updated_details:
-        db.refresh(d)
-        
-    return updated_details
-
-
-def resolve_stage_owner_by_designation(
-    db: Session,
-    stage_name: str,
-    project_code: Optional[str] = None,
-    client_identifier: Optional[str] = None
-):
-    """
-    Finds the active user configured as the owner for the given stage name based on StageMaster.owner_designation.
-    1. Looks up StageMaster.owner_designation for stage_name.
-    2. If no owner_designation is configured, returns None.
-    3. Searches active users where User.designation or User.role matches owner_designation.
-    4. If multiple users match, prioritizes:
-       a. User whose customer_access includes client_identifier or project_code.
-       b. User who is in the project's assigned team (if project_code provided).
-       c. First active user matching designation.
-    5. Returns User model or None.
-    """
-    if not stage_name:
-        return None
-    from app.domains.workflow.models import StageMaster
-    from app.domains.auth.models import User
-    from sqlalchemy import select, func, or_
-    import json
-
-    stage_rec = db.execute(
-        select(StageMaster).where(StageMaster.stage_name == stage_name)
-    ).scalars().first()
-
-    if not stage_rec or not stage_rec.owner_designation:
-        return None
-
-    target_desig = stage_rec.owner_designation.strip()
-    if not target_desig:
-        return None
-
-    # Query active users matching designation or role
-    users = db.execute(
-        select(User).where(
-            User.active_status == True,
-            or_(
-                func.lower(func.trim(User.designation)) == target_desig.lower(),
-                func.lower(func.trim(User.role)) == target_desig.lower()
-            )
-        )
-    ).scalars().all()
-
-    if not users:
-        desig_norm = target_desig.lower().replace("-", " ").replace("_", " ").strip()
-        all_active = db.execute(select(User).where(User.active_status == True)).scalars().all()
-        for u in all_active:
-            u_d = (u.designation or "").lower().replace("-", " ").replace("_", " ").strip()
-            u_r = (u.role or "").lower().replace("-", " ").replace("_", " ").strip()
-            if u_d == desig_norm or u_r == desig_norm:
-                users.append(u)
-                continue
-            if u.additional_roles and isinstance(u.additional_roles, list):
-                if any(desig_norm == str(ar).lower().replace("-", " ").replace("_", " ").strip() for ar in u.additional_roles):
-                    users.append(u)
-
-    if not users:
-        return None
-
-    if len(users) == 1:
-        return users[0]
-
-    # Prioritize user with customer_access matching client_identifier or project_code
-    if client_identifier or project_code:
-        for u in users:
-            acc = u.customer_access or []
-            if isinstance(acc, str):
-                try:
-                    acc = json.loads(acc)
-                except Exception:
-                    acc = [acc]
-            if isinstance(acc, list):
-                if client_identifier and client_identifier in acc:
-                    return u
-                if project_code and project_code in acc:
-                    return u
-
-    # Prioritize user associated with project team if available
-    if project_code:
-        from app.domains.projects.models import Project
-        proj = db.execute(select(Project).where(Project.project_code == project_code)).scalars().first()
-        if proj and proj.team:
-            for u in users:
-                if u.team and u.team.lower() == proj.team.lower():
-                    return u
-
-    return users[0]
+def bulk_assign_stages(payload: BulkAssignPayload, db: Session = Depends(get_db), actor=Depends(require_workflow_actor)):
+    _ensure_stage_edit_rights(db, actor, {t.stage_name for t in payload.targets})
+    targets = [stage_service.AssignTarget(t.project, t.chapters, t.stage_name) for t in payload.targets]
+    return stage_service.bulk_assign(db, targets=targets, assignee=payload.assignee_name, dt=payload.dt, actor=actor.username)
 
 
 class TransitionPayload(BaseModel):
@@ -1173,191 +1231,32 @@ class TransitionPayload(BaseModel):
 
 
 @router.post("/stage-details/project/{project}/chapter/{chapters}/stage-transition", response_model=Optional[StageDetailResponse])
-def stage_transition(project: str, chapters: str, payload: TransitionPayload, db: Session = Depends(get_db)):
-    from sqlalchemy import select
-    from datetime import datetime
-    
-    from_detail = db.execute(
-        select(StageDetail)
-        .where(
-            StageDetail.project == project,
-            StageDetail.chapters == chapters,
-            StageDetail.stage_name == payload.from_stage
-        )
-    ).scalars().first()
-    
-    transition_time = datetime.now(timezone.utc)
-    if payload.dt:
-        try:
-            transition_time = datetime.fromisoformat(payload.dt.replace("Z", "+00:00"))
-            if transition_time.tzinfo is not None:
-                transition_time = transition_time.replace(tzinfo=None)
-        except ValueError:
-            pass
-            
-    if from_detail:
-        from_detail.stage_status = "Completed"
-        from_detail.actual_end_date = transition_time
-        if from_detail.actual_start_date:
-            t_naive = transition_time.replace(tzinfo=None) if transition_time.tzinfo is not None else transition_time
-            s_naive = from_detail.actual_start_date.replace(tzinfo=None) if from_detail.actual_start_date.tzinfo is not None else from_detail.actual_start_date
-            delta = t_naive - s_naive
-            from_detail.total_time_taken = delta.total_seconds() / 3600.0
-        
-        # Calculate completion delay
-        if from_detail.planned_end_date and transition_time.date() > from_detail.planned_end_date.date():
-            from_detail.delayed = True
-            from_detail.delay_days = (transition_time.date() - from_detail.planned_end_date.date()).days
-        else:
-            from_detail.delayed = False
-            from_detail.delay_days = 0
-
-        # Cascade delay propagation (shifting subsequent stages)
-        if from_detail.delay_days and from_detail.delay_days > 0:
-            from app.domains.workflow.models import WorkflowMaster
-            wf_stages = db.execute(
-                select(WorkflowMaster)
-                .where(WorkflowMaster.workflow_name == from_detail.workflow)
-            ).scalars().all()
-            
-            stage_by_name = {s.stage_name: s for s in wf_stages}
-            subsequent_stages = []
-            visited = set()
-            curr = stage_by_name.get(payload.to_stage)
-            while curr and curr.stage_name not in visited:
-                subsequent_stages.append(curr.stage_name)
-                visited.add(curr.stage_name)
-                curr = stage_by_name.get(curr.next_stage) if curr.next_stage else None
-                
-            if subsequent_stages:
-                from datetime import timedelta
-                shift_delta = timedelta(days=from_detail.delay_days)
-                subsequent_details = db.execute(
-                    select(StageDetail)
-                    .where(
-                        StageDetail.project == project,
-                        StageDetail.chapters == chapters,
-                        StageDetail.stage_name.in_(subsequent_stages)
-                    )
-                ).scalars().all()
-                for sd in subsequent_details:
-                    if sd.planned_start_date:
-                        sd.planned_start_date += shift_delta
-                    if sd.planned_end_date:
-                        sd.planned_end_date += shift_delta
-
-        # Sync ChapterInfo delayed_stages
-        from app.domains.workflow.models import ChapterInfo
-        import json
-        chapter_info = db.execute(
-            select(ChapterInfo)
-            .where(
-                ChapterInfo.project == project,
-                ChapterInfo.chapters == chapters
-            )
-        ).scalars().first()
-        if chapter_info:
-            current_delays = {}
-            if chapter_info.delayed_stages:
-                try:
-                    current_delays = json.loads(chapter_info.delayed_stages)
-                    if not isinstance(current_delays, dict):
-                        current_delays = {}
-                except Exception:
-                    current_delays = {}
-            if from_detail.delayed:
-                current_delays[from_detail.stage_name] = from_detail.delay_days
-            else:
-                current_delays.pop(from_detail.stage_name, None)
-            chapter_info.delayed_stages = json.dumps(current_delays)
-
-    
-    to_detail = db.execute(
-        select(StageDetail)
-        .where(
-            StageDetail.project == project,
-            StageDetail.chapters == chapters,
-            StageDetail.stage_name == payload.to_stage
-        )
-    ).scalars().first()
-    
-    if not to_detail:
-        to_detail = StageDetail(
-            client=from_detail.client if from_detail else project,
-            project=project,
-            chapters=chapters,
-            stage_name=payload.to_stage,
-            workflow=from_detail.workflow if from_detail else "Workflow1",
-        )
-        db.add(to_detail)
-    
-    from app.domains.workflow.models import WorkflowMaster
-    wf_name = to_detail.workflow
-    wf_stage = db.execute(
-        select(WorkflowMaster)
-        .where(
-            WorkflowMaster.workflow_name == wf_name,
-            WorkflowMaster.stage_name == payload.to_stage
-        )
-    ).scalars().first()
-
-    if wf_stage and not wf_stage.next_stage:
-        to_detail.stage_status = "Completed"
-        to_detail.actual_end_date = transition_time
-    else:
-        to_detail.stage_status = "In-progress"
-        to_detail.actual_end_date = None
-
-    # Auto-assign stage owner based on StageMaster.owner_designation
-    client_ident = from_detail.client if from_detail else None
-    owner_user = resolve_stage_owner_by_designation(
-        db, payload.to_stage, project_code=project, client_identifier=client_ident
-    )
-    if owner_user:
-        to_detail.assignee_name = owner_user.username
-        from app.domains.workflow.models import ChapterInfo
-        ch_info = db.execute(
-            select(ChapterInfo).where(
-                ChapterInfo.project == project,
-                ChapterInfo.chapters == chapters
-            )
-        ).scalars().first()
-        if ch_info:
-            ch_info.current_assignee_name = owner_user.username
-
-    to_detail.actual_start_date = transition_time
-    
-    db.commit()
-    db.refresh(to_detail)
-    return to_detail
+def stage_transition(project: str, chapters: str, payload: TransitionPayload,
+                     db: Session = Depends(get_db), actor=Depends(require_workflow_actor)):
+    from app.domains.auth.rbac_config import has_permission
+    from app.domains.workflow.access import can_manage_stage
+    if not has_permission(actor, "edit_assignee") and not can_manage_stage(db, actor, payload.from_stage):
+        # The person working on the chapter may still "proceed" it to the next stage (Chapter detail page).
+        current = stage_service.get_detail(db, project, chapters, payload.from_stage)
+        if not current or current.assignee_name != actor.username:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail=f"You can't move chapters out of {payload.from_stage}.")
+    return stage_service.transition_stage(db, project=project, chapters=chapters, from_stage=payload.from_stage,
+                                          to_stage=payload.to_stage, dt=payload.dt, actor=actor.username, strict=True)
 
 
 class ShiftDatesPayload(BaseModel):
     chapters: str
     stage_names: List[str]
-    days: int
+    days: int = Field(ge=-stage_service.MAX_SHIFT_DAYS, le=stage_service.MAX_SHIFT_DAYS)
 
 
 @router.post("/stage-details/project/{project}/shift-planned-dates")
-def shift_planned_dates(project: str, payload: ShiftDatesPayload, db: Session = Depends(get_db)):
-    from sqlalchemy import select
-    from datetime import timedelta
-    details = db.execute(
-        select(StageDetail)
-        .where(
-            StageDetail.project == project,
-            StageDetail.chapters == payload.chapters,
-            StageDetail.stage_name.in_(payload.stage_names)
-        )
-    ).scalars().all()
-    
-    for d in details:
-        if d.planned_start_date:
-            d.planned_start_date += timedelta(days=payload.days)
-        if d.planned_end_date:
-            d.planned_end_date += timedelta(days=payload.days)
-            
-    db.commit()
+def shift_planned_dates(project: str, payload: ShiftDatesPayload, db: Session = Depends(get_db),
+                        actor=Depends(require_workflow_actor)):
+    _ensure_stage_edit_rights(db, actor, payload.stage_names)
+    stage_service.shift_planned_dates(db, project=project, chapters=payload.chapters,
+                                      stage_names=payload.stage_names, days=payload.days)
     return {"ok": True}
 
 
@@ -1399,9 +1298,11 @@ def update_workflow(workflow_name: str, data: WorkflowUpdate, db: Session = Depe
     if not existing:
         raise HTTPException(status_code=404, detail="Workflow not found")
     crud.delete_workflow(db, workflow_name)
+    division_codes = data.division_codes if data.division_codes is not None else (existing[0].division_codes if (existing and hasattr(existing[0], 'division_codes')) else [])
     new_data = WorkflowCreate(
         workflow_name=data.workflow_name or workflow_name,
         description=data.description,
+        division_codes=division_codes,
         active_status=data.active_status if data.active_status is not None else True,
         stages=data.stages
     )

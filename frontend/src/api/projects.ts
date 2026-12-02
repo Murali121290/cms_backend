@@ -49,6 +49,7 @@ export interface Project extends ProjectSummary {
   copyediting_level?: string | null
   workflow_name: string | null
   project_manager?: string | null
+  hybrid_project_manager?: string | null
   client_project_manager?: string | null
   sales_person?: string | null
   priority?: string | null
@@ -93,6 +94,7 @@ export interface ProjectCreate {
   workflow_name?: string | null
   status?: string | null
   project_manager?: string | null
+  hybrid_project_manager?: string | null
   client_project_manager?: string | null
   sales_person?: string | null
   priority?: string | null
@@ -113,6 +115,7 @@ export interface ProjectCreate {
   accessibility?: string | null
   due_date?: string | null
   xml_standard?: string | null
+  sample_chapter?: string | null
 }
 
 export interface POExtractionResponse {
@@ -124,6 +127,7 @@ export interface POExtractionResponse {
 
 export interface ProjectUpdate {
   project_manager?: string | null
+  hybrid_project_manager?: string | null
   client_project_manager?: string | null
   priority?: string | null
   status?: string | null
@@ -250,6 +254,60 @@ export const projectsApi = {
   getDocumentViewUrl: (projectId: number, relPath: string): string => {
     return `/api/v2/projects/${projectId}/documents/view?path=${encodeURIComponent(relPath)}`
   },
+
+  getCeSupportFiles: async (projectId: number): Promise<CeSupportFilesResponse> => {
+    const r = await api.get<CeSupportFilesResponse>(`/projects/${projectId}/ce-support/files`)
+    return r.data
+  },
+
+  uploadCeSupportFiles: async (projectId: number, files: File[], folder: string = 'Style sheet template'): Promise<{ uploaded: CeSupportFile[]; count: number }> => {
+    const formData = new FormData()
+    formData.append('folder', folder)
+    for (const file of files) {
+      formData.append('files', file)
+    }
+    const r = await api.post<{ uploaded: CeSupportFile[]; count: number }>(`/projects/${projectId}/ce-support/upload`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return r.data
+  },
+
+  getCeSupportDownloadUrl: (projectId: number, relPath: string, inline: boolean = false): string => {
+    return `/api/v2/projects/${projectId}/ce-support/download?path=${encodeURIComponent(relPath)}${inline ? '&inline=true' : ''}`
+  },
+
+  deleteCeSupportFile: async (projectId: number, relPath: string): Promise<{ deleted: string }> => {
+    const r = await api.delete<{ deleted: string }>(`/projects/${projectId}/ce-support/files`, {
+      params: { path: relPath },
+    })
+    return r.data
+  },
+
+  getBookmap: async (projectId: number): Promise<{ project_id: number; project_code: string; bookmap: any }> => {
+    const r = await api.get<{ project_id: number; project_code: string; bookmap: any }>(`/projects/${projectId}/bookmap`)
+    return r.data
+  },
+
+  updateBookmap: async (projectId: number, bookmap: any): Promise<{ message: string; project_id: number; bookmap: any }> => {
+    const r = await api.put<{ message: string; project_id: number; bookmap: any }>(`/projects/${projectId}/bookmap`, { bookmap })
+    return r.data
+  },
+
+  getBulkFilesSummary: async (projectId: number): Promise<BulkFilesSummaryResponse> => {
+    const r = await api.get<BulkFilesSummaryResponse>(`/projects/${projectId}/bulk-files-summary`)
+    return r.data
+  },
+}
+
+export interface ChapterFileSummary {
+  chapter_id: number
+  number: string
+  title: string | null
+  counts: Record<string, number>
+}
+
+export interface BulkFilesSummaryResponse {
+  chapters: ChapterFileSummary[]
 }
 
 export interface ProjectDocument {
@@ -259,6 +317,20 @@ export interface ProjectDocument {
   size_bytes: number
   size_formatted: string
   updated_at: string
+}
+
+export interface CeSupportFile {
+  filename: string
+  relative_path: string
+  folder: string
+  size_bytes: number
+  size_formatted: string
+  updated_at: string
+}
+
+export interface CeSupportFilesResponse {
+  files: CeSupportFile[]
+  folders: string[]
 }
 
 // Named exports for WMS features
@@ -277,5 +349,8 @@ export const previewZip = projectsApi.previewZip
 export const resumeMapping = projectsApi.resumeMapping
 export const finalizeMapping = projectsApi.finalizeMapping
 export const getProjectDocuments = projectsApi.getDocuments
+export const getBookmap = projectsApi.getBookmap
+export const updateBookmap = projectsApi.updateBookmap
+export const getBulkFilesSummary = projectsApi.getBulkFilesSummary
 
 

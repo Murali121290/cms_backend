@@ -25,6 +25,7 @@ import {
   CornerDownRight,
   RotateCcw,
   ArrowLeftRight,
+  MessageSquare,
 } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -34,7 +35,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { uiPaths } from "@/utils/appPaths";
-import { WysiwygEditor, type WysiwygEditorHandle, ChangesReviewPanel } from "@/features/editor";
+import { WysiwygEditor, type WysiwygEditorHandle, ChangesReviewPanel, CommentsPanel, ReviewStageProvider } from "@/features/editor";
+import { LockBanner, useFileEditLock } from "@/features/fileLocks";
 import { useSessionStore } from "@/stores/sessionStore";
 import {
   EditReferenceModal,
@@ -73,6 +75,17 @@ export function ReferenceValidationReviewPage() {
   const reviewQuery = useReferenceReviewQuery(normalizedFileId, styleOverride === "AUTO" ? undefined : styleOverride, citationFormat === "auto" ? undefined : citationFormat);
   const saveMutation = useReferenceSave(normalizedFileId);
   const validateOnlyMutation = useReferenceValidateOnly(normalizedFileId ?? 0);
+  // Opening the file here takes its editor lock; every save path goes through saveReference so a
+  // read-only viewer (someone else holds the file) never posts changes.
+  const editLock = useFileEditLock({ fileId: normalizedFileId }, { kind: "editor_wysiwyg" });
+  const saveReference = async (endpoint: string, html: string) => {
+    if (!editLock.canEdit) {
+      throw new Error(editLock.message ?? "This file is locked by someone else; changes can't be saved.");
+    }
+    const res = await saveMutation.save(endpoint, html);
+    editLock.markSaved();
+    return res;
+  };
 
   // Pending merge queue — merges are staged here and applied on "Apply Merges"
   const [pendingMerges, setPendingMerges] = useState<Array<{ canonical: number; duplicate: number }>>([]);
@@ -80,7 +93,7 @@ export function ReferenceValidationReviewPage() {
   const [appliedFixes, setAppliedFixes] = useState<Set<string>>(new Set());
 
   // Tab
-  const [activeTab, setActiveTab] = useState<"citations" | "structuring" | "logs" | "trackedChanges" | "issues" | "missing">("citations");
+  const [activeTab, setActiveTab] = useState<"citations" | "structuring" | "logs" | "trackedChanges" | "comments" | "issues" | "missing">("citations");
   const viewer = useSessionStore((s) => s.viewer);
 
   // Tab 1 — Citations
@@ -206,7 +219,7 @@ export function ReferenceValidationReviewPage() {
     }
     updateParaText(paraIdx, body.innerHTML);
     if (editorRef.current?.editor && reviewQuery.data?.save_endpoint)
-      await saveMutation.save(reviewQuery.data.save_endpoint, editorRef.current.editor.getHTML());
+      await saveReference(reviewQuery.data.save_endpoint, editorRef.current.editor.getHTML());
   };
 
   // Tab 3 — Logs
@@ -226,7 +239,8 @@ export function ReferenceValidationReviewPage() {
   useEffect(() => {
     pageRootRef.current?.closest(".overflow-y-auto")?.scrollTo({ top: 0 });
   }, [isFullscreen]);
-  const [trackChangesEnabled, setTrackChangesEnabled] = useState(false);
+  // Track Changes is on by default on every review page (the toggle stays)
+  const [trackChangesEnabled, setTrackChangesEnabled] = useState(true);
   const [selectedCitationText, setSelectedCitationText] = useState<string | null>(null);
   const [isRefetching, setIsRefetching] = useState(false);
   const [lastValidatedAt, setLastValidatedAt] = useState<Date | null>(null);
@@ -1257,7 +1271,7 @@ export function ReferenceValidationReviewPage() {
 
     // Save and re-validate automatically
     if (reviewQuery.data?.save_endpoint) {
-      await saveMutation.save(reviewQuery.data.save_endpoint, updatedHtml);
+      await saveReference(reviewQuery.data.save_endpoint, updatedHtml);
       if (normalizedFileId) {
         const valRes = await validateOnlyMutation.mutateAsync();
         if (valRes?.validation_logs) {
@@ -1384,6 +1398,7 @@ export function ReferenceValidationReviewPage() {
   });
 
   return (
+    <ReviewStageProvider stage="reference">
     <main ref={pageRootRef} className={`page-enter min-h-screen bg-surface-100 flex flex-col ${isFullscreen ? "p-2" : "px-4 pt-3 pb-4"}`}>
       {isFullscreen && (
         <div className="fixed top-4 right-4 z-50">
@@ -1506,14 +1521,16 @@ export function ReferenceValidationReviewPage() {
         >
 
           <div className="flex-1 flex flex-col bg-white rounded-xl shadow-card border border-navy-100 overflow-hidden min-h-0 min-w-0">
+            <LockBanner lock={editLock} fileId={normalizedFileId} filename={review.file.filename} />
             {/* WYSIWYG Editor wrapper */}
             <div className="flex-1 min-h-0 bg-white">
               <WysiwygEditor
                 ref={editorRef}
                 key={`ref-editor-${normalizedFileId}-${review.file.version}`}
                 initialContent={review.content}
+                readOnly={!editLock.canEdit}
                 onSave={async (html) => {
-                  await saveMutation.save(review.save_endpoint, html);
+                  await saveReference(review.save_endpoint, html);
                 }}
                 isSaving={saveMutation.isPending}
                 saveLabel="Save Reference Changes"
@@ -1527,6 +1544,7 @@ export function ReferenceValidationReviewPage() {
                 charStyles={review.styles}
                 onActiveCharStyleChange={setActiveStyleUnderCursor}
                 currentUser={viewer?.username}
+                stage="reference"
                 fileId={normalizedFileId?.toString()}
               />
             </div>
@@ -1620,7 +1638,7 @@ export function ReferenceValidationReviewPage() {
                         // If there are pending merges, apply them first
                         if (pendingMerges.length > 0) applyPendingMerges();
                         const html = editorRef.current.editor.getHTML();
-                        await saveMutation.save(review.save_endpoint, html);
+                        await saveReference(review.save_endpoint, html);
                         const result = await validateOnlyMutation.mutateAsync({
                           style: styleOverride === "AUTO" ? undefined : styleOverride,
                           citationFormat: citationFormat === "auto" ? undefined : citationFormat,
@@ -1735,6 +1753,17 @@ export function ReferenceValidationReviewPage() {
                   >
                     <ArrowLeftRight className={iconCls("trackedChanges", "text-accent", "text-navy-500/70")} />
                     <span className="truncate max-w-full leading-none">Changes</span>
+                  </button>
+
+                  <button
+                    role="tab"
+                    aria-selected={activeTab === "comments"}
+                    title="Comments from the Word file and every stage"
+                    onClick={() => setActiveTab("comments")}
+                    className={tabCls("comments")}
+                  >
+                    <MessageSquare className={iconCls("comments", "text-accent", "text-navy-500/70")} />
+                    <span className="truncate max-w-full leading-none">Comments</span>
                   </button>
 
                   {issueCount > 0 && (
@@ -3075,6 +3104,13 @@ export function ReferenceValidationReviewPage() {
                 </div>
               )}
 
+              {/* ─── TAB: COMMENTS (Word comments + every stage's, replies, restore) ─── */}
+              {activeTab === "comments" && (
+                <div className="page-enter h-full overflow-y-auto bg-white">
+                  <CommentsPanel fileId={normalizedFileId} editorRef={editorRef} />
+                </div>
+              )}
+
             </div>
           </div>
         </div>
@@ -3105,7 +3141,7 @@ export function ReferenceValidationReviewPage() {
             originalText={editingEntry.originalText}
             originalHtml={editingEntryHtml}
             detectedStyle={detectedStyle}
-            currentUser={viewer?.username || "Editor"}
+            currentUser="S4c_Reference"
             onClose={() => {
               setIsEditModalOpen(false);
               setEditingEntry(null);
@@ -3117,7 +3153,7 @@ export function ReferenceValidationReviewPage() {
 
               if (editorRef.current?.editor && reviewQuery.data?.save_endpoint) {
                 const html = editorRef.current.editor.getHTML();
-                await saveMutation.save(reviewQuery.data.save_endpoint, html);
+                await saveReference(reviewQuery.data.save_endpoint, html);
                 await reviewQuery.refetch();
               }
             }}
@@ -3125,6 +3161,7 @@ export function ReferenceValidationReviewPage() {
         )}
       </div>
     </main>
+    </ReviewStageProvider>
   );
 }
 

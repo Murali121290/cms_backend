@@ -1,3 +1,4 @@
+import { pmCandidates } from '@/utils/pmRoles'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Upload, X, FileArchive, FileText, CheckCircle2, AlertTriangle, ExternalLink, Layers, BookOpen, ChevronRight, ChevronDown, ArrowLeft } from 'lucide-react'
@@ -31,6 +32,7 @@ function formatBytes(bytes: number): string {
 // Mirrors app/domains/projects/po_intake/detect.py TEMPLATE_LABELS
 const PO_TEMPLATE_LABELS: Record<string, string> = {
   wk_lww: 'WK / LWW launch form',
+  wk_blf: 'Wolters Kluwer Book Launch Form (BLF)',
   kendall_hunt: 'Kendall Hunt RFQ',
   artech_house: 'Artech House',
   springer: 'Springer Publishing Assignment Memo',
@@ -39,6 +41,7 @@ const PO_TEMPLATE_LABELS: Record<string, string> = {
 
 const PO_VENDOR_HINTS: Record<string, string> = {
   wk_lww: 'Wolters Kluwer',
+  wk_blf: 'Wolters Kluwer',
   kendall_hunt: 'Kendall Hunt',
   artech_house: 'Artech House',
   springer: 'Springer Publishing',
@@ -46,11 +49,22 @@ const PO_VENDOR_HINTS: Record<string, string> = {
 
 const PROJECT_TYPE_OPTIONS = [
   { value: 'TX', label: 'Text-TX' },
-  { value: 'WB', label: 'Whole Book-WB' },
+  { value: 'FB', label: 'Full Book-FB' },
   { value: 'ANC', label: 'Ancillary content - ANC' },
   { value: 'PPT', label: 'PPT' },
   { value: 'ART', label: 'ART' },
 ]
+
+const KLUPA02_CLIENT_PM_OPTIONS = [
+  'Alicia Jackson',
+  'Bridgett Dougherty',
+  'Catherine Ott',
+  'Frances Gunning',
+  'Jennifer Harper',
+  'Kirstin Johnson',
+  'Matthew West',
+  'Nancy Devaux',
+].map(name => ({ value: name, label: name }))
 
 function humanizeKey(key: string): string {
   return key.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
@@ -81,6 +95,7 @@ function validate(f: Partial<ProjectCreate>): Record<string, string> {
   if (!f.workflow_name?.trim()) e.workflow_name = 'Workflow is required'
   if (!f.xml_standard?.trim()) e.xml_standard = 'XML Standard is required'
   if (!f.copyright_year) e.copyright_year = 'Copyright Year is required'
+  if (!f.due_date?.trim()) e.due_date = 'Due Date is required'
   // if (!f.isbn_no?.trim()) {
   //   e.isbn_no = 'ISBN is required'
   // } else if (!/^[0-9]{9}[0-9X]$|^[0-9]{13}$/i.test(f.isbn_no.trim())) {
@@ -470,8 +485,12 @@ export function CreateProjectPage() {
     const c = clients.find(x => x.id === id)
     if (c) {
       set('client_name', c.name_company ?? c.company ?? [c.first_name, c.surname].filter(Boolean).join(' ') ?? '')
-      set('division_code', c.division ?? '',)
+      set('division_code', c.division ?? '')
       set('customer_contact', c.email ?? c.phone_main ?? '')
+    } else {
+      set('client_name', '')
+      set('division_code', '')
+      set('customer_contact', '')
     }
   }
 
@@ -518,6 +537,16 @@ export function CreateProjectPage() {
 
     result.warnings.forEach(w => toast.error(w))
 
+    if (result.template_detected === 'wk_blf') {
+      setForm(f => ({
+        ...f,
+        billing_type: f.billing_type || 'full',
+        billing_location: f.billing_location || 'S4Carlisle Publishing Services-Singapore',
+        accessibility: f.accessibility || 'yes',
+        sales_person: f.sales_person || '550',
+      }))
+    }
+
     const vendorHint = PO_VENDOR_HINTS[result.template_detected]
     if (vendorHint) {
       setForm(f => {
@@ -553,14 +582,12 @@ export function CreateProjectPage() {
     setPoFilledValues({})
   }
 
-  const pmUsers = useMemo(() => users.filter(u => {
-    if (!u.active_status || !u.role) return false
-    const r = u.role.toLowerCase().replace(/[\s-]/g, '')
-    return r.includes('projectmanager') || r.includes('manager') || r.includes('pm') || r.includes('admin')
-  }), [users])
+  const pmUsers = useMemo(() => pmCandidates(users), [users])
 
   const salesUsers = useMemo(() => users.filter(u => {
-    if (!u.active_status || !u.role) return false
+    if (!u.active_status) return false
+    if (u.user_name === '550' || `${u.first_name || ''} ${u.last_name || ''}`.toLowerCase().includes('nandakumar')) return true
+    if (!u.role) return false
     const r = u.role.toLowerCase().replace(/[\s-]/g, '')
     return r.includes('sales')
   }), [users])
@@ -576,7 +603,44 @@ export function CreateProjectPage() {
     return map
   }, [allWorkflowStages])
 
-  const workflowNames = useMemo(() => Array.from(workflowMap.keys()), [workflowMap])
+  const selectedDivisionCode = useMemo(() => {
+    const fromForm = form.division_code?.trim()
+    if (fromForm) return fromForm
+    if (form.client_id) {
+      const c = clients.find(x => x.id === form.client_id)
+      return c?.division?.trim() ?? ''
+    }
+    return ''
+  }, [form.division_code, form.client_id, clients])
+
+  const isKlupa02Customer = selectedDivisionCode.trim().toUpperCase() === 'KLUPA02'
+  const currentClientPm = (form.client_project_manager ?? '').trim()
+  const showKlupa02ClientPmSelect =
+    isKlupa02Customer &&
+    (!currentClientPm || KLUPA02_CLIENT_PM_OPTIONS.some(o => o.value === currentClientPm))
+
+  // Filter strictly to active workflows mapped to the selected client's division code
+  const workflowNames = useMemo(() => {
+    const divCode = selectedDivisionCode.toLowerCase()
+    if (!divCode) return []
+
+    return Array.from(workflowMap.entries())
+      .filter(([_, stages]) => {
+        if (stages[0]?.active_status === false) return false
+        const divs = stages.flatMap(s => s.division_codes ?? [])
+        return divs.some(d => d.trim().toLowerCase() === divCode)
+      })
+      .map(([name]) => name)
+      .sort((a, b) => a.localeCompare(b))
+  }, [workflowMap, selectedDivisionCode])
+
+  // Clear selected track workflows if they are not mapped to the current client
+  useEffect(() => {
+    const allowed = new Set(workflowNames)
+    if (designWfName && !allowed.has(designWfName)) setDesignWfName('')
+    if (msWfName && !allowed.has(msWfName)) setMsWfName('')
+    if (artWfName && !allowed.has(artWfName)) setArtWfName('')
+  }, [workflowNames, designWfName, msWfName, artWfName])
 
   function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
     const hasLinks = stages.some(s => s.previous_stage || s.next_stage)
@@ -668,6 +732,7 @@ export function CreateProjectPage() {
       if (form.composition) formData.append('composition', form.composition)
       if (form.copyediting_level) formData.append('copyediting_level', form.copyediting_level)
       if (form.project_manager) formData.append('project_manager', form.project_manager)
+      if (form.hybrid_project_manager) formData.append('hybrid_project_manager', form.hybrid_project_manager)
       if (form.client_project_manager) formData.append('client_project_manager', form.client_project_manager)
       if (form.sales_person) formData.append('sales_person', form.sales_person)
       if (form.priority) formData.append('priority', form.priority)
@@ -686,8 +751,12 @@ export function CreateProjectPage() {
       if (form.alt_text) formData.append('alt_text', form.alt_text)
       if (form.accessibility) formData.append('accessibility', form.accessibility)
       if (form.due_date) formData.append('due_date', form.due_date)
-      if (poResult || authorName.trim()) {
-        const fileDetails = { ...(poResult?.extras ?? {}), author_name: authorName.trim() || undefined }
+      if (poResult || authorName.trim() || form.sample_chapter?.trim()) {
+        const fileDetails = {
+          ...(poResult?.extras ?? {}),
+          author_name: authorName.trim() || undefined,
+          sample_chapter: form.sample_chapter?.trim() || undefined,
+        }
         formData.append('extracted_po_data', JSON.stringify(fileDetails))
       }
       if (poFile) formData.append('po_file', poFile)
@@ -920,6 +989,13 @@ export function CreateProjectPage() {
               placeholder="Select project manager"
             />
             <Select
+              label="Hybrid Project Manager"
+              value={form.hybrid_project_manager ?? ''}
+              onChange={e => set('hybrid_project_manager', e.target.value || null)}
+              options={pmUsers.map(u => ({ value: u.user_name, label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name }))}
+              placeholder="Select hybrid project manager"
+            />
+            <Select
               label="Sales Person"
               value={form.sales_person ?? ''}
               onChange={e => set('sales_person', e.target.value || null)}
@@ -941,12 +1017,22 @@ export function CreateProjectPage() {
             </div>
 
             {/* Project Manager (Client) and Author row */}
-            <Input
-              label="Project Manager (Client)"
-              value={form.client_project_manager ?? ''}
-              onChange={e => set('client_project_manager', e.target.value)}
-              placeholder="Client's project manager"
-            />
+            {showKlupa02ClientPmSelect ? (
+              <Select
+                label="Project Manager (Client)"
+                value={currentClientPm}
+                onChange={e => set('client_project_manager', e.target.value)}
+                options={KLUPA02_CLIENT_PM_OPTIONS}
+                placeholder="Select client's project manager"
+              />
+            ) : (
+              <Input
+                label="Project Manager (Client)"
+                value={form.client_project_manager ?? ''}
+                onChange={e => set('client_project_manager', e.target.value)}
+                placeholder="Client's project manager"
+              />
+            )}
             <Input
               label="Author"
               value={authorName}
@@ -954,6 +1040,17 @@ export function CreateProjectPage() {
               placeholder="e.g. Sharon Jensen, DNP, MD, RN"
               hint="Not a core project field — saved alongside the other extracted PO details"
             />
+
+            {/* Sample Chapter (for CE & Design) */}
+            <div className="col-span-2">
+              <Input
+                label="Sample Chapter"
+                value={form.sample_chapter ?? ''}
+                onChange={e => set('sample_chapter', e.target.value)}
+                placeholder="e.g. Chapter 18"
+                hint="Sample chapter for CE and Design — auto-filled from PO when available"
+              />
+            </div>
 
             {/* ── Publication Details ─────────────────── */}
             <Section title="Publication Details" icon={Layers} />
@@ -1035,6 +1132,7 @@ export function CreateProjectPage() {
               options={[
                 { value: 'yes', label: 'Yes' },
                 { value: 'no', label: 'No' },
+                { value: 'other', label: 'Other' },
               ]}
               placeholder="Select alt text"
             />
@@ -1051,6 +1149,8 @@ export function CreateProjectPage() {
             <Input
               label="Due Date"
               type="date"
+              required
+              error={errors.due_date}
               value={form.due_date ?? ''}
               onChange={e => set('due_date', e.target.value || null)}
             />
@@ -1062,6 +1162,15 @@ export function CreateProjectPage() {
               <p className="text-xs text-muted">
                 Configure separate workflows and due dates for each file track (Design, Manuscript, Art). Toggle tracks as needed.
               </p>
+              {!selectedDivisionCode ? (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Select a client above to view workflows mapped to that client.
+                </p>
+              ) : workflowNames.length === 0 ? (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  No workflows are mapped to client division <span className="font-semibold">{selectedDivisionCode}</span>. Map workflows in Settings &rarr; Workflow Management.
+                </p>
+              ) : null}
 
               {/* Design Track */}
               <div className={`p-4 rounded-xl border transition-all ${designWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>

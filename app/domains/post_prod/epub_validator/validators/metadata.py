@@ -218,18 +218,31 @@ def _is_title_case(value: str) -> bool:
 
 def _check_meta_values_com(soup, lines, prop, expected_values):
     issues = []
-    found_values = {
-        m.get_text(strip=True)
-        for m in soup.find_all("meta", attrs={"property": prop})
-    }
-    missing = expected_values - found_values
-    if missing:
+    meta_tags = soup.find_all("meta", attrs={"property": prop})
+    found_values = set()
+
+    for m in meta_tags:
+        val = m.get_text(strip=True)
+        found_values.add(val)
+        if val not in expected_values:
+            actual_text = str(m)
+            line_num = getattr(m, "sourceline", None) or _find_line(lines, val) or _find_line(lines, prop)
+            issues.append({
+                "type": f"invalid_{prop.replace(':', '_')}",
+                "message": f'Unexpected or disallowed value for {prop}: \"{val}\". This value is not permitted by the guideline. Please remove this meta tag.\"<meta property=\"{prop}\">{val}</meta>\"',
+                "category": "Error",
+                "line_number": line_num,
+                "extract": f'<meta property=\"{prop}\">{val}</meta>',
+            })
+
+    missing = [val for val in expected_values if val not in found_values]
+    for val in missing:
         issues.append({
             "type": f"missing_{prop.replace(':', '_')}",
-            "message": f"Missing required {prop} values: {', '.join(missing)}",
+            "message": f"Missing required {prop} values: {val}",
             "category": "Error",
             "line_number": _find_line(lines, "<metadata"),
-            "extract": prop,
+            "expected_text": f'<meta property="{prop}">{val}</meta>',
         })
     return issues
 
@@ -272,7 +285,7 @@ def validate_page_break_source(book_details, rule_config=None):
 def validate_access_mode(book_details, rule_config=None):
     """Validate schema:accessMode requirements based on configuration."""
     config_dict = (rule_config or {}).get("rule_config", {})
-    expected_values = set(config_dict.get("expected_values", []))
+    expected_values = config_dict.get("expected_values", [])
     if not expected_values:
         return {"issues_count": 1, "issues": [{"type": "configuration_error", "message": "Missing expected_values in rule_config for COM-META-006.", "category": "Error", "line_number": 0}]}
 
@@ -287,7 +300,7 @@ def validate_access_mode(book_details, rule_config=None):
 def validate_access_mode_sufficient(book_details, rule_config=None):
     """Validate schema:accessModeSufficient requirements based on configuration."""
     config_dict = (rule_config or {}).get("rule_config", {})
-    expected_values = set(config_dict.get("expected_values", []))
+    expected_values = config_dict.get("expected_values", [])
     if not expected_values:
         return {"issues_count": 1, "issues": [{"type": "configuration_error", "message": "Missing expected_values in rule_config for COM-META-007.", "category": "Error", "line_number": 0}]}
 
@@ -383,7 +396,19 @@ def validate_accessibility_summary(book_details, rule_config=None):
     expected_norm = " ".join((target_expected or "").split()) if target_expected else ""
 
     issues = []
-    summary = soup.find("meta", attrs={"property": "schema:accessibilitySummary"})
+    summary_tags = soup.find_all("meta", attrs={"property": "schema:accessibilitySummary"})
+    if len(summary_tags) > 1:
+        for extra in summary_tags[1:]:
+            issues.append({
+                "type": "duplicate_accessibilitySummary",
+                "message": f"Multiple <meta property=\"schema:accessibilitySummary\"> tags found ({len(summary_tags)}). Only one tag is allowed.",
+                "category": "Error",
+                "line_number": getattr(extra, "sourceline", _find_line(lines, "schema:accessibilitySummary")),
+                "extract": extra.get_text(strip=True),
+                "actual_text": str(extra),
+            })
+
+    summary = summary_tags[0] if summary_tags else None
     if summary is None:
         if is_required:
             expected_tag = f'<meta property="schema:accessibilitySummary">{expected_norm}</meta>'
@@ -441,7 +466,19 @@ def validate_conforms_to(book_details, rule_config=None):
         return {"issues_count": 0, "issues": []}
 
     issues = []
-    tag = soup.find("meta", attrs={"property": "dcterms:conformsTo"})
+    conforms_tags = soup.find_all("meta", attrs={"property": "dcterms:conformsTo"})
+    if len(conforms_tags) > 1:
+        for extra in conforms_tags[1:]:
+            issues.append({
+                "type": "duplicate_conformsTo",
+                "message": f"Multiple <meta property=\"dcterms:conformsTo\"> tags found ({len(conforms_tags)}). Only one tag is allowed.",
+                "category": "Error",
+                "line_number": getattr(extra, "sourceline", _find_line(lines, "dcterms:conformsTo")),
+                "extract": extra.get_text(strip=True),
+                "actual_text": str(extra),
+            })
+
+    tag = conforms_tags[0] if conforms_tags else None
     if not tag:
         issues.append({
             "type": "missing_conformsTo",
@@ -484,7 +521,19 @@ def validate_certified_by(book_details, rule_config=None):
         return {"issues_count": 0, "issues": []}
 
     issues = []
-    tag = soup.find("meta", attrs={"property": "a11y:certifiedBy"})
+    certified_tags = soup.find_all("meta", attrs={"property": "a11y:certifiedBy"})
+    if len(certified_tags) > 1:
+        for extra in certified_tags[1:]:
+            issues.append({
+                "type": "duplicate_certifiedBy",
+                "message": f"Multiple <meta property=\"a11y:certifiedBy\"> tags found ({len(certified_tags)}). Only one tag is allowed.",
+                "category": "Error",
+                "line_number": getattr(extra, "sourceline", _find_line(lines, "a11y:certifiedBy")),
+                "extract": extra.get_text(strip=True),
+                "actual_text": str(extra),
+            })
+
+    tag = certified_tags[0] if certified_tags else None
     if not tag:
         issues.append({
             "type": "missing_certifiedBy",
@@ -612,6 +661,90 @@ def validate_tdm_reservation(book_details, rule_config=None):
             "line_number": getattr(tdm_tag, "sourceline", _find_line(lines, "tdm:reservation")),
             "extract": tdm_tag.get_text(strip=True),
         })
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
+@rule("BOD-FONT-001")
+def validate_embedded_fonts_metadata(book_details, rule_config=None):
+    """
+    If fonts are embedded in the ePub (font files exist in fonts directory or declared in manifest),
+    <meta property="ibooks:specified-fonts">true</meta> must be present in the OPF metadata.
+    """
+    soup, opf_path, lines = _load_opf_info(book_details)
+    if soup is None:
+        return {"issues_count": 0, "issues": []}
+
+    metadata = soup.find("metadata") or soup.find(lambda tag: tag.name.endswith("metadata"))
+    if not metadata:
+        return {"issues_count": 0, "issues": []}
+
+    # 1. Check if font files exist in the epub folder / manifest
+    epub_folder = os.path.dirname(opf_path)
+    font_extensions = {".otf", ".ttf", ".woff", ".woff2"}
+    embedded_fonts_found = []
+
+    # Check manifest items
+    manifest = soup.find("manifest")
+    if manifest:
+        for item in manifest.find_all("item"):
+            href = item.get("href", "")
+            media_type = item.get("media-type", "").lower()
+            if "font" in media_type or any(href.lower().endswith(ext) for ext in font_extensions):
+                embedded_fonts_found.append(href)
+
+    # Check physical font files on disk in the epub directory
+    if not embedded_fonts_found and os.path.exists(epub_folder):
+        for root, dirs, files in os.walk(epub_folder):
+            for f in files:
+                ext = os.path.splitext(f)[1].lower()
+                if ext in font_extensions:
+                    embedded_fonts_found.append(os.path.join(root, f))
+
+    # If no fonts are embedded, this requirement does not apply
+    if not embedded_fonts_found:
+        return {"issues_count": 0, "issues": []}
+
+    # 2. Verify <meta property="ibooks:specified-fonts">true</meta>
+    issues = []
+    # Match property="ibooks:specified-fonts" or name="ibooks:specified-fonts"
+    specified_fonts_tag = next(
+        (
+            m for m in metadata.find_all("meta")
+            if m.get("property") == "ibooks:specified-fonts" or m.get("name") == "ibooks:specified-fonts"
+        ),
+        None,
+    )
+
+    if not specified_fonts_tag:
+        issues.append({
+            "rule_name": "Embedded Fonts Metadata Check",
+            "type": "missing_ibooks_specified_fonts",
+            "message": (
+                'Font files are embedded in the EPUB file. '
+                '<meta property="ibooks:specified-fonts">true</meta> must be added to the OPF metadata.'
+            ),
+            "category": "Error",
+            "file_path": book_details.get("relative_path") or os.path.basename(opf_path),
+            "line_number": _find_line(lines, "<metadata") or 1,
+            "extract": "<metadata",
+            "snippet": '<meta property="ibooks:specified-fonts">true</meta>',
+        })
+    else:
+        val = specified_fonts_tag.get_text(strip=True).lower() or specified_fonts_tag.get("content", "").strip().lower()
+        if val != "true":
+            issues.append({
+                "rule_name": "Embedded Fonts Metadata Check",
+                "type": "invalid_ibooks_specified_fonts",
+                "message": (
+                    f'<meta property="ibooks:specified-fonts"> value must be "true", but found "{val}".'
+                ),
+                "category": "Error",
+                "file_path": book_details.get("relative_path") or os.path.basename(opf_path),
+                "line_number": getattr(specified_fonts_tag, "sourceline", _find_line(lines, "ibooks:specified-fonts")),
+                "extract": specified_fonts_tag.get_text(strip=True) or specified_fonts_tag.get("content", ""),
+                "snippet": str(specified_fonts_tag)[:150],
+            })
 
     return {"issues_count": len(issues), "issues": issues}
 
@@ -1258,6 +1391,7 @@ def validate_creator_count_matches_ncx(book_details, rule_config=None):
 
 
 @rule("ASP-META-015")
+@rule("COM-META-015")
 def validate_dcterms_modified(book_details, rule_config=None):
     """<meta property="dcterms:modified"> must be present with valid ISO timestamp."""
     soup, opf_path, lines = _load_opf_info(book_details)

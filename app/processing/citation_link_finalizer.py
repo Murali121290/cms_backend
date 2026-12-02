@@ -510,7 +510,7 @@ def _add_aq_comment(
     doc,
     para,
     text: str,
-    author: str = "Reference Validator",
+    author: str = "S4c_Reference",
     *,
     anchor_runs: Optional[List[Any]] = None,
 ) -> bool:
@@ -910,7 +910,7 @@ def _dedupe_comments(root, comments_root) -> int:
         author = text_by_id.get(cid, ("", ""))[0]
         if sig in seen_sig_global:
             # Later occurrence — drop only if it's authored by the fallback.
-            if author == "Reference Validator":
+            if author in ("S4c_Reference", "Reference Validator"):
                 removed_ids.add(cid)
         else:
             seen_sig_global[sig] = cid
@@ -1338,7 +1338,7 @@ def apply_reference_workflow(
     docx_path: str,
     validation_logs: Optional[Dict[str, Any]] = None,
     *,
-    author: str = "Reference Validator",
+    author: str = "S4c_Reference",
 ) -> Dict[str, int]:
     """Apply the citation/reference AQ workflow to `docx_path` in place.
 

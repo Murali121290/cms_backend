@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, Download, Upload, ArrowRight, User, CheckCircle2, Clock, Layers, Calendar, XCircle, CheckCircle, Loader2, FileText, Edit3, Check, Send, ExternalLink, Zap, Eye, FileSpreadsheet, X, Image as ImageIcon } from 'lucide-react'
+import { ArrowLeft, Download, Upload, ArrowRight, User, CheckCircle2, Clock, Layers, Calendar, XCircle, CheckCircle, Loader2, FileText, Edit3, Check, Send, ExternalLink, Zap, Eye, FileSpreadsheet, X, Image as ImageIcon, PauseCircle, HelpCircle, AlertTriangle, RotateCcw, Paperclip, File } from 'lucide-react'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useRBAC } from '@/hooks/useRBAC'
 import { usersApi } from '@/api/users'
@@ -8,7 +8,12 @@ import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
 import { toast } from '@/store/useToastStore'
 import api from '@/api/client'
-import { formatDateTime as fmtUtcDateTime, formatDate, parseUtcDate } from '@/utils/dateUtils'
+import { formatDateTime as fmtUtcDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/utils/dateUtils'
+import {
+  calculateDefaultBodDueDate,
+  getChronologicalStageTimeline as buildChronologicalStageTimeline,
+  resolveBodJobEisbn,
+} from './bodTimelineUtils'
 import { useUsersStore } from '@/stores/usersStore'
 import { useSessionStore } from '@/stores/sessionStore'
 
@@ -43,10 +48,26 @@ export function BodInternalJobPage() {
   const [isUploading, setIsUploading] = useState(false)
   const [isUploadingCover, setIsUploadingCover] = useState(false)
   const [isOpeningValidator, setIsOpeningValidator] = useState(false)
-  const [activeTab, setActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files'>('stage')
+  const [activeTab, setActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files' | 'status' | 'reopen'>('stage')
+  const [holdSupportFilter, setHoldSupportFilter] = useState<'all' | 'Hold' | 'Support'>('all')
   const [aceFile, setAceFile] = useState<File | null>(null)
   const [epubcheckFile, setEpubcheckFile] = useState<File | null>(null)
   const [isUploadingReports, setIsUploadingReports] = useState(false)
+  const [isDownloadingSourceZip, setIsDownloadingSourceZip] = useState(false)
+  const [showMissingCoverModal, setShowMissingCoverModal] = useState(false)
+
+  // Reopen Modal State
+  const [showReopenModal, setShowReopenModal] = useState(false)
+  const [reopenReason, setReopenReason] = useState('')
+  const [reopenFiles, setReopenFiles] = useState<File[]>([])
+  const [isSubmittingReopen, setIsSubmittingReopen] = useState(false)
+
+  // Hold / Support Modal State
+  const [showHoldSupportModal, setShowHoldSupportModal] = useState(false)
+  const [holdSupportType, setHoldSupportType] = useState<'Hold' | 'Support' | 'Active'>('Hold')
+  const [holdSupportDescription, setHoldSupportDescription] = useState('')
+  const [holdSupportFiles, setHoldSupportFiles] = useState<File[]>([])
+  const [isSubmittingHoldSupport, setIsSubmittingHoldSupport] = useState(false)
 
   const [showQCModal, setShowQCModal] = useState(false)
   const [qcChecks, setQcChecks] = useState({
@@ -54,6 +75,13 @@ export function BodInternalJobPage() {
     epubCheck: false,
     manualQC: false
   })
+
+  // Build chronological sequence of stage events (without artificial grouping, preserving full cycle progression)
+  const getChronologicalStageTimeline = (jobObj: any) => {
+    if (!jobObj) return []
+    const isJobDone = jobObj.status === 'Completed' || jobObj.current_stage_name === 'Archive'
+    return buildChronologicalStageTimeline(jobObj, isJobDone)
+  }
 
   const formatDateTime = (dateStr: string | null) => {
     return fmtUtcDateTime(dateStr)
@@ -166,6 +194,20 @@ export function BodInternalJobPage() {
     }
   }
 
+  const proceedToJobAnalysis = async () => {
+    if (!job) return
+    setIsAdvancing(true)
+    try {
+      await api.post(`/bod/jobs/${jobId}/advance`)
+      toast.success("Job moved to Job Analysis stage")
+      fetchJob()
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || "Failed to proceed to Job Analysis")
+    } finally {
+      setIsAdvancing(false)
+    }
+  }
+
   const proceedToProduction = async () => {
     if (!job) return
     setIsAdvancing(true)
@@ -201,12 +243,7 @@ export function BodInternalJobPage() {
   const [analysisReason, setAnalysisReason] = useState<string>('')
 
   const calculateDefaultDueDate = (type: string, baseDate?: string | Date) => {
-    const isImage = (type || '').toLowerCase().includes('image')
-    const days = isImage ? 6 : 3
-
-    const base = baseDate ? new Date(baseDate) : new Date()
-    const result = new Date(base.getTime() + days * 24 * 60 * 60 * 1000)
-    return result.toISOString().slice(0, 10)
+    return calculateDefaultBodDueDate(type, baseDate)
   }
 
   const startEditingAnalysis = () => {
@@ -215,7 +252,7 @@ export function BodInternalJobPage() {
     setAnalysisEisbn(job.eisbn || '')
     setAnalysisType(job.pdf_type || 'Text PDF')
     setAnalysisLanguage(job.pdf_language || 'English')
-    const dStr = job.due_date ? (parseUtcDate(job.due_date)?.toISOString().slice(0, 10) || '') : ''
+    const dStr = job.due_date ? formatLocalYmd(job.due_date) : ''
     setAnalysisDueDate(dStr)
     setAnalysisReason('')
     setIsEditingAnalysis(true)
@@ -230,7 +267,7 @@ export function BodInternalJobPage() {
     setIsSavingAnalysis(true)
     try {
       const pageCountNum = analysisPages !== '' ? parseInt(String(analysisPages), 10) : null
-      const formattedDueDate = analysisDueDate ? new Date(`${analysisDueDate}T23:59:59Z`).toISOString() : ''
+      const formattedDueDate = analysisDueDate ? new Date(`${analysisDueDate}T23:59:59`).toISOString() : ''
 
       await api.put(`/bod/jobs/${job.id}/analysis`, {
         pdf_page_count: isNaN(pageCountNum as any) ? null : pageCountNum,
@@ -276,6 +313,23 @@ export function BodInternalJobPage() {
     if (!e.target.files || e.target.files.length === 0) return
     const file = e.target.files[0]
 
+    const expectedEisbn = resolveBodJobEisbn(job)
+    const expectedFilename = `${expectedEisbn}_1_ePub_all.epub`
+
+    if (!expectedEisbn || file.name !== expectedFilename) {
+      toast.error(`File name incorrect. Expected "${expectedFilename}"`)
+      if (e.target) e.target.value = ''
+      return
+    }
+
+    const MAX_EPUB_SIZE_BYTES = 100 * 1024 * 1024 // 100 MB
+    if (file.size > MAX_EPUB_SIZE_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(2)
+      toast.error(`EPUB file size (${sizeMb} MB) exceeds the maximum allowed limit of 100 MB.`)
+      if (e.target) e.target.value = ''
+      return
+    }
+
     const formData = new FormData()
     formData.append('file', file)
 
@@ -284,13 +338,8 @@ export function BodInternalJobPage() {
       await api.post(`/bod/jobs/${jobId}/upload-epub`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
-      if (job?.current_stage_name === 'QC') {
-        toast.success("EPUB re-uploaded and validator workspace refreshed")
-        fetchJob()
-      } else {
-        toast.success("EPUB uploaded and moved to QC")
-        navigate('/bod/internal')
-      }
+      toast.success("EPUB uploaded successfully! You can now open EPUB Validator to inspect and complete production.")
+      fetchJob()
     } catch (err: any) {
       toast.error(err.response?.data?.detail || "Failed to upload EPUB")
     } finally {
@@ -299,35 +348,54 @@ export function BodInternalJobPage() {
     }
   }
 
-  const downloadPdf = async () => {
+  const executeDownloadSourceZip = async () => {
+    if (!job) return
+    setIsDownloadingSourceZip(true)
     try {
-      const response = await api.get(`/bod/jobs/${jobId}/download-pdf`, { responseType: 'blob' })
+      const eisbn = resolveBodJobEisbn(job) || `job_${job.id}`
+      const response = await api.get(`/bod/jobs/${jobId}/download-source-zip`, { responseType: 'blob' })
       const url = window.URL.createObjectURL(new Blob([response.data]))
       const link = document.createElement('a')
       link.href = url
-      link.setAttribute('download', job.pdf_filename)
+      link.setAttribute('download', `${eisbn}.zip`)
       document.body.appendChild(link)
       link.click()
       link.parentNode?.removeChild(link)
+      window.URL.revokeObjectURL(url)
+      toast.success(
+        job.current_stage_name === 'Production'
+          ? `Downloaded ${eisbn}.zip. Work in progress.`
+          : `Downloaded ${eisbn}.zip`
+      )
+      setShowMissingCoverModal(false)
       fetchJob()
-    } catch (err) {
-      toast.error("Failed to download PDF")
+    } catch (err: any) {
+      let errMsg = "Failed to download ZIP"
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text()
+          const parsed = JSON.parse(text)
+          if (parsed?.detail) errMsg = parsed.detail
+        } catch {
+          // keep default
+        }
+      } else if (err?.response?.data?.detail) {
+        errMsg = err.response.data.detail
+      }
+      toast.error(errMsg)
+    } finally {
+      setIsDownloadingSourceZip(false)
     }
   }
 
-  const downloadCover = async () => {
-    try {
-      const response = await api.get(`/bod/jobs/${jobId}/download-cover`, { responseType: 'blob' })
-      const url = window.URL.createObjectURL(new Blob([response.data]))
-      const link = document.createElement('a')
-      link.href = url
-      link.setAttribute('download', job.cover_filename || 'cover.jpg')
-      document.body.appendChild(link)
-      link.click()
-      link.parentNode?.removeChild(link)
-    } catch (err) {
-      toast.error("Failed to download cover image")
+  const handleDownloadSourceZip = () => {
+    if (!job) return
+    const hasCover = Boolean(job.cover_filename || job.cover_filepath)
+    if (!hasCover) {
+      setShowMissingCoverModal(true)
+      return
     }
+    executeDownloadSourceZip()
   }
 
   const downloadEpub = async () => {
@@ -407,6 +475,80 @@ export function BodInternalJobPage() {
     }
   }
 
+  const handleHoldSupportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!holdSupportDescription.trim()) {
+      toast.error('Please enter a description or reason.')
+      return
+    }
+
+    try {
+      setIsSubmittingHoldSupport(true)
+      const formData = new FormData()
+      formData.append('status', holdSupportType)
+      formData.append('description', holdSupportDescription.trim())
+      for (const file of holdSupportFiles) {
+        formData.append('files', file)
+      }
+
+      const res = await api.put(`/bod/jobs/${job.id}/hold-support`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      })
+      toast.success(holdSupportType === 'Active' ? 'Query resolved & job resumed (Unassigned)' : `Job status updated to ${holdSupportType}`)
+      setShowHoldSupportModal(false)
+      setHoldSupportDescription('')
+      setHoldSupportFiles([])
+      navigate('/bod/internal')
+    } catch (err: any) {
+      console.error('Failed to update job status:', err)
+      toast.error(err.response?.data?.detail || 'Failed to update job status')
+    } finally {
+      setIsSubmittingHoldSupport(false)
+    }
+  }
+
+  const handleReopenSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!reopenReason.trim()) {
+      toast.error('Please enter a reason/correction for reopening.')
+      return
+    }
+
+    try {
+      setIsSubmittingReopen(true)
+      const formData = new FormData()
+      formData.append('reason', reopenReason.trim())
+      for (const file of reopenFiles) {
+        formData.append('files', file)
+      }
+
+      const res = await api.post(`/bod/jobs/${job.id}/reopen`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      })
+      toast.success(res.data?.message || 'Job reopened successfully')
+      setShowReopenModal(false)
+      setReopenReason('')
+      setReopenFiles([])
+      navigate('/bod/internal')
+    } catch (err: any) {
+      console.error('Failed to reopen job:', err)
+      toast.error(err.response?.data?.detail || 'Failed to reopen job')
+    } finally {
+      setIsSubmittingReopen(false)
+    }
+  }
+
+  const openHoldSupportModal = () => {
+    if (job.status === 'Hold' || job.status === 'Support') {
+      setHoldSupportType('Active')
+    } else {
+      setHoldSupportType('Hold')
+    }
+    setHoldSupportDescription('')
+    setHoldSupportFiles([])
+    setShowHoldSupportModal(true)
+  }
+
   if (loading) {
     return <div className="p-6 text-muted">Loading...</div>
   }
@@ -435,7 +577,7 @@ export function BodInternalJobPage() {
   }
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto p-6 text-text animate-in fade-in">
+    <div className="space-y-6 w-full max-w-[1400px] mx-auto p-6 text-text animate-in fade-in">
       {/* Header / Breadcrumb */}
       <div className="flex items-center gap-3 text-muted">
         <button
@@ -446,60 +588,106 @@ export function BodInternalJobPage() {
         </button>
       </div>
 
-      <div className="flex items-center justify-between border-b border-border pb-4">
-        <div>
-          <h1 className="text-2xl font-bold font-serif text-text m-0 flex items-center gap-3">
-            {job.pdf_filename}
-            <span className={`capitalize font-bold px-2.5 py-0.5 rounded-md text-[10px] border tracking-wider ${isCompleted
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-bold font-serif text-text m-0 flex flex-wrap items-center gap-3">
+            <span className="truncate">{job.pdf_filename}</span>
+            {job.revision && (
+              <span
+                className="font-bold font-mono px-2 py-0.5 rounded-md text-[10px] bg-[#FCE4D6] border border-[#F8B88B] text-[#9A3412] dark:bg-[#7C2D12]/40 dark:border-[#9A3412] dark:text-[#FED7AA] tracking-wider shrink-0"
+                title={`Revision: ${job.revision}`}
+              >
+                {job.revision}
+              </span>
+            )}
+            <span className={`capitalize font-bold px-2.5 py-0.5 rounded-md text-[10px] border tracking-wider shrink-0 ${job.status === 'Completed'
               ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600'
-              : 'bg-primary/10 border-primary/20 text-primary'
+              : job.status === 'Hold'
+                ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
+                : job.status === 'Support'
+                  ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
+                  : 'bg-primary/10 border-primary/20 text-primary'
               }`}>
               {job.status}
             </span>
             {job.is_fastrack && (
               <span
-                className="inline-flex items-center gap-1 font-bold px-2.5 py-0.5 rounded-md text-[10px] bg-amber-500/15 border border-amber-500/40 text-amber-600 dark:text-amber-400 tracking-wider shadow-xs"
+                className="inline-flex items-center gap-1 font-bold px-2.5 py-0.5 rounded-md text-[10px] bg-amber-500/15 border border-amber-500/40 text-amber-600 dark:text-amber-400 tracking-wider shadow-xs shrink-0"
                 title={job.fastrack_requested_date ? `Fastrack expected by customer: ${formatDateTime(job.fastrack_requested_date)}` : 'Fastrack enabled'}
               >
                 <Zap size={11} className="fill-amber-500 text-amber-500" />
                 Fastrack
-                {job.fastrack_requested_date && (
-                  <span className="font-mono text-[9px] opacity-90">
-                    ({formatDateTime(job.fastrack_requested_date).split(' ')[0]})
-                  </span>
-                )}
               </span>
             )}
           </h1>
-          <div className="flex items-center gap-4 mt-1.5">
+          <div className="flex items-center gap-4 mt-1.5 flex-wrap">
             <p className="text-sm text-muted m-0">{job.client_name} • Stage: <strong className="text-text">{job.current_stage_name}</strong></p>
 
-            {!isCompleted && (
-              <div className="flex items-center gap-1.5 text-muted text-xs">
-                <User size={13} className="text-muted/70" />
-                <div className="w-[180px]">
-                  <Dropdown
-                    variant="inline"
-                    searchable
-                    searchPlaceholder="Search assignees..."
-                    value={job.current_assignee || ''}
-                    onChange={(val) => assignUser(val)}
-                    className="bg-transparent border-0 text-primary font-medium p-0 hover:text-primary-hover w-full shadow-none h-auto min-h-0 focus:border-transparent focus:ring-0 text-[12px]"
-                    options={assigneeOptions}
-                  />
-                </div>
-              </div>
-            )}
+            <div className="flex items-center gap-1.5 text-muted text-xs">
+              <User size={13} className="text-muted/70" />
+              <span className="font-semibold text-text">
+                {getUserDisplayName(job.current_assignee) || job.current_assignee || 'Unassigned'}
+              </span>
+            </div>
           </div>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {isCompleted && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setReopenReason('')
+                setShowReopenModal(true)
+              }}
+              className="border-rose-500/50 text-rose-600 hover:bg-rose-500/10 dark:text-rose-400 font-semibold h-9 px-3.5"
+              leftIcon={<RotateCcw size={14} className="text-rose-500" />}
+            >
+              Reopen Job
+            </Button>
+          )}
+
+          {!isCompleted && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={openHoldSupportModal}
+              className={`h-9 px-3.5 font-semibold ${job.status === 'Hold' || job.status === 'Support'
+                ? "border-emerald-500/50 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                : "border-border text-text hover:bg-accent"
+                }`}
+              leftIcon={
+                job.status === 'Hold' || job.status === 'Support'
+                  ? <CheckCircle size={14} className="text-emerald-500" />
+                  : <AlertTriangle size={14} className="text-amber-500" />
+              }
+            >
+              {job.status === 'Hold' || job.status === 'Support' ? 'Resolve' : 'Report'}
+            </Button>
+          )}
+
           {!isCompleted && job.current_stage_name === 'Add job' && (
             <Button
               variant="primary"
+              size="sm"
+              onClick={proceedToJobAnalysis}
+              disabled={isAdvancing}
+              className="h-9 px-3.5 font-semibold"
+              rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
+            >
+              {isAdvancing ? 'Proceeding...' : 'Proceed to Job Analysis'}
+            </Button>
+          )}
+
+          {!isCompleted && job.current_stage_name === 'Job Analysis' && (
+            <Button
+              variant="primary"
+              size="sm"
               onClick={proceedToProduction}
               disabled={isAdvancing}
+              className="h-9 px-3.5 font-semibold"
               rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
             >
               {isAdvancing ? 'Proceeding...' : 'Proceed to Production'}
@@ -509,27 +697,23 @@ export function BodInternalJobPage() {
           {!isCompleted && job.epub_filename && (
             <Button
               variant="outline"
+              size="sm"
               onClick={openInEpubValidator}
               disabled={isOpeningValidator}
-              className="text-primary hover:text-primary-hover border-primary/30 hover:border-primary"
+              className="text-primary hover:text-primary-hover border-primary/30 hover:border-primary h-9 px-3.5 font-semibold"
               leftIcon={isOpeningValidator ? <Loader2 size={14} className="animate-spin" /> : <ExternalLink size={14} />}
             >
               {isOpeningValidator ? 'Opening Validator...' : 'Open in EPUB Validator'}
             </Button>
           )}
 
-          {!isCompleted && job.current_stage_name === 'QC' && (
-            <Button variant="outline" onClick={() => setShowQCModal(true)} disabled={isAdvancing} rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}>
-              {isAdvancing ? 'Loading...' : 'Completed'}
-            </Button>
-          )}
-
           {!isCompleted && job.current_stage_name === 'Ready to Dispatch' && (
             <Button
               variant="primary"
+              size="sm"
               onClick={dispatchJob}
               disabled={isDispatching}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold h-9 px-3.5"
               leftIcon={isDispatching ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
             >
               {isDispatching ? 'Dispatching to FTP...' : 'Dispatch'}
@@ -537,7 +721,7 @@ export function BodInternalJobPage() {
           )}
 
           {canUploadEpub && (
-            <div className="relative">
+            <div className="relative inline-block">
               <input
                 type="file"
                 accept=".epub"
@@ -546,14 +730,19 @@ export function BodInternalJobPage() {
                 className="absolute inset-0 opacity-0 cursor-pointer w-full h-full z-10 disabled:cursor-not-allowed"
                 title="Upload EPUB"
               />
-              <Button variant="primary" disabled={isUploading} leftIcon={!isUploading ? <Upload size={14} /> : undefined}>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={isUploading}
+                className="h-9 px-3.5 font-semibold"
+                leftIcon={!isUploading ? <Upload size={14} /> : undefined}
+              >
                 {isUploading ? 'Uploading...' : 'Upload EPUB'}
               </Button>
             </div>
           )}
         </div>
       </div>
-
 
       {/* Ready to Dispatch Stage Card */}
       {job.current_stage_name === 'Ready to Dispatch' && !isCompleted && (
@@ -659,23 +848,57 @@ export function BodInternalJobPage() {
         </div>
       )}
 
-      {/* Job Analysis Step Card (Only shown in Add job stage) */}
+      {/* Add Job Stage Card (Waiting for CSV on FTP or manual move) */}
       {job.current_stage_name === 'Add job' && (
-        <div className="bg-card border rounded-xl p-5 shadow-sm transition-all border-amber-500/40 ring-1 ring-amber-500/20">
+        <div className="bg-card border rounded-xl p-5 shadow-sm transition-all border-blue-500/40 ring-1 ring-blue-500/20">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/60">
             <div className="flex items-center gap-2.5">
-              <div className="p-2 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg">
+              <div className="p-2 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-lg">
+                <FileText size={18} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-text m-0">Add Job Stage</h3>
+                  <span className="text-[10px] bg-blue-500/10 border border-blue-500/30 text-blue-600 dark:text-blue-400 font-bold px-2 py-0.5 rounded-full">
+                    Awaiting CSV Match
+                  </span>
+                </div>
+                <p className="text-xs text-muted m-0 mt-0.5">
+                  PDF fetched from FTP. Once matching CSV with ISBN is found on FTP, it moves to Job Analysis. Or click Proceed to advance manually.
+                </p>
+              </div>
+            </div>
+
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={proceedToJobAnalysis}
+              disabled={isAdvancing}
+              rightIcon={!isAdvancing ? <ArrowRight size={13} /> : undefined}
+            >
+              {isAdvancing ? 'Moving...' : 'Move to Job Analysis'}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Job Analysis Step Card (Shown in Job Analysis stage) */}
+      {job.current_stage_name === 'Job Analysis' && (
+        <div className="bg-card border rounded-xl p-5 shadow-sm transition-all border-cyan-500/40 ring-1 ring-cyan-500/20">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/60">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 rounded-lg">
                 <FileText size={18} />
               </div>
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-text m-0">Job Analysis Step</h3>
-                  <span className="text-[10px] bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 font-bold px-2 py-0.5 rounded-full">
-                    Add Job Analysis
+                  <span className="text-[10px] bg-cyan-500/10 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 font-bold px-2 py-0.5 rounded-full">
+                    Review & Verify
                   </span>
                 </div>
                 <p className="text-xs text-muted m-0 mt-0.5">
-                  Review and update document specifications (eISBN, Pages, Type, Language, Due Date).
+                  Review and update document specifications (eISBN, Pages, Type, Language, Due Date). Due date is computed from the date moved to Job Analysis.
                 </p>
               </div>
             </div>
@@ -853,7 +1076,19 @@ export function BodInternalJobPage() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Files Panel */}
         <div className="bg-card border border-border rounded-xl p-5 shadow-sm flex flex-col h-[500px]">
-          <h3 className="text-sm font-bold border-b border-border pb-2 shrink-0">Files</h3>
+          <div className="flex items-center justify-between border-b border-border pb-2 shrink-0 gap-2">
+            <h3 className="text-sm font-bold m-0">Files</h3>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleDownloadSourceZip}
+              disabled={isDownloadingSourceZip}
+              leftIcon={isDownloadingSourceZip ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              title={`Download PDF & Cover as ${resolveBodJobEisbn(job) || `job_${job.id}`}.zip`}
+            >
+              {isDownloadingSourceZip ? 'Downloading...' : `Download (${resolveBodJobEisbn(job) || `job_${job.id}`}.zip)`}
+            </Button>
+          </div>
 
           <div className="space-y-4 flex-1 overflow-y-auto pt-4 pr-1">
 
@@ -862,9 +1097,6 @@ export function BodInternalJobPage() {
                 <p className="text-[10px] font-bold text-muted uppercase tracking-wider mb-0.5">Source PDF</p>
                 <p className="text-sm font-semibold truncate">{job.pdf_filename}</p>
               </div>
-              <Button size="sm" variant="outline" onClick={downloadPdf} leftIcon={<Download size={14} />}>
-                Download
-              </Button>
             </div>
 
             {job.cover_filename ? (
@@ -874,9 +1106,6 @@ export function BodInternalJobPage() {
                   <p className="text-sm font-semibold truncate text-emerald-600 dark:text-emerald-400">{job.cover_filename}</p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button size="sm" variant="outline" onClick={downloadCover} leftIcon={<Download size={14} />}>
-                    Download
-                  </Button>
                   {!isCompleted && (
                     <div className="relative">
                       <input
@@ -1021,66 +1250,106 @@ export function BodInternalJobPage() {
                 File History
               </button>
             )}
+            {((job.hold_support_history && job.hold_support_history.length > 0) || (job.due_date_history && Array.isArray(job.due_date_history) && job.due_date_history.some((h: any) =>
+              h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))
+            ))) && (
+                <button
+                  onClick={() => setActiveTab('status')}
+                  className={`pb-2 text-sm font-bold transition-colors border-b-2 flex items-center gap-1.5 ${activeTab === 'status' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
+                    }`}
+                >
+                  Hold & Support History
+                  {job.hold_support_history && job.hold_support_history.length > 0 && (
+                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-accent border border-border text-text font-mono font-normal">
+                      {job.hold_support_history.length}
+                    </span>
+                  )}
+                </button>
+              )}
+            {((job.reopen_history && job.reopen_history.length > 0) || (job.due_date_history && Array.isArray(job.due_date_history) && job.due_date_history.some((h: any) =>
+              h.field === 'Reopen' || (h.changes && h.changes.some((c: any) => c.field === 'Reopen'))
+            ))) && (
+                <button
+                  onClick={() => setActiveTab('reopen')}
+                  className={`pb-2 text-sm font-bold transition-colors border-b-2 flex items-center gap-1.5 ${activeTab === 'reopen' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
+                    }`}
+                >
+                  Reopen History
+                  {job.reopen_history && job.reopen_history.length > 0 && (
+                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 font-mono font-bold">
+                      {job.reopen_history.length}
+                    </span>
+                  )}
+                </button>
+              )}
           </div>
 
           <div className="flex-1 overflow-y-auto pr-2 custom-scrollbar">
             {activeTab === 'stage' && (
               <div className="space-y-4">
-                {Object.keys(job.stage_history || {})
-                  .filter(stageName => {
-                    const data = job.stage_history[stageName]
-                    return stageName === job.current_stage_name || Boolean(data?.start_time || data?.end_time)
-                  })
-                  .map((stageName, idx, arr) => {
-                    const data = job.stage_history[stageName]
-                    const isCurrent = stageName === job.current_stage_name && !isCompleted
+                {getChronologicalStageTimeline(job).map((event: any, idx: number, arr: any[]) => {
+                  const isCurrent = event.isCurrent
 
-                    return (
-                      <div key={idx} className="flex gap-3">
-                        <div className="flex flex-col items-center">
-                          <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${data.end_time ? 'bg-emerald-500/20 text-emerald-600' :
-                            isCurrent ? 'bg-primary/20 text-primary border-2 border-primary/30' :
-                              'bg-accent text-muted'
-                            }`}>
-                            {data.end_time ? <CheckCircle2 size={12} /> : <div className="w-1.5 h-1.5 rounded-full bg-current" />}
-                          </div>
-                          {idx !== arr.length - 1 && (
-                            <div className="w-px h-full bg-border my-1" />
+                  return (
+                    <div key={idx} className="flex gap-3">
+                      <div className="flex flex-col items-center">
+                        <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${event.endTime ? 'bg-emerald-500/20 text-emerald-600' :
+                          isCurrent ? 'bg-primary/20 text-primary border-2 border-primary/30' :
+                            'bg-accent text-muted'
+                          }`}>
+                          {event.endTime ? <CheckCircle2 size={12} /> : <div className="w-1.5 h-1.5 rounded-full bg-current" />}
+                        </div>
+                        {idx !== arr.length - 1 && (
+                          <div className="w-px h-full bg-border my-1" />
+                        )}
+                      </div>
+
+                      <div className="pb-4 flex-1">
+                        <div className="flex items-center gap-2">
+                          <h4 className={`text-sm font-bold m-0 ${isCurrent ? 'text-text' : 'text-text/70'}`}>
+                            {event.stageName}
+                          </h4>
+                          {event.cycleVersion && (
+                            <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400">
+                              {event.cycleVersion}
+                            </span>
+                          )}
+                          {isCurrent && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary animate-pulse">
+                              In Progress
+                            </span>
                           )}
                         </div>
 
-                        <div className="pb-4 flex-1">
-                          <h4 className={`text-sm font-bold ${isCurrent ? 'text-text' : 'text-text/70'}`}>{stageName}</h4>
+                        <div className="mt-1.5 space-y-1">
+                          {event.dispatchedBy && (
+                            <div className="flex items-center gap-1.5 text-xs text-muted">
+                              <Send size={12} className="text-emerald-600 dark:text-emerald-400" /> Dispatched by: <strong className="text-text">{getUserDisplayName(event.dispatchedBy)}</strong>
+                            </div>
+                          )}
 
-                          <div className="mt-1.5 space-y-1">
-                            {data.dispatched_by && (
-                              <div className="flex items-center gap-1.5 text-xs text-muted">
-                                <Send size={12} className="text-emerald-600 dark:text-emerald-400" /> Dispatched by: <strong className="text-text">{getUserDisplayName(data.dispatched_by)}</strong>
-                              </div>
-                            )}
+                          {event.assignee && !event.dispatchedBy && (
+                            <div className="flex items-center gap-1.5 text-xs text-muted">
+                              <User size={12} /> Assigned to: <strong className="text-text">{getUserDisplayName(event.assignee)}</strong>
+                            </div>
+                          )}
 
-                            {data.assignee && !data.dispatched_by && (
-                              <div className="flex items-center gap-1.5 text-xs text-muted">
-                                <User size={12} /> Assigned to: <strong className="text-text">{getUserDisplayName(data.assignee)}</strong>
-                              </div>
-                            )}
+                          {event.startTime && (
+                            <div className="flex items-center gap-1.5 text-xs text-muted">
+                              <Clock size={12} /> Started: {formatDateTime(event.startTime)}
+                            </div>
+                          )}
 
-                            {data.start_time && (
-                              <div className="flex items-center gap-1.5 text-xs text-muted">
-                                <Clock size={12} /> Started: {formatDateTime(data.start_time)}
-                              </div>
-                            )}
-
-                            {data.end_time && (
-                              <div className="flex items-center gap-1.5 text-xs text-muted">
-                                <CheckCircle2 size={12} /> Completed: {formatDateTime(data.end_time)}
-                              </div>
-                            )}
-                          </div>
+                          {event.endTime && (
+                            <div className="flex items-center gap-1.5 text-xs text-muted">
+                              <CheckCircle2 size={12} /> Completed: {formatDateTime(event.endTime)}
+                            </div>
+                          )}
                         </div>
                       </div>
-                    )
-                  })}
+                    </div>
+                  )
+                })}
               </div>
             )}
 
@@ -1252,6 +1521,359 @@ export function BodInternalJobPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {activeTab === 'status' && (
+              <div className="space-y-4">
+                {/* 1. Structured Hold & Support Resolution History */}
+                {job.hold_support_history && Array.isArray(job.hold_support_history) && job.hold_support_history.length > 0 ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 mb-2 pb-1 border-b border-border/40">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                        Hold & Support Tickets ({job.hold_support_history.length})
+                      </span>
+                      {/* Filter Buttons: Hold and Support */}
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setHoldSupportFilter(holdSupportFilter === 'Hold' ? 'all' : 'Hold')}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdSupportFilter === 'Hold'
+                            ? 'bg-sky-600 text-white border-sky-600 shadow-xs ring-1 ring-sky-400'
+                            : 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200 hover:bg-sky-100'
+                            }`}
+                          title={holdSupportFilter === 'Hold' ? 'Click to show both Hold and Support' : 'Click to filter Hold only'}
+                        >
+                          Hold {job.hold_support_history.filter((h: any) => h.type === 'Hold').length > 0 && `(${job.hold_support_history.filter((h: any) => h.type === 'Hold').length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHoldSupportFilter(holdSupportFilter === 'Support' ? 'all' : 'Support')}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdSupportFilter === 'Support'
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs ring-1 ring-blue-400'
+                            : 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200 hover:bg-blue-200'
+                            }`}
+                          title={holdSupportFilter === 'Support' ? 'Click to show both Hold and Support' : 'Click to filter Support only'}
+                        >
+                          Support {job.hold_support_history.filter((h: any) => h.type === 'Support').length > 0 && `(${job.hold_support_history.filter((h: any) => h.type === 'Support').length})`}
+                        </button>
+                      </div>
+                    </div>
+                    {[...job.hold_support_history]
+                      .filter((record: any) => holdSupportFilter === 'all' || record.type === holdSupportFilter)
+                      .reverse()
+                      .map((record: any, idx: number) => {
+                        const isOpen = record.status === 'Open'
+                        const isHold = record.type === 'Hold'
+                        const isSupport = record.type === 'Support'
+
+                        return (
+                          <div
+                            key={record.id || idx}
+                            className={`bg-background border rounded-lg p-3.5 space-y-3 ${isOpen
+                              ? isHold
+                                ? 'border-sky-400 ring-1 ring-sky-300/40'
+                                : 'border-blue-400 ring-1 ring-blue-300/40'
+                              : 'border-border'
+                              }`}
+                          >
+                            {/* Header */}
+                            <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
+                              <div className="flex items-center gap-2">
+                                <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isHold
+                                  ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
+                                  : isSupport
+                                    ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
+                                    : 'bg-accent border-border text-text'
+                                  }`}>
+                                  {record.type}
+                                </span>
+                                <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${isOpen
+                                  ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 animate-pulse'
+                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                  }`}>
+                                  {isOpen ? '● Pending / Open' : '✓ Resolved'}
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-mono text-muted">
+                                {record.id}
+                              </span>
+                            </div>
+
+                            {/* Query Reason */}
+                            <div className="space-y-1">
+                              <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">Query / Reason</p>
+                              <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
+                                {record.query_reason}
+                              </p>
+                              <p className="text-[10px] text-muted m-0 pt-0.5">
+                                Reported by <strong className="text-text/90">{record.created_by || 'Unknown'}</strong> at stage "{record.stage_at_hold || job.current_stage_name}" • {formatDateTime(record.created_at)}
+                              </p>
+                            </div>
+
+                            {/* Attachments for query */}
+                            {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                              <div className="space-y-1.5 pt-1 border-t border-border/40">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
+                                  <Paperclip size={11} className="text-amber-500" />
+                                  Attached Screenshots / Files ({record.attachments.length})
+                                </p>
+                                <div className="space-y-1.5">
+                                  {record.attachments.map((att: any, aIdx: number) => {
+                                    const downloadUrl = `/api/v2/bod/jobs/${job.id}/hold-attachments/${record.id}/${encodeURIComponent(att.saved_filename || att.filename)}`
+                                    const ext = (att.filename || '').split('.').pop()?.toLowerCase()
+                                    const isImg = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)
+                                    const isPdf = ext === 'pdf'
+                                    const isViewable = isImg || isPdf || ext === 'txt'
+                                    const isSheet = ['xlsx', 'xls', 'csv'].includes(ext)
+
+                                    return (
+                                      <a
+                                        key={aIdx}
+                                        href={downloadUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        {...(!isViewable ? { download: att.filename } : {})}
+                                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-background border border-border hover:border-amber-500/40 hover:bg-amber-500/5 transition-all group/att"
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <div className="p-1 rounded bg-muted/20 text-muted group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 group-hover/att:bg-amber-500/10 shrink-0">
+                                            {isImg ? <ImageIcon size={13} /> : isSheet ? <FileSpreadsheet size={13} /> : <FileText size={13} />}
+                                          </div>
+                                          <div className="min-w-0">
+                                            <p className="text-xs font-medium text-text group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 truncate m-0">
+                                              {att.filename}
+                                            </p>
+                                            <p className="text-[10px] text-muted m-0">
+                                              {((att.size || 0) / 1024).toFixed(1)} KB
+                                            </p>
+                                          </div>
+                                        </div>
+                                        <Download size={13} className="text-muted group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 shrink-0" />
+                                      </a>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Resolution Details */}
+                            {record.status === 'Resolved' && (
+                              <div className="space-y-1 bg-emerald-500/5 p-2.5 rounded border border-emerald-500/20">
+                                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
+                                  <CheckCircle size={12} /> Resolution Notes
+                                </p>
+                                <p className="text-xs text-text leading-relaxed m-0 break-words font-sans">
+                                  {record.resolution_notes || <span className="text-muted italic">No resolution notes recorded</span>}
+                                </p>
+                                <p className="text-[10px] text-muted m-0 pt-0.5">
+                                  Resolved by <strong className="text-text/90">{record.resolved_by || 'Unknown'}</strong> • {formatDateTime(record.resolved_at)}
+                                </p>
+                                {record.resolution_attachments && Array.isArray(record.resolution_attachments) && record.resolution_attachments.length > 0 && (
+                                  <div className="space-y-1 pt-1.5 border-t border-emerald-500/20">
+                                    <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
+                                      <Paperclip size={11} /> Resolution Attachments ({record.resolution_attachments.length})
+                                    </p>
+                                    <div className="space-y-1">
+                                      {record.resolution_attachments.map((att: any, aIdx: number) => {
+                                        const downloadUrl = `/api/v2/bod/jobs/${job.id}/hold-attachments/${record.id}/${encodeURIComponent(att.saved_filename || att.filename)}`
+                                        const ext = (att.filename || '').split('.').pop()?.toLowerCase()
+                                        const isViewable = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'pdf', 'txt'].includes(ext)
+                                        return (
+                                          <a
+                                            key={aIdx}
+                                            href={downloadUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            {...(!isViewable ? { download: att.filename } : {})}
+                                            className="flex items-center justify-between gap-2 p-1.5 rounded bg-background border border-emerald-500/20 hover:border-emerald-500/40 text-xs transition-all"
+                                          >
+                                            <span className="truncate text-[11px] font-medium text-text">{att.filename}</span>
+                                            <Download size={12} className="text-muted shrink-0" />
+                                          </a>
+                                        )
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                  </div>
+                ) : null}
+
+                {/* 2. Timeline fallback / Status transitions */}
+                {job.due_date_history && Array.isArray(job.due_date_history) && job.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
+                  <div className="space-y-2 pt-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted block">
+                      Status Change Activity Log
+                    </span>
+                    {[...job.due_date_history]
+                      .filter((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status')))
+                      .reverse()
+                      .map((historyItem: any, idx: number) => {
+                        const statusChange = historyItem.changes?.find((c: any) => c.field === 'Status')
+                        const newSt = statusChange?.new || historyItem.new_status
+                        const oldSt = statusChange?.old || historyItem.old_status
+
+                        const isHold = newSt === 'Hold'
+                        const isSupport = newSt === 'Support'
+
+                        return (
+                          <div key={idx} className="flex items-start justify-between bg-background border border-border rounded-lg p-2.5 gap-3">
+                            <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                              <div className={`p-1.5 rounded-lg shrink-0 mt-0.5 ${isHold ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                : isSupport ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                }`}>
+                                {isHold ? <PauseCircle size={13} /> : isSupport ? <HelpCircle size={13} /> : <CheckCircle size={13} />}
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs mb-0.5">
+                                  {oldSt ? (
+                                    <>
+                                      <span className="text-muted line-through text-[11px]">{oldSt}</span>
+                                      <span className="text-muted text-[9px]">→</span>
+                                    </>
+                                  ) : null}
+                                  <span className={`font-bold text-xs ${isHold ? 'text-amber-600 dark:text-amber-400'
+                                    : isSupport ? 'text-indigo-600 dark:text-indigo-400'
+                                      : 'text-emerald-600 dark:text-emerald-400'
+                                    }`}>
+                                    {newSt}
+                                  </span>
+                                  {historyItem.action && (
+                                    <span className="text-[10px] text-muted">({historyItem.action})</span>
+                                  )}
+                                </div>
+
+                                {historyItem.reason && (
+                                  <p className="text-[11px] text-text/80 m-0 break-words">
+                                    <span className="text-muted font-medium">Notes:</span> {historyItem.reason}
+                                  </p>
+                                )}
+
+                                <p className="text-[10px] text-muted m-0 mt-1">
+                                  User: <span className="font-medium text-text/90">{historyItem.changed_by || 'Unknown'}</span>
+                                </p>
+                              </div>
+                            </div>
+                            <div className="text-[10px] text-muted font-medium shrink-0 pt-0.5 text-right whitespace-nowrap">
+                              {formatDateTime(historyItem.timestamp)}
+                            </div>
+                          </div>
+                        )
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'reopen' && (
+              <div className="space-y-4">
+                {/* Reopen Cycle History */}
+                {job.reopen_history && Array.isArray(job.reopen_history) && job.reopen_history.length > 0 ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 mb-2 pb-1 border-b border-border/40">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-muted flex items-center gap-1.5">
+                        <RotateCcw size={12} className="text-rose-500" />
+                        Reopen ({job.reopen_history.length})
+                      </span>
+                      <span className="text-[10px] text-muted font-medium">
+                        Current Revision: <strong className="text-rose-600 dark:text-rose-400 font-mono">{job.revision || 'R0'}</strong>
+                      </span>
+                    </div>
+
+                    {[...job.reopen_history].reverse().map((record: any, idx: number) => (
+                      <div
+                        key={idx}
+                        className="bg-background border border-rose-500/30 rounded-lg p-3.5 space-y-3 ring-1 ring-rose-500/10 shadow-xs"
+                      >
+                        {/* Header */}
+                        <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-400">
+                              {record.revision}
+                            </span>
+                            <span className="text-[10px] font-semibold text-muted">
+                              Moved back to: <strong className="text-text">QC (Yet to Start)</strong>
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-muted">
+                            {formatDateTime(record.reopened_at)}
+                          </span>
+                        </div>
+
+                        {/* Correction / Reason */}
+                        <div className="space-y-1">
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">Correction / Reason</p>
+                          <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
+                            {record.reason}
+                          </p>
+                          <p className="text-[10px] text-muted m-0 pt-0.5">
+                            Reopened by <strong className="text-text/90">{record.reopened_by || 'Unknown'}</strong>
+                            {record.previous_stage ? ` from stage "${record.previous_stage}"` : ''}
+                          </p>
+                        </div>
+
+                        {/* Attached Files (if any) */}
+                        {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                          <div className="space-y-1.5 pt-1 border-t border-border/40">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
+                              <Paperclip size={11} className="text-rose-500" />
+                              Attached Files ({record.attachments.length})
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {record.attachments.map((att: any, aIdx: number) => {
+                                const rev = record.revision
+                                const downloadUrl = `/api/v2/bod/jobs/${job.id}/reopen-attachments/${rev}/${encodeURIComponent(att.saved_filename || att.filename)}`
+                                const ext = (att.filename || '').split('.').pop()?.toLowerCase()
+                                const isImg = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)
+                                const isPdf = ext === 'pdf'
+                                const isViewable = isImg || isPdf || ext === 'txt'
+                                const isSheet = ['xlsx', 'xls', 'csv'].includes(ext)
+
+                                return (
+                                  <a
+                                    key={aIdx}
+                                    href={downloadUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    {...(!isViewable ? { download: att.filename } : {})}
+                                    className="flex items-center justify-between gap-2 p-2 rounded-lg bg-background border border-border hover:border-rose-500/40 hover:bg-rose-500/5 transition-all group/att"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <div className="p-1.5 rounded bg-muted/20 text-muted group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 group-hover/att:bg-rose-500/10 shrink-0">
+                                        {isImg ? <ImageIcon size={14} /> : isSheet ? <FileSpreadsheet size={14} /> : <FileText size={14} />}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-medium text-text group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 truncate m-0">
+                                          {att.filename}
+                                        </p>
+                                        {att.size ? (
+                                          <p className="text-[10px] text-muted m-0">
+                                            {(att.size / 1024).toFixed(1)} KB
+                                          </p>
+                                        ) : null}
+                                      </div>
+                                    </div>
+                                    <Download size={14} className="text-muted group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 shrink-0 mr-1" />
+                                  </a>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-center py-8 text-muted text-xs">
+                    No reopen history recorded yet for this job.
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1451,6 +2073,351 @@ export function BodInternalJobPage() {
                   Download CSV
                 </Button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hold / Support Status Modal */}
+      {showHoldSupportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowHoldSupportModal(false)} />
+          <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-lg flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-muted/5 rounded-t-xl">
+              <h2 className="text-lg font-bold flex items-center gap-2 text-text m-0">
+                {holdSupportType === 'Active' ? (
+                  <>
+                    <CheckCircle className="text-emerald-500" size={20} />
+                    Resolve Query / Resume Job
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle className="text-amber-500" size={20} />
+                    Report Query / Hold Job
+                  </>
+                )}
+              </h2>
+              <button
+                onClick={() => setShowHoldSupportModal(false)}
+                className="text-muted hover:text-text transition-colors p-1 rounded-md"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleHoldSupportSubmit}>
+              <div className="p-6 space-y-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
+                    Action / Target Status <span className="text-rose-500">*</span>
+                  </label>
+                  <Dropdown
+                    value={holdSupportType}
+                    onChange={(val) => setHoldSupportType(val as any)}
+                    options={
+                      job.status === 'Hold'
+                        ? [
+                          { value: 'Active', label: 'Active (Resolve Query & Resume Work)' },
+                          { value: 'Support', label: 'Support (Internal Help / Technical Support)' }
+                        ]
+                        : job.status === 'Support'
+                          ? [
+                            { value: 'Active', label: 'Active (Resolve Query & Resume Work)' },
+                            { value: 'Hold', label: 'Hold (Customer Support Query / External Hold)' }
+                          ]
+                          : [
+                            { value: 'Support', label: 'Support (Internal Help / Technical Support)' },
+                            { value: 'Hold', label: 'Hold (Customer Support Query / External Hold)' }
+                          ]
+                    }
+                    className="w-full"
+                  />
+                  <p className="text-[11px] text-muted mt-1.5 leading-relaxed">
+                    {holdSupportType === 'Support' && 'Marks job as needing internal technical assistance or team support.'}
+                    {holdSupportType === 'Hold' && 'Puts job on Hold due to query with customer support or waiting for customer clarification.'}
+                    {holdSupportType === 'Active' && 'Resolves any pending query and returns job to normal active workflow.'}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
+                    {holdSupportType === 'Active' ? 'Resolution Notes / Reason' : 'Description / Query Reason'} <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    required
+                    placeholder={
+                      holdSupportType === 'Active'
+                        ? 'Explain how the query was resolved or why the job is resuming...'
+                        : 'Describe the query, customer issue, or internal assistance required...'
+                    }
+                    value={holdSupportDescription}
+                    onChange={(e) => setHoldSupportDescription(e.target.value)}
+                    className="w-full p-3 bg-background border border-border rounded-lg text-sm text-text placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary resize-y"
+                  />
+                </div>
+
+                {/* Screenshot & File Attachments */}
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5 flex items-center gap-1.5">
+                    <Paperclip size={13} className="text-amber-500" />
+                    Attach Screenshots / Reference Files <span className="text-[10px] text-muted font-normal lowercase">(optional)</span>
+                  </label>
+                  <div className="border border-dashed border-border hover:border-amber-500/50 rounded-lg p-3.5 text-center bg-muted/5 transition-colors">
+                    <input
+                      type="file"
+                      id="hold-support-file-input"
+                      multiple
+                      accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx"
+                      onChange={(e) => {
+                        if (e.target.files) {
+                          const newFiles = Array.from(e.target.files)
+                          setHoldSupportFiles(prev => [...prev, ...newFiles])
+                          e.target.value = ''
+                        }
+                      }}
+                      className="hidden"
+                    />
+                    <label
+                      htmlFor="hold-support-file-input"
+                      className="cursor-pointer flex flex-col items-center justify-center gap-1.5 text-xs text-muted hover:text-text"
+                    >
+                      <Paperclip size={18} className="text-amber-500" />
+                      <span>
+                        <span className="font-semibold text-amber-600 dark:text-amber-400">Click to attach screenshot/file</span> or drag and drop
+                      </span>
+                      <span className="text-[10px] text-muted">
+                        Supports screenshot images (.png, .jpg, .jpeg), PDF, Excel, Word
+                      </span>
+                    </label>
+                  </div>
+
+                  {holdSupportFiles.length > 0 && (
+                    <div className="mt-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                      {holdSupportFiles.map((file, fIdx) => (
+                        <div
+                          key={fIdx}
+                          className="flex items-center justify-between gap-2 p-2 rounded-md bg-background border border-border text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <File size={14} className="text-amber-500 shrink-0" />
+                            <span className="font-medium text-text truncate max-w-[260px]">{file.name}</span>
+                            <span className="text-[10px] text-muted shrink-0">({(file.size / 1024).toFixed(1)} KB)</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setHoldSupportFiles(prev => prev.filter((_, i) => i !== fIdx))}
+                            className="text-muted hover:text-rose-600 p-1 rounded transition-colors"
+                            title="Remove file"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-6 py-4 border-t border-border flex justify-end gap-3 bg-muted/5 rounded-b-xl">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowHoldSupportModal(false)}
+                  disabled={isSubmittingHoldSupport}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isSubmittingHoldSupport || !holdSupportDescription.trim()}
+                  className={
+                    holdSupportType === 'Hold'
+                      ? 'bg-amber-600 hover:bg-amber-700 text-white min-w-[120px]'
+                      : holdSupportType === 'Support'
+                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white min-w-[120px]'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white min-w-[120px]'
+                  }
+                >
+                  {isSubmittingHoldSupport ? (
+                    <span className="flex items-center gap-2"><Loader2 size={16} className="animate-spin" /> Submitting...</span>
+                  ) : (
+                    <span>{holdSupportType === 'Active' ? 'Resolve & Resume' : 'Submit'}</span>
+                  )}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reopen Job Modal */}
+      {showReopenModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowReopenModal(false)} />
+          <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-lg flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-rose-500/5 rounded-t-xl">
+              <h2 className="text-lg font-bold flex items-center gap-2 text-rose-600 dark:text-rose-400 m-0">
+                <RotateCcw size={20} />
+                Reopen Completed Job
+              </h2>
+              <button
+                onClick={() => setShowReopenModal(false)}
+                className="text-muted hover:text-text transition-colors p-1 rounded-md"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleReopenSubmit}>
+              <div className="p-6 space-y-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
+                    Correction Reason <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    required
+                    placeholder="Specify the correction reason required for reopening this job (Mandatory)..."
+                    value={reopenReason}
+                    onChange={(e) => setReopenReason(e.target.value)}
+                    className="w-full p-3 bg-background border border-border rounded-lg text-sm text-text placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 resize-y"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-muted">
+                      Attach Files (Images, PDF, Excel, DOCX)
+                    </label>
+                    <span className="text-[11px] text-muted">Optional</span>
+                  </div>
+
+                  <div className="border border-dashed border-border rounded-lg p-3 bg-accent/20 hover:bg-accent/40 transition-colors text-center">
+                    <input
+                      type="file"
+                      id="reopen-file-input"
+                      multiple
+                      accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx"
+                      onChange={(e) => {
+                        if (e.target.files) {
+                          const newFiles = Array.from(e.target.files)
+                          setReopenFiles(prev => [...prev, ...newFiles])
+                          e.target.value = ''
+                        }
+                      }}
+                      className="hidden"
+                    />
+                    <label
+                      htmlFor="reopen-file-input"
+                      className="cursor-pointer flex flex-col items-center justify-center gap-1.5 text-xs text-muted hover:text-text"
+                    >
+                      <Paperclip size={20} className="text-rose-500" />
+                      <span>
+                        <span className="font-semibold text-rose-600 dark:text-rose-400">Click to browse</span> or drag and drop files
+                      </span>
+                      <span className="text-[10px] text-muted">
+                        Supports images, PDF, Excel (.xlsx, .xls, .csv), Word (.doc, .docx)
+                      </span>
+                    </label>
+                  </div>
+
+                  {reopenFiles.length > 0 && (
+                    <div className="mt-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                      {reopenFiles.map((file, fIdx) => (
+                        <div
+                          key={fIdx}
+                          className="flex items-center justify-between gap-2 p-2 rounded-md bg-background border border-border text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <File size={14} className="text-rose-500 shrink-0" />
+                            <span className="font-medium text-text truncate max-w-[260px]">{file.name}</span>
+                            <span className="text-[10px] text-muted shrink-0">({(file.size / 1024).toFixed(1)} KB)</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReopenFiles(prev => prev.filter((_, i) => i !== fIdx))}
+                            className="text-muted hover:text-rose-600 p-1 rounded transition-colors"
+                            title="Remove file"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-6 py-4 border-t border-border flex justify-end gap-3 bg-muted/5 rounded-b-xl">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowReopenModal(false)}
+                  disabled={isSubmittingReopen}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isSubmittingReopen || !reopenReason.trim()}
+                  className="bg-rose-600 hover:bg-rose-700 text-white min-w-[130px]"
+                >
+                  {isSubmittingReopen ? (
+                    <span className="flex items-center gap-2"><Loader2 size={16} className="animate-spin" /> Reopening...</span>
+                  ) : (
+                    <span className="flex items-center gap-1.5"><RotateCcw size={14} /> Reopen to QC</span>
+                  )}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Missing Cover Confirmation Modal */}
+      {showMissingCoverModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-card w-full max-w-md rounded-xl shadow-2xl border border-border overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-amber-500/5">
+              <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
+                <AlertTriangle size={20} />
+                <h3 className="text-base font-bold m-0 text-text">Cover Missing</h3>
+              </div>
+              <button
+                onClick={() => setShowMissingCoverModal(false)}
+                className="text-muted hover:text-text p-1 rounded-lg transition-colors"
+                disabled={isDownloadingSourceZip}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-6 space-y-2 text-sm text-text/90">
+              <p className="m-0">
+                Cover image is missing for <span className="font-semibold text-text">{job.pdf_filename}</span>.
+              </p>
+              <p className="m-0 text-xs text-muted">
+                Only the PDF will be included in <span className="font-mono font-semibold text-text">{resolveBodJobEisbn(job) || `job_${job.id}`}.zip</span>. Do you want to download anyway or cancel?
+              </p>
+            </div>
+            <div className="px-6 py-4 border-t border-border flex justify-end gap-3 bg-muted/5">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowMissingCoverModal(false)}
+                disabled={isDownloadingSourceZip}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={executeDownloadSourceZip}
+                disabled={isDownloadingSourceZip}
+                leftIcon={isDownloadingSourceZip ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              >
+                {isDownloadingSourceZip ? 'Downloading...' : 'Download Anyway'}
+              </Button>
             </div>
           </div>
         </div>

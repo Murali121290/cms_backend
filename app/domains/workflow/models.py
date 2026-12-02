@@ -1,7 +1,7 @@
 import enum
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
-    Integer, JSON, String, Text, UniqueConstraint
+    Index, Integer, JSON, String, Text, UniqueConstraint, false
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.compiler import compiles
@@ -83,6 +83,7 @@ class StageMaster(Base):
     stage_name       = Column(String(100), unique=True, nullable=False, index=True)
     description      = Column(Text, nullable=True)
     owner_designation = Column(String(100), nullable=True)                          # e.g., "Team Lead - LE"
+    group_email      = Column(String(255), nullable=True)                           # team distribution list for hand-off emails
     sla_level1       = Column(Integer,           nullable=True)                        # SLA in days for Level 1
     sla_level2       = Column(Integer,           nullable=True)                        # SLA in days for Level 2
     sla_level3       = Column(Integer,           nullable=True)                        # SLA in days for Level 3
@@ -91,6 +92,10 @@ class StageMaster(Base):
     pages_level3     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 3
     roles            = Column(ARRAY(String),     nullable=False, server_default="{}")  # array of role names
     processing_actions = Column(ARRAY(String),   nullable=False, server_default="{}")  # array of processing action keys
+    # [{key, label, kind: confirm|question}] shown when handing a chapter back in this stage; [] = generic list
+    handback_checklist = Column(JSON,            nullable=False, default=list, server_default="[]")
+    # Single-person stage: no assign / hand back / QA — the stage owner moves chapters straight on (alembic 0082)
+    direct_move      = Column(Boolean,           nullable=False, default=False, server_default=false())
     active_status    = Column(Boolean,           nullable=False, default=True)
     created_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -103,6 +108,13 @@ class StageDetail(Base):
         CheckConstraint("actual_end_date IS NULL OR actual_start_date IS NULL OR actual_end_date >= actual_start_date",     name="ck_stage_detail_actual_end_after_start"),
         CheckConstraint("sla >= 0",         name="ck_stage_detail_sla_non_negative"),
         CheckConstraint("stage_level >= 0", name="ck_stage_detail_level_non_negative"),
+        # Created on existing databases by alembic 0072 / the startup DDL in app.main
+        Index("ix_stages_details_assignee", "assignee_name"),
+        Index("ix_stages_details_stage_status", "stage_name", "stage_status"),
+        Index("ix_stages_details_project_chapter", "project", "chapters"),
+        Index("ix_stages_details_stage_end", "stage_name", "actual_end_date"),
+        Index("ix_stages_details_stage_custody", "stage_name", "custody_status"),
+        Index("ix_stages_details_qa_assignee", "qa_assignee"),
     )
 
     id                    = Column(BigInteger,  primary_key=True, autoincrement=True)
@@ -126,6 +138,20 @@ class StageDetail(Base):
     delay_days            = Column(Integer,     nullable=True)
     remarks               = Column(Text,        nullable=True)
     history               = Column(JSON,        nullable=True, default=list)
+    # Stage custody lifecycle (alembic 0073). custody_status may be NULL on rows written before the
+    # migration; app.domains.workflow.custody.effective_custody() derives it from the legacy fields.
+    custody_status        = Column(String(30),  nullable=True, default="unassigned")
+    assigned_by           = Column(String(150), nullable=True)
+    # QA person for this stage row: gets the chapter automatically at hand-back and reviews it (alembic 0077).
+    qa_assignee           = Column(String(150), ForeignKey("users.username", ondelete="SET NULL", onupdate="CASCADE"), nullable=True)
+    assignment_notes      = Column(Text,        nullable=True)
+    handback_notes        = Column(Text,        nullable=True)
+    handback_at           = Column(DateTime(timezone=True), nullable=True)
+    qa_approved_by        = Column(String(150), nullable=True)
+    qa_approved_at        = Column(DateTime(timezone=True), nullable=True)
+    rework_notes          = Column(Text,        nullable=True)
+    rework_count          = Column(Integer,     nullable=False, default=0, server_default="0")
+    priority              = Column(String(10),  nullable=False, default="Normal", server_default="Normal")
     created_at            = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at            = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
@@ -139,6 +165,7 @@ class WorkflowMaster(Base):
     previous_stage = Column(String(255), nullable=True)
     next_stage     = Column(String(255), nullable=True)
     description    = Column(String(500), nullable=True)
+    division_codes = Column(JSON,        nullable=False, default=list)
     active_status  = Column(Boolean,  nullable=False, default=True)
     created_at     = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at     = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
@@ -429,7 +456,8 @@ class StageTransitionConfig(Base):
     __tablename__ = "stage_transition_configs"
 
     id = Column(Integer, primary_key=True, index=True)
-    client_code = Column(String(100), unique=True, index=True, nullable=False)
+    client_code = Column(String(100), index=True, nullable=False)
+    workflow_name = Column(String(255), index=True, nullable=True)
     stages_config = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

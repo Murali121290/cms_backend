@@ -255,35 +255,91 @@ def validate_epub_type_semantics(file_details, rule_config=None):
 
 @rule("XHTML003")
 def validate_html_language_declaration(file_details, rule_config=None):
-    """Ensure HTML tag declares language (lang and xml:lang)."""
-    file_path = file_details["full_path"]
+    """Ensure HTML tag declares language (lang and xml:lang) matching OPF metadata language."""
+    file_path = file_details.get("full_path") or ""
     issues = []
-    
+
     try:
         from bs4 import BeautifulSoup
         with open(file_path, "r", encoding="utf-8") as f:
             html_text = f.read()
             soup = BeautifulSoup(html_text, "xml")
-    except Exception as e:
+    except Exception:
         return {"issues_count": 0, "issues": []}
 
     html_tag = soup.find("html")
     if not html_tag:
         return {"issues_count": 0, "issues": []}
-        
-    config = rule_config.get("rule_config") if rule_config else None
-    expected_lang = "en"
-    if config and "expected_lang" in config:
-        expected_lang = config["expected_lang"]
 
-    lang = html_tag.get("lang")
-    xml_lang = html_tag.get("xml:lang")
-    
+    # Detect expected language from OPF (fallback to DB / file_details / config)
+    expected_lang = ""
+
+    # 1. Search OPF dc:language first
+    epub_root = file_details.get("epub_root") or file_details.get("epub_path")
+    if not epub_root and file_path:
+        curr = os.path.dirname(os.path.abspath(file_path))
+        while curr and curr != "/":
+            if glob.glob(os.path.join(curr, "*.opf")) or os.path.exists(os.path.join(curr, "mimetype")):
+                epub_root = curr
+                break
+            curr = os.path.dirname(curr)
+
+    if epub_root:
+        from ._common import find_opf
+        opf_file = find_opf(epub_root)
+        if opf_file and os.path.exists(opf_file):
+            try:
+                with open(opf_file, "r", encoding="utf-8") as opf_f:
+                    opf_soup = BeautifulSoup(opf_f.read(), "xml")
+                    lang_tag = opf_soup.find(["dc:language", "language"])
+                    if lang_tag and lang_tag.get_text(strip=True):
+                        expected_lang = lang_tag.get_text(strip=True).strip().lower()
+            except Exception:
+                pass
+
+    # 2. Fallback to file_details.get("language") / DB
+    if not expected_lang:
+        expected_lang = (file_details.get("language") or "").strip().lower()
+
+    folder_name = file_details.get("folder_name")
+    if not expected_lang and folder_name:
+        try:
+            from app.core.database import SessionLocal
+            from app.domains.post_prod.epub_validator.models import EvProject
+            db = SessionLocal()
+            try:
+                proj = db.query(EvProject).filter(EvProject.folder_name == folder_name).first()
+                if proj and proj.language:
+                    expected_lang = proj.language.strip().lower()
+            finally:
+                db.close()
+        except Exception:
+            pass
+
+    # 3. Fallback to rule_config if provided
+    config = rule_config.get("rule_config") if rule_config else None
+    if not expected_lang and config and "expected_lang" in config:
+        expected_lang = config["expected_lang"].strip().lower()
+
+    # Default to "en" if nothing found
+    if not expected_lang:
+        expected_lang = "en"
+
+    # Normalize expected lang (e.g. 'de-DE' -> 'de')
+    norm_expected = expected_lang
+    if "-" in norm_expected:
+        norm_expected = norm_expected.split("-")[0]
+    if "_" in norm_expected:
+        norm_expected = norm_expected.split("_")[0]
+
+    lang = (html_tag.get("lang") or "").strip()
+    xml_lang = (html_tag.get("xml:lang") or "").strip()
+
     def get_element_info(el):
         s = str(el)
         end = s.find('>')
         extract = s[:end+1] if end != -1 else s
-        
+
         idx = html_text.find(extract)
         if idx != -1:
             line = html_text.count('\n', 0, idx) + 1
@@ -303,30 +359,62 @@ def validate_html_language_declaration(file_details, rule_config=None):
         return line, extract
 
     line, extract = get_element_info(html_tag)
-    
+
+    # Check if either lang or xml:lang attribute is missing
     if not lang or not xml_lang:
+        missing_attrs = []
+        if not lang:
+            missing_attrs.append(f'lang="{expected_lang}"')
+        if not xml_lang:
+            missing_attrs.append(f'xml:lang="{expected_lang}"')
+
         issue = {
             "type": "missing_language_declaration",
-            "message": f"<html> must declare both lang=\"{expected_lang}\" and xml:lang=\"{expected_lang}\".",
+            "message": (
+                f"<html> element must declare both lang=\"{expected_lang}\" and xml:lang=\"{expected_lang}\" "
+                f"matching OPF package language. Missing: {', '.join(missing_attrs)}."
+            ),
             "category": "Error",
-            "file_path": file_details.get("relative_path"),
+            "file_path": file_details.get("relative_path") or file_details.get("file_name"),
             "extract": extract
         }
-        if line: issue["line_number"] = line
+        if line:
+            issue["line_number"] = line
         issues.append(issue)
     else:
-        if lang != expected_lang or xml_lang != expected_lang:
+        # Check if values match OPF language (exact match or normalized code match)
+        lang_norm = lang.lower()
+        if "-" in lang_norm:
+            lang_norm = lang_norm.split("-")[0]
+        if "_" in lang_norm:
+            lang_norm = lang_norm.split("_")[0]
+
+        xml_lang_norm = xml_lang.lower()
+        if "-" in xml_lang_norm:
+            xml_lang_norm = xml_lang_norm.split("-")[0]
+        if "_" in xml_lang_norm:
+            xml_lang_norm = xml_lang_norm.split("_")[0]
+
+        lang_mismatch = (lang.lower() != expected_lang.lower() and lang_norm != norm_expected)
+        xml_lang_mismatch = (xml_lang.lower() != expected_lang.lower() and xml_lang_norm != norm_expected)
+
+        if lang_mismatch or xml_lang_mismatch:
             issue = {
                 "type": "invalid_language_declaration",
-                "message": f"<html> language must be \"{expected_lang}\". Found lang=\"{lang}\" and xml:lang=\"{xml_lang}\".",
+                "message": (
+                    f"<html> language must match OPF package language \"{expected_lang}\". "
+                    f"Found lang=\"{lang}\" and xml:lang=\"{xml_lang}\"."
+                ),
                 "category": "Error",
-                "file_path": file_details.get("relative_path"),
+                "file_path": file_details.get("relative_path") or file_details.get("file_name"),
                 "extract": extract
             }
-            if line: issue["line_number"] = line
+            if line:
+                issue["line_number"] = line
             issues.append(issue)
 
     return {"issues_count": len(issues), "issues": issues}
+
 
 @rule("XHTML004")
 def validate_title_element(book_details, rule_config=None):
@@ -1264,8 +1352,17 @@ def validate_utf8_and_entities(file_details, rule_config=None):
             }]}
 
     # 3. Check for disallowed entities: decimal, hexadecimal, named entities
+    from ._common import get_book_language
+    detected_lang = get_book_language(file_details)
+    is_french = (detected_lang == "fr" or detected_lang.startswith("fr_") or detected_lang.startswith("fr-"))
+
     cfg = (rule_config.get("rule_config") if rule_config and isinstance(rule_config, dict) and "rule_config" in rule_config else rule_config) or {}
-    allowed_list = cfg.get("allowed_entities") or ["&amp;", "&lt;", "&gt;", "&#8617;"]
+    allowed_list = list(cfg.get("allowed_entities") or ["&amp;", "&lt;", "&gt;", "&#8617;"])
+    
+    # In French texts, &nbsp; is allowed
+    if is_french and "&nbsp;" not in allowed_list:
+        allowed_list.append("&nbsp;")
+
     allowed_entities = {e.lower() for e in allowed_list}
 
     entity_pattern = re.compile(r'&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z0-9]+);')
@@ -1320,4 +1417,205 @@ def validate_utf8_and_entities(file_details, rule_config=None):
             break
 
     return {"issues_count": len(issues), "issues": issues}
+
+
+@rule("BOD-PUNCT-001")
+def validate_punctuation_spaces(file_details, rule_config=None):
+    """
+    BOD-PUNCT-001: Punctuation space check for question marks and exclamation marks.
+    Rule requirements:
+    1. There should be no space characters in front of question (?) or exclamation (!) marks.
+    2. Exception for French texts:
+       - In French, non-breaking space (nbsp / \u00A0 / \u202F) is required before ? and !.
+       - Normal space (' ') is NOT allowed before ? or ! in French.
+       - In French titles (document <title>, <h1>-<h6>, or elements with title classes),
+         &nbsp; is allowed ONLY before question (?) or exclamation (!) marks;
+         it must not be used elsewhere in French titles, and normal space is strictly forbidden before ? or !.
+    """
+    import re
+    from bs4 import BeautifulSoup
+    from app.domains.post_prod.epub_validator.validators.nav import get_book_language
+
+    full_path = file_details.get("full_path") or ""
+    file_name = file_details.get("file_name") or os.path.basename(full_path)
+    rel_path = file_details.get("relative_path") or file_name
+
+    if not full_path or not os.path.exists(full_path):
+        return {"issues_count": 0, "issues": []}
+
+    try:
+        with open(full_path, "r", encoding="utf-8") as f:
+            raw_content = f.read()
+    except Exception as e:
+        return {"issues_count": 1, "issues": [{
+            "type": "file_read_error",
+            "message": f"Could not read '{file_name}': {e}",
+            "category": "Error",
+            "file_path": rel_path,
+        }]}
+
+    soup = BeautifulSoup(raw_content, "html.parser")
+    rule_name = (rule_config.get("name") if rule_config and isinstance(rule_config, dict) else None) or "Punctuation Space Check"
+
+    # Detect language using common helper
+    lang_code = get_book_language(file_details, soup=soup)
+    is_french = (lang_code == "fr")
+
+    # Unwrap inline styling tags to prevent text fragmentation while preserving structure
+    body = soup.find("body") or soup
+    for tag in body.find_all(["span", "em", "strong", "b", "i", "u", "small", "big", "font", "strike", "del", "ins", "mark", "cite", "abbr", "time", "code"]):
+        tag.unwrap()
+    if hasattr(body, "smooth"):
+        body.smooth()
+
+    lines = raw_content.splitlines()
+
+    def _get_line_number(el, snippet):
+        line = getattr(el, "sourceline", None)
+        if not line and snippet:
+            for idx, l in enumerate(lines, 1):
+                if snippet in l:
+                    return idx
+        return line or 1
+
+    issues = []
+
+    # Collect elements to check: (element, is_title_or_heading)
+    elements_to_check = []
+
+    # Document <title>
+    doc_title = soup.find("title")
+    if doc_title:
+        elements_to_check.append((doc_title, True))
+
+    # Headings
+    for h in body.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
+        elements_to_check.append((h, True))
+
+    # Leaf text-holding block elements
+    for el in body.find_all(["p", "li", "td", "th", "caption", "div", "blockquote"]):
+        # Check if it has no nested block containers
+        if not el.find(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol", "blockquote"]):
+            # Check if this element is styled as a title/heading via class
+            el_classes = el.get("class", [])
+            if isinstance(el_classes, str):
+                el_classes = el_classes.split()
+            is_title_class = any("title" in c.lower() or "heading" in c.lower() for c in el_classes)
+            elements_to_check.append((el, is_title_class))
+
+    for el, is_title in elements_to_check:
+        text = el.get_text()
+        if not ("?" in text or "!" in text or "\u00A0" in text or "\u202F" in text):
+            continue
+
+        if not is_french:
+            # Non-French texts: There should be NO space characters in front of question or exclamation marks
+            for m in re.finditer(r"([ \t\u00A0\u202F\r\n]+)([?!])", text):
+                matched = m.group(0)
+                punct = m.group(2)
+                sp_chars = m.group(1)
+                is_nbsp = any(c in sp_chars for c in "\u00A0\u202F")
+                sp_desc = "non-breaking space (&nbsp;)" if is_nbsp else "space"
+
+                start_idx = max(0, m.start() - 25)
+                end_idx = min(len(text), m.end() + 25)
+                snippet = text[start_idx:end_idx].strip()
+                line_num = _get_line_number(el, snippet[:20] if snippet else matched)
+
+                # Faulty word + space + punctuation token (e.g. "wo ?") for exact code highlighting
+                pre_text = text[:m.start()]
+                pre_word = pre_text.split()[-1] if pre_text.split() else ""
+                faulty_token = f"{pre_word}{m.group(0)}" if pre_word else matched
+
+                issues.append({
+                    "rule_name": rule_name,
+                    "type": "unexpected_space_before_punctuation",
+                    "message": (
+                        f"Found {sp_desc} before '{punct}'. "
+                        f"There should be no space characters in front of question or exclamation marks."
+                    ),
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": line_num,
+                    "snippet": snippet,
+                    "extract": faulty_token,
+                })
+        else:
+            # French texts:
+            # 1. Normal space is NEVER allowed before ? or ! (must be non-breaking space &nbsp;)
+            for m in re.finditer(r"([ \t\r\n]+)([?!])", text):
+                punct = m.group(2)
+                start_idx = max(0, m.start() - 25)
+                end_idx = min(len(text), m.end() + 25)
+                snippet = text[start_idx:end_idx].strip()
+                line_num = _get_line_number(el, snippet[:20] if snippet else punct)
+
+                pre_text = text[:m.start()]
+                pre_word = pre_text.split()[-1] if pre_text.split() else ""
+                faulty_token = f"{pre_word}{m.group(0)}" if pre_word else m.group(0)
+
+                issues.append({
+                    "rule_name": rule_name,
+                    "type": "normal_space_before_french_punctuation",
+                    "message": (
+                        f"Found normal space before '{punct}' in French text. "
+                        f"Normal space is not allowed before question or exclamation marks in French; "
+                        f"a non-breaking space (&nbsp;) must be used instead."
+                    ),
+                    "category": "Error",
+                    "file_path": rel_path,
+                    "line_number": line_num,
+                    "snippet": snippet,
+                    "extract": faulty_token,
+                })
+
+            # 2. In French titles / headings:
+            if is_title:
+                # &nbsp; is allowed ONLY before Question or exclamation Marks in French Titles
+                for m in re.finditer(r"[\u00A0\u202F]", text):
+                    after = text[m.end():]
+                    if not (after.startswith("?") or after.startswith("!")):
+                        start_idx = max(0, m.start() - 25)
+                        end_idx = min(len(text), m.end() + 25)
+                        snippet = text[start_idx:end_idx].strip()
+                        line_num = _get_line_number(el, snippet[:20] if snippet else "nbsp")
+
+                        issues.append({
+                            "rule_name": rule_name,
+                            "type": "disallowed_nbsp_in_french_title",
+                            "message": (
+                                f"Non-breaking space (&nbsp;) found not preceding a question or exclamation mark in French title. "
+                                f"In French titles, &nbsp; is allowed only before question or exclamation marks."
+                            ),
+                            "category": "Error",
+                            "file_path": rel_path,
+                            "line_number": line_num,
+                            "snippet": snippet,
+                            "extract": str(el)[:150],
+                        })
+
+                # Missing &nbsp; before ? or ! (i.e. punctuation directly attached without &nbsp;)
+                for m in re.finditer(r"([^ \t\r\n\u00A0\u202F?!])([?!])", text):
+                    punct = m.group(2)
+                    start_idx = max(0, m.start() - 25)
+                    end_idx = min(len(text), m.end() + 25)
+                    snippet = text[start_idx:end_idx].strip()
+                    line_num = _get_line_number(el, snippet[:20] if snippet else punct)
+
+                    issues.append({
+                        "rule_name": rule_name,
+                        "type": "missing_nbsp_before_french_punctuation",
+                        "message": (
+                            f"Missing non-breaking space (&nbsp;) before '{punct}' in French title. "
+                            f"In French titles, &nbsp; must be used before question or exclamation marks."
+                        ),
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": line_num,
+                        "snippet": snippet,
+                        "extract": str(el)[:150],
+                    })
+
+    return {"issues_count": len(issues), "issues": issues}
+
 

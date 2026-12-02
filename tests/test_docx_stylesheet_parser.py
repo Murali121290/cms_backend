@@ -121,7 +121,7 @@ def test_parse_mock_ama_docx():
     assert "6" in ce  # Percentage
     assert ce["6"]["option"] == 1  # 10% closed
     assert "5" in ce  # Temperature
-    assert ce["5"]["option"] == 5  # Dual °C and °F
+    assert ce["5"]["option"] == 1  # "5 °C (spaced out) 10 °F": spaced degree (°F is not given in parentheses)
     assert "13" in ce  # Numbers
     assert ce["13"]["option"] == 1  # 0 to 9 spelled
     assert "14" in ce  # Ranges
@@ -164,6 +164,26 @@ def test_parse_mock_apa_docx():
     assert ce["6"]["option"] == 2  # spaced percent
     assert ce["5"]["option"] == 2  # closed °C
     assert ce["14"]["option"] == 1  # en-dash
+
+
+def test_parse_docx_matched_ce_rules_pydantic_schema_validation():
+    from app import schemas_v2
+
+    parser = DocxStylesheetParser()
+    raw_docx = create_mock_editorial_docx(
+        title="Virology Manual",
+        author="Dr. Test",
+        edition="1e",
+        manual="AMA, 11e",
+    )
+    res = parser.parse(raw_docx)
+    # Ensure all matched_ce_rules keys are strings (preventing 422 validation errors)
+    for k in res["matched_ce_rules"].keys():
+        assert isinstance(k, str), f"Key {k} is not a string!"
+
+    # Verify Pydantic V2 schema instantiates without validation error
+    parsed_model = schemas_v2.DocxStylesheetParseResponse(**res)
+    assert len(parsed_model.matched_ce_rules) > 0
 
 
 def test_empty_or_plain_docx():

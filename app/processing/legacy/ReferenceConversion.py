@@ -481,12 +481,12 @@ def _write_styled_runs(para, segments: List[Tuple[str, Optional[str]]], doc=None
                     
         elif opcode == 'delete':
             deleted_chunk = original_text[i1:i2]
-            add_tracked_deletion(para, deleted_chunk, doc=doc, author="S4C Reference Converter")
+            add_tracked_deletion(para, deleted_chunk, doc=doc, author="S4c_Reference")
             
         elif opcode in ('insert', 'replace'):
             if opcode == 'replace':
                 deleted_chunk = original_text[i1:i2]
-                add_tracked_deletion(para, deleted_chunk, doc=doc, author="S4C Reference Converter")
+                add_tracked_deletion(para, deleted_chunk, doc=doc, author="S4c_Reference")
                 
             segment_text = new_full_text[j1:j2]
             segment_styles = style_map[j1:j2]
@@ -501,7 +501,7 @@ def _write_styled_runs(para, segments: List[Tuple[str, Optional[str]]], doc=None
                         if style:
                             _ensure_style(doc, styles, style)
                         try:
-                            add_tracked_text(para, chunk, style=style, author="S4C Reference Converter", doc=doc)
+                            add_tracked_text(para, chunk, style=style, author="S4c_Reference", doc=doc)
                         except Exception:
                             para.add_run(chunk)
                     chunk_start = k
@@ -541,11 +541,11 @@ def _set_paragraph_text(para, text: str, doc=None, original_text: str = None, is
             if opcode == 'equal':
                 para.add_run(text[j1:j2])
             elif opcode == 'delete':
-                add_tracked_deletion(para, original_text[i1:i2], author="S4C Reference Converter", doc=doc)
+                add_tracked_deletion(para, original_text[i1:i2], author="S4c_Reference", doc=doc)
             elif opcode in ('insert', 'replace'):
                 if opcode == 'replace':
-                    add_tracked_deletion(para, original_text[i1:i2], author="S4C Reference Converter", doc=doc)
-                add_tracked_text(para, text[j1:j2], author="S4C Reference Converter", doc=doc)
+                    add_tracked_deletion(para, original_text[i1:i2], author="S4c_Reference", doc=doc)
+                add_tracked_text(para, text[j1:j2], author="S4c_Reference", doc=doc)
     except ImportError:
         para.add_run(text)
 

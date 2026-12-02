@@ -164,6 +164,11 @@ def run_epub_validation_task(
             progress_callback=_write_progress,
         )
 
+        # Flag ignored issues in the result before saving and returning
+        from app.domains.post_prod.epub_validator.router import _flag_ignored_issues
+        if isinstance(result, dict):
+            result = _flag_ignored_issues(folder_name, result)
+
         # Save result to DB
         db = SessionLocal()
         try:
@@ -189,10 +194,9 @@ def run_epub_validation_task(
         raise
 
 @celery_app.task(bind=True, acks_late=True, name="app.core.worker.run_xml_conversion_celery_task")
-def run_xml_conversion_celery_task(self, history_id: int):
+def run_xml_conversion_celery_task(self, project_id: int, job_id: int | None = None):
     """
     Background Celery task for XML Conversion.
     """
     from app.domains.post_prod.xml_conversion.tasks import run_xml_conversion_pipeline
-    run_xml_conversion_pipeline(history_id)
-    return {"status": "completed", "history_id": history_id}
+    return run_xml_conversion_pipeline(project_id, job_id)

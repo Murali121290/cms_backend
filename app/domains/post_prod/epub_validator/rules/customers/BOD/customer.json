@@ -38,10 +38,206 @@
       "category": "Structure Check"
     },
     {
+      "id": "NAV001",
+      "name": "NAV TOC Link Check",
+      "target_path": "OEBPS",
+      "enabled": false,
+      "file_name_pattern": "nav.xhtml",
+      "rule_config": {
+        "skip_heading_file_patterns": [
+          "*impressum*.xhtml",
+          "*copyright*.xhtml",
+          "*kolofon*.xhtml",
+          "*colophon*.xhtml",
+          "*valmistusmerkinnat*.xhtml",
+          "*valmistusmerkinnät*.xhtml",
+          "*valmistus*merkinn*.xhtml",
+          "*pie*de*imprenta*.xhtml",
+          "*imprenta*.xhtml",
+          "*pe*de*imprensa*.xhtml",
+          "*pé*de*imprensa*.xhtml",
+          "*imprensa*.xhtml",
+          "*kolofonside*.xhtml",
+          "*page*de*copyright*.xhtml",
+          "*drets*autor*.xhtml",
+          "*drets*d*autor*.xhtml"
+        ]
+      },
+      "category": "Navigation Check"
+    },
+    {
+      "id": "BOD-COV-009",
+      "name": "Cover image entry should not be included in TOC",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "nav.xhtml",
+        "toc.ncx"
+      ],
+      "enabled": true,
+      "rule_config": {
+        "forbidden_titles": [
+          "Cover"
+        ],
+        "forbidden_file_patterns": [
+          "*cover*.xhtml",
+          "*cover*.html",
+          "00_cover*.xhtml",
+          "a_cover*.xhtml"
+        ]
+      },
+      "category": "Navigation Check"
+    },
+    {
+      "id": "NAV005",
+      "name": "Page List Link Check",
+      "target_path": "OEBPS",
+      "enabled": false,
+      "file_name_pattern": "nav.xhtml",
+      "category": "Navigation Check"
+    },
+    {
+      "id": "COM-NCX-001",
+      "name": "toc.ncx navPoint Check",
+      "target_path": "OEBPS",
+      "file_name_pattern": "toc.ncx",
+      "enabled": true,
+      "rule_config": {
+        "max_navpoints": 100
+      },
+      "category": "TOC Check"
+    },
+    {
+      "id": "COM-NCX-002",
+      "name": "toc.ncx pageTarget Check",
+      "target_path": "OEBPS",
+      "file_name_pattern": "toc.ncx",
+      "enabled": true,
+      "category": "TOC Check"
+    },
+    {
+      "id": "COM-NCX-005",
+      "name": "toc.ncx pageTarget Link and Text Check",
+      "target_path": "OEBPS",
+      "file_name_pattern": "toc.ncx",
+      "enabled": false,
+      "category": "TOC Check"
+    },
+    {
       "id": "BOD-FN-001",
       "name": "Do not use unicode in file names",
       "scope": "book",
       "enabled": true,
+      "category": "Structure Check"
+    },
+    {
+      "id": "BOD-FN-002",
+      "name": "HTML files naming convention check",
+      "scope": "book",
+      "enabled": true,
+      "rule_config": {
+        "frontmatter_titles_by_language": {
+          "English": [
+            "Title Page",
+            "Copyright",
+            "Table of Contents",
+            "Epigraph",
+            "Dedication",
+            "Acknowledge ments",
+            "Cover"
+          ],
+          "German": [
+            "Titelseite",
+            "Impressum",
+            "Inhaltsverzeichnis",
+            "Inhalt",
+            "Motto",
+            "Widmung",
+            "Danksagung"
+          ],
+          "French": [
+            "Page de titre",
+            "Page de copyright",
+            "Sommaire",
+            "Epigraphe",
+            "Dédicace"
+          ],
+          "Danish": [
+            "Titelside",
+            "Kolofon",
+            "Indholdsforteg nelse",
+            "Epigraf",
+            "Dedikation"
+          ],
+          "Swedish": [
+            "Titelsida",
+            "Impressum",
+            "Innehållsförteckning",
+            "Motto",
+            "Dedikation",
+            "Tackord"
+          ],
+          "Finnish": [
+            "Nimiösivu",
+            "Valmistus merkinnät",
+            "Sisällysluettelo",
+            "Motto",
+            "Omistuskirjoitus",
+            "Kiitokset"
+          ],
+          "Italian": [
+            "Frontespizio",
+            "Colophon",
+            "Indice",
+            "Motto",
+            "Dedica"
+          ],
+          "Spanish": [
+            "Portada",
+            "Pie de Imprenta",
+            "Indice",
+            "Lema",
+            "Dedicación",
+            "Agradecimiento"
+          ],
+          "Portuguese": [
+            "Frontispício",
+            "Pé-de-Imprensa",
+            "Índice",
+            "Epígrafe",
+            "Dedicatória"
+          ],
+          "Norwegian": [
+            "Tittelside",
+            "Kolofonside",
+            "Innholdsfortegnelse",
+            "Epigraf",
+            "Dedikasjon"
+          ],
+          "Dutch": [
+            "Titelpagina",
+            "Copyright",
+            "Inhoudsopgave",
+            "Epigraaf",
+            "Opdracht"
+          ],
+          "Catalan": [
+            "Portada",
+            "Drets d’autor",
+            "Índex",
+            "Epígraf",
+            "Dedicatòria",
+            "Agraïments"
+          ],
+          "Valencian": [
+            "Portada",
+            "Drets d’autor",
+            "Índex",
+            "Epígraf",
+            "Dedicatòria",
+            "Agraïments"
+          ]
+        }
+      },
       "category": "Structure Check"
     },
     {
@@ -71,12 +267,208 @@
       "category": "Structure Check"
     },
     {
+      "id": "BOD-FM-002",
+      "name": "Standard ToC format should be followed for the front matter (ToC must be placed before chapters)",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "*.opf",
+        "nav.xhtml",
+        "toc.ncx"
+      ],
+      "enabled": true,
+      "rule_config": {
+        "toc_file_patterns": [
+          "*inhalt*.xhtml",
+          "*inhaltsverzeichnis*.xhtml",
+          "*toc*.xhtml",
+          "table_of_content.xhtml",
+          "*_contents*.xhtml",
+          "*sommaire*.xhtml",
+          "*indice*.xhtml",
+          "*index*.xhtml"
+        ],
+        "first_chapter_patterns": [
+          "01_*.xhtml",
+          "01-*.xhtml",
+          "01.*.xhtml",
+          "*01*.xhtml"
+        ]
+      },
+      "category": "Navigation Check"
+    },
+    {
+      "id": "BOD-TOC-001",
+      "name": "Terms should be consistent for all tocs in nav and ncx",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "nav.xhtml",
+        "toc.ncx"
+      ],
+      "enabled": true,
+      "rule_config": {
+        "toc_file_patterns": [
+          "*inhalt*.xhtml",
+          "*inhaltsverzeichnis*.xhtml",
+          "*toc*.xhtml",
+          "table_of_content.xhtml",
+          "*_contents*.xhtml",
+          "*sommaire*.xhtml",
+          "*indice*.xhtml",
+          "*index*.xhtml"
+        ],
+        "toc_titles_by_language": {
+          "en": [
+            "Table of Contents",
+            "Contents"
+          ],
+          "de": [
+            "Inhaltsverzeichnis",
+            "Inhalt"
+          ],
+          "fr": [
+            "Sommaire"
+          ],
+          "da": [
+            "Indholdsfortegnelse",
+            "Indholdsforteg nelse"
+          ],
+          "sv": [
+            "Innehållsförteckning"
+          ],
+          "fi": [
+            "Sisällysluettelo"
+          ],
+          "it": [
+            "Indice"
+          ],
+          "es": [
+            "Indice"
+          ],
+          "pt": [
+            "Índice"
+          ],
+          "no": [
+            "Innholdsfortegnelse"
+          ],
+          "nl": [
+            "Inhoudsopgave"
+          ],
+          "ca": [
+            "Índex"
+          ],
+          "va": [
+            "Índex"
+          ]
+        }
+      },
+      "category": "TOC Check"
+    },
+    {
+      "id": "BOD-LM-001",
+      "name": "Check landmark navigation in nav.xhtml",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "nav.xhtml",
+        "nav.html"
+      ],
+      "enabled": true,
+      "rule_config": {
+        "toc_titles_by_language": {
+          "en": [
+            "Table of Contents",
+            "Contents"
+          ],
+          "de": [
+            "Inhaltsverzeichnis",
+            "Inhalt"
+          ],
+          "fr": [
+            "Sommaire"
+          ],
+          "da": [
+            "Indholdsfortegnelse",
+            "Indholdsforteg nelse"
+          ],
+          "sv": [
+            "Innehållsförteckning"
+          ],
+          "fi": [
+            "Sisällysluettelo"
+          ],
+          "it": [
+            "Indice"
+          ],
+          "es": [
+            "Indice"
+          ],
+          "pt": [
+            "Índice"
+          ],
+          "no": [
+            "Innholdsfortegnelse"
+          ],
+          "nl": [
+            "Inhoudsopgave"
+          ],
+          "ca": [
+            "Índex"
+          ],
+          "va": [
+            "Índex"
+          ]
+        },
+        "bodymatter_titles_by_language": {
+          "en": [
+            "Start of Text"
+          ],
+          "de": [
+            "Textbeginn"
+          ],
+          "fr": [
+            "Début du texte"
+          ],
+          "da": [
+            "Tekstbegyndelse"
+          ],
+          "sv": [
+            "Textens inledning"
+          ],
+          "fi": [
+            "Tekstin alku"
+          ],
+          "it": [
+            "Inizio del Testo"
+          ],
+          "es": [
+            "Inicio del Texto"
+          ],
+          "pt": [
+            "Início do texto"
+          ],
+          "no": [
+            "Tekstbegynnelse"
+          ],
+          "nl": [
+            "Begin van de tekst"
+          ],
+          "ca": [
+            "Inici del text"
+          ],
+          "va": [
+            "Inici del text"
+          ]
+        }
+      },
+      "category": "Navigation Check"
+    },
+    {
       "id": "BOD-COPY-001",
       "name": "The copyright page must be placed as last page of the ePub file",
       "target_path": "OEBPS",
       "file_name_pattern": [
         "nav.xhtml",
-        "toc.ncx"
+        "toc.ncx",
+        "*.opf"
       ],
       "enabled": true,
       "rule_config": {
@@ -106,7 +498,19 @@
         "*impressum*.xhtml",
         "*copyright*.xhtml",
         "*kolofon*.xhtml",
-        "*colophon*.xhtml"
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml"
       ],
       "enabled": true,
       "rule_config": {
@@ -132,7 +536,19 @@
         "*impressum*.xhtml",
         "*copyright*.xhtml",
         "*kolofon*.xhtml",
-        "*colophon*.xhtml"
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml"
       ],
       "enabled": true,
       "category": "Copyright Check"
@@ -145,17 +561,29 @@
         "*impressum*.xhtml",
         "*copyright*.xhtml",
         "*kolofon*.xhtml",
-        "*colophon*.xhtml"
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml"
       ],
       "enabled": true,
       "rule_config": {
         "expected_statement_by_language": {
           "de": "Die automatisierte Analyse des Werkes, um daraus Informationen insbesondere über Muster, Trends und Korrelationen gemäß § 44b UrhG („Text und Data Mining“) zu gewinnen, ist untersagt.",
           "ch": "Die automatisierte Analyse des Werkes, um daraus Informationen insbesondere über Muster, Trends und Korrelationen („Text und Data Mining“) zu gewinnen, ist untersagt.",
-          "da": "Den automatiserede analyse af et værk med henblik på at indhente oplysninger, især om mønstre, tendenser og sammenhænge (”Text and Datamining”) er forbudt.",
+          "dk": "Den automatiserede analyse af et værk med henblik på at indhente oplysninger, især om mønstre, tendenser og sammenhænge (”Text and Datamining”) er forbudt.",
           "fi": "Työn automaattinen analysointi tietojen saamiseksi erityisesti kuvioista, suuntauksista ja korrelaatioista (”tekstin ja tietojen hakeminen”) on kielletty.",
           "fr": "L’analyse automatique du travail, pour obtenir des informations, notamment sur les motifs, les tendances et les corrélations («data and text mining») est interdite.",
-          "sv": "Automatiserad teknik vilken används för att analysera text och data i digital form i syfte att generera information, enligt 15a, 15b och 15c §§ upphovsrättslagen (text- och datautvinning), är förbjuden.",
+          "se": "Automatiserad teknik vilken används för att analysera text och data i digital form i syfte att generera information, enligt 15a, 15b och 15c §§ upphovsrättslagen (text- och datautvinning), är förbjuden.",
           "es": "El análisis automatizado del trabajo para obtener información en particular sobre patrones, tendencias y correlaciones („minería de datos y textos“) está prohibido.",
           "no": "Automatisert analyse av verket for å innhente informasjon, særlig om mønstre, trender og sammenhenger („tekst- og datautvinning“) er forbudt."
         }
@@ -170,31 +598,31 @@
         "*impressum*.xhtml",
         "*copyright*.xhtml",
         "*kolofon*.xhtml",
-        "*colophon*.xhtml"
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml"
       ],
       "enabled": true,
       "rule_config": {
         "expected_publisher_by_language": {
           "de": "Herstellung und Verlag:",
           "ch": "Herstellung und Verlag:",
-          "da": [
-            "Forlag:",
-            "Fremstilling:"
-          ],
-          "fi": [
-            "Kustantaja:",
-            "Valmistaja:"
-          ],
+          "dk": "Forlag: BoD · Books on Demand GmbH, Hellerup, Danmark",
+          "fi": "Kustantaja: BoD · Books on Demand GmbH, Helsinki, Suomi",
           "fr": "Édition et impression :",
-          "sv": [
-            "Förlag:",
-            "Produktion:"
-          ],
+          "se": "Förlag: BoD · Books on Demand, Stockholm, Sverige",
           "es": "Producción y editorial:",
-          "no": [
-            "Forlag:",
-            "Produksjon:"
-          ]
+          "no": "Forlag:"
         }
       },
       "category": "Copyright Check"
@@ -207,31 +635,55 @@
         "*impressum*.xhtml",
         "*copyright*.xhtml",
         "*kolofon*.xhtml",
-        "*colophon*.xhtml"
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml"
       ],
       "enabled": true,
       "rule_config": {
         "expected_publisher_address_by_language": {
-          "de": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg",
-          "ch": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Deutschland",
-          "da": [
-            "BoD · Books on Demand GmbH, Hellerup, Danmark",
-            "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamborg, Tyskland"
-          ],
-          "fi": [
-            "BoD · Books on Demand GmbH, Helsinki, Suomi",
-            "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Saksa"
-          ],
-          "fr": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Allemagne",
-          "sv": [
-            "BoD · Books on Demand, Stockholm, Sverige",
-            "BoD · Books on Demand, Hamburg, Tyskland"
-          ],
-          "es": "BoD · Books on Demand GmbH Überseering 33, 22297 Hamburgo, Alemania",
-          "no": [
-            "BoD · Books on Demand, Oslo, Norge",
-            "BoD · Books on Demand, Überseering 33, 22297 Hamburg, Tyskland"
-          ]
+          "de": {
+            "address": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg",
+            "url": "http://www.bod.de"
+          },
+          "ch": {
+            "address": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Deutschland",
+            "url": "http://www.bod.ch/"
+          },
+          "dk": {
+            "address": "Fremstilling: BoD · Books on Demand GmbH, Überseering 33, 22297 Hamborg, Tyskland",
+            "url": "http://www.bod.dk"
+          },
+          "fi": {
+            "address": "Valmistaja: BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Saksa",
+            "url": "http://www.bod.fi"
+          },
+          "fr": {
+            "address": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Allemagne",
+            "url": "http://www.bod.fr"
+          },
+          "se": {
+            "address": "Produktion: BoD · Books on Demand, Hamburg, Tyskland",
+            "url": "http://www.bod.se"
+          },
+          "es": {
+            "address": "BoD · Books on Demand GmbH Überseering 33, 22297 Hamburgo, Alemania",
+            "url": "https://www.bod.com.es/"
+          },
+          "no": {
+            "address": "BoD · Books on Demand, Oslo, Norge Produksjon: BoD · Books on Demand, Überseering 33, 22297 Hamburg, Tyskland",
+            "url": "https://www.bod.no/"
+          }
         }
       },
       "category": "Copyright Check"
@@ -244,7 +696,19 @@
         "*impressum*.xhtml",
         "*copyright*.xhtml",
         "*kolofon*.xhtml",
-        "*colophon*.xhtml"
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml"
       ],
       "enabled": true,
       "category": "Copyright Check"
@@ -257,7 +721,19 @@
         "*impressum*.xhtml",
         "*copyright*.xhtml",
         "*kolofon*.xhtml",
-        "*colophon*.xhtml"
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml"
       ],
       "enabled": true,
       "category": "Copyright Check"
@@ -270,14 +746,73 @@
         "*impressum*.xhtml",
         "*copyright*.xhtml",
         "*kolofon*.xhtml",
-        "*colophon*.xhtml"
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml"
       ],
       "enabled": true,
       "category": "Copyright Check"
     },
     {
+      "id": "BOD-PRICE-001",
+      "name": "Price symbol check (Euro / Dollar / Pound)",
+      "target_path": "OEBPS/xhtml",
+      "file_name_pattern": [
+        "*impressum*.xhtml",
+        "*copyright*.xhtml",
+        "*kolofon*.xhtml",
+        "*colophon*.xhtml",
+        "*valmistusmerkinnat*.xhtml",
+        "*valmistusmerkinnät*.xhtml",
+        "*valmistus*merkinn*.xhtml",
+        "*pie*de*imprenta*.xhtml",
+        "*imprenta*.xhtml",
+        "*pe*de*imprensa*.xhtml",
+        "*pé*de*imprensa*.xhtml",
+        "*imprensa*.xhtml",
+        "*kolofonside*.xhtml",
+        "*page*de*copyright*.xhtml",
+        "*drets*autor*.xhtml",
+        "*drets*d*autor*.xhtml",
+        "*about*author*.xhtml",
+        "*About*Author*.xhtml",
+        "*uber*die*autor*.xhtml",
+        "*ber*die*autor*.xhtml",
+        "*ber*den*autor*.xhtml",
+        "*Die*Autoren*.xhtml",
+        "*die*autoren*.xhtml",
+        "*author*.xhtml",
+        "*Author*.xhtml",
+        "*autor*.xhtml",
+        "*Autor*.xhtml"
+      ],
+      "enabled": true,
+      "rule_config": {
+        "price_regex": "(?:[€$£]|&euro;|&pound;|&dollar;|\\b(?:EUR|USD|GBP)\\b)\\s*\\d+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?\\s*(?:[€$£]|&euro;|&pound;|&dollar;|\\b(?:EUR|USD|GBP)\\b)|[€$£]"
+      },
+      "category": "Copyright Check"
+    },
+    {
       "id": "XHTML001",
       "name": "XHTML Syntax Check",
+      "target_path": "OEBPS/xhtml",
+      "file_name_pattern": "*.xhtml",
+      "enabled": true,
+      "category": "XHTML Check"
+    },
+    {
+      "id": "XHTML003",
+      "name": "Declare language on all content pages (matching OPF language)",
       "target_path": "OEBPS/xhtml",
       "file_name_pattern": "*.xhtml",
       "enabled": true,
@@ -300,6 +835,35 @@
       "rule_config": {
         "max_file_size_mb": 30
       },
+      "category": "XHTML Check"
+    },
+    {
+      "id": "BOD-TAB-001",
+      "name": "Table row length, cell length, and column count check",
+      "target_path": "OEBPS/xhtml",
+      "file_name_pattern": "*.xhtml",
+      "enabled": true,
+      "rule_config": {
+        "max_row_chars": 40,
+        "max_cell_chars": 30,
+        "max_columns": 4
+      },
+      "category": "XHTML Check"
+    },
+    {
+      "id": "BOD-PUNCT-001",
+      "name": "No space characters in front of question or exclamation marks check",
+      "target_path": "OEBPS/xhtml",
+      "file_name_pattern": "*.xhtml",
+      "enabled": true,
+      "category": "XHTML Check"
+    },
+    {
+      "id": "BOD-NOTE-001",
+      "name": "Non-numeric footnotes check",
+      "target_path": "OEBPS/xhtml",
+      "file_name_pattern": "*.xhtml",
+      "enabled": true,
       "category": "XHTML Check"
     },
     {
@@ -327,6 +891,25 @@
       "target_path": "OEBPS/css",
       "enabled": true,
       "file_name_pattern": "*.css",
+      "category": "CSS Check"
+    },
+    {
+      "id": "BOD-CSS-001",
+      "name": "Match EPUB CSS with BoD Standard CSS",
+      "target_path": "OEBPS/css",
+      "file_name_pattern": "*.css",
+      "enabled": true,
+      "rule_config": {
+        "master_css_file": "app/domains/post_prod/epub_validator/rules/customers/BOD/templates/bod_standard_v5_4.css",
+        "flag_modified": true,
+        "modified_severity": "Warning",
+        "flag_unmarked_additional": true,
+        "unmarked_severity": "Warning",
+        "flag_missing": true,
+        "missing_severity": "Error",
+        "flag_missing_semicolon": true,
+        "semicolon_severity": "Error"
+      },
       "category": "CSS Check"
     },
     {
@@ -518,7 +1101,7 @@
       "enabled": true,
       "rule_config": {
         "min_dimension": 850,
-        "max_pixels": 5600000,
+        "max_pixels": 3200000,
         "exclude_files": [
           "cover.jpg"
         ]
@@ -542,6 +1125,35 @@
       "category": "Image Check"
     },
     {
+      "id": "BOD-IMG-005",
+      "name": "All images must be JPG",
+      "target_path": "OEBPS/images",
+      "file_name_pattern": "*.*",
+      "rule_config": {
+        "allowed_extensions": [
+          ".jpg"
+        ],
+        "exclude_files": [
+          "cover.jpg"
+        ]
+      },
+      "enabled": true,
+      "category": "Image Check"
+    },
+    {
+      "id": "BOD-IMG-006",
+      "name": "Image captions must have the same alignment as the image and must be coded as instructed in BoD Standard CSS",
+      "target_path": "OEBPS/xhtml",
+      "file_name_pattern": "*.xhtml",
+      "rule_config": {
+        "exclude_files": [
+          "*cover*.xhtml"
+        ]
+      },
+      "enabled": true,
+      "category": "Image Check"
+    },
+    {
       "id": "COM-LINK-001",
       "name": "citations must be linked to the corresponding block",
       "target_path": "OEBPS/xhtml",
@@ -551,7 +1163,28 @@
         "*_[cC]h*.xhtml",
         "*[cC]hapter*.xhtml",
         "*[cC]hap*.xhtml",
-        "*[cC]h[0-9]*.xhtml"
+        "*[cC]h[0-9]*.xhtml",
+        "[0-9]*.xhtml",
+        "*_[kK]apitel*.xhtml",
+        "*[kK]apitel*.xhtml",
+        "*_[cC]hapitre*.xhtml",
+        "*[cC]hapitre*.xhtml",
+        "*_[lL]uku*.xhtml",
+        "*[lL]uku*.xhtml",
+        "*_[cC]apitolo*.xhtml",
+        "*[cC]apitolo*.xhtml",
+        "*_[cC]apítulo*.xhtml",
+        "*[cC]apítulo*.xhtml",
+        "*_[cC]apitulo*.xhtml",
+        "*[cC]apitulo*.xhtml",
+        "*_[kK]apittel*.xhtml",
+        "*[kK]apittel*.xhtml",
+        "*_[hH]oofdstuk*.xhtml",
+        "*[hH]oofdstuk*.xhtml",
+        "*_[cC]apítol*.xhtml",
+        "*[cC]apítol*.xhtml",
+        "*_[cC]apitol*.xhtml",
+        "*[cC]apitol*.xhtml"
       ],
       "include_mapped_chapters": true,
       "enabled": true,
@@ -565,12 +1198,109 @@
       "category": "Link Check"
     },
     {
+      "id": "BOD-PAGE-001",
+      "name": "Page reference arrow substitution and linking check",
+      "target_path": "OEBPS/xhtml",
+      "file_name_pattern": [
+        "*_[cC]hapter*.xhtml",
+        "*_[cC]hap*.xhtml",
+        "*_[cC]h*.xhtml",
+        "*[cC]hapter*.xhtml",
+        "*[cC]hap*.xhtml",
+        "*[cC]h[0-9]*.xhtml",
+        "[0-9]*.xhtml",
+        "*_[kK]apitel*.xhtml",
+        "*[kK]apitel*.xhtml",
+        "*_[cC]hapitre*.xhtml",
+        "*[cC]hapitre*.xhtml",
+        "*_[lL]uku*.xhtml",
+        "*[lL]uku*.xhtml",
+        "*_[cC]apitolo*.xhtml",
+        "*[cC]apitolo*.xhtml",
+        "*_[cC]apítulo*.xhtml",
+        "*[cC]apítulo*.xhtml",
+        "*_[cC]apitulo*.xhtml",
+        "*[cC]apitulo*.xhtml",
+        "*_[kK]apittel*.xhtml",
+        "*[kK]apittel*.xhtml",
+        "*_[hH]oofdstuk*.xhtml",
+        "*[hH]oofdstuk*.xhtml",
+        "*_[cC]apítol*.xhtml",
+        "*[cC]apítol*.xhtml",
+        "*_[cC]apitol*.xhtml",
+        "*[cC]apitol*.xhtml",
+        "*.xhtml"
+      ],
+      "enabled": true,
+      "category": "Link Check"
+    },
+    {
       "id": "TOC-MERGE-001",
       "name": "TOC Line Merge",
       "target_path": "OEBPS/xhtml",
       "file_name_pattern": "*Contents.xhtml",
       "enabled": true,
       "category": "TOC Check"
+    },
+    {
+      "id": "COM-META-001",
+      "name": "OPF dc:publisher = 'Books on Demand'",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "*.opf"
+      ],
+      "enabled": true,
+      "rule_config": {
+        "expected_publisher": "Books on Demand"
+      },
+      "category": "Metadata Check"
+    },
+    {
+      "id": "COM-META-002",
+      "name": "OPF dc:rights match Copyright string",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "*.opf"
+      ],
+      "enabled": true,
+      "rule_config": {
+        "expected_rights_pattern": "^©\\s*\\d{4}\\s+\\S+"
+      },
+      "category": "Metadata Check"
+    },
+    {
+      "id": "COM-META-003",
+      "name": "OPF Basic Metadata Presence",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "*.opf"
+      ],
+      "enabled": true,
+      "rule_config": {
+        "required_tags": [
+          "dc:title",
+          "dc:date",
+          "dc:identifier",
+          "dc:format",
+          "dc:type",
+          "dc:rights",
+          "dc:publisher",
+          "dc:language",
+          "dc:creator",
+          "dc:source"
+        ]
+      },
+      "category": "Metadata Check"
+    },
+    {
+      "id": "COM-META-015",
+      "name": "OPF dcterms:modified ISO timestamp check",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "*.opf"
+      ],
+      "enabled": true,
+      "category": "Metadata Check"
     },
     {
       "id": "COM-META-006",
@@ -774,13 +1504,23 @@
         "expected_value": "1"
       },
       "category": "Metadata Check"
+    },
+    {
+      "id": "BOD-FONT-001",
+      "name": "ibooks:specified-fonts metadata check",
+      "target_path": "OEBPS",
+      "file_name_pattern": [
+        "*.opf"
+      ],
+      "enabled": true,
+      "category": "Metadata Check"
     }
   ],
   "export": {
-    "filename_format": "{eisbn}_ePub_all.ePub"
+    "filename_format": "{eisbn}_1_ePub_all.ePub"
   },
   "upload": {
-    "filename_format": "{eisbn}_ePub_all.ePub"
+    "filename_format": "{eisbn}_1_ePub_all.ePub"
   },
   "category_order": [
     "STRUCTURE CHECK",

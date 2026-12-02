@@ -1,7 +1,7 @@
 """Create art_assessments table.
 
 Revision ID: 0068_art_assessments_table
-Revises: 0067_langedit_ignore_scope
+Revises: 0075_feedback_tickets
 Create Date: 2026-11-25 10:00:00.000000
 
 One row per parsed-or-generated Art Assessment artefact. Backs Phase 2 of the
@@ -18,7 +18,9 @@ import sqlalchemy as sa
 
 
 revision: str = "0068_art_assessments_table"
-down_revision: Union[str, Sequence[str], None] = "0067_langedit_ignore_scope"
+# Was "0067_langedit_ignore_scope", which was renamed to 0070_langedit_ignore_scope;
+# chained after the current main head so there is one head again.
+down_revision: Union[str, Sequence[str], None] = "0075_feedback_tickets"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

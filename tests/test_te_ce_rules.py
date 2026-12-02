@@ -33,8 +33,9 @@ def test_catalog_has_all_72_rules():
     workbook = [r for r in rules if r["sno"] < 92]
     house_style = [r for r in rules if r["sno"] >= 92]
     assert len(workbook) == 72
-    assert len(house_style) == 34  # ce_rules_extensions.NEW_RULES (92-125), off by default
-    assert all(not r["default_enabled"] for r in house_style)
+    assert len(house_style) == 52  # ce_rules_extensions.NEW_RULES (92-143), off by default
+    # except R138 Leading Zero and R141 Era, which took over detectors that were always on
+    assert all(not r["default_enabled"] for r in house_style if r["sno"] not in (138, 141))
     assert all(len(r["options"]) >= 3 for r in rules)
     assert all(len(r["forms"]) == len(r["options"]) for r in rules)
     assert {r["detectable"] for r in rules} <= {"auto", "flag", "manual"}
@@ -44,7 +45,7 @@ def test_default_config_applies_option_1():
     f = _findings()
     expected = {
         "5mg": "5 mg", "hours": "h", "37°C": "37 °C", "200 ML": "200 mL",
-        "25 percent": "25%", "10-15": "10–15", "-5": "−5", "º": "°",
+        "25 percent": "25%", "10-15 mg": "10–15 mg", "-5": "−5", "º": "°",
         "2 x 3": "2 × 3", "3": "three", "®": "",
     }
     for surface, replacement in expected.items():
@@ -64,7 +65,7 @@ def test_uk_house_style_stylesheet():
     annotate_with_stylesheet(findings, UK_HOUSE_STYLE_ROWS, ce_rules={"7": {"enabled": False}})
     by_surface = {f["surface"]: f for f in findings}
     assert by_surface["25 percent"]["replacement"] is None          # R6 Option 3 keeps "25 percent"
-    assert by_surface["10-15"]["replacement"] == "10 to 15"          # R14 Option 2
+    assert by_surface["10-15 mg"]["replacement"] == "10 to 15 mg"    # R14 Option 2 (one combined finding)
     assert by_surface["3"]["replacement"] is None                    # R13 Option 2 keeps numerals
     assert by_surface["®"]["replacement"] is None               # R43 Option 3 keeps the symbol
     assert by_surface["2 x 3"]["replacement"] is None                # R7 switched off
@@ -256,7 +257,10 @@ def test_leading_zero_and_fractions_options():
     
     f_zero = f_map[".5"]
     assert f_zero["option_replacements"]["1"] == "0.5"
-    assert f_zero["option_replacements"]["2"] is None
+    # R138 option 2 (APA) drops the zero only for values that cannot exceed 1; a dose keeps it
+    assert f_zero["option_replacements"]["2"] == "0.5"
+    r_zero = _findings("The correlation was r = 0.45 overall.")["0.45"]
+    assert r_zero["option_replacements"]["2"] == ".45"
 
     f_fract = f_map["½"]
     assert f_fract["option_replacements"]["1"] == "1/2"

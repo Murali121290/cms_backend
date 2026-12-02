@@ -709,6 +709,8 @@ def validate_copyright_publisher_address_by_language(file_details, rule_config=N
 
     p_tags = soup.find_all(["p", "div"])
     missing_items = []
+    cpytxt_tag_issues = []
+    matching_address_elements = []
 
     for item in expected_items:
         if not item:
@@ -719,15 +721,44 @@ def validate_copyright_publisher_address_by_language(file_details, rule_config=N
             p_text_norm = normalize_str(p.get_text(" ", strip=True))
             if norm_item in p_text_norm:
                 item_found = True
+                matching_address_elements.append(p)
+                # Validate tag and class: must be <p> with class="cpytxt"
+                p_classes = p.get("class", [])
+                if isinstance(p_classes, str):
+                    p_classes = p_classes.split()
+                p_classes_lower = [c.lower() for c in p_classes]
+
+                if p.name.lower() != "p" or "cpytxt" not in p_classes_lower:
+                    line_no = getattr(p, "sourceline", None) or 1
+                    cpytxt_tag_issues.append({
+                        "type": "invalid_copyright_publisher_tag",
+                        "message": f"Publisher address paragraph must be coded as <p class=\"cpytxt\">. Found <{p.name} class=\"{' '.join(p_classes)}\">.",
+                        "category": "Error",
+                        "file_path": rel_path,
+                        "line_number": line_no,
+                        "snippet": str(p)[:150],
+                        "extract": str(p)[:150],
+                    })
                 break
         if not item_found:
             missing_items.append(item)
 
+    # Check URL specifically inside the publisher address paragraph(s), NOT other links in the document
     url_matched = True
     found_urls = []
+    address_line_no = 1
+    address_snippet = ""
+
+    if matching_address_elements:
+        first_addr_p = matching_address_elements[0]
+        address_line_no = getattr(first_addr_p, "sourceline", None) or 1
+        address_snippet = str(first_addr_p)[:150]
+
     if expected_url_items:
         url_matched = False
-        for p in p_tags:
+        # Look ONLY inside the matching publisher address element(s)
+        search_elements = matching_address_elements if matching_address_elements else p_tags
+        for p in search_elements:
             for a_tag in p.find_all("a"):
                 href = a_tag.get("href", "")
                 if href:
@@ -751,17 +782,33 @@ def validate_copyright_publisher_address_by_language(file_details, rule_config=N
         })
     elif not url_matched and expected_url_items:
         expected_url_str = ", ".join(expected_url_items)
-        found_url_str = ", ".join(found_urls) if found_urls else "None"
+        if not found_urls:
+            message = (
+                f"Copyright publisher address URL link is missing. "
+                f"Publisher name in '{address_snippet or expected_address}' must be linked to '{expected_url_str}' "
+                f"(e.g., <a href=\"{expected_url_str}\">BoD · Books on Demand GmbH</a>)."
+            )
+            snippet = address_snippet or "Missing <a> link in publisher address"
+        else:
+            found_url_str = ", ".join(found_urls)
+            message = (
+                f"Copyright page publisher address URL is incorrect. "
+                f"Expected href='{expected_url_str}', but found href='{found_url_str}'"
+            )
+            snippet = f"Found: {found_url_str} (Expected: {expected_url_str})"
+
         issues.append({
-            "type": "missing_copyright_publisher_address",
-            "message": f"Copyright page publisher address URL is incorrect. Expected href='{expected_url_str}', but found href='{found_url_str}'",
+            "type": "missing_copyright_publisher_url",
+            "message": message,
             "category": "Error",
             "file_path": rel_path,
-            "line_number": 1,
-            "snippet": f"Found: {found_url_str} (Expected: {expected_url_str})",
+            "line_number": address_line_no,
+            "snippet": snippet,
             "expected_text": expected_url_str,
-            "extract": f"Expected URL: {expected_url_str}",
+            "extract": snippet,
         })
+    elif cpytxt_tag_issues:
+        issues.extend(cpytxt_tag_issues)
 
     return {"issues_count": len(issues), "issues": issues}
 
@@ -851,6 +898,18 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
     matched_exact = False
     found_unhyphenated_for_swedish = False
     found_hyphenated_for_others = False
+    found_line_num = 1
+    found_node = None
+
+    lines = content.splitlines()
+
+    def get_line_num_from_str(s):
+        if not s:
+            return 1
+        for idx, l in enumerate(lines, 1):
+            if s in l:
+                return idx
+        return 1
 
     # Also detect if opposite hyphenation format was used
     alt_hyphen_pattern = re.compile(r'\bISBN\s*:\s*(\d+-\d+-\d+-\d+-\d+)\b', re.IGNORECASE)
@@ -863,6 +922,8 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
             raw_matched = m.group(1)
             digits = "".join(ch for ch in raw_matched if ch.isdigit())
             found_isbns.append((digits, raw_matched, txt))
+            found_line_num = getattr(p, "sourceline", None) or get_line_num_from_str(raw_matched)
+            found_node = p
             if digits == expected_digits:
                 matched_exact = True
                 break
@@ -871,35 +932,43 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
                 m_plain = alt_plain_pattern.search(txt)
                 if m_plain and m_plain.group(1) == expected_digits:
                     found_unhyphenated_for_swedish = True
+                    found_line_num = getattr(p, "sourceline", None) or get_line_num_from_str(m_plain.group(1))
             else:
                 m_hyphen = alt_hyphen_pattern.search(txt)
                 if m_hyphen and "".join(ch for ch in m_hyphen.group(1) if ch.isdigit()) == expected_digits:
                     found_hyphenated_for_others = True
+                    found_line_num = getattr(p, "sourceline", None) or get_line_num_from_str(m_hyphen.group(1))
 
     if not matched_exact:
+        extract_token = None
         if is_swedish and found_unhyphenated_for_swedish:
             msg = f"Swedish copyright requires hyphenated ISBN format (e.g. 'ISBN: 978-XX-XXXX-XXX-X'). Found unhyphenated: 'ISBN: {expected_digits}'"
             snippet = f"Found: ISBN: {expected_digits}"
+            extract_token = expected_digits
         elif not is_swedish and found_hyphenated_for_others:
             msg = f"Copyright ISBN must be 13 digits without hyphens ('ISBN: {expected_digits}'). Hyphens are only allowed for Swedish."
             snippet = f"Expected: ISBN: {expected_digits}"
+            extract_token = expected_digits
         elif found_isbns:
             found_str = ", ".join(f"'{f[1]}'" for f in found_isbns)
             msg = f"Copyright page ISBN does not match the expected eISBN '{expected_digits}'. Found: {found_str}"
             snippet = found_isbns[0][2]
+            extract_token = found_isbns[0][1]
         else:
             msg = f"Copyright page is missing the expected {expected_format_desc}"
             snippet = f"Expected: ISBN: {expected_digits}"
+            extract_token = f"Expected eISBN: {expected_digits}"
 
         issues.append({
             "type": "copyright_isbn_mismatch",
             "message": msg,
             "category": "Error",
             "file_path": rel_path,
-            "line_number": 1,
+            "line_number": found_line_num,
             "snippet": snippet,
             "expected_text": f"ISBN: {expected_digits}",
-            "extract": f"Expected eISBN: {expected_digits}",
+            "actual_text": f"ISBN: {found_isbns[0][1]}" if found_isbns else "",
+            "extract": extract_token,
         })
 
     return {"issues_count": len(issues), "issues": issues}
@@ -1118,6 +1187,113 @@ def validate_french_depot_legal(file_details, rule_config=None):
         }
 
     return {"issues_count": 0, "issues": []}
+
+
+@rule("BOD-PRICE-001")
+def validate_no_price_symbols(file_details, rule_config=None):
+    """
+    BOD-PRICE-001: Look in Copyright Page and About the Author files.
+    Find Euro (€ / EUR), Dollar ($ / USD), Pound (£ / GBP) price symbols / amounts and highlight as Error.
+    Config-driven: regex loaded from rule_config.price_regex (or forbidden_symbols).
+    """
+    import os
+    full_path = file_details.get("full_path") or ""
+    file_name = file_details.get("file_name") or os.path.basename(full_path)
+    rel_path = file_details.get("relative_path") or file_name
+
+    if not full_path or not os.path.exists(full_path):
+        return {"issues_count": 0, "issues": []}
+
+    cfg = (rule_config.get("rule_config") if rule_config and isinstance(rule_config, dict) and "rule_config" in rule_config else rule_config) or {}
+    price_regex_str = cfg.get("price_regex")
+
+    if not price_regex_str:
+        return {
+            "issues_count": 1,
+            "issues": [{
+                "rule_name": (rule_config.get("name") if rule_config and isinstance(rule_config, dict) else None) or "Price Symbol Check",
+                "type": "configuration_error",
+                "message": "Missing required 'price_regex' in rule_config for BOD-PRICE-001.",
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": 0,
+            }]
+        }
+
+    try:
+        price_regex = re.compile(price_regex_str, re.IGNORECASE)
+    except Exception as e:
+        return {
+            "issues_count": 1,
+            "issues": [{
+                "rule_name": (rule_config.get("name") if rule_config and isinstance(rule_config, dict) else None) or "Price Symbol Check",
+                "type": "configuration_error",
+                "message": f"Invalid 'price_regex' pattern in rule_config for BOD-PRICE-001: {e}",
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": 0,
+            }]
+        }
+
+    try:
+        with open(full_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        soup = BeautifulSoup(content, "html.parser")
+    except Exception as e:
+        return {
+            "issues_count": 1,
+            "issues": [{
+                "type": "read_error",
+                "message": f"Could not read file '{file_name}': {e}",
+                "category": "Error",
+                "file_path": rel_path,
+            }]
+        }
+
+    lines = content.splitlines()
+
+    def get_line_num(node, matched_str):
+        parent = getattr(node, "parent", None)
+        line = getattr(parent, "sourceline", None) if parent else None
+        if not line:
+            for idx, l in enumerate(lines, 1):
+                if matched_str in l:
+                    return idx
+        return line or 1
+
+    issues = []
+    body = soup.find("body") or soup
+
+    for text_node in body.find_all(string=True):
+        parent = text_node.parent
+        # Skip script / style tags
+        if parent and parent.name in ["script", "style"]:
+            continue
+
+        node_str = str(text_node)
+        for m in price_regex.finditer(node_str):
+            matched = m.group(0).strip()
+            if not matched:
+                continue
+
+            line_num = get_line_num(text_node, matched)
+            start_ctx = max(0, m.start() - 25)
+            end_ctx = min(len(node_str), m.end() + 25)
+            snippet = node_str[start_ctx:end_ctx].strip()
+
+            issues.append({
+                "rule_name": (rule_config.get("name") if rule_config and isinstance(rule_config, dict) else None) or "Price Symbol Check",
+                "type": "forbidden_price_symbol_present",
+                "message": f"Price indication '{matched}' was found in '{file_name}'. Prices and currency symbols (€, $, £) are not allowed on the Copyright or About the Author pages. Please remove it.",
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": line_num,
+                "snippet": snippet,
+                "extract": matched,
+            })
+
+    return {"issues_count": len(issues), "issues": issues}
+
 
 
 
