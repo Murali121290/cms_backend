@@ -38,27 +38,216 @@ def max_sentence_length(sent: str, off: int, rule: Rule, params: dict[str, Any])
     return []
 
 
+# Characters that legitimately close a sentence. Beyond the ASCII
+# ``.!?:;"')]`` the publisher-authored manuscripts routinely end dialogue
+# with the curly close-quote ``”`` or the horizontal ellipsis ``…``,
+# and bibliography / caption prose with a closing bracket. Treat all of
+# these as "already terminated" so the rule never asks the reviewer to
+# add ``.`` after an existing valid closer.
+_TERMINAL_PUNCT_CHARS = frozenset(
+    '.!?:;'      # ASCII sentence terminators / separators
+    '"\')]}'     # ASCII close quote / bracket / paren / brace
+    '…'          # U+2026 horizontal ellipsis (end of trailed-off speech)
+    '”’'       # U+201D/U+2019 right double / single curly quote
+)
+
+# Bullet / dingbat glyphs that mark a list-item fragment. A paragraph
+# starting with any of these — followed by whitespace — is intentionally
+# a fragment ("• Weakness", "■ No bleeding, crepitus, or edema") and
+# must not be flagged as missing a sentence terminator.
+_BULLET_CHARS = frozenset('•■☐☒○●▪▫□◆◇►▶⁃‣⦁')
+
+# Leading markup tag (``<CJC-TTL>``, ``<H1>``, ``<T1>``, ``<FIG-LEG>``,
+# ``<Icon Here>``). Common in publisher templates — strip before the
+# sentence-worthiness heuristics look at the visible text.
+_LEADING_MARKUP_TAG_RE = re.compile(r"^\s*<[^>]+>")
+
+# Enumerated list prefix: ``A.`` / ``B.`` / ``1.`` / ``10.`` / ``I.``
+# followed by whitespace (space OR tab). Catches multiple-choice answer
+# options, numbered step lists, and Roman-numeral list items. We DON'T
+# match a single bare letter or digit — the ``.`` before whitespace is
+# the signal that this is a list item, not the start of a sentence.
+_ENUM_LIST_PREFIX_RE = re.compile(
+    r"^\s*(?:[A-Za-z]|\d{1,3}|[IVXLCDM]+)\.(?=[\s\t]|$)"
+)
+
+
+def _strip_structural_prefix(text: str) -> str:
+    """Peel leading markup tags, bullet glyphs, and enumerated list
+    prefixes so the remaining shape can be inspected for sentence-vs-
+    label semantics. Applied iteratively so ``<CJC-TTL><UNFIG 21-1>``
+    (two consecutive tags) both get stripped."""
+    t = text
+    while True:
+        m = _LEADING_MARKUP_TAG_RE.match(t)
+        if not m:
+            break
+        t = t[m.end():].lstrip()
+    if t and t[0] in _BULLET_CHARS:
+        t = t[1:].lstrip()
+    m = _ENUM_LIST_PREFIX_RE.match(t)
+    if m:
+        t = t[m.end():].lstrip()
+    return t
+
+
+def _looks_like_label_fragment(text: str) -> bool:
+    """True when ``text`` is a label / heading / list-item fragment
+    rather than a prose sentence. Two independent signals:
+      * After stripping leading markup tags, bullets, and enumerated
+        list prefixes, the remainder carries no lowercase letter —
+        matches the publisher all-caps heading convention
+        (``CLINICAL JUDGMENT CASE``, ``SAFETY ALERT``,
+        ``LEARNING OBJECTIVES``). Even one lowercase letter means
+        it's prose and the predicate returns False.
+      * The ORIGINAL text started with a bullet / enum-list prefix —
+        a list-item fragment regardless of its content case
+        (``• Weakness``, ``A.<TAB>Lachman test``). The user
+        intentionally omitted the period on short list items; adding
+        one would be editorially wrong.
+    Returns False for empty strings so a caller that passes a trimmed
+    sentence doesn't accidentally hide genuine prose issues."""
+    if not text:
+        return False
+    original_leader = text.lstrip()
+    # Strip any leading markup tag before checking the leader — the
+    # leader may itself be the markup wrapper (e.g. ``<BX2-H1>``).
+    leader_check = original_leader
+    while True:
+        m = _LEADING_MARKUP_TAG_RE.match(leader_check)
+        if not m:
+            break
+        leader_check = leader_check[m.end():].lstrip()
+    if leader_check and leader_check[0] in _BULLET_CHARS:
+        return True
+    if _ENUM_LIST_PREFIX_RE.match(leader_check):
+        return True
+    stripped = _strip_structural_prefix(text).strip()
+    if not stripped:
+        return True
+    if not any(ch.islower() for ch in stripped):
+        return True
+    return False
+
+
 @register("terminal_punctuation")
 def terminal_punctuation(sent: str, off: int, rule: Rule, params: dict[str, Any]) -> list[Finding]:
     t = sent.rstrip()
-    if t and t[-1] not in '.!?:;"\')]':
-        return [Finding(
-            rule_id=rule.id,
-            category="sentence",
-            start=off + len(t) - 1,
-            end=off + len(t),
-            original=t[-1],
-            suggestion=t[-1] + ".",
-            message="Sentence may be missing terminal punctuation.",
-            severity=rule.severity or "warning",
-            autofixable=False
-        )]
-    return []
+    if not t:
+        return []
+    last = t[-1]
+    # Already-closed punctuation (period, question mark, exclamation,
+    # close quote, ellipsis, closing bracket / brace / paren) — no
+    # terminal is missing.
+    if last in _TERMINAL_PUNCT_CHARS:
+        return []
+    # A trailing comma indicates a bulleted / numbered fragment that
+    # continues on the next line. Adding ``.`` would produce ``,.``
+    # which is never correct; skip.
+    if last == ',':
+        return []
+    # Label / heading / list-fragment shape — not a sentence. Covers
+    # the publisher all-caps heading pattern, bulleted list items, and
+    # multiple-choice option fragments.
+    if _looks_like_label_fragment(sent):
+        return []
+    # Measurement / unit fragment — paragraphs like ``>12cm`` or
+    # ``1-4 cm`` are data cells, not prose. Adding ``.`` after the unit
+    # symbol would produce ``cm.`` / ``mm.`` which is editorially wrong.
+    if _is_measurement_fragment(sent):
+        return []
+    # Parenthetical stage direction (``(pauses)``) emitted as its own
+    # sentence by the segmenter after a preceding ``?`` or ``.``. Not
+    # a prose sentence.
+    if _is_parenthetical_sentence(sent):
+        return []
+    # Paragraph-shape guard: if the WHOLE paragraph this sentence lives
+    # in is a list item (starts with a bullet or enumerated-list prefix
+    # like ``8.<TAB>``), its continuation sentences deliberately trail
+    # off into the next paragraph (``…you ask the patient to`` followed
+    # by answer options A/B/C/D). Flagging those would ask the reviewer
+    # to force-terminate a listing that the author wrote as an open
+    # stem on purpose. The paragraph text is threaded through
+    # ``run_function_rule`` under ``_paragraph_text``; when absent (older
+    # callers), behaviour falls back to the sentence-only shape check
+    # above.
+    para_text = (params or {}).get("_paragraph_text") or ""
+    if para_text and _looks_like_list_paragraph(para_text):
+        return []
+    # Paragraph-role guard: ``classify_paragraphs`` flags Word's built-in
+    # ``List Paragraph`` / ``List Bullet`` / ``List Number`` styles and
+    # publisher ``BL-*`` / ``NL-*`` / ``RQ-NL-*`` conventions with
+    # ``is_list_item=True``. Those paragraphs carry the bullet / numeral
+    # via Word's list engine so the text has no inline marker character
+    # the shape-only guards can see. Honouring the role flag suppresses
+    # SL002 on ``Inadequate fluid volume`` / ``Lumbar region`` / etc.
+    para_role = (params or {}).get("_paragraph_role") or {}
+    if para_role.get("is_list_item"):
+        return []
+    return [Finding(
+        rule_id=rule.id,
+        category="sentence",
+        start=off + len(t) - 1,
+        end=off + len(t),
+        original=last,
+        suggestion=last + ".",
+        message="Sentence may be missing terminal punctuation.",
+        severity=rule.severity or "warning",
+        autofixable=False
+    )]
+
+
+def _looks_like_list_paragraph(para_text: str) -> bool:
+    """True when the paragraph's leading non-whitespace content is a
+    bullet glyph or an enumerated list prefix (``A.\\t`` / ``1.\\t`` /
+    ``IV.\\t``). Used to suppress terminal-punctuation findings on the
+    continuation sentences of a numbered list item whose stem spans
+    the next paragraph's answer options."""
+    t = para_text.lstrip()
+    while True:
+        m = _LEADING_MARKUP_TAG_RE.match(t)
+        if not m:
+            break
+        t = t[m.end():].lstrip()
+    if not t:
+        return False
+    if t[0] in _BULLET_CHARS:
+        return True
+    if _ENUM_LIST_PREFIX_RE.match(t):
+        return True
+    return False
 
 
 URL_PAT = re.compile(r"https?://|www\.|doi\.org|10\.\d{4,9}/|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", re.I)
 ABBREV_PAT = re.compile(r"^(?:e\.g\.|i\.e\.|vs\.|et al\.|vol\.|no\.|p\.|pp\.|ref\.|fig\.|eq\.|dr\.|prof\.|mr\.|mrs\.|ms\.|v\d|i\d|\d)", re.I)
 INITIALS_PAT = re.compile(r"\b[A-Z]\.(?:[A-Z]\.)*|\b[A-Z]\.,")
+
+# A standalone sentence consisting wholly of parenthetical content —
+# e.g. a stage direction ``(pauses)`` emitted as its own "sentence" by
+# the segmenter after a preceding ``?`` or ``.`` — is NOT a prose
+# sentence and should not have its first interior letter capitalised.
+# We also recognise the Unicode full-width parens for completeness.
+_PARENTHETICAL_SENTENCE_RE = re.compile(r"^\s*[\(（][^)）]*[\)）]\s*$")
+
+# Measurement / unit fragment: paragraphs that are essentially a
+# numeric value with a trailing unit symbol (``>12cm`` / ``1-4 cm`` /
+# ``≥ 20 mm``). Short, dominated by digits / operator characters, with
+# at most a few letters that make up the unit abbreviation. Firing
+# start_capital on these would ask the reviewer to capitalise the unit
+# ("Cm" / "Mm") which is wrong.
+_MEASUREMENT_FRAGMENT_RE = re.compile(
+    r"^\s*[<>≤≥≈~±]?\s*\d+(?:[.,]\d+)?"
+    r"(?:\s*[\-–—to]+\s*\d+(?:[.,]\d+)?)?"
+    r"\s*[A-Za-zµμ°%]{0,4}\s*$"
+)
+
+
+def _is_parenthetical_sentence(sent: str) -> bool:
+    return bool(_PARENTHETICAL_SENTENCE_RE.match(sent or ""))
+
+
+def _is_measurement_fragment(text: str) -> bool:
+    return bool(_MEASUREMENT_FRAGMENT_RE.match(text or ""))
 
 
 @register("start_capital")
@@ -66,8 +255,45 @@ def start_capital(sent: str, off: int, rule: Rule, params: dict[str, Any]) -> li
     stripped = sent.lstrip()
     if not stripped:
         return []
-    # Guard against display quotes, tags, numbers, URLs, initials, abbreviations at sentence start
-    if stripped[0] in ('"', "'", '“', '‘', '”', '’', '<') or URL_PAT.search(stripped[:35]) or ABBREV_PAT.search(stripped[:15]):
+    # Guard against display quotes, tags, numbers, URLs, initials,
+    # abbreviations, and parenthetical stage directions at sentence
+    # start. ``(`` is added to the leading-char skip so a standalone
+    # ``(pauses)`` sentence — produced by the segmenter when a
+    # preceding sentence ends with ``?`` and the stage direction
+    # follows — never triggers capitalisation of the first interior
+    # letter.
+    if stripped[0] in ('"', "'", '“', '‘', '”', '’', '<', '(', '（') \
+            or URL_PAT.search(stripped[:35]) \
+            or ABBREV_PAT.search(stripped[:15]):
+        return []
+    # Label / heading / list-fragment shape — same predicate the SL002
+    # check uses. A paragraph that is a bare label (``CLINICAL JUDGMENT
+    # CASE``) or a bullet / enumerated list item (``• home and money
+    # management,`` / ``A.\tLachman test``) is not a sentence and
+    # shouldn't be capitalised for "sentence start".
+    if _looks_like_label_fragment(sent):
+        return []
+    # Measurement-only fragment (``>12cm`` / ``1-4 cm``) — a unit
+    # symbol is NOT a word to be capitalised.
+    if _is_measurement_fragment(sent):
+        return []
+    # Parenthetical stage direction (``(pauses)``) emitted as its own
+    # sentence — not a prose sentence.
+    if _is_parenthetical_sentence(sent):
+        return []
+    # Paragraph-shape guard: list-item paragraph whose continuation
+    # sentences start lowercase by design (e.g. ``• home and money
+    # management,`` under a bulleted-list stem).
+    para_text = (params or {}).get("_paragraph_text") or ""
+    if para_text and _looks_like_list_paragraph(para_text):
+        return []
+    # Paragraph-role guard: Word's built-in ``List Paragraph`` and
+    # publisher ``BL-*`` / ``NL-*`` / ``RQ-NL-*`` styles carry no
+    # inline bullet / numeral in the text run; honour the
+    # classify_paragraphs ``is_list_item`` flag so SL003 skips them
+    # anyway.
+    para_role = (params or {}).get("_paragraph_role") or {}
+    if para_role.get("is_list_item"):
         return []
     m = re.search(r"[A-Za-z]", sent)
     if m and sent[m.start()].islower():

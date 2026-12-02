@@ -74,13 +74,39 @@ def run_dictionary_rule(rule: Rule, text: str, dictionary: dict[str, str]) -> li
     return out
 
 
-def run_function_rule(rule: Rule, sents: list[tuple[int, int, str]]) -> list[Finding]:
+def run_function_rule(
+    rule: Rule,
+    sents: list[tuple[int, int, str]],
+    text: str = "",
+    para_role: Optional[dict] = None,
+) -> list[Finding]:
+    """Dispatch a ``type=function`` rule against the sentences of a
+    paragraph. ``text`` is the FULL paragraph text — passed through the
+    ``params`` dict under the reserved ``_paragraph_text`` key so a
+    sentence-level check can look at the paragraph it lives in
+    (``terminal_punctuation`` uses it to skip list-item paragraphs
+    whose continuation sentences deliberately don't end with a period).
+    ``para_role`` is the ``classify_paragraphs`` dict for this paragraph
+    (role / level / in_* flags / is_list_item); passed under the
+    ``_paragraph_role`` key so SL002 / SL003 can skip paragraphs whose
+    style says "list item" even when the text has no inline bullet
+    character. Backwards compatible: callers that omit either argument
+    get the pre-fix behaviour.
+    """
     if not rule.function or rule.function not in FUNCTIONS:
         return []
     fn = FUNCTIONS[rule.function]
+    params = rule.params
+    extras: dict[str, Any] = {}
+    if text:
+        extras["_paragraph_text"] = text
+    if para_role:
+        extras["_paragraph_role"] = para_role
+    if extras:
+        params = {**(params or {}), **extras}
     out = []
     for s, e, sent in sents:
-        out.extend(fn(sent, s, rule, rule.params))
+        out.extend(fn(sent, s, rule, params))
     return out
 
 
@@ -415,7 +441,10 @@ def analyze(
         elif r.type == "dictionary":
             findings.extend(run_dictionary_rule(r, text, dictionary))
         elif r.type == "function":
-            findings.extend(run_function_rule(r, sents))
+            findings.extend(run_function_rule(
+                r, sents, text=text,
+                para_role=(para_roles or {}).get(para_idx),
+            ))
 
     mc_toggles = _resolve_manuscript_core_toggles(rules)
     findings.extend(run_manuscript_core_rules(text, **mc_toggles))
@@ -533,7 +562,7 @@ def analyze(
 # ``app/processing/language_editing/`` in a way that changes finding
 # output. Not bumping means stale results linger until the file bytes
 # or user-visible configuration happens to change.
-CACHE_VERSION: str = "v8"  # bumped for Hyphenation Step-7 overlap resolver, pipeline reorder (En_Dash_Terms → Detect_List → Dash_Rules), U+2010/U+2011 Detect_List matching, joint-eponym "both" surfacing, and profile_keys → dash_profile derivation
+CACHE_VERSION: str = "v11"  # bumped for AB-rule semantic fixes: (1) AB14 ``case_of_expansion`` now gates on the corresponding abbreviation actually appearing in the document state — common nouns (Identification, History, Diagnosis, Hemoglobin, …) are no longer flagged when the author never uses the short form; (2) ``_is_sentence_initial`` widened to recognise bullet / enumerated / markup-tag scaffolding so AB14 skips sentence-start tokens in list items; (3) AB03 glossary suppression — ``_is_glossary_paragraph`` detects ``<TFN>CT, computed tomography; MRI, magnetic resonance imaging.`` legend / abbreviation-key paragraphs and skips them in ``build_document_state`` so a TFN appearing earlier in document order no longer makes AB03 flag the real main-text definition. (Previous v10: SL003 shape guards + List-Paragraph role flag; v9: SL002 publisher heading suffixes + segmenter list-prefix guard + AB03 related_occurrence.)
 
 
 # Rule IDs that emit findings with ``original == suggestion`` on

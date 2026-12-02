@@ -1621,6 +1621,100 @@ def _build_first_definition_map(job: LanguageEditJob, db: Session) -> dict[str, 
     return out
 
 
+def _build_ab03_pair_map(job: LanguageEditJob, db: Session) -> dict[str, dict]:
+    """Per-abbreviation (first-abbr-use, first-definition) pair lookup
+    for AB03 findings — populated only when the definition comes AFTER
+    an earlier bare-abbreviation use (the exact condition AB03 fires on).
+
+    The serializer attaches each side of the pair as a
+    ``related_occurrence`` reference on the OPPOSITE AB03 finding, so
+    both sides of the "move the definition to first use" move stay
+    visible on a single card: the reviewer sees the premature use AND
+    the later definition without scrolling the editor.
+
+    Shape per abbreviation:
+
+        {
+          "first_use":   {"para_index": int, "start_offset": int,
+                          "end_offset": int, "text": str},
+          "definition":  {"para_index": int, "start_offset": int,
+                          "end_offset": int, "text": str,
+                          "kind": str},
+        }
+
+    Only abbreviations with ``first_abbr < first_def`` appear — matches
+    the engine's AB03 guard exactly, so this helper never implies AB03
+    where the engine won't emit it. Reuses ``build_document_state`` so
+    the same region exclusions apply (references / abstract / tables /
+    figures / extracts stay out).
+
+    Returns an empty map when the DOCX can't be read; the serializer
+    then simply omits ``related_occurrence`` and each AB03 card still
+    renders as before.
+    """
+    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
+    if not file_record:
+        return {}
+    resolved = _resolve_file_path(file_record.path or "")
+    if not resolved:
+        logger.warning(
+            "ab03 pair map: DOCX unreachable from container (DB path=%r)",
+            file_record.path,
+        )
+        return {}
+    try:
+        doc_obj, paragraphs = docx_io.read_paragraphs(resolved)
+    except Exception as exc:
+        logger.warning("ab03 pair map: read_paragraphs failed: %s", exc)
+        return {}
+    try:
+        para_roles = docx_io.classify_paragraphs(doc_obj)
+    except Exception:
+        para_roles = {}
+    try:
+        state = abbreviations.build_document_state(
+            paragraphs, audience="general", min_uses=2, para_roles=para_roles,
+        )
+    except Exception as exc:
+        logger.warning("ab03 pair map: state build failed: %s", exc)
+        return {}
+    out: dict[str, dict] = {}
+    for abbr, s in state.items():
+        first_abbr = s.first_abbr_position()
+        first_def = s.first_def_position()
+        if not first_abbr or not first_def:
+            continue
+        fa_para, fa_s, fa_e = first_abbr
+        fd_para, fd_s, fd_e, fd_surface, fd_kind = first_def
+        if (fa_para, fa_s) >= (fd_para, fd_s):
+            continue
+        # Resolve the first-use surface text from the paragraph buffer
+        # (the state only stores the span, not the surface for abbr
+        # occurrences). Fall back to the abbreviation token if the
+        # paragraph is unreachable for any reason.
+        fa_text = abbr
+        if 0 <= fa_para < len(paragraphs):
+            para_text = paragraphs[fa_para] or ""
+            if 0 <= fa_s < fa_e <= len(para_text):
+                fa_text = para_text[fa_s:fa_e] or abbr
+        out[abbr] = {
+            "first_use": {
+                "para_index": int(fa_para),
+                "start_offset": int(fa_s),
+                "end_offset": int(fa_e),
+                "text": fa_text,
+            },
+            "definition": {
+                "para_index": int(fd_para),
+                "start_offset": int(fd_s),
+                "end_offset": int(fd_e),
+                "text": fd_surface,
+                "kind": fd_kind,
+            },
+        }
+    return out
+
+
 @router.get("/language-edit/jobs/{job_id}/findings")
 def get_job_findings(
     job_id: str,
@@ -1642,6 +1736,7 @@ def get_job_findings(
 
     first_def_map = _build_first_definition_map(job, db)
     ambiguous_scan_map = _build_ambiguous_scan_map(job, db, findings)
+    ab03_pair_map = _build_ab03_pair_map(job, db)
 
     return {
         "job": {
@@ -1655,7 +1750,7 @@ def get_job_findings(
             "rejected_count": job.rejected_count,
         },
         "findings": [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map)
+            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
             for f in findings
         ],
     }
@@ -1665,6 +1760,7 @@ def _serialize_finding_row(
     f: LanguageEditFinding,
     first_def_map: Optional[dict[str, dict]] = None,
     ambiguous_scan_map: Optional[dict[int, list[dict]]] = None,
+    ab03_pair_map: Optional[dict[str, dict]] = None,
 ) -> dict:
     """Row-shape helper for the GET /findings serializer AND the
     decide endpoint's refreshed-findings bundle. Keeps the two paths
@@ -1676,7 +1772,13 @@ def _serialize_finding_row(
     ``_build_ambiguous_scan_map``). ``None`` / omitted keeps the row
     shape identical to the legacy response — the field is left absent
     for every non-AB07 finding and for AB07 findings that have no
-    chosen meaning yet."""
+    chosen meaning yet.
+
+    ``ab03_pair_map`` attaches a ``related_occurrence`` reference to
+    each AB03 finding pointing at the OTHER side of the pair (the
+    premature first use OR the later definition the move targets), so
+    both sides stay visible on a single card. Omitted / ``None`` leaves
+    the field absent on every row — same shape as before."""
     return {
         "id": f.id,
         "para_index": f.para_index,
@@ -1724,7 +1826,76 @@ def _serialize_finding_row(
             (ambiguous_scan_map or {}).get(f.id)
             if f.rule_id == "AB07" else None
         ),
+        "related_occurrence": _related_occurrence_for(f, ab03_pair_map),
     }
+
+
+def _related_occurrence_for(
+    f: LanguageEditFinding, ab03_pair_map: Optional[dict[str, dict]],
+) -> Optional[dict]:
+    """Return the paired location to surface on an AB03 card.
+
+    AB03 "Definition after use" emits a pair of findings: one on the
+    bare-abbreviation surface at the premature first use, one on the
+    later ``expansion (ABBR)`` pattern that should have come first.
+    Reviewers routinely need both locations side-by-side to understand
+    the move the rule is proposing — this helper returns the OTHER side
+    of the pair for whichever finding is being serialized:
+
+      * finding at the first-abbr-use span  → return the definition
+      * finding at the definition span       → return the first-abbr-use
+
+    Scope: AB03 only. Every other rule returns ``None`` so the field is
+    absent on their rows (serializer passes it through ``asdict``-style
+    so the key is still present, just with ``None`` payload).
+
+    Returns ``None`` when the pair map is empty, the abbreviation can't
+    be extracted, or the finding's own span matches NEITHER pair side —
+    all three indicate a state mismatch and the safe fallback is to
+    emit no reference.
+    """
+    if not ab03_pair_map or f.rule_id != "AB03":
+        return None
+    abbr = abbreviations_metadata.extract_abbreviation(
+        f.rule_id, f.original_text or "", f.suggestion or "",
+    )
+    if not abbr:
+        return None
+    pair = ab03_pair_map.get(abbr)
+    if not pair:
+        return None
+    first_use = pair.get("first_use") or {}
+    definition = pair.get("definition") or {}
+    own_pos = (f.para_index, f.start_offset, f.end_offset)
+    fu_pos = (
+        first_use.get("para_index"),
+        first_use.get("start_offset"),
+        first_use.get("end_offset"),
+    )
+    def_pos = (
+        definition.get("para_index"),
+        definition.get("start_offset"),
+        definition.get("end_offset"),
+    )
+    if own_pos == fu_pos:
+        # Finding is the premature first use — surface the later definition.
+        return {
+            "role": "definition",
+            "para_index": definition["para_index"],
+            "start_offset": definition["start_offset"],
+            "end_offset": definition["end_offset"],
+            "text": definition["text"],
+        }
+    if own_pos == def_pos:
+        # Finding is the definition — surface the premature first use.
+        return {
+            "role": "first_use",
+            "para_index": first_use["para_index"],
+            "start_offset": first_use["start_offset"],
+            "end_offset": first_use["end_offset"],
+            "text": first_use["text"],
+        }
+    return None
 
 
 def _first_definition_for(
@@ -2303,8 +2474,9 @@ def decide_finding(
         ambiguous_scan_map = (
             _build_ambiguous_scan_map(job, db, refreshed_rows) if job else {}
         )
+        ab03_pair_map = _build_ab03_pair_map(job, db) if job else {}
         response["findings"] = [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map)
+            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
             for f in refreshed_rows
         ]
         response["reanalyzed"] = True
@@ -2321,8 +2493,9 @@ def decide_finding(
             .all()
         )
         ambiguous_scan_map = _build_ambiguous_scan_map(job, db, refreshed_all)
+        ab03_pair_map = _build_ab03_pair_map(job, db)
         response["findings"] = [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map)
+            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
             for f in refreshed_all
         ]
         response["cascaded_ids"] = cascaded_ids
@@ -2423,8 +2596,9 @@ def restore_finding(
             .all()
         )
         ambiguous_scan_map = _build_ambiguous_scan_map(job, db, refreshed_all)
+        ab03_pair_map = _build_ab03_pair_map(job, db)
         response["findings"] = [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map)
+            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
             for f in refreshed_all
         ]
     else:
@@ -2434,8 +2608,9 @@ def restore_finding(
         ambiguous_scan_map = (
             _build_ambiguous_scan_map(job, db, [finding]) if job else {}
         )
+        ab03_pair_map = _build_ab03_pair_map(job, db) if job else {}
         response["finding"] = _serialize_finding_row(
-            finding, first_def_map, ambiguous_scan_map,
+            finding, first_def_map, ambiguous_scan_map, ab03_pair_map,
         )
     return response
 
@@ -2601,8 +2776,9 @@ def batch_decide_findings(
         ambiguous_scan_map = (
             _build_ambiguous_scan_map(job, db, refreshed_rows) if job else {}
         )
+        ab03_pair_map = _build_ab03_pair_map(job, db) if job else {}
         response["findings"] = [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map)
+            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
             for f in refreshed_rows
         ]
         response["reanalyzed"] = True

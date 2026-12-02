@@ -31,6 +31,7 @@ function mkFinding(partial: Partial<GroupCardFinding> & { id: number; abbreviati
     status: rest.status ?? 'pending',
     problem_label: rest.problem_label ?? null,
     first_definition: rest.first_definition ?? null,
+    related_occurrence: rest.related_occurrence ?? null,
     abbreviation,
     expansion,
     group_key: `${abbreviation}|${expansion}`,
@@ -658,5 +659,160 @@ describe('AbbreviationGroupCard — grouping invariants', () => {
     render(<AbbreviationGroupCard group={groups[0]} collapsed={false} {...defaultHandlers()} />)
     expect(screen.getAllByTestId('abbr-group-card')).toHaveLength(1)
     expect(screen.getAllByTestId('abbr-occurrence-row')).toHaveLength(3)
+  })
+})
+
+describe('AbbreviationGroupCard — AB03 related occurrence', () => {
+  // AB03 "Definition after use" emits a pair of findings (first-use
+  // side + definition side). The card must surface the OTHER side as
+  // a view-only reference row so the reviewer sees both locations on
+  // one card. The row is suppressed when the paired position is
+  // already a live finding in the same group (no duplicate).
+  function mkAb03DefFinding(related: GroupCardFinding['related_occurrence']): GroupCardFinding {
+    return mkFinding({
+      id: 500,
+      rule_id: 'AB03',
+      abbreviation: 'CT',
+      expansion: 'computed tomography',
+      para_index: 10,
+      start_offset: 0,
+      end_offset: 24,
+      original_text: 'Computed tomography (CT)',
+      suggestion: 'CT',
+      problem_label: 'Definition after use',
+      related_occurrence: related,
+    })
+  }
+
+  function mkAb03UseFinding(related: GroupCardFinding['related_occurrence']): GroupCardFinding {
+    return mkFinding({
+      id: 501,
+      rule_id: 'AB03',
+      abbreviation: 'CT',
+      expansion: 'computed tomography',
+      para_index: 2,
+      start_offset: 2,
+      end_offset: 4,
+      original_text: 'CT',
+      suggestion: 'Computed tomography (CT)',
+      problem_label: 'Definition after use',
+      related_occurrence: related,
+    })
+  }
+
+  it('renders a first-use reference row when an AB03 finding carries related_occurrence (role=first_use)', () => {
+    const groups = buildAbbreviationGroups([
+      mkAb03DefFinding({
+        role: 'first_use',
+        para_index: 2,
+        start_offset: 2,
+        end_offset: 4,
+        text: 'CT',
+      }),
+    ])
+    render(<AbbreviationGroupCard group={groups[0]} collapsed={false} {...defaultHandlers()} />)
+
+    const row = screen.getByTestId('abbr-ab03-related-row')
+    expect(row.getAttribute('data-ref-role')).toBe('first_use')
+    expect(row.getAttribute('data-ref-para')).toBe('2')
+    expect(row.textContent).toMatch(/First Use/i)
+    expect(screen.getByTestId('abbr-ab03-related-text').textContent).toBe('CT')
+  })
+
+  it('renders a definition reference row when an AB03 finding carries related_occurrence (role=definition)', () => {
+    const groups = buildAbbreviationGroups([
+      mkAb03UseFinding({
+        role: 'definition',
+        para_index: 10,
+        start_offset: 0,
+        end_offset: 24,
+        text: 'Computed tomography (CT)',
+      }),
+    ])
+    render(<AbbreviationGroupCard group={groups[0]} collapsed={false} {...defaultHandlers()} />)
+
+    const row = screen.getByTestId('abbr-ab03-related-row')
+    expect(row.getAttribute('data-ref-role')).toBe('definition')
+    expect(row.getAttribute('data-ref-para')).toBe('10')
+    expect(row.textContent).toMatch(/Later Definition/i)
+    expect(screen.getByTestId('abbr-ab03-related-text').textContent).toBe(
+      'Computed tomography (CT)',
+    )
+  })
+
+  it('suppresses the AB03 reference row when the paired location is already a live row in the same group', () => {
+    // Both sides of the pair ARE live findings. The definition-side
+    // finding carries related_occurrence pointing at the first-use
+    // span — but the first-use finding is already a row in the group,
+    // so the reference row would duplicate it. Must be suppressed.
+    const defFinding = mkAb03DefFinding({
+      role: 'first_use',
+      para_index: 2,
+      start_offset: 2,
+      end_offset: 4,
+      text: 'CT',
+    })
+    const useFinding = mkAb03UseFinding({
+      role: 'definition',
+      para_index: 10,
+      start_offset: 0,
+      end_offset: 24,
+      text: 'Computed tomography (CT)',
+    })
+    const groups = buildAbbreviationGroups([defFinding, useFinding])
+    render(<AbbreviationGroupCard group={groups[0]} collapsed={false} {...defaultHandlers()} />)
+
+    // Both paired targets live as live rows in the group, so NO
+    // reference rows should be rendered.
+    expect(screen.queryAllByTestId('abbr-ab03-related-row')).toHaveLength(0)
+    // All real findings are still interactive.
+    expect(screen.getAllByTestId('abbr-occurrence-row')).toHaveLength(2)
+  })
+
+  it('does not render an AB03 reference row for non-AB03 findings even when related_occurrence is populated', () => {
+    // Defensive: the backend contract limits related_occurrence to
+    // AB03 rows, but the card must not render it for another rule if
+    // that invariant is ever broken.
+    const ab04Finding: GroupCardFinding = {
+      ...mkFinding({
+        id: 777,
+        rule_id: 'AB04',
+        abbreviation: 'CT',
+        expansion: 'computed tomography',
+      }),
+      related_occurrence: {
+        role: 'first_use',
+        para_index: 2,
+        start_offset: 2,
+        end_offset: 4,
+        text: 'CT',
+      },
+    }
+    const groups = buildAbbreviationGroups([ab04Finding])
+    render(<AbbreviationGroupCard group={groups[0]} collapsed={false} {...defaultHandlers()} />)
+    expect(screen.queryByTestId('abbr-ab03-related-row')).toBeNull()
+  })
+
+  it('clicking the AB03 reference row invokes onJumpToDocPosition with the paired span', () => {
+    const groups = buildAbbreviationGroups([
+      mkAb03DefFinding({
+        role: 'first_use',
+        para_index: 2,
+        start_offset: 2,
+        end_offset: 4,
+        text: 'CT',
+      }),
+    ])
+    const onJump = vi.fn()
+    render(
+      <AbbreviationGroupCard
+        group={groups[0]}
+        collapsed={false}
+        {...defaultHandlers()}
+        onJumpToDocPosition={onJump}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('abbr-ab03-related-row'))
+    expect(onJump).toHaveBeenCalledWith(2, 2, 4)
   })
 })

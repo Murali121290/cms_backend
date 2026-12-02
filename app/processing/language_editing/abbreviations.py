@@ -101,6 +101,7 @@ def clear_cache() -> None:
     _compiled_context_rules.cache_clear()
     _preferred_abbr_for_expansion.cache_clear()
     _title_case_expansion_map.cache_clear()
+    _expansion_to_abbreviations.cache_clear()
 
 
 # ---------------------------------------------------------------------------
@@ -1016,6 +1017,28 @@ _PAREN_ACRONYM_RE = re.compile(
     r"\(([A-Z][A-Z0-9]{1,9}(?:-[A-Z0-9]+)?)(?:\s*,\s*n\.?d\.?|\s*,\s*\d{4}[a-z]?)?\)"
 )
 
+# Square-bracket mirror of the acronym parenthetical. Accepted by the same
+# downstream span-protection code so ``[ABBR]`` and ``[ABBR, 2024a]`` are
+# treated the same as their parenthesised forms.
+_BRACKET_ACRONYM_RE = re.compile(
+    r"\[([A-Z][A-Z0-9]{1,9}(?:-[A-Z0-9]+)?)(?:\s*,\s*n\.?d\.?|\s*,\s*\d{4}[a-z]?)?\]"
+)
+
+# Suffix after an in-paren abbreviation that marks the enclosing parens as a
+# CITATION rather than an abbreviation definition. Matches the common APA /
+# author-year conventions:
+#   ``, 2024``       — plain year
+#   ``, 2024a``      — year with disambiguation letter
+#   ``; 2024``       — semicolon-separated secondary citation
+#   ``, n.d.``       — no-date marker (dot variants and bare ``nd`` accepted)
+# Used by ``_detect_definitions`` to distinguish a second-time definition
+# (which AB04 would collapse) from a re-citation of the same author-acronym
+# with a publication year. Keeping it purely syntactic avoids any hard-coding
+# of specific organisations, acronyms, or years.
+_CITATION_SUFFIX_AFTER_ABBR_RE = re.compile(
+    r"^\s*[,;]\s*(?:\d{4}[a-z]?|n\.?\s*d\.?)\b"
+)
+
 # An APA-style citation parenthetical: ``(Capitalized Phrase, YEAR)``
 # where ``Phrase`` is one or more capitalized words (connector words
 # permitted between them). Protects capitalized proper nouns inside
@@ -1024,12 +1047,126 @@ _PAREN_ACRONYM_RE = re.compile(
 # Organization, American Psychological Association, etc.
 # ``YEAR`` matches a 4-digit year with an optional trailing letter
 # (``2023a``, ``2023b``) or the APA no-date marker ``n.d.``.
+#
+# Jensen chapter fix: APA allows an optional ``[ACRONYM]`` or
+# ``(ACRONYM)`` after the author name so the full name is quoted once
+# and all later citations use the acronym. Example from Jensen ch018:
+# ``(Centers for Disease Control and Prevention [CDC], 2024a)``. The
+# optional ``\s*[\[\(]\w+[\]\)]`` group below matches that acronym
+# cluster so the WHOLE outer paren is still recognised as a citation
+# and the inner ``[CDC]`` is not mis-recorded as a workbook definition
+# that AB04 would then try to collapse.
 _CITATION_PAREN_RE = re.compile(
     r"\((?P<name>(?:[A-Z][A-Za-z0-9'\-]*"
     r"(?:\s+(?:[A-Z][A-Za-z0-9'\-]*|(?:a|an|and|at|by|for|from|in|of|on|or|the|to|with|&)(?![A-Za-z])))*"
-    r"))"
+    r")(?:\s*[\[\(][A-Z][A-Za-z0-9\-]*[\]\)])?)"
     r"(?:,\s*(?:(?:19|20)\d{2}[a-z]?|n\.?d\.?))+\)"
 )
+
+# Square-bracket mirror of ``_CITATION_PAREN_RE``. Some styles (medical /
+# scientific) use ``[Author, YEAR]`` interchangeably with ``(Author, YEAR)``.
+_CITATION_SQUARE_RE = re.compile(
+    r"\[(?P<name>(?:[A-Z][A-Za-z0-9'\-]*"
+    r"(?:\s+(?:[A-Z][A-Za-z0-9'\-]*|(?:a|an|and|at|by|for|from|in|of|on|or|the|to|with|&)(?![A-Za-z])))*"
+    r"))"
+    r"(?:,\s*(?:(?:19|20)\d{2}[a-z]?|n\.?d\.?))+\]"
+)
+
+# ---------------------------------------------------------------------------
+# Glossary / abbreviation-list paragraph detection
+# ---------------------------------------------------------------------------
+#
+# Publisher manuscripts routinely attach an abbreviation key to tables and
+# figures: ``CT, computed tomography; MRI, magnetic resonance imaging.``
+# These paragraphs are reference material, NOT prose. Their abbreviations
+# are listed for the reader's convenience and must not contribute to:
+#
+#   * ``first_abbr_position`` — treating a glossary entry as "the first
+#     time the author used the abbreviation" causes AB03 to flag the
+#     real main-text definition as "comes after the use".
+#   * ``first_def_position`` — treating a glossary entry as a definition
+#     would make the genuine body definition look like a "repeated
+#     definition" and AB04 would try to compress it.
+#   * ``abbr_occurrences`` / ``exp_occurrences`` more generally —
+#     glossaries don't count as prose use.
+#
+# Detection signals (purely content-based, no style dependency):
+#
+#   * Leading publisher markup tag identifying reference content
+#     (``<TFN>`` table footnote, ``<TSN>`` table source note,
+#     ``<GLOS>`` / ``<GLOSSARY>`` / ``<KEY>`` / ``<LEGEND>`` /
+#     ``<ABBR>`` / ``<ABBRS>``) AND the paragraph contains at least
+#     one ``ABBR, expansion`` entry.
+#   * OR two-or-more ``ABBR, expansion`` entries separated by ``;``
+#     spanning the whole paragraph (very high-confidence shape —
+#     prose almost never strings two such pairs together).
+#
+# Single-entry glossaries without a ``<TFN>``-style tag are
+# intentionally NOT caught: a lone sentence like ``However, patients
+# improved`` would look superficially similar and we don't want to
+# silently drop its abbreviations from analysis.
+_GLOSSARY_HINT_TAGS = frozenset({
+    "tfn", "tsn", "glos", "glossary", "key", "legend",
+    "abbr", "abbrs", "abbreviation", "abbreviations",
+    "note", "notes", "footnote",
+})
+_GLOSSARY_LEADING_TAG_RE = re.compile(r"^\s*<\s*([A-Za-z][A-Za-z0-9\-]*)\b[^>]*>")
+# Single glossary ENTRY — ABBR token, comma, space, lowercase expansion.
+# ABBR is a short uppercase-initial token (letters / digits / slashes /
+# hyphens) up to 10 chars so ordinary capitalised English words
+# (``However``, ``Sometimes``, ``Nevertheless``) don't match.
+_GLOSSARY_ENTRY_RE = re.compile(
+    r"[A-Z][A-Za-z0-9/\-]{0,9}"              # ABBR (up to 10 chars)
+    r",\s+"                                   # comma separator
+    r"[a-z][A-Za-z0-9 \-/'().,]+?"           # lowercase expansion body
+)
+# Full-paragraph shape: two-or-more entries joined by `;`. Covers the
+# user-reported ``CT, computed tomography; MRI, magnetic resonance
+# imaging.`` and any similar legend listing.
+_GLOSSARY_MULTI_PARA_RE = re.compile(
+    r"^\s*(?:<[^>]+>\s*)*"
+    r"[A-Z][A-Za-z0-9/\-]{0,9},\s+[a-z][^;]+?"
+    r"(?:\s*;\s+[A-Z][A-Za-z0-9/\-]{0,9},\s+[a-z][^;]+?)+"
+    r"\s*\.?\s*$"
+)
+
+
+def _is_glossary_paragraph(text: str) -> bool:
+    """True when the paragraph is an abbreviation-key / glossary / table-
+    footnote listing (``CT, computed tomography; MRI, magnetic
+    resonance imaging.``) rather than prose. Reference material of
+    this shape should not contribute to any abbreviation's
+    ``first_abbr`` / ``first_def`` position or occurrence lists —
+    treating glossary tokens as real prose uses was the root cause of
+    AB03 flagging a correctly-defined main-text abbreviation whose
+    glossary entry happened to come earlier in document order.
+
+    Two independent signals qualify a paragraph:
+
+      1. Two or more ``ABBR, expansion`` entries separated by ``;`` —
+         the full-paragraph shape of a legend listing.
+      2. A leading publisher markup tag that identifies reference
+         content (``<TFN>`` / ``<TSN>`` / ``<GLOS>`` / ``<KEY>`` /
+         ``<LEGEND>`` / ``<ABBR>`` / ``<NOTE>``) AND at least one
+         ``ABBR, expansion`` entry inside.
+
+    The signal set stays deliberately narrow so prose like
+    ``However, patients improved`` does not get mis-classified and
+    silently dropped from the document state.
+    """
+    if not text:
+        return False
+    t = text.strip()
+    if not t:
+        return False
+    if _GLOSSARY_MULTI_PARA_RE.match(t):
+        return True
+    m = _GLOSSARY_LEADING_TAG_RE.match(t)
+    if m and m.group(1).lower() in _GLOSSARY_HINT_TAGS:
+        remainder = t[m.end():]
+        if _GLOSSARY_ENTRY_RE.search(remainder):
+            return True
+    return False
 
 # Match the trailing proper-name phrase immediately before an
 # acronym parenthetical. CASE-SENSITIVE — the pattern distinguishes
@@ -1063,11 +1200,14 @@ def _find_citation_parenthetical_spans(text: str) -> list[tuple[int, int]]:
     Syntactic pattern only — ``name`` is 1+ capitalised words with
     function-word connectors tolerated, followed by one or more
     comma-year or comma-``n.d.`` citation suffixes before the
-    closing paren. Generic across citation styles; no workbook
-    lookup; no literal name list.
+    closing paren or square bracket. Generic across citation styles;
+    no workbook lookup; no literal name list.
     """
     out: list[tuple[int, int]] = []
     for m in _CITATION_PAREN_RE.finditer(text):
+        out.append((m.start(), m.end()))
+    # Square-bracket citation form — treated identically.
+    for m in _CITATION_SQUARE_RE.finditer(text):
         out.append((m.start(), m.end()))
     return out
 
@@ -1111,7 +1251,13 @@ def _find_proper_name_parenthetical_spans(text: str) -> list[tuple[int, int]]:
         back into the previous sentence.
     """
     spans: list[tuple[int, int]] = []
-    for m in _PAREN_ACRONYM_RE.finditer(text):
+    # Walk both parenthesised and square-bracket acronym forms with
+    # identical logic — some medical / scientific styles use ``[ABBR]``
+    # interchangeably with ``(ABBR)``.
+    acronym_matches = list(_PAREN_ACRONYM_RE.finditer(text)) + list(
+        _BRACKET_ACRONYM_RE.finditer(text)
+    )
+    for m in acronym_matches:
         open_paren = m.start()
         close_paren = m.end()
         # Find the nearest preceding sentence boundary (if any) so
@@ -1142,6 +1288,7 @@ def _detect_definitions(
     abbr_hits: list[tuple[int, int, str]],
     exp_hits: list[tuple[int, int, str, str]],
     chosen_by_abbr: dict[str, _AbbrEntry],
+    entries_by_abbr: Optional[dict[str, list["_AbbrEntry"]]] = None,
 ) -> list[tuple[int, int, str, str]]:
     """Return (start, end, surface, kind) for each 'exp (ABBR)' or
     'ABBR (expansion)' pattern found adjacently.
@@ -1150,6 +1297,15 @@ def _detect_definitions(
       * text[b:b+2] starts with ``)`` and text[?:a-1] matches an eligible
         expansion followed by ``(``.
     Mirrored for ``ABBR (exp)``.
+
+    F2 (LE QA Finding #1, generic ambiguity fix): when ``entries_by_abbr``
+    is supplied, every candidate entry's expansion is tried, not just the
+    pre-picked ``chosen_entry``. For ambiguous abbreviations this lets the
+    detector see the author's actual definition even when it names a
+    different candidate meaning. Phase C in ``build_document_state``
+    inspects the definition surface and switches ``chosen_entry`` to match.
+    When ``entries_by_abbr`` is None the function falls back to
+    chosen-only behaviour so legacy callers see identical results.
     """
     out: list[tuple[int, int, str, str]] = []
     # (exp_index was intentionally dropped — _detect_definitions scans the
@@ -1172,9 +1328,17 @@ def _detect_definitions(
                 variants.append(pl)
         return variants
 
-    for abbr_s, abbr_e, abbr in abbr_hits:
+    def _candidate_entries(abbr: str) -> list[_AbbrEntry]:
+        """All eligible entries for an abbr (F2). Falls back to chosen-only
+        when no entries_by_abbr mapping was passed in."""
+        if entries_by_abbr is not None:
+            return [e for e in entries_by_abbr.get(abbr, []) if e.expansion]
         entry = chosen_by_abbr.get(abbr)
-        if not entry or not entry.expansion:
+        return [entry] if entry and entry.expansion else []
+
+    for abbr_s, abbr_e, abbr in abbr_hits:
+        candidates = _candidate_entries(abbr)
+        if not candidates:
             continue
 
         # Pattern 1: ``expansion (ABBR[, citation…])`` or
@@ -1192,6 +1356,7 @@ def _detect_definitions(
         _MATCHING_CLOSER = {"(": ")", "[": "]"}
         opener = text[abbr_s - 1] if abbr_s >= 1 else ""
         closer = _MATCHING_CLOSER.get(opener)
+        matched_pattern_1 = False
         if (
             closer
             and abbr_s >= 2
@@ -1216,47 +1381,73 @@ def _detect_definitions(
                         depth -= 1
                     j += 1
             if close_pos >= 0:
-                exp_end = abbr_s - 1
-                matched = False
-                for variant in _expansion_variants(entry):
-                    exp_len = len(variant)
-                    exp_candidate_start = exp_end - 1 - exp_len
-                    if (
-                        exp_candidate_start >= 0
-                        and text[exp_candidate_start:exp_candidate_start + exp_len].lower() == variant
-                    ):
-                        prior = text[exp_candidate_start - 1] if exp_candidate_start > 0 else " "
-                        if not prior.isalnum():
-                            out.append((
-                                exp_candidate_start,
-                                close_pos + 1,  # include the closing delimiter
-                                text[exp_candidate_start:close_pos + 1],
-                                "exp_paren_abbr",
-                            ))
-                            matched = True
-                            break
-                if matched:
+                # QA #2: distinguish ``expansion (ABBR, YEAR)`` /
+                # ``expansion (ABBR, n.d.)`` CITATION forms from genuine
+                # ``expansion (ABBR)`` definitions. If the content after the
+                # abbr opens with a year or ``n.d.`` marker the enclosing
+                # parens are an APA-style reference, NOT a redefinition;
+                # recording it as a definition causes AB04 to compress
+                # ``Centers for Disease Control and Prevention (CDC, 2024a)``
+                # to just ``CDC`` — the citation author, year and org name
+                # all disappear.
+                #
+                # Purely syntactic — matches any author-acronym + year or
+                # n.d. suffix. Does NOT look up the acronym in any list.
+                suffix = text[abbr_e:close_pos]
+                if _CITATION_SUFFIX_AFTER_ABBR_RE.match(suffix):
+                    # Skip Pattern 1 for this abbr hit AND skip Pattern 2
+                    # (the abbr is inside a closing-only paren, so Pattern 2
+                    # — which requires ``ABBR (…)`` — cannot fire anyway).
                     continue
+                exp_end = abbr_s - 1
+                # F2: try every candidate's expansion. First match wins;
+                # Phase C uses the stored surface to resolve chosen_entry.
+                for entry in candidates:
+                    for variant in _expansion_variants(entry):
+                        exp_len = len(variant)
+                        exp_candidate_start = exp_end - 1 - exp_len
+                        if (
+                            exp_candidate_start >= 0
+                            and text[exp_candidate_start:exp_candidate_start + exp_len].lower() == variant
+                        ):
+                            prior = text[exp_candidate_start - 1] if exp_candidate_start > 0 else " "
+                            if not prior.isalnum():
+                                out.append((
+                                    exp_candidate_start,
+                                    close_pos + 1,  # include the closing delimiter
+                                    text[exp_candidate_start:close_pos + 1],
+                                    "exp_paren_abbr",
+                                ))
+                                matched_pattern_1 = True
+                                break
+                    if matched_pattern_1:
+                        break
+        if matched_pattern_1:
+            continue
 
         # Pattern 2: ``ABBR (expansion)`` / ``ABBR [expansion]`` — abbr
         # followed by a space and an opener, then the canonical
-        # expansion, then the matching closer. The reversed form is
-        # rare but we accept both delimiter pairs for symmetry with
-        # Pattern 1.
+        # expansion, then the matching closer. F2: also tries every
+        # candidate's expansion.
         if abbr_e + 1 < len(text) and text[abbr_e] == " " and text[abbr_e + 1] in ("(", "["):
             pat2_opener = text[abbr_e + 1]
             pat2_closer = _MATCHING_CLOSER[pat2_opener]
             exp_start = abbr_e + 2
-            exp_len = len(entry.expansion)
-            if exp_start + exp_len < len(text) \
-                    and text[exp_start:exp_start + exp_len].lower() == entry.expansion.lower() \
-                    and text[exp_start + exp_len] == pat2_closer:
-                out.append((
-                    abbr_s,
-                    exp_start + exp_len + 1,
-                    text[abbr_s:exp_start + exp_len + 1],
-                    "abbr_paren_exp",
-                ))
+            matched_pattern_2 = False
+            for entry in candidates:
+                exp_len = len(entry.expansion)
+                if exp_start + exp_len < len(text) \
+                        and text[exp_start:exp_start + exp_len].lower() == entry.expansion.lower() \
+                        and text[exp_start + exp_len] == pat2_closer:
+                    out.append((
+                        abbr_s,
+                        exp_start + exp_len + 1,
+                        text[abbr_s:exp_start + exp_len + 1],
+                        "abbr_paren_exp",
+                    ))
+                    matched_pattern_2 = True
+                    break
+            if matched_pattern_2:
                 continue
     return out
 
@@ -1315,11 +1506,19 @@ def _resolve_ambiguity_via_in_document_definition(
 def _find_definition_patterns_in_text(
     text: str, expansion: str, abbr: str, para_idx: int,
 ) -> list[tuple[int, int, int, str, str]]:
-    """Locate every ``<expansion> (abbr)`` / ``<expansion> [abbr]``
-    occurrence in a single paragraph. Case-insensitive on the expansion,
-    case-sensitive on the abbreviation (matches ``_detect_definitions``
-    conventions). The surface text is quoted verbatim from the paragraph
-    so downstream code never sees altered characters."""
+    """Locate every definition pattern that pairs ``expansion`` with
+    ``abbr`` in a single paragraph. Supports four shapes:
+
+      * ``<expansion> (abbr)`` and ``<expansion> [abbr]`` (forward)
+      * ``abbr (<expansion>)`` and ``abbr [<expansion>]`` (reversed —
+        added in F3 so authors who write the abbr-first direction get
+        the same disambiguation benefit as those who write exp-first)
+
+    Case-insensitive on the expansion, case-sensitive on the abbreviation
+    (matches ``_detect_definitions`` conventions). The surface text is
+    quoted verbatim from the paragraph so downstream code never sees
+    altered characters.
+    """
     if not text or not expansion or not abbr:
         return []
     # Split-on-whitespace + re.escape so a workbook entry like
@@ -1331,19 +1530,36 @@ def _find_definition_patterns_in_text(
     if not tokens:
         return []
     body = r"\s+".join(re.escape(t) for t in tokens)
+    esc_abbr = re.escape(abbr)
     pat_paren = re.compile(
-        rf"(?<![A-Za-z0-9]){body}\s*\(\s*{re.escape(abbr)}\s*\)",
+        rf"(?<![A-Za-z0-9]){body}\s*\(\s*{esc_abbr}\s*\)",
         re.IGNORECASE,
     )
     pat_square = re.compile(
-        rf"(?<![A-Za-z0-9]){body}\s*\[\s*{re.escape(abbr)}\s*\]",
+        rf"(?<![A-Za-z0-9]){body}\s*\[\s*{esc_abbr}\s*\]",
+        re.IGNORECASE,
+    )
+    # F3: reversed-direction patterns for ``abbr (expansion)`` /
+    # ``abbr [expansion]``. The abbr side gets its own left-boundary
+    # look-behind so we don't match the abbr as a substring of a
+    # larger word (``SED`` would otherwise swallow ``ED``).
+    pat_abbr_paren = re.compile(
+        rf"(?<![A-Za-z0-9]){esc_abbr}\s*\(\s*{body}\s*\)",
+        re.IGNORECASE,
+    )
+    pat_abbr_square = re.compile(
+        rf"(?<![A-Za-z0-9]){esc_abbr}\s*\[\s*{body}\s*\]",
         re.IGNORECASE,
     )
     out: list[tuple[int, int, int, str, str]] = []
-    for m in pat_paren.finditer(text):
-        out.append((para_idx, m.start(), m.end(), text[m.start():m.end()], "exp_paren_abbr"))
-    for m in pat_square.finditer(text):
-        out.append((para_idx, m.start(), m.end(), text[m.start():m.end()], "exp_paren_abbr"))
+    for pat, kind in (
+        (pat_paren, "exp_paren_abbr"),
+        (pat_square, "exp_paren_abbr"),
+        (pat_abbr_paren, "abbr_paren_exp"),
+        (pat_abbr_square, "abbr_paren_exp"),
+    ):
+        for m in pat.finditer(text):
+            out.append((para_idx, m.start(), m.end(), text[m.start():m.end()], kind))
     return out
 
 
@@ -1396,35 +1612,85 @@ def build_document_state(
     # Canonical-expansion → abbreviation map; keys are lowercased so a
     # case-insensitive text match can look up the owning abbreviation
     # regardless of whether the author capitalised the term.
-    expansions_canonical: dict[str, str] = {
-        chosen_by_abbr[abbr].expansion.lower(): abbr
-        for abbr in chosen_by_abbr if chosen_by_abbr[abbr].expansion
-    }
+    #
+    # F1 (LE QA Finding #1, generic ambiguity fix): include EVERY candidate
+    # entry's expansion, not just the chosen one. For ambiguous
+    # abbreviations the pre-picked chosen_entry may not match the meaning
+    # the author actually used (e.g., ``ED`` defaults to ``eating disorder``
+    # but the author wrote ``erectile dysfunction``). Widening the lookup
+    # lets the main scanner detect the author's actual expansion; Phase C
+    # below then switches ``chosen_entry`` to the matching candidate and
+    # F4 prunes hits for non-chosen candidates so usage counts stay honest.
+    expansions_canonical: dict[str, str] = {}
+    for abbr, entries in entries_by_abbr.items():
+        for entry in entries:
+            if entry.expansion:
+                expansions_canonical.setdefault(entry.expansion.lower(), abbr)
+
     # Also index the pluralised variant → owning abbr for AB01 / AB02 on
-    # plural expansions ("intensive care units" → ICUs).
+    # plural expansions ("intensive care units" → ICUs). Widened the same
+    # way as expansions_canonical above.
     plural_variant_to_abbr: dict[str, str] = {}
-    for abbr, entry in chosen_by_abbr.items():
-        pl = _plural_expansion_for(entry)
-        if pl:
-            plural_variant_to_abbr[pl.lower()] = abbr
+    for abbr, entries in entries_by_abbr.items():
+        for entry in entries:
+            pl = _plural_expansion_for(entry)
+            if pl:
+                plural_variant_to_abbr.setdefault(pl.lower(), abbr)
 
     # Build the (canonical, variant, is_plural) iterable for the expansion
-    # matcher — one entry per variant per abbreviation.
+    # matcher — one entry per variant per eligible meaning per abbreviation.
     expansion_variants: list[tuple[str, str, bool]] = []
-    for abbr, entry in chosen_by_abbr.items():
-        if entry.expansion:
-            expansion_variants.append((entry.expansion, entry.expansion, False))
-        pl = _plural_expansion_for(entry)
-        if pl and pl != entry.expansion:
-            expansion_variants.append((entry.expansion, pl, True))
+    for abbr, entries in entries_by_abbr.items():
+        seen_variants: set[tuple[str, str]] = set()
+        for entry in entries:
+            if entry.expansion:
+                key = (entry.expansion.lower(), "s")
+                if key not in seen_variants:
+                    expansion_variants.append((entry.expansion, entry.expansion, False))
+                    seen_variants.add(key)
+            pl = _plural_expansion_for(entry)
+            if pl and pl != entry.expansion:
+                key = (pl.lower(), "p")
+                if key not in seen_variants:
+                    expansion_variants.append((entry.expansion or pl, pl, True))
+                    seen_variants.add(key)
 
     # Step 2: paragraph scan.
     for para_idx, text in paragraphs:
         if not text:
             continue
+        # Glossary / abbreviation-key / table-footnote paragraphs
+        # (``CT, computed tomography; MRI, magnetic resonance imaging.``)
+        # are reference material, not prose. Skip them entirely —
+        # their abbreviations, expansions, and definitions must not
+        # pollute the document state. Otherwise AB03 can fire on a
+        # correctly-defined main-text abbreviation whose glossary
+        # entry happens to appear earlier in document order (tables
+        # at the top of a chapter, legend box in a sidebar, etc.).
+        if _is_glossary_paragraph(text):
+            continue
         abbr_hits = _find_abbreviation_occurrences(text, chosen_by_abbr.keys())
         exp_hits = _find_expansion_occurrences(text, expansion_variants)
-        definitions = _detect_definitions(text, abbr_hits, exp_hits, chosen_by_abbr)
+        definitions = _detect_definitions(
+            text, abbr_hits, exp_hits, chosen_by_abbr,
+            entries_by_abbr=entries_by_abbr,  # F2: try every candidate expansion
+        )
+
+        # Jensen chapter fix: ``_detect_definitions`` cannot see outside its
+        # immediate delimiter pair, so a nested citation like
+        # ``(Centers for Disease Control and Prevention [CDC], 2024a)`` makes
+        # it record ``Centers for Disease Control and Prevention [CDC]`` as a
+        # definition — AB04 then flags every such repeat citation as a
+        # "repeated definition". Filter out any definition whose span lies
+        # entirely inside a paren/bracket that ``_find_citation_parenthetical_spans``
+        # already recognises as a citation (now including the APA
+        # ``Name [ACRONYM], YEAR`` form thanks to the updated regex above).
+        _citation_spans_here = _find_citation_parenthetical_spans(text)
+        if _citation_spans_here:
+            definitions = [
+                d for d in definitions
+                if not any(cs <= d[0] and d[1] <= ce for cs, ce in _citation_spans_here)
+            ]
 
         # Collect the (start, end) spans the definitions cover so we don't
         # double-count the embedded abbreviation / expansion that lives
@@ -1563,14 +1829,21 @@ def build_document_state(
             continue
 
         # Fast path 1 — in-document definition captured by the detector.
-        # ``_detect_definitions`` only emits spans whose expansion matches
-        # the pre-selected ``chosen_entry.expansion`` (see line ~1192), so
-        # a non-empty ``s.definitions`` means the author has written out
-        # the abbreviation's expansion inline — an explicit
-        # disambiguation that MUST win over the fragile cue-word scorer.
-        # Keep ``chosen_entry`` as-is (it already matches the definition
-        # by construction) and short-circuit AB07.
+        # After F2, ``_detect_definitions`` may emit a span whose
+        # expansion matches a NON-chosen candidate entry (the author
+        # wrote a different meaning than ``_pick_entry`` defaulted to).
+        # Scan the first definition's surface for each candidate's
+        # expansion and switch ``chosen_entry`` to the one that matches
+        # — that's the author's explicit disambiguation and MUST win
+        # over the fragile cue-word scorer.
         if s.definitions:
+            def_surface_lc = (s.definitions[0][3] or "").lower()
+            for entry in s.entries:
+                if not entry.expansion:
+                    continue
+                if entry.expansion.lower() in def_surface_lc:
+                    s.chosen_entry = entry
+                    break
             s.context_resolved = True
             continue
 
@@ -1585,10 +1858,33 @@ def build_document_state(
             paragraphs, abbr, s.entries,
         )
         if alt_chosen is not None:
-            s.chosen_entry = alt_chosen
-            s.definitions = sorted(alt_defs)
-            s.context_resolved = True
-            continue
+            # Jensen chapter fix: apply the SAME citation-span filter here as
+            # the main-pass loop (above, around ``_citation_spans_here``).
+            # Otherwise a nested ``(Expansion [ABBR], YEAR)`` citation that
+            # the main pass correctly dropped gets re-added by this fallback
+            # and AB04 collapses the citation. Build the per-paragraph
+            # citation spans lazily — most ambiguous abbrs resolve via
+            # fast-path 1 so this block rarely fires.
+            _cit_spans_cache: dict[int, list[tuple[int, int]]] = {}
+
+            def _inside_citation(pi: int, s_pos: int, e_pos: int) -> bool:
+                spans = _cit_spans_cache.get(pi)
+                if spans is None:
+                    para_text = next((t for p, t in paragraphs if p == pi), "")
+                    spans = _find_citation_parenthetical_spans(para_text)
+                    _cit_spans_cache[pi] = spans
+                return any(cs <= s_pos and e_pos <= ce for cs, ce in spans)
+
+            filtered_defs = [
+                d for d in alt_defs if not _inside_citation(d[0], d[1], d[2])
+            ]
+            if filtered_defs:
+                s.chosen_entry = alt_chosen
+                s.definitions = sorted(filtered_defs)
+                s.context_resolved = True
+                continue
+            # All alt_defs were citation-shaped; treat as "no definition"
+            # and fall through to Context_Rules cue-word scoring.
 
         first_abbr = s.first_abbr_position()
         if first_abbr is None:
@@ -1611,6 +1907,42 @@ def build_document_state(
             s.context_resolved = True
         else:
             s.context_resolved = False
+
+    # F4 (LE QA Finding #1, generic ambiguity fix): prune exp_occurrences
+    # whose surface doesn't match the resolved ``chosen_entry``. F1 widened
+    # the scan to every candidate's expansion so the detector could see
+    # the author's actual meaning, but after Phase C settles chosen_entry
+    # we must drop hits for the non-chosen candidates — otherwise an
+    # unrelated candidate's expansion (``eating disorder`` in a document
+    # about erectile dysfunction) would inflate usage counts and leak
+    # into AB02 "repeated expansion". Only applies to ambiguous abbrs
+    # whose context resolved; unambiguous abbrs and unresolved cases are
+    # untouched so downstream rules stay silent as before.
+    for abbr, s in state.items():
+        if s.chosen_entry is None:
+            continue
+        if not s.exp_occurrences:
+            continue
+        # Only prune for abbrs that had >1 candidate (purely ambiguous).
+        # Single-entry abbrs are unaffected: there's nothing to prune
+        # and skipping the loop body keeps the hot path cheap.
+        if len(s.entries) <= 1:
+            continue
+        if not s.context_resolved:
+            # Leave the state as-is so AB07 can see every candidate's hits
+            # when it asks the author to disambiguate.
+            continue
+        chosen_exp = (s.chosen_entry.expansion or "").lower()
+        chosen_pl = (_plural_expansion_for(s.chosen_entry) or "").lower()
+        if not chosen_exp and not chosen_pl:
+            continue
+        kept: list[tuple[int, int, int, str, bool]] = []
+        for pi, es, ee, surface, is_plural in s.exp_occurrences:
+            surf_lc = (surface or "").lower()
+            if surf_lc == chosen_exp or (chosen_pl and surf_lc == chosen_pl):
+                kept.append((pi, es, ee, surface, is_plural))
+        s.exp_occurrences = kept
+
     return state
 
 
@@ -1639,19 +1971,86 @@ def _rule_label(rule_id: str) -> str:
 
 _SENTENCE_END_CHARS = frozenset(".!?")
 
+# Bullet / dingbat glyphs that mark a list-item paragraph. A position
+# whose only predecessor text is one of these glyphs (plus whitespace)
+# is logically at a sentence start — the author opened a new bullet
+# and the first visible content is the sentence's subject.
+_SENTENCE_INITIAL_BULLET_CHARS = frozenset("•■☐☒○●▪▫□◆◇►▶⁃‣⦁*·")
+
+# Enumerated list prefix (A.<TAB> / 1.<TAB> / IV. ). Same role as a
+# bullet glyph — the ``.`` belongs to the list marker, not to a
+# preceding sentence, so a word after the marker is sentence-initial.
+_ENUM_LIST_PREFIX_INITIAL_RE = re.compile(
+    r"^\s*(?:[A-Za-z]|\d{1,3}|[IVXLCDM]+)\.(?=[\s\t])"
+)
+
+# Leading publisher markup tag (``<H1>``, ``<BXP-H1>``, ``<CJC-TTL>``,
+# ``<Icon Here>``). Everything up to and including the final ``>`` is
+# scaffolding; the first word after it is sentence-initial.
+_LEADING_MARKUP_TAG_INITIAL_RE = re.compile(r"^\s*<[^>]+>")
+
 
 def _is_sentence_initial(text: str, pos: int) -> bool:
     """True if ``pos`` is at the start of a sentence in ``text``.
 
-    "Start of sentence" means: text begins at ``pos`` (ignoring whitespace),
-    OR the first non-whitespace character to the left is ``.``/``!``/``?``.
+    "Start of sentence" means any of:
+      * text begins at ``pos`` (ignoring whitespace), or
+      * the first non-whitespace character to the left is ``.`` / ``!``
+        / ``?``, or
+      * the only content to the left of ``pos`` is paragraph scaffolding
+        — leading markup tags (``<H1>``, ``<CJC-TTL>``), bullet glyphs
+        (``•``, ``■``, …), or an enumerated list marker
+        (``A.<TAB>``, ``1.<TAB>``). These signals mean the paragraph
+        is a list item / titled block whose first visible word is the
+        sentence subject, not a mid-sentence occurrence.
+
+    The scaffolding check protects rules like AB14 from firing on a
+    perfectly ordinary sentence-leading capital (``• Identification of
+    risk factors …``) just because the token happens to match a
+    workbook abbreviation's Title-cased expansion.
     """
     i = pos - 1
     while i >= 0 and text[i].isspace():
         i -= 1
     if i < 0:
         return True
-    return text[i] in _SENTENCE_END_CHARS
+    if text[i] in _SENTENCE_END_CHARS:
+        return True
+    # Scaffolding check — look at the prefix of ``text`` up to ``pos``.
+    prefix = text[:pos]
+    scaffolding = _strip_sentence_scaffolding(prefix)
+    if scaffolding is not None and scaffolding == "":
+        return True
+    return False
+
+
+def _strip_sentence_scaffolding(prefix: str) -> Optional[str]:
+    """Peel leading markup tags, bullet glyphs, and enumerated list
+    markers from ``prefix`` and return whatever remains (empty string if
+    everything was scaffolding). Returns ``None`` when no scaffolding
+    was recognised at all — lets the caller distinguish "clean prefix,
+    stripped to nothing" from "ordinary text prefix I couldn't peel"."""
+    t = prefix
+    changed = False
+    while True:
+        tag = _LEADING_MARKUP_TAG_INITIAL_RE.match(t)
+        if tag:
+            t = t[tag.end():].lstrip()
+            changed = True
+            continue
+        if t and t[0] in _SENTENCE_INITIAL_BULLET_CHARS:
+            t = t[1:].lstrip()
+            changed = True
+            continue
+        enum = _ENUM_LIST_PREFIX_INITIAL_RE.match(t)
+        if enum:
+            t = t[enum.end():].lstrip()
+            changed = True
+            continue
+        break
+    if not changed:
+        return None
+    return t
 
 
 def _expansion_cased(text: str, pos: int, expansion: str) -> str:
@@ -2362,17 +2761,117 @@ def _title_case_expansion_map() -> dict[str, str]:
     return out
 
 
+@lru_cache(maxsize=1)
+def _expansion_to_abbreviations() -> dict[str, frozenset[str]]:
+    """Reverse lookup ``lowercased_expansion → {abbr, …}``. Used by
+    AB14's semantic gate: only flag a Title-cased expansion when at
+    least one of the abbreviations that produce it actually appears in
+    the document. Covers common words whose workbook expansion makes
+    them look like abbreviation expansions (``identification`` → ``ID``,
+    ``history`` → ``Hx``, ``diagnosis`` → ``Dx``, ``cancer`` → ``CA``,
+    …) — they must stay unflagged unless the document is genuinely
+    using the short form.
+    """
+    out: dict[str, set[str]] = {}
+    for abbr, entries in _abbr_entries_by_abbr().items():
+        for e in entries:
+            exp = e.expansion
+            if not exp:
+                continue
+            out.setdefault(exp.lower(), set()).add(abbr)
+    return {k: frozenset(v) for k, v in out.items()}
+
+
+def _flanked_by_titlecased_words(text: str, start: int, end: int) -> bool:
+    """True when the token at ``[start:end]`` is embedded in a proper-noun
+    phrase — i.e., a Title-cased word on each side, possibly with
+    lowercase connector words (``of``, ``for``, ``and``, ``the``, …) in
+    between.
+
+    Backs Finalisation-Fix for QA #3 in ``Ninja Inkflow_LE module_1.xlsx``
+    — ``Cancer`` inside the body-text proper-noun phrase
+    ``National Cancer Institute`` (and ``Disease`` inside ``Centers for
+    Disease Control``) must NOT be lowercased by AB14. The existing
+    proper-name parenthetical protection only fires inside ``(…)``;
+    this helper extends the protection to bare body-text sequences
+    that look like organisation / institution names.
+
+    Scanning rule: walk outward one word at a time. A Title-cased word
+    confirms the side. A connector word is neutral — keep walking.
+    Anything else (lowercase content word, punctuation, end of text)
+    short-circuits that side to "not Title-cased".
+
+    Deliberately strict: BOTH sides must ultimately land on a
+    Title-cased word. A single Title-cased neighbour is ambiguous
+    (``The Cancer research`` could be a mis-cap) and we prefer to
+    keep flagging those as suggestions.
+    """
+
+    def _scan(direction: int, origin: int) -> bool:
+        pos = origin
+        text_len = len(text)
+        while True:
+            # Skip whitespace between words.
+            if direction < 0:
+                while pos >= 0 and text[pos] in " \t":
+                    pos -= 1
+                if pos < 0 or not text[pos].isalnum():
+                    return False
+                word_end_exclusive = pos + 1
+                while pos >= 0 and (text[pos].isalnum() or text[pos] in "'-"):
+                    pos -= 1
+                word = text[pos + 1:word_end_exclusive]
+                next_origin = pos  # leave at the whitespace/punct before word
+            else:
+                while pos < text_len and text[pos] in " \t":
+                    pos += 1
+                if pos >= text_len or not text[pos].isalnum():
+                    return False
+                word_start = pos
+                while pos < text_len and (text[pos].isalnum() or text[pos] in "'-"):
+                    pos += 1
+                word = text[word_start:pos]
+                next_origin = pos  # leave at the whitespace/punct after word
+
+            if not word:
+                return False
+            if word[0].isupper():
+                return True
+            if word.lower() in _PROPER_NAME_CONNECTORS:
+                pos = next_origin
+                continue
+            return False
+
+    return _scan(-1, start - 1) and _scan(+1, end)
+
+
 def _analyze_case_of_expansion(
     text: str,
     *,
     rule_overrides: Optional[dict[str, dict[str, Any]]],
+    document_state: Optional[dict[str, _AbbrState]] = None,
 ) -> list[Finding]:
     """AB14: Title-cased common-term expansion mid-sentence → lowercase.
 
-    Pure regex pass, no document state needed. The lookup is built from
-    the Abbreviation_List at import time; proper-noun / organization
-    expansions (first word capitalised in the workbook) are excluded so
-    legitimate caps stay untouched.
+    Scans for Title-cased variants of lowercase workbook expansions.
+    The lookup is built from the Abbreviation_List at import time;
+    proper-noun / organization expansions (first word capitalised in
+    the workbook) are excluded so legitimate caps stay untouched.
+
+    ``document_state`` enables a semantic gate: a Title-cased hit is
+    only flagged when at least one abbreviation that produces this
+    expansion ACTUALLY APPEARS in the document. Many workbook
+    expansions (``identification`` ← ID, ``history`` ← Hx,
+    ``diagnosis`` ← Dx, ``hemoglobin`` ← Hgb, …) are ordinary English
+    nouns that reviewers routinely capitalise at sentence start, in
+    bullet items, or as titles. Firing AB14 on them without evidence
+    that the author is using the abbreviation form is a false
+    positive — AB14's purpose is to catch a mis-capitalised EXPANSION
+    (introduced alongside an abbreviation), not to lowercase every
+    common noun that happens to be on the workbook. When
+    ``document_state`` is omitted (legacy callers, isolated unit
+    tests), the check degrades to the pre-gate behaviour so no
+    existing coverage silently loses flags.
     """
     if not text:
         return []
@@ -2381,6 +2880,19 @@ def _analyze_case_of_expansion(
     lookup = _title_case_expansion_map()
     if not lookup:
         return []
+    # Build "abbreviations actually used in this document" from the
+    # pre-computed state — a chosen entry with at least one abbr
+    # occurrence counts. A bare definition without any later use is
+    # also enough (the author committed to the abbreviation by
+    # defining it). Fall back to the pre-gate behaviour when no state
+    # is threaded so tests + legacy callers keep their coverage.
+    used_abbrs: Optional[set[str]] = None
+    if document_state is not None:
+        used_abbrs = set()
+        for abbr, s_state in document_state.items():
+            if s_state.abbr_occurrences or s_state.definitions:
+                used_abbrs.add(abbr)
+    exp_to_abbrs = _expansion_to_abbreviations()
     out: list[Finding] = []
     # Reuse the generic proper-name parenthetical detector so a
     # Title-Cased workbook expansion appearing INSIDE a larger
@@ -2398,6 +2910,14 @@ def _analyze_case_of_expansion(
         + _find_citation_parenthetical_spans(text)
     )
     for title_form, lower_form in lookup.items():
+        # Semantic gate: if we know which abbreviations are actually
+        # used in the document, require at least one of them to be
+        # present before considering the Title-cased match as an
+        # expansion mis-capitalisation.
+        if used_abbrs is not None:
+            candidates = exp_to_abbrs.get(lower_form.lower()) or frozenset()
+            if not (candidates & used_abbrs):
+                continue
         esc = re.escape(title_form)
         try:
             rx = re.compile(r"\b" + esc + r"\b")
@@ -2413,6 +2933,11 @@ def _analyze_case_of_expansion(
             # construct — same exclusion ``build_document_state``
             # uses for AB02 expansion occurrences.
             if any(ps <= s and e <= pe for ps, pe in proper_name_spans):
+                continue
+            # QA #3: also skip body-text proper-noun phrases like
+            # ``National Cancer Institute`` where the Title-cased hit is
+            # flanked on both sides by other Title-cased words.
+            if _flanked_by_titlecased_words(text, s, e):
                 continue
             eff_tb = _effective_tool_behaviour("AB14", "flag", rule_overrides)
             severity = "suggestion" if eff_tb == "auto_replace" else "warning"
@@ -2567,7 +3092,11 @@ def analyze_abbreviations(
     out.extend(analyze_do_not_use(text, rule_overrides=rule_overrides))
     out.extend(_analyze_periods_in_initialism(text, rule_overrides=rule_overrides))
     out.extend(_analyze_apostrophe_plural(text, rule_overrides=rule_overrides))
-    out.extend(_analyze_case_of_expansion(text, rule_overrides=rule_overrides))
+    out.extend(_analyze_case_of_expansion(
+        text,
+        rule_overrides=rule_overrides,
+        document_state=document_state,
+    ))
     if document_state is not None:
         out.extend(_emit_doc_scope_findings(
             text, para_idx, document_state,

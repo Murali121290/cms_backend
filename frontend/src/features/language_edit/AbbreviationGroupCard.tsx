@@ -26,6 +26,18 @@ export interface GroupCardFinding extends GroupableFinding {
     end_offset: number
     text: string
   } | null
+  /** Populated by the backend on AB03 "Definition after use" findings
+   *  only. Points at the OTHER side of the pair the rule proposes to
+   *  move — ``first_use`` on a definition-side AB03, ``definition`` on
+   *  a first-use-side AB03. Enables the card to show both locations in
+   *  one view instead of splitting the context across two cards. */
+  related_occurrence?: {
+    role: 'first_use' | 'definition'
+    para_index: number
+    start_offset: number
+    end_offset: number
+    text: string
+  } | null
 }
 
 export type DecideStatus = 'accepted' | 'edited' | 'rejected' | 'highlighted'
@@ -134,6 +146,46 @@ export function AbbreviationGroupCard(props: AbbreviationGroupCardProps): React.
     )
     if (covered) return null
     return info
+  })()
+
+  // AB03 paired-occurrence reference rows. AB03 "Definition after use"
+  // emits a pair of findings — one on the premature bare-abbreviation
+  // use, one on the later ``expansion (ABBR)`` definition. Each side
+  // carries a ``related_occurrence`` pointing at the OTHER side so the
+  // card can show both locations even when only one AB03 finding
+  // landed in this group (the other side may fall in a suppressed
+  // region, or be absent from the current pending set).
+  //
+  // Suppressed per-row when the paired position is ALREADY a visible
+  // item in the group — i.e. both sides of the pair are present, so
+  // the paired location is already an interactive row and a reference
+  // duplicate would just add clutter. Deduped by (para, start, end)
+  // across AB03 findings so the same first-use isn't rendered twice
+  // when multiple AB03 definition-side rows share a paired first-use
+  // (shouldn't happen under the current engine, but cheap insurance).
+  const ab03RelatedRefs = (() => {
+    const seen = new Set<string>()
+    const groupPositions = new Set(
+      group.items.map(f => `${f.para_index}:${f.start_offset}:${f.end_offset}`),
+    )
+    const refs: Array<{
+      role: 'first_use' | 'definition'
+      para_index: number
+      start_offset: number
+      end_offset: number
+      text: string
+    }> = []
+    for (const f of group.items) {
+      if (f.rule_id !== 'AB03') continue
+      const r = f.related_occurrence
+      if (!r) continue
+      const posKey = `${r.para_index}:${r.start_offset}:${r.end_offset}`
+      if (groupPositions.has(posKey)) continue
+      if (seen.has(posKey)) continue
+      seen.add(posKey)
+      refs.push(r)
+    }
+    return refs
   })()
 
   // Pending occurrences only — bulk Select All should never pick up
@@ -284,6 +336,58 @@ export function AbbreviationGroupCard(props: AbbreviationGroupCardProps): React.
               </li>
             )
           })() : null}
+          {ab03RelatedRefs.map((ref) => {
+            const canJump = !!onJumpToDocPosition
+            const refEndOffset =
+              (ref.end_offset != null && ref.end_offset > ref.start_offset)
+                ? ref.end_offset
+                : ref.start_offset + (ref.text?.length ?? 0)
+            const jump = (e: React.MouseEvent | React.KeyboardEvent) => {
+              e.stopPropagation()
+              onJumpToDocPosition?.(ref.para_index, ref.start_offset, refEndOffset)
+            }
+            const isFirstUse = ref.role === 'first_use'
+            const label = isFirstUse
+              ? '★ First Use · Before Definition'
+              : '★ Later Definition · Reference'
+            const titleHelp = isFirstUse
+              ? `Jump to the premature first use in paragraph ${ref.para_index + 1}`
+              : `Jump to the later definition in paragraph ${ref.para_index + 1}`
+            return (
+              <li
+                key={`ab03-rel-${ref.role}-${ref.para_index}-${ref.start_offset}`}
+                className={`px-4 py-3 bg-amber-50/40 ${canJump ? 'cursor-pointer' : ''}`}
+                data-testid="abbr-ab03-related-row"
+                data-ref-role={ref.role}
+                data-ref-para={ref.para_index}
+                onClick={canJump ? jump : undefined}
+                onKeyDown={canJump ? (e) => { if (e.key === 'Enter' || e.key === ' ') jump(e) } : undefined}
+                role={canJump ? 'button' : undefined}
+                tabIndex={canJump ? 0 : undefined}
+                title={canJump ? titleHelp : undefined}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Para {ref.para_index + 1}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200">
+                      {label}
+                    </span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-500 border border-slate-200">
+                    View only
+                  </span>
+                </div>
+                <div
+                  className="text-sm leading-snug text-slate-700"
+                  data-testid="abbr-ab03-related-text"
+                >
+                  {ref.text}
+                </div>
+              </li>
+            )
+          })}
           {group.items.map((f) => {
             const isFocused = f.id === selectedFindingId
             const isAccepted = f.status === 'accepted'

@@ -150,6 +150,23 @@ interface Finding {
     end_offset: number
     text: string
   } | null
+  // AB03 "Definition after use" only: the OTHER side of the pair the
+  // rule proposes to move. Populated server-side via
+  // ``_build_ab03_pair_map`` + ``_related_occurrence_for``. ``role``
+  // tells the renderer which label to attach:
+  //   'first_use'  — the premature bare-abbreviation use (attached to
+  //                  the AB03 finding on the later definition)
+  //   'definition' — the later ``expansion (ABBR)`` definition
+  //                  (attached to the AB03 finding on the first use)
+  // ``null`` / omitted on every non-AB03 row and on AB03 rows whose
+  // pair couldn't be resolved (state mismatch, abbr extract failed).
+  related_occurrence?: {
+    role: 'first_use' | 'definition'
+    para_index: number
+    start_offset: number
+    end_offset: number
+    text: string
+  } | null
   // Populated server-side only when ``status === 'rejected'``. 'once' =
   // Ignore Once (this occurrence only). 'always' = Ignore Always (every
   // sibling with the same rule_id + original_text was cascade-rejected
@@ -953,6 +970,32 @@ export function LanguageReviewPage() {
           // owns the authoritative state and will report any issues
           // in the ``failed`` list.
         }
+      }
+
+      // QA #23: after a single Accept, scroll the editor back to the
+      // affected range and paint it with the reference-highlight so
+      // the user can visually verify the change without having to
+      // scroll or re-locate the spot. Deliberately scoped to single-
+      // target Accepts — batch Accept would scroll chaotically. The
+      // ``requestAnimationFrame`` defers one tick so the editor has
+      // committed its DOM re-render before we compute client rects.
+      if (targets.length === 1 && targets[0]) {
+        const t = targets[0]
+        const sugLen = (t.suggestion || '').length
+        const origLen = (t.original_text || '').length
+        // With Track Changes ON the original stays as <del> and the
+        // suggestion lands as <ins> — visible span covers both halves.
+        // Without TC it's a pure in-place swap of length sugLen.
+        const visibleLen = isTrackChangesEnabled()
+          ? origLen + sugLen
+          : Math.max(sugLen, origLen)
+        requestAnimationFrame(() => {
+          scrollEditorToParaIndex(
+            t.para_index,
+            t.start_offset,
+            t.start_offset + visibleLen,
+          )
+        })
       }
     }
 
@@ -2096,6 +2139,58 @@ export function LanguageReviewPage() {
           )
         })()}
 
+        {/* AB03 "Definition after use" paired-location reference — shows
+            the OTHER side of the move this finding proposes so the
+            reviewer sees both the premature use AND the later definition
+            on the same card. Rendered for the singleton (flat-card) path;
+            the grouped-card renderer surfaces the same payload. */}
+        {f.rule_id === 'AB03' && f.related_occurrence && (() => {
+          const ref = f.related_occurrence
+          const jumpToRelated = (e: React.MouseEvent | React.KeyboardEvent) => {
+            e.stopPropagation()
+            scrollEditorToParaIndex(ref.para_index, ref.start_offset)
+          }
+          const isFirstUse = ref.role === 'first_use'
+          const label = isFirstUse
+            ? '★ First Use · Before Definition'
+            : '★ Later Definition · Reference'
+          const titleHelp = isFirstUse
+            ? `Jump to the premature first use in paragraph ${ref.para_index + 1}`
+            : `Jump to the later definition in paragraph ${ref.para_index + 1}`
+          return (
+            <div
+              className="mt-2 px-3 py-2 rounded-lg bg-amber-50/60 border border-amber-100 text-xs cursor-pointer"
+              data-testid="flat-ab03-related"
+              data-ref-role={ref.role}
+              onClick={jumpToRelated}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') jumpToRelated(e)
+              }}
+              role="button"
+              tabIndex={0}
+              title={titleHelp}
+            >
+              <div className="flex items-center gap-2 mb-1">
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200">
+                  {label}
+                </span>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-700/80">
+                  Para {ref.para_index + 1}
+                </span>
+                <span className="ml-auto px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-500 border border-slate-200">
+                  View only
+                </span>
+              </div>
+              <div
+                className="text-slate-700 leading-snug"
+                data-testid="flat-ab03-related-text"
+              >
+                {ref.text}
+              </div>
+            </div>
+          )
+        })()}
+
         {/* DN notation banner — the workbook's
             intended-meaning + applies_in context are
             the key patient-safety signals. Shown only
@@ -2511,12 +2606,19 @@ export function LanguageReviewPage() {
            specificity (.ProseMirror + 2 attrs) beats the WysiwygEditor base
            [class*=][class*=] rule that would otherwise force a thick green
            border-bottom underline. */
+        /* Detected-text indicator. Green outline only — no background fill.
+           A background fill collides with the user's <mark> highlight and
+           overrides the actual document text colour. The outline alone is
+           enough to signal "detected"; the outline property naturally wraps
+           inline across multiple lines (each visual line gets its own
+           bordered segment). Text color inherits so the document's
+           original colour shows through. */
         .ProseMirror .occurrence-highlight-selected,
         .ProseMirror [class*="occurrence-"][class*="-selected"] {
-          background-color: #bbf7d0 !important;
+          background-color: transparent !important;
           border-bottom: 0 !important;
           box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.6) !important;
-          color: #052e16 !important;
+          color: inherit !important;
           font-weight: 600 !important;
           text-decoration: none !important;
           outline: 2px solid #16a34a !important;

@@ -743,6 +743,192 @@ def test_serialize_finding_row_attaches_first_definition_to_ab02(
     )
 
 
+# ─── AB03 paired-occurrence reference ──────────────────────────────
+
+def _write_ab03_doc(path):
+    """Paragraph 0 uses the bare abbreviation BEFORE the author defines
+    it in paragraph 2 — the canonical AB03 ``Definition after use``
+    layout. Returns the (para0, para2) texts so tests can compute
+    character offsets without reading the DOCX back."""
+    from docx import Document
+    doc = Document()
+    para0 = "A CT scan revealed the fracture."
+    doc.add_paragraph(para0)
+    doc.add_paragraph("Other imaging modalities were considered.")
+    para2 = "Computed tomography (CT) and MRI are the usual choices."
+    doc.add_paragraph(para2)
+    # Force enough uses that the ambiguous-CT entry doesn't drop under
+    # Phase C's single-use filter, and so AB03 definitely fires.
+    doc.add_paragraph("A repeat CT scan was scheduled for next week.")
+    doc.add_paragraph("The CT findings were consistent with recovery.")
+    doc.save(path)
+    return para0, para2
+
+
+def test_ab03_pair_map_identifies_first_use_and_definition(
+    db_session, _ab_fixture,
+):
+    """``_build_ab03_pair_map`` must return BOTH the premature first
+    use AND the later definition for every abbreviation where AB03
+    fires (``first_abbr`` strictly before ``first_def``). The pair map
+    is what powers the ``related_occurrence`` reference the card
+    attaches to each AB03 row so reviewers see both sides of the
+    proposed move on a single card."""
+    job = _ab_fixture["job"]
+    file = _ab_fixture["file"]
+    para0, para2 = _write_ab03_doc(file.path)
+
+    from app.routers import language_edit as le
+    m = le._build_ab03_pair_map(job, db_session)
+    assert "CT" in m, (
+        f"CT with a later definition must appear in the AB03 pair map; "
+        f"got keys: {sorted(m.keys())[:5]}..."
+    )
+    pair = m["CT"]
+
+    fu = pair["first_use"]
+    assert fu["para_index"] == 0, (
+        f"CT first use must be in paragraph 0, got {fu}"
+    )
+    # Surface must be the abbreviation token itself.
+    assert fu["text"] == "CT"
+    # Offsets must line up with the real position in paragraph 0.
+    assert para0[fu["start_offset"]:fu["end_offset"]] == "CT"
+
+    df = pair["definition"]
+    assert df["para_index"] == 2, (
+        f"CT later definition must be in paragraph 2, got {df}"
+    )
+    assert "computed tomography (ct)" in df["text"].lower()
+    assert para2[df["start_offset"]:df["end_offset"]].lower().startswith(
+        "computed tomography"
+    )
+
+
+def test_ab03_pair_map_omits_abbreviations_without_premature_use(
+    db_session, _ab_fixture,
+):
+    """When the author defines the abbreviation at its first mention
+    (the normal case), AB03 does not fire and the pair map must NOT
+    carry an entry for that abbreviation. Guards against the map
+    pretending every abbreviation has a related-occurrence pair."""
+    file = _ab_fixture["file"]
+    from docx import Document
+    doc = Document()
+    doc.add_paragraph("Computed tomography (CT) was ordered first.")
+    doc.add_paragraph("A repeat CT scan confirmed the finding.")
+    doc.add_paragraph("CT remained the modality of choice.")
+    doc.save(file.path)
+
+    from app.routers import language_edit as le
+    m = le._build_ab03_pair_map(_ab_fixture["job"], db_session)
+    assert "CT" not in m, (
+        f"CT defined at first use must NOT appear in the AB03 pair map; "
+        f"got {m.get('CT')}"
+    )
+
+
+def test_serialize_finding_row_attaches_related_occurrence_to_ab03_definition(
+    db_session, _ab_fixture,
+):
+    """The AB03 finding at the LATER definition surface must carry a
+    ``related_occurrence`` pointing at the premature first use, with
+    ``role='first_use'`` so the card can label it correctly."""
+    job = _ab_fixture["job"]
+    file = _ab_fixture["file"]
+    para0, para2 = _write_ab03_doc(file.path)
+    def_start = para2.index("Computed tomography (CT)")
+    def_end = def_start + len("Computed tomography (CT)")
+
+    ab03_def_row = _ab_finding(
+        job.job_id, file.id, para_index=2, start=def_start, end=def_end,
+        rule_id="AB03", original="Computed tomography (CT)",
+        suggestion="CT",
+    )
+    db_session.add(ab03_def_row)
+    db_session.commit()
+
+    from app.routers import language_edit as le
+    pair_map = le._build_ab03_pair_map(job, db_session)
+    serialized = le._serialize_finding_row(
+        ab03_def_row, None, None, pair_map,
+    )
+    rel = serialized.get("related_occurrence")
+    assert rel is not None, (
+        "AB03 finding at the definition must carry related_occurrence"
+    )
+    assert rel["role"] == "first_use"
+    assert rel["para_index"] == 0
+    assert rel["text"] == "CT"
+    # Offsets must round-trip against paragraph 0.
+    assert para0[rel["start_offset"]:rel["end_offset"]] == "CT"
+
+
+def test_serialize_finding_row_attaches_related_occurrence_to_ab03_first_use(
+    db_session, _ab_fixture,
+):
+    """Symmetric to the definition-side case: the AB03 finding at the
+    premature first use must carry a ``related_occurrence`` pointing at
+    the later definition with ``role='definition'``."""
+    job = _ab_fixture["job"]
+    file = _ab_fixture["file"]
+    para0, para2 = _write_ab03_doc(file.path)
+    use_start = para0.index("CT")
+    use_end = use_start + len("CT")
+
+    ab03_use_row = _ab_finding(
+        job.job_id, file.id, para_index=0, start=use_start, end=use_end,
+        rule_id="AB03", original="CT",
+        suggestion="Computed tomography (CT)",
+    )
+    db_session.add(ab03_use_row)
+    db_session.commit()
+
+    from app.routers import language_edit as le
+    pair_map = le._build_ab03_pair_map(job, db_session)
+    serialized = le._serialize_finding_row(
+        ab03_use_row, None, None, pair_map,
+    )
+    rel = serialized.get("related_occurrence")
+    assert rel is not None, (
+        "AB03 finding at the premature first use must carry "
+        "related_occurrence"
+    )
+    assert rel["role"] == "definition"
+    assert rel["para_index"] == 2
+    assert "computed tomography (ct)" in rel["text"].lower()
+
+
+def test_serialize_finding_row_leaves_related_occurrence_null_for_non_ab03(
+    db_session, _ab_fixture,
+):
+    """Every rule except AB03 must get ``related_occurrence = None`` so
+    the frontend contract (AB03-only reference row) stays respected
+    even when the pair map happens to contain an entry for the row's
+    abbreviation."""
+    job = _ab_fixture["job"]
+    file = _ab_fixture["file"]
+    _write_ab03_doc(file.path)
+
+    ab04_row = _ab_finding(
+        job.job_id, file.id, para_index=2, start=0, end=24,
+        rule_id="AB04", original="Computed tomography (CT)",
+        suggestion="CT",
+    )
+    db_session.add(ab04_row)
+    db_session.commit()
+
+    from app.routers import language_edit as le
+    pair_map = le._build_ab03_pair_map(job, db_session)
+    serialized = le._serialize_finding_row(
+        ab04_row, None, None, pair_map,
+    )
+    assert serialized.get("related_occurrence") is None, (
+        "Non-AB03 findings must not carry related_occurrence even "
+        "when the pair map has an entry for the same abbreviation"
+    )
+
+
 def test_serialize_finding_row_does_not_attach_first_definition_to_non_reference_rules(
     db_session, _ab_fixture,
 ):

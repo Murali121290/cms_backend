@@ -148,17 +148,38 @@ def test_issue3_variety_of_citation_parentheticals_protected():
         )
 
 
-def test_issue3_ordinary_title_case_expansion_still_flagged():
-    """Guard: AB14 must continue to flag a legitimately mis-cased
-    workbook expansion in body text. ``Intensive Care Unit`` in the
-    middle of a sentence should still fire — it's the common term
-    workbook expansion, not a proper-name citation."""
+def test_issue3_ordinary_title_case_expansion_only_flagged_when_abbr_used():
+    """AB14 must only flag a mis-capitalised expansion when the
+    corresponding abbreviation actually appears in the document. A
+    standalone sentence that Title-cases ``Intensive Care Unit`` with
+    no ``ICU`` in sight is ordinary English prose — treating it as a
+    mis-cased expansion was a documented class of false positive (see
+    ``Identification of risk factors …`` which flagged against the
+    workbook ``ID``). The new semantic gate suppresses those; once the
+    author actually uses ``ICU`` the flag returns."""
+    # No ``ICU`` in the document → no flag (gate kicks in).
     findings = _run(
         "The Intensive Care Unit admitted the patient after surgery."
     )
-    assert any(f[0] == "AB14" and "Intensive Care Unit" in f[1] for f in findings), (
-        f"AB14 should still fire on body-text Title Case common-term "
-        f"expansion; got: {findings}"
+    offenders = [f for f in findings
+                 if f[0] == "AB14" and "Intensive Care Unit" in f[1]]
+    assert offenders == [], (
+        f"AB14 fired on an ordinary Title-cased workbook expansion with "
+        f"no abbreviation present in the document: {offenders}"
+    )
+
+    # Same Title-cased phrase, this time with ``ICU`` used elsewhere →
+    # AB14 fires because the author clearly intends the abbreviation.
+    paragraphs = [
+        (0, "The ICU admitted the patient after surgery."),
+        (1, "Later the Intensive Care Unit ran out of beds."),
+    ]
+    findings = _run("", paragraphs)
+    hits = [f for f in findings
+            if f[0] == "AB14" and "Intensive Care Unit" in f[1]]
+    assert hits, (
+        f"AB14 should flag the Title-cased expansion once the abbreviation "
+        f"is present in the document; got: {findings}"
     )
 
 
@@ -264,19 +285,39 @@ def test_issue5_bracket_definition_still_blocks_ab01_on_bare_prose():
     )
 
 
-def test_issue5_bracket_citation_form_also_recognized():
-    """``[ABBR, 2022]`` citation form inside square brackets must be
-    recognized the same way as ``(ABBR, 2022)``. Mirrors the Issue-2
-    comma-year citation fix for parentheses."""
+def test_issue5_bracket_citation_form_is_treated_as_citation():
+    """``[ABBR, 2022]`` and ``(ABBR, 2022)`` are CITATIONS (author-year
+    references), not abbreviation definitions.
+
+    Updated by QA #2 fix: the earlier version of this test asserted that
+    citation-shaped brackets were recorded as definitions so AB01 would
+    stay quiet on later uses — but that mis-interpreted the author's
+    intent and caused AB04 to collapse genuine citations in other
+    documents. The current (correct) contract is:
+
+      * the paragraph is still scanned for other abbreviation issues,
+      * the citation span protects the in-paren abbreviation from being
+        double-counted (not in abbr_occurrences),
+      * the citation is NOT recorded as a workbook definition,
+      * standalone uses elsewhere are counted normally.
+    """
     paragraphs = [
         (0, "Elevated B-type natriuretic peptide [BNP, 2022] indicates heart failure."),
         (1, "Monitoring BNP changes over time is clinically important."),
         (2, "Elevated BNP correlates with ventricular stress."),
     ]
     state = ab.build_document_state(paragraphs, audience="general", min_uses=2)
-    defs = state["BNP"].definitions
-    assert len(defs) == 1
-    assert "[BNP" in defs[0][3] or "[BNP, 2022]" in defs[0][3]
+    s = state["BNP"]
+    # The square-bracket citation is NOT a definition.
+    assert s.definitions == [], (
+        f"square-bracket citation wrongly recorded as definition: {s.definitions}"
+    )
+    # The in-citation BNP is inside the proper-name/citation protection
+    # span, so it's correctly excluded from standalone counts.
+    abbr_paras = {p for p, _, _ in s.abbr_occurrences}
+    assert abbr_paras == {1, 2}, (
+        f"BNP standalone occurrences should only be in paras 1 and 2; got {abbr_paras}"
+    )
 
 
 def test_issue5_paren_form_still_works_regression():
