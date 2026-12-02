@@ -22,6 +22,111 @@ from app.core.config import get_settings
 
 logger = logging.getLogger("app.worker.bod")
 
+_COVER_EXTENSIONS = (".jpg", ".jpeg")
+
+
+def _is_cover_image_file(filename: str | None) -> bool:
+    return bool(filename and filename.strip().lower().endswith(_COVER_EXTENSIONS))
+
+
+def _extract_isbn_from_filename(filename: str | None) -> str:
+    """
+    Extract a 10- or 13-digit ISBN from a filename.
+    If the stem contains '_', inspect the prefix before the first '_' first
+    (e.g. '0220756597_1_1_B.pdf' or '0220756597_C.jpeg' -> '0220756597'),
+    otherwise fall back to digits across the full stem.
+    """
+    stem = os.path.basename((filename or "").strip()).rsplit(".", 1)[0]
+    if not stem:
+        return ""
+    if "_" in stem:
+        prefix = stem.split("_", 1)[0].strip()
+        if prefix and re.fullmatch(r"[\d-]+", prefix):
+            prefix_digits = "".join(ch for ch in prefix if ch.isdigit())
+            if len(prefix_digits) in (10, 13):
+                return prefix_digits
+    digits = "".join(ch for ch in stem if ch.isdigit())
+    return digits if len(digits) in (10, 13) else ""
+
+
+def _find_matching_cover_in_ftp_files(
+    all_ftp_files: list[str],
+    pdf_project_name: str,
+    matched_isbn: str | None = None,
+    pdf_filename: str | None = None,
+) -> str | None:
+    """
+    Find a matching .jpg/.jpeg cover file in FTP directory listing by exact stem
+    or matching 10/13-digit ISBN prefix (e.g. '0220756597_1_1_C.jpg',
+    '0220756597_1_1_C.jpeg', '0220756597_C.jpeg').
+    """
+    cover_candidates = [f for f in all_ftp_files if _is_cover_image_file(f)]
+    if not cover_candidates:
+        return None
+
+    by_lower = {f.lower(): f for f in cover_candidates}
+    for ext in _COVER_EXTENSIONS:
+        hit = by_lower.get(f"{pdf_project_name}{ext}".lower())
+        if hit:
+            return hit
+
+    isbn = (matched_isbn or "").strip()
+    if len(isbn) not in (10, 13) or not isbn.isdigit():
+        isbn = _extract_isbn_from_filename(pdf_filename or pdf_project_name)
+    if not isbn:
+        return None
+
+    preferred_stems: list[str] = []
+    if pdf_project_name.lower().endswith("_b"):
+        preferred_stems.append(f"{pdf_project_name[:-2]}_C")
+    preferred_stems.extend([f"{isbn}_C", isbn])
+
+    for stem in preferred_stems:
+        for ext in _COVER_EXTENSIONS:
+            hit = by_lower.get(f"{stem}{ext}".lower())
+            if hit:
+                return hit
+
+    for ext in _COVER_EXTENSIONS:
+        for f in cover_candidates:
+            if f.lower().endswith(ext) and _extract_isbn_from_filename(f) == isbn:
+                return f
+    return None
+
+
+def _move_ftp_file_to_project_prod(
+    ftp: BodFtpService,
+    target_dir: str,
+    prod_base: str,
+    ref_dt: datetime,
+    project_name: str,
+    filenames: list[str],
+) -> None:
+    """Move processed FTP input file(s) into {prod_base}/YYYY/MM/DD/{project_name}/."""
+    project_prod_dir = (
+        f"{prod_base}/{ref_dt.strftime('%Y')}/{ref_dt.strftime('%m')}/{ref_dt.strftime('%d')}/{project_name}"
+    )
+    try:
+        ftp.ensure_dir(project_prod_dir)
+        ftp.ftp.cwd("/")
+        for fname in filenames:
+            if not fname:
+                continue
+            remote_input = f"{target_dir.strip('/')}/{fname}" if target_dir != "/" else f"/{fname}"
+            remote_prod = f"{project_prod_dir}/{fname}"
+            try:
+                ftp.rename_or_move(remote_input, remote_prod)
+            except Exception as mv_err:
+                logger.warning(f"Could not move {fname} to {project_prod_dir}: {mv_err}")
+    except Exception as move_err:
+        logger.error(f"Failed moving {filenames} to {project_prod_dir} on FTP: {move_err}")
+    finally:
+        try:
+            ftp.ftp.cwd("/")
+            ftp.ftp.cwd(target_dir)
+        except Exception:
+            pass
+
 
 def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str) -> list[dict]:
     """
@@ -73,8 +178,8 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
                 raw_isbn = str(row.get(isbn_col, "") or "").strip() if isbn_col else ""
                 raw_fn = str(row.get(filename_col, "") or "").strip() if filename_col else ""
 
-                # Check if raw_fn has clean 10 or 13 digit ISBN
-                fn_digits = "".join(ch for ch in raw_fn.rsplit('.', 1)[0] if ch.isdigit()) if raw_fn else ""
+                # Check if raw_fn has clean 10 or 13 digit ISBN (e.g. before '_' in '0220756597_1_1_B.pdf')
+                fn_digits = _extract_isbn_from_filename(raw_fn) if raw_fn else ""
 
                 # Valid ISBNs are standard 10 or 13 digits
                 isbn_digits = ""
@@ -171,10 +276,10 @@ def _find_matching_isbn_for_pdf(db, pdf_filename: str) -> tuple[str | None, BodC
     """
     Checks if a PDF matches any stored BodCsvEntry in the database.
     Matches by:
-    1. Exact filename match (e.g. raw_filename == 'Demo_Book_1.pdf' or '9783695199488_B.pdf')
-    2. Exact 10- or 13-digit ISBN match
+    1. Exact filename match (e.g. raw_filename == 'Demo_Book_1.pdf' or '0220756597_1_1_B.pdf')
+    2. Exact 10- or 13-digit ISBN match (e.g. prefix before '_' or full stem)
     """
-    clean_pdf_digits = "".join(ch for ch in pdf_filename.rsplit('.', 1)[0] if ch.isdigit())
+    clean_pdf_digits = _extract_isbn_from_filename(pdf_filename)
 
     # 1. Check exact raw_filename match first
     entry = db.query(BodCsvEntry).filter(
@@ -348,6 +453,10 @@ def watch_ftp_for_new_pdfs():
                     if f.lower().endswith('.csv')
                     and _is_ftp_file_newer_than_last_fetch(f, all_ftp_mtimes.get(f), last_fetch_dt, seen_at_last_ts)
                 ]
+                cover_files = [
+                    f for f in all_ftp_files
+                    if _is_cover_image_file(f)
+                ]
                 processed_file_mtimes: list[tuple[str, datetime | None]] = []
 
                 # Pre-download and cache CSV files from FTP, and store/persist all rows into DB
@@ -467,23 +576,22 @@ def watch_ftp_for_new_pdfs():
                     local_path = os.path.join(project_dir, pdf_name)
                     ftp.download_file(pdf_name, local_path)
 
-                    # Look for matching image/cover file (e.g. .jpg, .jpeg)
+                    # Look for matching image/cover file (.jpg/.jpeg only, by exact stem or 10/13-digit ISBN prefix)
                     cover_filename = None
                     cover_filepath = None
-                    for ext in ('.jpg', '.jpeg'):
-                        candidate_name = f"{project_name}{ext}"
-                        candidate_match = next((f for f in all_ftp_files if f.lower() == candidate_name.lower()), None)
-                        if candidate_match:
-                            cover_filename = candidate_match
-                            cover_filepath = os.path.join(project_dir, candidate_match)
-                            try:
-                                ftp.download_file(candidate_match, cover_filepath)
-                                logger.info(f"Found and downloaded matching cover {candidate_match} for {pdf_name}")
-                            except Exception as err:
-                                logger.error(f"Failed to download matching cover {candidate_match}: {err}")
-                                cover_filename = None
-                                cover_filepath = None
-                            break
+                    candidate_match = _find_matching_cover_in_ftp_files(
+                        all_ftp_files, project_name, matched_isbn=matched_isbn, pdf_filename=pdf_name
+                    )
+                    if candidate_match:
+                        cover_filename = candidate_match
+                        cover_filepath = os.path.join(project_dir, candidate_match)
+                        try:
+                            ftp.download_file(candidate_match, cover_filepath)
+                            logger.info(f"Found and downloaded matching cover {candidate_match} for {pdf_name}")
+                        except Exception as err:
+                            logger.error(f"Failed to download matching cover {candidate_match}: {err}")
+                            cover_filename = None
+                            cover_filepath = None
                     
                     csv_lang = (csv_entry.language or "").strip() if csv_entry else ""
                     if csv_lang.lower() == "none":
@@ -594,46 +702,59 @@ def watch_ftp_for_new_pdfs():
                     # Move the processed file(s) from input folder to dedicated project folder under BOD_FTP_PRODUCTION_PATH on FTP
                     # Only execute move if BOD_FTP_PRODUCTION_PATH is explicitly configured in env
                     if prod_base:
-                        prod_folder = prod_base
-                        # Date-based folder structure: YYYY/MM/DD
-                        year_str = now_utc.strftime("%Y")
-                        month_str = now_utc.strftime("%m")
-                        day_str = now_utc.strftime("%d")
-                        project_prod_dir = f"{prod_folder}/{year_str}/{month_str}/{day_str}/{project_name}"
-
-                        try:
-                            # Ensure remote Production/{year}/{month}/{date}/{project_name} directory exists
-                            ftp.ensure_dir(project_prod_dir)
-                            
-                            # Move PDF: e.g. from target_dir/pdf_name -> {project_prod_dir}/pdf_name
-                            ftp.ftp.cwd("/")
-                            remote_input_pdf = f"{target_dir.strip('/')}/{pdf_name}" if target_dir != "/" else f"/{pdf_name}"
-                            remote_prod_pdf = f"{project_prod_dir}/{pdf_name}"
-                            ftp.rename_or_move(remote_input_pdf, remote_prod_pdf)
-
-                            # If cover was also downloaded, move cover file as well
-                            if cover_filename:
-                                remote_input_cover = f"{target_dir.strip('/')}/{cover_filename}" if target_dir != "/" else f"/{cover_filename}"
-                                remote_prod_cover = f"{project_prod_dir}/{cover_filename}"
-                                try:
-                                    ftp.rename_or_move(remote_input_cover, remote_prod_cover)
-                                except Exception as ce:
-                                    logger.warning(f"Could not move cover {cover_filename} to {project_prod_dir}: {ce}")
-
-                            # Switch back to input target_dir for remaining iterations
-                            ftp.ftp.cwd("/")
-                            ftp.ftp.cwd(target_dir)
-                        except Exception as move_err:
-                            logger.error(f"Failed to move {pdf_name} to {project_prod_dir} on FTP: {move_err}")
-                            try:
-                                ftp.ftp.cwd("/")
-                                ftp.ftp.cwd(target_dir)
-                            except Exception:
-                                pass
+                        _move_ftp_file_to_project_prod(
+                            ftp, target_dir, prod_base, now_utc, project_name,
+                            [pdf_name, cover_filename] if cover_filename else [pdf_name],
+                        )
                     else:
                         logger.info(f"BOD_FTP_PRODUCTION_PATH not configured in environment. Skipping FTP move for {pdf_name}.")
 
                     processed_file_mtimes.append((pdf_name, all_ftp_mtimes.get(pdf_name)))
+
+                # 2.5. Attach standalone cover images (.jpg/.jpeg only) to existing active jobs missing a cover
+                for cover_name in cover_files:
+                    cover_stem = cover_name.rsplit('.', 1)[0]
+                    cover_isbn = _extract_isbn_from_filename(cover_name)
+                    matching_job = db.query(BodJob).filter(
+                        BodJob.project_name.ilike(cover_stem),
+                        BodJob.is_deleted == False,
+                    ).first()
+                    if not matching_job and cover_isbn:
+                        matching_job = db.query(BodJob).filter(
+                            BodJob.eisbn == cover_isbn,
+                            BodJob.is_deleted == False,
+                        ).first()
+                    if not matching_job and cover_isbn:
+                        active_jobs = db.query(BodJob).filter(BodJob.is_deleted == False).all()
+                        matching_job = next(
+                            (j for j in active_jobs if _extract_isbn_from_filename(j.pdf_filename) == cover_isbn),
+                            None,
+                        )
+                    if not matching_job:
+                        continue
+
+                    if (
+                        matching_job.cover_filename
+                        and matching_job.cover_filepath
+                        and os.path.exists(matching_job.cover_filepath)
+                    ):
+                        continue
+
+                    job_dir = os.path.dirname(matching_job.pdf_filepath) if matching_job.pdf_filepath else os.path.join(bod_upload_dir, "BOD", matching_job.project_name)
+                    os.makedirs(job_dir, exist_ok=True)
+                    local_cover_path = os.path.join(job_dir, cover_name)
+                    try:
+                        ftp.download_file(cover_name, local_cover_path)
+                        matching_job.cover_filename = cover_name
+                        matching_job.cover_filepath = local_cover_path
+                        db.commit()
+                        logger.info(f"Attached cover {cover_name} to existing BOD job {matching_job.id} ({matching_job.project_name})")
+                        if prod_base:
+                            _move_ftp_file_to_project_prod(
+                                ftp, target_dir, prod_base, now_utc, matching_job.project_name, [cover_name]
+                            )
+                    except Exception as cov_err:
+                        logger.error(f"Failed to download standalone cover {cover_name}: {cov_err}")
 
                 # 3. For every CSV fetched during this poll, send an immediate acknowledgement email
                 # listing ONLY that CSV's entries matched against received PDFs and covers.
