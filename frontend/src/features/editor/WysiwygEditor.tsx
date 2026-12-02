@@ -1004,15 +1004,11 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           preReviewHtmlRef.current || editor.getHTML(),
           { emitUpdate: false },
         );
-        editor.setEditable(true);
-      }
-      setReviewMode((on) => !on);
-    }, [editor, reviewMode, loadContentWithoutTracking]);
-        editor.commands.setContent(preReviewHtmlRef.current || editor.getHTML(), { emitUpdate: false });
+        // Back to editing, unless the file is locked by someone else (view only)
         editor.setEditable(!readOnly);
       }
       setReviewMode((on) => !on);
-    }, [editor, reviewMode, readOnly]);
+    }, [editor, reviewMode, readOnly, loadContentWithoutTracking]);
 
     // File lock: someone else holds the file (or our lock was lost) -> view only, saving disabled.
     useEffect(() => {
