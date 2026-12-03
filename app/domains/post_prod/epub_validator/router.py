@@ -112,6 +112,7 @@ async def create_project(
     client: str = Form(...),
     client_code: str = Form(""),
     project_name: str = Form(...),
+    isbn: Optional[str] = Form(None),
     eisbn: Optional[str] = Form(None),
     copyright_year: Optional[str] = Form(None),
     file: UploadFile = File(...),
@@ -147,6 +148,7 @@ async def create_project(
         epub_path=result["epub_extract_path"],
         total_files=result.get("total_files", 0),
         user_id=user.id if user else None,
+        isbn=isbn,
         eisbn=result.get("eisbn_extracted") or eisbn,
         copyright_year=copyright_year,
         language=result.get("language"),
@@ -156,6 +158,7 @@ async def create_project(
 
 class ProjectUpdateRequest(BaseModel):
     assignee: Optional[str] = None
+    isbn: Optional[str] = None
     eisbn: Optional[str] = None
     copyright_year: Optional[str] = None
     language: Optional[str] = None
@@ -172,6 +175,7 @@ def update_project(
         db,
         project_id,
         assignee=body.assignee,
+        isbn=body.isbn,
         eisbn=body.eisbn,
         copyright_year=body.copyright_year,
         language=body.language,

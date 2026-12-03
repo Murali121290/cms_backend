@@ -113,6 +113,7 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "project_name": job.project_name,
             "pdf_filename": job.pdf_filename,
             "pdf_filepath": job.pdf_filepath,
+            "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
             "cover_filename": getattr(job, "cover_filename", None),
             "cover_filepath": getattr(job, "cover_filepath", None),
@@ -186,6 +187,7 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "project_name": job.project_name,
         "pdf_filename": job.pdf_filename,
         "pdf_filepath": job.pdf_filepath,
+        "isbn": getattr(job, "isbn", None),
         "eisbn": getattr(job, "eisbn", None),
         "cover_filename": getattr(job, "cover_filename", None),
         "cover_filepath": getattr(job, "cover_filepath", None),
@@ -603,6 +605,7 @@ def get_customer_report(
             "client_name": "BOD",
             "project_name": job.project_name,
             "pdf_filename": job.pdf_filename,
+            "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
             "cover_filename": getattr(job, "cover_filename", None),
             "cover_filepath": getattr(job, "cover_filepath", None),
@@ -1418,6 +1421,7 @@ class BodAnalysisUpdateRequest(BaseModel):
     pdf_page_count: Optional[int] = None
     pdf_type: Optional[str] = None
     pdf_language: Optional[str] = None
+    isbn: Optional[str] = None
     eisbn: Optional[str] = None
     due_date: Optional[str] = None
     due_date_reason: Optional[str] = None
@@ -1477,7 +1481,18 @@ def update_job_analysis(
             })
             job.pdf_language = new_lang or None
 
-    # 4. eISBN
+    # 4. ISBN & eISBN
+    if payload.isbn is not None:
+        new_isbn = payload.isbn.strip() if payload.isbn else ""
+        old_isbn = (getattr(job, "isbn", None) or "").strip()
+        if new_isbn != old_isbn:
+            changes.append({
+                "field": "ISBN",
+                "old": old_isbn if old_isbn else None,
+                "new": new_isbn if new_isbn else None
+            })
+            job.isbn = new_isbn or None
+
     if payload.eisbn is not None:
         new_eisbn = payload.eisbn.strip() if payload.eisbn else ""
         old_eisbn = (getattr(job, "eisbn", None) or "").strip()
@@ -1569,6 +1584,7 @@ def update_job_analysis(
             "id": job.id,
             "pdf_filename": job.pdf_filename,
             "pdf_filepath": job.pdf_filepath,
+            "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
             "pdf_page_count": job.pdf_page_count,
             "pdf_type": job.pdf_type,
@@ -2453,7 +2469,8 @@ def sync_job_to_validator(
 
     total_files = sum(len(files) for _, _, files in os.walk(epub_extract_path))
 
-    # Priority source: eisbn from bod_jobs table (always synced to EPUB Validator)
+    # Priority source: isbn / eisbn from bod_jobs table (always synced to EPUB Validator)
+    job_isbn = (getattr(job, "isbn", None) or "").strip() or None
     job_eisbn = (getattr(job, "eisbn", None) or "").strip() or None
     if not job_eisbn:
         m = re.search(r'(\d{10,13})', job.epub_filename or "")
@@ -2472,7 +2489,8 @@ def sync_job_to_validator(
         existing_proj.updated_at = datetime.now(timezone.utc)
         if assignee_to_set:
             existing_proj.assignee = assignee_to_set
-        # Every time EPUB validator is opened/synced, update eisbn from BoD
+        # Every time EPUB validator is opened/synced, update isbn and eisbn from BoD
+        existing_proj.isbn = job_isbn
         existing_proj.eisbn = job_eisbn
         db.commit()
         db.refresh(existing_proj)
@@ -2488,6 +2506,7 @@ def sync_job_to_validator(
             total_files=total_files,
             user_id=user_id,
             assignee=assignee_to_set,
+            isbn=job_isbn,
             eisbn=job_eisbn,
         )
 
