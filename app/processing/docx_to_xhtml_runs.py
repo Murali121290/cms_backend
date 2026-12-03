@@ -17,6 +17,7 @@ from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 from lxml import etree
 
+from app.processing import word_notes  # registers footnotes/endnotes as live XML parts
 from app.processing.omml_to_mathml import convert_omml_element
 from app.processing.omml_to_latex import convert_omml_to_latex
 from app.processing.omml_wrapper_format import detect_wrapper_formatting
@@ -494,6 +495,27 @@ def _get_run_formatting(run) -> dict:
     return res
 
 
+def _note_ref_to_html(run, doc) -> str:
+    """``<sup class="note-ref" …>label</sup>`` for a run holding a footnote/endnote reference."""
+    from app.processing.word_notes import cached_labels, custom_mark_of
+    ref = run._element.find(qn("w:footnoteReference"))
+    kind = "footnote"
+    if ref is None:
+        ref = run._element.find(qn("w:endnoteReference"))
+        kind = "endnote"
+    if ref is None:
+        return ""
+    nid = ref.get(qn("w:id")) or ""
+    mark = custom_mark_of(ref)
+    label = mark or cached_labels(doc).get((kind, nid)) or nid
+    attrs = (f' class="note-ref" data-note="{kind}" data-note-id="{_safe_escape(nid)}"'
+             f' data-label="{_safe_escape(label)}"')
+    if mark:
+        attrs += f' data-custom-mark="{_safe_escape(mark)}"'
+    # No data-rpr: the save reuses the reference run from the .docx (style and all).
+    return f"<sup{attrs}>{html.escape(label)}</sup>"
+
+
 def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, inside_track_change=False, drawing_counter=None) -> str:
     """Render a run as a run-anchored span with direct formatting and its run bookmark.
 
@@ -516,17 +538,19 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
         if delText is not None and delText.text:
             text = delText.text
     
-    # Render footnote or endnote reference markers
-    ftn_ref = run._element.find(qn("w:footnoteReference")) if run._element is not None else None
-    etn_ref = run._element.find(qn("w:endnoteReference")) if run._element is not None else None
-    if ftn_ref is not None:
-        ftn_id = ftn_ref.get(qn("w:id"))
-        bm_name = _get_or_create_run_bookmark(run, para, doc)
-        return f'<span class="FootnoteRef" data-bookmark="{bm_name}" data-id="{ftn_id}"><sup>{ftn_id}</sup></span>'
-    if etn_ref is not None:
-        etn_id = etn_ref.get(qn("w:id"))
-        bm_name = _get_or_create_run_bookmark(run, para, doc)
-        return f'<span class="EndnoteRef" data-bookmark="{bm_name}" data-id="{etn_id}"><sup>{etn_id}</sup></span>'
+    # Footnote / endnote reference: a note-ref atom carrying the Word id and the label Word
+    # shows (number format, start, custom mark). The note's own mark run (w:footnoteRef at
+    # the start of the note) is not shown; the save puts it back.
+    if run._element is not None:
+        if run._element.find(qn("w:footnoteRef")) is not None or run._element.find(qn("w:endnoteRef")) is not None:
+            return ""
+        note_html = _note_ref_to_html(run, doc)
+        if note_html:
+            if inside_track_change or track_change_element is None:
+                return note_html
+            tc_cls = "tc-insert" if track_change_element.tag == qn("w:ins") else "tc-delete"
+            tc_tag = "ins" if tc_cls == "tc-insert" else "del"
+            return f'<{tc_tag} class="{tc_cls}"{_tc_attrs(track_change_element)}>{note_html}</{tc_tag}>'
 
     # Check for embedded drawing / VML pict / OLE object in run
     drawing_html = ""
@@ -1188,83 +1212,72 @@ def _table_to_html(table, doc, body_p_map=None, findings_by_para=None) -> str:
 
 
 def _footnote_endnote_to_html(doc, findings_by_para=None) -> str:
-    """Extract footnote and endnote definition content paragraphs and render them to XHTML."""
-    blocks = []
-    
-    # 1. Parse Footnotes
-    ftn_part = None
-    for rel_id, part in doc.part.related_parts.items():
-        if "footnotes" in part.partname:
-            ftn_part = part
-            break
-            
-    if ftn_part is not None:
-        try:
-            for ftn_elem in ftn_part._element.findall(qn("w:footnote")):
-                ftn_id = ftn_elem.get(qn("w:id"))
-                # Filter out separator/placeholder footnotes
-                if ftn_id in (None, "-1", "0"):
-                    continue
-                
-                ftn_paras = []
-                for p_elem in ftn_elem.findall(qn("w:p")):
-                    para = docx.text.paragraph.Paragraph(p_elem, doc)
-                    p_style = para.style.name if para.style else "FootnoteText"
-                    para_idx = 10000 + int(ftn_id)
-                    # Full renderer: keeps equations (OMML), comment ranges and bookmarks in notes
-                    runs = _paragraph_content_to_html(para._p, para, doc, findings_by_para, para_idx) or html.escape(para.text)
-                    if not runs:
-                        runs = "<br>"
-                    p_bm = _get_or_create_para_bookmark(para, doc, prefix="fnpara_bm_")
-                    ftn_paras.append(
-                        f'<p class="{p_style}" data-style-label="{p_style}" data-bookmark="{p_bm}">{runs}</p>'
-                    )
-                
-                blocks.append(
-                    f'<div class="FootnoteContent" data-id="{ftn_id}">'
-                    f'{"".join(ftn_paras)}'
-                    f'</div>'
-                )
-        except Exception as e:
-            logger.warning(f"Failed to parse footnotes: {e}")
+    """Footnote and endnote bodies as ``section.notes > div.note > p[data-note-para]``.
 
-    # 2. Parse Endnotes
-    etn_part = None
-    for rel_id, part in doc.part.related_parts.items():
-        if "endnotes" in part.partname:
-            etn_part = part
-            break
-            
-    if etn_part is not None:
+    Notes are listed in reference order with the label Word shows. The section carries the
+    note settings (number format, start, restart, position) so the editor can renumber and
+    lay notes out like Word. Each paragraph is built with the notes part as its parent, so
+    styles, hyperlinks and images in notes resolve against the notes part.
+    """
+    from app.processing.word_notes import (
+        cached_labels, iter_notes, notes_part, note_paragraph, note_paragraph_style, read_note_settings,
+    )
+    try:
+        settings = read_note_settings(doc)
+    except Exception as e:
+        logger.warning(f"Could not read note settings: {e}")
+        from app.processing.word_notes import DEFAULTS
+        settings = {k: dict(v) for k, v in DEFAULTS.items()}
+    labels = cached_labels(doc)
+    order = {key: i for i, key in enumerate(labels)}
+    sections = []
+    for kind, base in (("footnote", 10000), ("endnote", 20000)):
+        part = notes_part(doc, kind)
+        if part is None:
+            continue
+        default_style = "FootnoteText" if kind == "footnote" else "EndnoteText"
+        notes = []
         try:
-            for etn_elem in etn_part._element.findall(qn("w:endnote")):
-                etn_id = etn_elem.get(qn("w:id"))
-                if etn_id in (None, "-1", "0"):
-                    continue
-                
-                etn_paras = []
-                for p_elem in etn_elem.findall(qn("w:p")):
-                    para = docx.text.paragraph.Paragraph(p_elem, doc)
-                    p_style = para.style.name if para.style else "EndnoteText"
-                    para_idx = 20000 + int(etn_id)
-                    # Full renderer: keeps equations (OMML), comment ranges and bookmarks in notes
-                    runs = _paragraph_content_to_html(para._p, para, doc, findings_by_para, para_idx) or html.escape(para.text)
-                    if not runs:
+            for note in iter_notes(doc, kind):
+                nid = note.get(qn("w:id"))
+                paras = []
+                for i, p_elem in enumerate(note.findall(qn("w:p"))):
+                    para = note_paragraph(p_elem, part)
+                    p_style = note_paragraph_style(para, default_style)
+                    try:
+                        para_idx = base + int(nid)
+                    except (TypeError, ValueError):
+                        para_idx = base
+                    runs = _paragraph_content_to_html(p_elem, para, doc, findings_by_para, para_idx)
+                    if not runs or not runs.strip():
                         runs = "<br>"
-                    p_bm = _get_or_create_para_bookmark(para, doc, prefix="enpara_bm_")
-                    etn_paras.append(
-                        f'<p class="{p_style}" data-style-label="{p_style}" data-bookmark="{p_bm}">{runs}</p>'
+                    esc = _safe_escape(p_style)
+                    try:
+                        idx_attr = f' data-para-idx="{word_notes.note_para_index(kind, nid, i)}"'
+                    except (TypeError, ValueError):
+                        idx_attr = ""
+                    paras.append(
+                        f'<p class="{esc}" data-style-label="{esc}"{idx_attr} data-note-para="{i}">{runs}</p>'
                     )
-                
-                blocks.append(
-                    f'<div class="EndnoteContent" data-id="{etn_id}">'
-                    f'{"".join(etn_paras)}'
-                    f'</div>'
-                )
+                if not paras:
+                    paras.append(f'<p class="{default_style}" data-style-label="{default_style}" data-note-para="0"><br></p>')
+                label = labels.get((kind, nid)) or ""
+                attrs = (f'class="note" data-note="{kind}" data-note-id="{_safe_escape(nid)}"'
+                         f' data-label="{_safe_escape(label)}"')
+                notes.append((order.get((kind, nid), 10 ** 6 + len(notes)), f'<div {attrs}>{"".join(paras)}</div>'))
         except Exception as e:
-            logger.warning(f"Failed to parse endnotes: {e}")
-
-    return "\n".join(blocks)
+            logger.warning(f"Failed to read {kind}s: {e}", exc_info=True)
+            continue
+        if not notes:
+            continue
+        notes.sort(key=lambda x: x[0])
+        s = settings[kind]
+        sections.append(
+            f'<section class="notes" data-note="{kind}" data-num-fmt="{s["num_fmt"]}"'
+            f' data-num-start="{s["num_start"]}" data-num-restart="{s["num_restart"]}"'
+            f' data-pos="{s["pos"]}">{"".join(h for _, h in notes)}</section>'
+        )
+    return "\n".join(sections)
 
 
 def _build_numbering_map(doc) -> dict:
@@ -1619,7 +1632,7 @@ class DocxToXhtmlRunsEngine:
         # Append Footnote and Endnote definition contents
         notes_html = _footnote_endnote_to_html(doc, findings_by_para=findings_by_para)
         if notes_html:
-            blocks.append(f'<div class="NotesContainer">{notes_html}</div>')
+            blocks.append(notes_html)
 
         # Read-only XHTML export complete. Zero mutations saved to source DOCX.
         logger.info(f"Read-only XHTML export completed for DOCX: {docx_path}")

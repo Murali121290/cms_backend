@@ -507,7 +507,25 @@ def _table_footnotes(v, vl, row, ctx):
     return hits
 
 
-@matcher(r"figure parts|part label", emits=((114, 1), (114, 2), (114, 4), (114, 6)))
+@matcher(r"^(?!.*\btable).*\b(?:foot|end)\s*notes?\b")
+def _note_numbering(v, vl, row, ctx):
+    """Footnote / endnote numbering → style_profile.note_numbering (applied to Word's note settings)."""
+    try:
+        from app.processing.word_notes import parse_note_numbering
+    except Exception:
+        return None
+    default_kind = "endnote" if re.search(r"\bend\s*notes?\b", row.label, re.I) else "footnote"
+    nn = parse_note_numbering(f"{row.label}: {v}" if not re.search(r"(?i)\b(?:foot|end)\s*notes?\b", v) else v,
+                              default_kind=default_kind)
+    if not nn:
+        return None
+    store = ctx.profile.setdefault("note_numbering", {})
+    for kind, cfg in nn.items():
+        store.setdefault(kind, {}).update(cfg)
+    return True
+
+
+@matcher(r"figure parts|part label",emits=((114, 1), (114, 2), (114, 4), (114, 6)))
 def _figure_parts(v, vl, row, ctx):
     # The "caption style / part label style" row only shows an example caption: weaker evidence
     conf = 0.7 if "caption" in row.label.lower() else 0.95

@@ -184,6 +184,13 @@ def process_cross_references(doc: Document) -> None:
         for r in t.rows:
             for c in r.cells:
                 all_paras.extend(c.paragraphs)
+    # Footnote / endnote paragraphs ("see Figure 2" in a note). Their own style
+    # (FootnoteText / EndnoteText) and number mark run are left as they are.
+    try:
+        from app.processing import word_notes
+        all_paras.extend(p for _i, p, _k, _n in word_notes.iter_note_paragraphs(doc))
+    except Exception:
+        pass
 
     for rule_name, rule in xref_config.items():
         pattern = rule.get("pattern")
@@ -240,7 +247,9 @@ def _split_cross_reference_runs(para, regex, style_name: str) -> None:
 
     style_id = None
     try:
-        style_id = para.part.document.styles[style_name].style_id
+        # a footnote / endnote paragraph's part has no .document: go via the main part
+        main = para.part.package.main_document_part
+        style_id = main.document.styles[style_name].style_id
     except Exception:
         style_id = None
 

@@ -910,7 +910,11 @@ def project_tasks(db: Session, actor: User, project_id: int) -> dict:
             logger.exception("Stage owner lookup failed for %s / %s", code, stage)
             owner = None
         owners[stage] = _name(owner) if owner else None
-    return {"project_id": project.id, "tasks": out_items, "people": people, "owners": owners}
+    # Chapters whose files this viewer may change (Bulk Upload lists only these; the upload endpoint enforces it too).
+    writable = [c.id for c in db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
+                if access.can_write_chapter(db, actor, c)]
+    return {"project_id": project.id, "tasks": out_items, "people": people, "owners": owners,
+            "writable_chapter_ids": writable}
 
 
 def chapter_task(db: Session, actor: User, chapter_id: int) -> dict:

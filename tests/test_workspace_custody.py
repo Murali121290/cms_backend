@@ -575,6 +575,25 @@ def test_legacy_row_without_qa_is_reviewed_by_owner(world, as_user):
     assert as_user(world["lead"]).post(f"/api/v2/workspace/tasks/{ids[0]}/review", json={"decision": "approve"}).status_code == 200
 
 
+def test_bulk_files_follow_chapter_rights(world, as_user):
+    from app.domains.projects.models import Project
+    db = world["db"]
+    p = Project(project_code="P1", project_title="Book P1", client_name="CUP")
+    db.add(p)
+    db.commit()
+    ch = db.query(ChapterInfo).filter(ChapterInfo.chapters == "Ch01").first()
+    lead, emp, other = as_user(world["lead"]), as_user(world["emp"]), as_user(world["emp2"])
+    # stage owner may change the chapter's files; the employees may not (not theirs yet)
+    assert ch.id in lead.get(f"/api/v2/workspace/projects/{p.id}/tasks").json()["writable_chapter_ids"]
+    assert emp.get(f"/api/v2/workspace/projects/{p.id}/tasks").json()["writable_chapter_ids"] == []
+    lead.post(f"/api/v2/workspace/tasks/{world['task'].id}/assign", json={"assignee": "ce_priya", "qa_assignee": "ce_lead", "notify": False})
+    assert ch.id in emp.get(f"/api/v2/workspace/projects/{p.id}/tasks").json()["writable_chapter_ids"]
+    # bulk download: someone who can't open the chapter gets 403, not its files
+    body = {"chapter_ids": [ch.id], "categories": ["Manuscript"]}
+    assert other.post(f"/api/v2/projects/{p.id}/bulk-download", json=body).status_code == 403
+    assert other.get(f"/api/v2/projects/{p.id}/bulk-files-summary").json()["chapters"] == []
+
+
 def test_project_tasks_lists_current_stage_rows(world, as_user):
     db = world["db"]
     from app.domains.projects.models import Project

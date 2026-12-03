@@ -2815,8 +2815,8 @@ def export_redlined_docx(
 
     # Apply right-to-left within each paragraph so offsets remain valid
     for f in active_findings:
-        if 0 <= f.para_index < len(doc.paragraphs):
-            para = doc.paragraphs[f.para_index]
+        para = docx_io.paragraph_at(doc, f.para_index)
+        if para is not None:
             if f.status == "highlighted":
                 color = "cyan" if f.category == "spelling" else "magenta" if f.category == "sentence" else "yellow"
                 docx_io.apply_highlight_change(para, start=f.start_offset, end=f.end_offset, color=color)

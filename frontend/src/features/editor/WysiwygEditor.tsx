@@ -99,6 +99,10 @@ import { useCommentsQuery, useCommentMutations } from "./useComments";
 import { stageAuthor, useReviewStage, type ReviewStage } from "./reviewStage";
 import { SearchReplace } from "./SearchReplace";
 import { MathNode } from "./MathNode";
+import { Notes } from "./Notes";
+import { NoteSettingsDialog } from "./NoteSettingsDialog";
+import { NotesPanel } from "./NotesPanel";
+import { PageView } from "./PageView";
 import { convertMathForSave } from "./convertMathForSave";
 import { SdtBlock } from "./SdtBlock";
 import { SdtInline } from "./SdtInline";
@@ -756,6 +760,9 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       | null
     >(null);
     const [showSpecialChars, setShowSpecialChars] = useState(false);
+    const [showNoteSettings, setShowNoteSettings] = useState(false);
+    const [showNotesPanel, setShowNotesPanel] = useState(false);
+    const [pageViewOn, setPageViewOn] = useState(true);
     const closeSpecialChars = useCallback(() => setShowSpecialChars(false), []);
     const specialCharAnchorRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
@@ -813,6 +820,8 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         Comment,
         SearchReplace,
         MathNode,
+        Notes,
+        PageView,
         SdtBlock,
         SdtInline,
         ImageNode,
@@ -2189,6 +2198,56 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
             >
               <ImageIcon className="w-4 h-4 text-sky-500" />
             </ToolbarButton>
+
+            {/* Footnotes / endnotes: insert at the cursor (tracked when Track Changes is on)
+                and Word's Footnote & Endnote settings (number format, start, restart) */}
+            <ToolbarButton
+              onClick={() => editor && (editor.chain().focus() as any).insertNote("footnote").run()}
+              disabled={readOnly}
+              title={`Insert Footnote (${kbd("Ctrl+Alt+F")})`}
+            >
+              <span className="text-[11px] font-bold text-sky-400 leading-none">fn<sup>1</sup></span>
+            </ToolbarButton>
+            <ToolbarButton
+              onClick={() => editor && (editor.chain().focus() as any).insertNote("endnote").run()}
+              disabled={readOnly}
+              title={`Insert Endnote (${kbd("Ctrl+Alt+D")})`}
+            >
+              <span className="text-[11px] font-bold text-amber-400 leading-none">en<sup>i</sup></span>
+            </ToolbarButton>
+            <ToolbarButton
+              onClick={() => setShowNoteSettings(true)}
+              disabled={readOnly}
+              title="Footnote and Endnote settings (number format, start at, numbering)"
+            >
+              <span className="text-[11px] font-bold text-slate-300 leading-none">1&#8596;i</span>
+            </ToolbarButton>
+            <ToolbarButton
+              active={showNotesPanel}
+              onClick={() => setShowNotesPanel((v) => !v)}
+              title="Footnotes and endnotes list (locate, go to reference, delete)"
+            >
+              <span className="text-[10px] font-bold text-slate-300 leading-none">Notes</span>
+            </ToolbarButton>
+            <ToolbarButton
+              active={pageViewOn}
+              onClick={() => {
+                const next = !pageViewOn;
+                setPageViewOn(next);
+                (editor?.commands as any)?.togglePageView?.(next);
+              }}
+              title="Page view: footnotes at the bottom of each page, endnotes after the text (off: notes listed after the text)"
+            >
+              <span className="text-[10px] font-bold text-slate-300 leading-none">Pages</span>
+            </ToolbarButton>
+            <NoteSettingsDialog editor={editor} open={showNoteSettings} onClose={() => setShowNoteSettings(false)} />
+            <NotesPanel
+              editor={editor}
+              open={showNotesPanel}
+              onClose={() => setShowNotesPanel(false)}
+              onOpenSettings={() => setShowNoteSettings(true)}
+              readOnly={readOnly}
+            />
 
             {/* Insert Symbol / Special Space picker */}
             <div ref={specialCharAnchorRef} data-special-char-toggle>
@@ -3696,35 +3755,58 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         .ProseMirror sup { vertical-align: super; font-size: 0.75em; }
         .ProseMirror sub { vertical-align: sub; font-size: 0.75em; }
 
-        /* Footnote Visual Differentiation (Soft Blue) */
-        .ProseMirror p[data-style-label*="footnote" i],
-        .ProseMirror p[class*="footnote" i],
-        .ProseMirror p.footnote,
-        .ProseMirror p.FootnoteText {
-          background-color: rgba(59, 130, 246, 0.04) !important;
-          border-left: 3px solid #3b82f6 !important;
-          padding: 8px 14px !important;
-          margin-bottom: 8px !important;
-          font-size: 0.85rem !important;
-          line-height: 1.6 !important;
-          border-radius: 0 4px 4px 0 !important;
-          font-family: system-ui, -apple-system, sans-serif !important;
+        /* Footnotes / endnotes (Notes.ts): reference marks, the notes sections after the
+           text (continuous view) and each note with its label, like Word's note area. */
+        .ProseMirror sup.note-ref {
+          color: #1d4ed8; font-weight: 600; cursor: pointer; padding: 0 1px;
+          border-radius: 2px; font-size: 0.72em; vertical-align: super; line-height: 0;
         }
-
-        /* Endnote Visual Differentiation (Soft Amber) */
-        .ProseMirror p[data-style-label*="endnote" i],
-        .ProseMirror p[class*="endnote" i],
-        .ProseMirror p.endnote,
-        .ProseMirror p.EndnoteText {
-          background-color: rgba(217, 119, 6, 0.04) !important;
-          border-left: 3px solid #d97706 !important;
-          padding: 8px 14px !important;
-          margin-bottom: 8px !important;
-          font-size: 0.85rem !important;
-          line-height: 1.6 !important;
-          border-radius: 0 4px 4px 0 !important;
-          font-family: system-ui, -apple-system, sans-serif !important;
+        .ProseMirror sup.note-ref:hover { background: rgba(59, 130, 246, 0.15); }
+        .ProseMirror sup.note-ref.ProseMirror-selectednode { outline: 2px solid #3b82f6; }
+        .ProseMirror ins sup.note-ref, .ProseMirror ins.tc-insert sup.note-ref { color: #15803d; text-decoration: underline; }
+        .ProseMirror del sup.note-ref, .ProseMirror del.tc-delete sup.note-ref { color: #b91c1c; text-decoration: line-through; }
+        .ProseMirror section.notes {
+          margin-top: 28px; padding-top: 10px; border-top: 1px solid #cbd5e1;
+          font-size: 0.86rem; line-height: 1.55;
         }
+        .ProseMirror section.notes .notes-heading {
+          font-size: 10px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;
+          color: #64748b; margin-bottom: 6px; user-select: none;
+        }
+        .ProseMirror section.notes[data-note="footnote"] .notes-heading::before {
+          content: ""; display: block; width: 33%; border-top: 1px solid #475569; margin-bottom: 8px;
+        }
+        .ProseMirror div.note { display: flex; gap: 6px; padding: 2px 4px; border-radius: 4px; }
+        .ProseMirror div.note > .note-label {
+          flex: none; min-width: 1.4em; font-size: 0.75em; font-weight: 700; color: #1d4ed8;
+          cursor: pointer; user-select: none; padding-top: 1px;
+        }
+        .ProseMirror div.note > .note-body { flex: 1; min-width: 0; }
+        .ProseMirror div.note > .note-body > p { margin: 0 0 4px 0; }
+        .ProseMirror section.notes[data-note="endnote"] div.note > .note-label { color: #b45309; }
+        .ProseMirror .note-flash { animation: noteFlash 1.6s ease-out; }
+        /* Page view (PageView.ts): pages with footnotes at the bottom */
+        .ProseMirror.page-view { position: relative; }
+        .ProseMirror.page-view section.notes[data-note="footnote"] {
+          position: absolute; top: 0; left: 0; right: 0; height: 0; margin: 0; padding: 0; border: 0;
+        }
+        .ProseMirror.page-view section.notes[data-note="footnote"] > .notes-heading { display: none; }
+        .ProseMirror.page-view section.notes[data-note="footnote"] div.note { position: absolute; left: 0; right: 0; }
+        .ProseMirror.page-view section.notes[data-note="footnote"] div.note:not(.pv-placed) { visibility: hidden; }
+        .ProseMirror.page-view div.note.pv-orphan { opacity: 0.75; }
+        .ProseMirror .pv-break { position: relative; pointer-events: none; user-select: none; }
+        .ProseMirror .pv-break .pv-gap {
+          position: absolute; left: -24px; right: -24px; bottom: 0;
+          background: repeating-linear-gradient(0deg, #e2e8f0, #e2e8f0 1px, #f1f5f9 1px, #f1f5f9 4px);
+          border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;
+        }
+        .ProseMirror .pv-break .pv-page-label {
+          position: absolute; right: 0; bottom: 40px; font-size: 9px; color: #94a3b8; letter-spacing: 0.05em;
+        }
+        .ProseMirror .pv-break .pv-footnote-separator {
+          position: absolute; left: 0; width: 33%; border-top: 1px solid #475569;
+        }
+        @keyframes noteFlash { 0% { background: rgba(250, 204, 21, 0.55); } 100% { background: transparent; } }
 
         /* Reference Validation Character Style Highlights (no borders) */
         .ProseMirror span.bib_alt-year, .ProseMirror span.bib_alt_year { background-color: #cc99ff !important; }

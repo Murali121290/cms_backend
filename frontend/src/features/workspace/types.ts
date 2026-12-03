@@ -344,6 +344,8 @@ export interface ProjectTasks {
   tasks: ProjectTaskRow[];
   people: Record<string, ChapterTaskPerson[]>;
   owners: Record<string, string | null>;
+  /** Chapters whose files the viewer may change (Bulk Upload lists only these). Optional for older backends. */
+  writable_chapter_ids?: number[];
 }
 
 export interface CustodyConflict {

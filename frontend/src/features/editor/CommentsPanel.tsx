@@ -354,6 +354,9 @@ const ACTION_LABEL: Record<string, string> = {
   edit_tc_off: "saved edits with Track Changes OFF",
   accept: "accepted changes",
   reject: "rejected changes",
+  add_note: "inserted a note",
+  delete_note: "deleted a note",
+  note_format: "changed note numbering",
 };
 
 function StageHistory({ fileId }: { fileId: number | null }) {

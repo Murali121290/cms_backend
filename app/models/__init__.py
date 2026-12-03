@@ -127,7 +127,7 @@ class ReviewChangeAudit(Base):
     file_id = Column(Integer, ForeignKey("files.id", ondelete="CASCADE"), nullable=False, index=True)
     stage = Column(String(16), nullable=True, index=True)
     # add_comment | reply | resolve | reopen | delete_comment | restore_comment |
-    # save | accept | reject | edit_tc_off
+    # save | accept | reject | edit_tc_off | add_note | delete_note | note_format
     action = Column(String(32), nullable=False)
     comment_uuid = Column(String(64), nullable=True)
     change_id = Column(String(64), nullable=True)

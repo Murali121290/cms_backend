@@ -9,6 +9,10 @@ import itertools
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+try:  # registers footnotes/endnotes as live XML parts before any Document() is opened
+    from app.processing import word_notes as _word_notes  # noqa: F401
+except Exception:  # standalone use
+    _word_notes = None
 
 import re
 
@@ -219,8 +223,27 @@ def read_paragraphs(path: str) -> tuple[Document, list[tuple[int, str]]]:
             continue
             
         paras.append((i, raw_text))
-        
+
+    # Footnote / endnote paragraphs are checked like body text. Their indexes
+    # (word_notes.note_para_index) sit far above any body index.
+    try:
+        from app.processing import word_notes
+        for idx, p, _kind, _nid in word_notes.iter_note_paragraphs(doc):
+            raw_text = p.text or ""
+            text = raw_text.strip()
+            if not text or is_markup_tag_paragraph(text):
+                continue
+            paras.append((idx, raw_text))
+    except Exception:
+        pass
+
     return doc, paras
+
+
+def paragraph_at(doc: Document, para_index: int):
+    """The paragraph a finding's ``para_index`` names: body or footnote / endnote."""
+    from app.processing import word_notes
+    return word_notes.paragraph_at(doc, para_index)
 
 
 # Phase D: per-paragraph role classifier for the abbreviations module.

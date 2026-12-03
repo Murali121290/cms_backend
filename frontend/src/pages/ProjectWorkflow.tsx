@@ -1256,6 +1256,12 @@ export function ProjectWorkflow() {
     [filtered, taskByChapter, groupActionsOf],
   )
   const allVisibleSelected = selectableTaskIds.length > 0 && selectableTaskIds.every(tid => groupSelected.has(tid))
+  // Chapters whose files the viewer may change — Bulk Upload lists only these (server enforces the same rule).
+  // Older backends don't send the list: fall back to all chapters (the upload endpoint still checks each one).
+  const writableChapters = useMemo(() => {
+    const ids = tasksQuery.data?.writable_chapter_ids
+    return ids ? chapters.filter(c => ids.includes(c.id)) : chapters
+  }, [tasksQuery.data, chapters])
   // The same, grouped by stage — "Select stage ▾" picks e.g. only the 5 Language Editing chapters.
   const selectableByStage = useMemo(() => {
     const m = new Map<string, number[]>()
@@ -2087,28 +2093,14 @@ export function ProjectWorkflow() {
               >
                 Combine Book
               </button>
-              <button
-                type="button"
-                onClick={() => setBulkDownloadOpen(true)}
-                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text flex items-center gap-1.5 transition-colors"
-              >
-                <Download size={13} />
-                Bulk Download
-              </button>
-              <button
-                type="button"
-                onClick={() => setBulkUploadOpen(true)}
-                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text flex items-center gap-1.5 transition-colors"
-              >
-                <Upload size={13} />
-                Bulk Upload
-              </button>
             </>
           )}
 
-          {showBatchButtons && activeTab === 'art' && (
+          {/* Bulk files: everyone who can open the page. Download lists the chapters they can view;
+              Upload only the chapters whose files they may change (assignee / QA holder, stage owner, Admin). */}
+          {(activeTab === 'manuscript' || activeTab === 'art') && (
             <>
-              <span className="w-px h-5 bg-border mx-1" />
+              {!showBatchButtons && <span className="w-px h-5 bg-border mx-1" />}
               <button
                 type="button"
                 onClick={() => setBulkDownloadOpen(true)}
@@ -2120,10 +2112,12 @@ export function ProjectWorkflow() {
               <button
                 type="button"
                 onClick={() => setBulkUploadOpen(true)}
-                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text flex items-center gap-1.5 transition-colors"
+                disabled={writableChapters.length === 0}
+                title={writableChapters.length === 0 ? "None of these chapters is with you — you can view and download only" : undefined}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface text-text flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Upload size={13} />
-                Bulk Upload
+                Bulk Upload{writableChapters.length && writableChapters.length < chapters.length ? ` (${writableChapters.length})` : ''}
               </button>
             </>
           )}
@@ -2965,7 +2959,7 @@ export function ProjectWorkflow() {
             isOpen={bulkUploadOpen}
             onClose={() => setBulkUploadOpen(false)}
             projectId={project.id}
-            chapters={chapters}
+            chapters={writableChapters}
             initialTrack={activeTab === 'art' ? 'art' : 'manuscript'}
           />
         </>

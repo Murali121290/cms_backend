@@ -765,6 +765,25 @@ def _docx_has_comment_ranges(docx_path: str) -> bool:
         return False
 
 
+def _docx_has_note_refs(docx_path: str) -> bool:
+    import zipfile
+    try:
+        with zipfile.ZipFile(docx_path) as z:
+            xml = z.read("word/document.xml")
+            return b"footnoteReference" in xml or b"endnoteReference" in xml
+    except Exception:
+        return False
+
+
+def _xhtml_is_stale(xhtml_content: str, docx_path: str) -> bool:
+    """XHTML cached by an older importer: no comment anchors, or notes in the old format."""
+    content = xhtml_content or ""
+    if ("data-word-comment-" not in content and "data-comment-id" not in content
+            and _docx_has_comment_ranges(docx_path)):
+        return True
+    return 'class="note-ref"' not in content and _docx_has_note_refs(docx_path)
+
+
 def comment_records_for_save(db: Session, file_id: int) -> list:
     """The file's CMS comments as the delta engine needs them (word_comments.CommentRecord)."""
     from app.models import Comment as CommentModel
@@ -896,10 +915,10 @@ def _augment_with_word_comments(
     INSERT-only DB strategy. If the XHTML didn't change, this is essentially a
     cheap DOCX peek (early-exits when no `word/comments.xml` part is present).
     """
-    # XHTML cached before comment ranges were anchored has neither the range
-    # markers nor comment spans: convert again once when the file has comments.
-    if ("data-word-comment-" not in (xhtml_content or "") and "data-comment-id" not in (xhtml_content or "")
-            and _docx_has_comment_ranges(docx_path)):
+    # XHTML cached before comment ranges were anchored (no range markers or comment
+    # spans), or before footnotes/endnotes were carried as note-refs and notes sections
+    # (digits only): convert again once.
+    if _xhtml_is_stale(xhtml_content, docx_path):
         try:
             fresh = DocxToXhtmlRunsEngine().convert(docx_path, file_id=file_id)
             if '<style class="docx-styles"' in xhtml_content and '<style class="docx-styles"' not in fresh:
@@ -1194,6 +1213,7 @@ def save_xhtml_and_convert(
         return {
             "status": "ok",
             "file_id": file_record.id,
+            "note_events": getattr(engine, "note_events", []) or [],
         }
 
     except Exception as e:
@@ -1278,6 +1298,7 @@ def get_file_xhtml_runs(db: Session, *, file_id: int, logger) -> Dict[str, Any]:
             logger.warning(f"Failed to read runs XHTML cache: {e}")
 
     # 3. Generate from scratch
+    _apply_style_sheet_note_numbering(db, file_record, source_path)
     try:
         content = DocxToXhtmlRunsEngine().convert(source_path, file_id=file_id)
         # Write to cache
@@ -1296,6 +1317,34 @@ def get_file_xhtml_runs(db: Session, *, file_id: int, logger) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to generate editor content: {str(e)}")
 
     return {"content": content, "filename": file_record.filename}
+
+
+def _apply_style_sheet_note_numbering(db: Session, file_record, docx_path: str) -> bool:
+    """Footnote / endnote numbering from the project's active style sheet, written into a file
+    with notes that does not set its own numbering yet (so it happens once; later changes made
+    in the Footnote & Endnote dialog or in Word are kept)."""
+    try:
+        from app.services.stylesheet_service import get_active_stylesheet_for_project, _deserialize_dict
+        project_id = getattr(file_record, "project_id", None)
+        if project_id is None:
+            return False
+        ss = get_active_stylesheet_for_project(db, project_id=project_id)
+        nn = _deserialize_dict(getattr(ss, "style_profile", None)).get("note_numbering") if ss else None
+        if not nn:
+            return False
+        from docx import Document
+        from app.processing import word_notes
+        doc = Document(docx_path)
+        if not word_notes.apply_style_sheet_numbering(doc, nn):
+            return False
+        doc.save(docx_path)
+        record_review_audit(db, file_id=file_record.id, stage=None, action="note_format",
+                            detail="Style sheet: " + word_notes.describe_note_numbering(nn))
+        logger.info(f"Applied style sheet note numbering to {docx_path}: {nn}")
+        return True
+    except Exception as e:
+        logger.warning(f"Could not apply style sheet note numbering to {docx_path}: {e}")
+        return False
 
 
 def save_xhtml_delta_and_convert(
@@ -1396,7 +1445,8 @@ def save_xhtml_delta_and_convert(
             except Exception:
                 pass
 
-        return {"status": "ok", "file_id": file_record.id}
+        return {"status": "ok", "file_id": file_record.id,
+                "note_events": getattr(engine, "note_events", []) or []}
 
     except HTTPException:
         raise
@@ -1405,7 +1455,7 @@ def save_xhtml_delta_and_convert(
         raise HTTPException(status_code=500, detail=f"XHTML delta save/convert failed: {str(e)}")
 
 
-REF_REVIEW_CACHE_VERSION = 5
+REF_REVIEW_CACHE_VERSION = 7  # 6: footnotes/endnotes as note-refs + notes sections; 7: data-para-idx on note paragraphs
 
 
 def _ref_review_cache_path(processed_path: str) -> str:

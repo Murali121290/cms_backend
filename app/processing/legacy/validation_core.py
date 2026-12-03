@@ -17,6 +17,10 @@ from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_COLOR_INDEX
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+try:  # registers footnotes/endnotes as live XML parts before any Document() is opened
+    from app.processing import word_notes as _word_notes  # noqa: F401
+except Exception:  # standalone use
+    _word_notes = None
 
 try:
     from utils import track_changes
@@ -2102,6 +2106,22 @@ class CitationProcessor:
                     self._process_para(cell_para, virtual_idx, txt, context_label="text box")
                 except Exception:
                     pass
+
+        # Footnotes and endnotes: citations there are found, checked and fixed like
+        # body citations (fixes are written into footnotes.xml / endnotes.xml).
+        try:
+            from app.processing import word_notes
+            note_paras = list(word_notes.iter_note_paragraphs(self.doc))
+        except Exception:
+            note_paras = []
+        for n_idx, n_para, n_kind, n_id in note_paras:
+            try:
+                txt = _full_text(n_para)
+                if not txt.strip():
+                    continue
+                self._process_para(n_para, n_idx, txt, context_label=f"{n_kind} {n_id}")
+            except Exception as exc:
+                self.log.warning(f"Could not check {n_kind} {n_id}: {exc}")
 
     def _process_para(self, para, idx: int, txt: str,
                       context_label: str = "") -> None:

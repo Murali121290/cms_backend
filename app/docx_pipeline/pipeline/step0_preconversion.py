@@ -126,22 +126,13 @@ def _run_doc_stats(doc: Document, logger: ReportLogger) -> None:
     # Image count (inline shapes)
     image_count = len(doc.inline_shapes)
 
-    # Footnote count
-    footnote_count = 0
+    # Footnote / endnote count (normal notes only; Word's separators are not notes)
+    footnote_count = endnote_count = 0
     try:
-        footnotes_part = doc.part.footnotes
-        if footnotes_part:
-            footnote_count = len(footnotes_part._element.findall(qn('w:fn')))
-    except:
-        pass
-
-    # Endnote count
-    endnote_count = 0
-    try:
-        endnotes_part = doc.part.endnotes
-        if endnotes_part:
-            endnote_count = len(endnotes_part._element.findall(qn('w:en')))
-    except:
+        from app.processing.word_notes import count_notes
+        counts = count_notes(doc)
+        footnote_count, endnote_count = counts['footnote'], counts['endnote']
+    except Exception:
         pass
 
     stats = (

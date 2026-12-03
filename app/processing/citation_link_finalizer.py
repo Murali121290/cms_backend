@@ -42,6 +42,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from docx import Document
 from docx.oxml.ns import qn
+try:  # registers footnotes/endnotes as live XML parts before any Document() is opened
+    from app.processing import word_notes as _word_notes  # noqa: F401
+except Exception:  # standalone use
+    _word_notes = None
 
 logger = logging.getLogger(__name__)
 
@@ -1276,6 +1280,7 @@ def finalize_docx_for_export(docx_path: str) -> Dict[str, int]:
             "comment_ranges_anchored_to_citation": 0,
         }
 
+    note_parts = ("word/footnotes.xml", "word/endnotes.xml")
     with zipfile.ZipFile(path, "r") as z:
         doc_xml = z.read("word/document.xml")
         try:
@@ -1283,9 +1288,27 @@ def finalize_docx_for_export(docx_path: str) -> Dict[str, int]:
         except KeyError:
             comments_xml = None
         names = z.namelist()
+        notes_xml = {n: z.read(n) for n in note_parts if n in names}
 
     root = etree.fromstring(doc_xml)
     comments_root = etree.fromstring(comments_xml) if comments_xml else None
+
+    # Citations in footnotes / endnotes get the same clean-up, links and highlights.
+    changed_notes: Dict[str, bytes] = {}
+    notes_changes = 0
+    for name, xml in notes_xml.items():
+        try:
+            n_root = etree.fromstring(xml)
+            n = (_strip_editor_tracking_bookmarks(n_root)
+                 + _repair_orphan_bookmark_starts(n_root)
+                 + _wrap_bib_citations_with_hyperlinks(n_root)
+                 + _apply_citation_highlights(n_root))
+            if n:
+                notes_changes += n
+                changed_notes[name] = etree.tostring(
+                    n_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        except Exception as e:
+            logger.warning("finalize: could not process %s: %s", name, e)
 
     removed_bm = _strip_editor_tracking_bookmarks(root)
     renamed = _rename_ref_uppercase_bookmarks(root)
@@ -1305,6 +1328,7 @@ def finalize_docx_for_export(docx_path: str) -> Dict[str, int]:
         "citation_highlights_added": highlighted,
         "reference_run_fake_links_cleaned": ref_runs_cleaned,
         "comment_ranges_anchored_to_citation": comment_ranges_anchored,
+        "note_citation_changes": notes_changes,
     }
 
     if not any(stats.values()):
@@ -1323,6 +1347,8 @@ def finalize_docx_for_export(docx_path: str) -> Dict[str, int]:
                 zout.writestr(item, new_doc)
             elif item.filename == "word/comments.xml" and new_comments is not None:
                 zout.writestr(item, new_comments)
+            elif item.filename in changed_notes:
+                zout.writestr(item, changed_notes[item.filename])
             else:
                 zout.writestr(item, zin.read(item.filename))
     tmp.replace(path)
@@ -1366,6 +1392,12 @@ def apply_reference_workflow(
     paras = _body_paragraphs(doc)
     n_paras = len(paras)
 
+    def _para_at(idx):
+        # Footnote / endnote paragraphs carry word_notes.note_para_index indexes.
+        if _word_notes is not None and _word_notes.parse_note_para_index(idx) is not None:
+            return _word_notes.paragraph_at(doc, idx)
+        return paras[idx] if 0 <= idx < n_paras else None
+
     summary = {
         "missing_citation_aqs": 0,
         "unused_reference_aqs": 0,
@@ -1378,10 +1410,9 @@ def apply_reference_workflow(
         status = (pair.get("status") or "").lower()
         if status != "missing":
             continue
-        para_idx = pair.get("para_idx", -1)
-        if not (0 <= para_idx < n_paras):
+        para = _para_at(pair.get("para_idx", -1))
+        if para is None:
             continue
-        para = paras[para_idx]
 
         # Handle multi-citation blocks per-work.
         raw_citation = (pair.get("citation") or pair.get("raw") or "").strip()

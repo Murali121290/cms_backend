@@ -9,9 +9,9 @@ from pathlib import Path
 from lxml import etree
 
 try:
-    from manuscript_core.extractor import _classify_paragraph, _is_reference_heading, mask_quotes
+    from manuscript_core.extractor import _classify_paragraph, _is_reference_heading, mask_quotes, note_paragraph_texts
 except ModuleNotFoundError:
-    from app.processing.manuscript_core.extractor import _classify_paragraph, _is_reference_heading, mask_quotes
+    from app.processing.manuscript_core.extractor import _classify_paragraph, _is_reference_heading, mask_quotes, note_paragraph_texts
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -315,6 +315,50 @@ def _fix_paragraph_targeted(p_element, fix: dict, allowed_start: int):
     return
 
 
+def _apply_targeted_fixes_to_notes(root, part_name: str, targeted_fixes: list[dict]) -> int:
+    """Apply per-occurrence fixes inside footnotes.xml / endnotes.xml.
+
+    The extractor gives each note one segment: its paragraphs joined by "\\n" and stripped
+    (extractor.note_segment_text). The fix offset is mapped back to the paragraph it falls in.
+    """
+    kind = "footnote" if part_name == "footnotes.xml" else "endnote"
+    base = 10_000 if kind == "footnote" else 20_000
+    wanted = [tf for tf in targeted_fixes if tf.get("source") == kind]
+    if not wanted:
+        return 0
+    applied = 0
+    for note in root.findall(qn(f"w:{kind}")):
+        t = note.get(qn("w:type"))
+        if t and t != "normal":
+            continue
+        try:
+            nid = int(note.get(qn("w:id")))
+        except (TypeError, ValueError):
+            continue
+        fixes = [tf for tf in wanted if tf.get("para_index") == base + nid]
+        if not fixes:
+            continue
+        paras = list(note.iter(qn("w:p")))
+        texts = note_paragraph_texts(note)
+        joined = "\n".join(texts)
+        lead = len(joined) - len(joined.lstrip())
+        starts, off = [], 0
+        for txt in texts:
+            starts.append(off)
+            off += len(txt) + 1
+        for tf in sorted(fixes, key=lambda x: x.get("match_start", 0), reverse=True):
+            pos = int(tf.get("match_start", 0)) + lead
+            idx = max((i for i, s in enumerate(starts) if s <= pos), default=0)
+            surface = tf.get("surface", "")
+            pat_str = tf.get("search_pattern")
+            if not pat_str or (surface and (not surface[0].isalnum() or not surface[-1].isalnum())):
+                pat_str = make_surface_pattern(surface)
+            _fix_paragraph_targeted(paras[idx], {"pattern": re.compile(pat_str), "replacement": tf["replacement"]},
+                                    pos - starts[idx])
+            applied += 1
+    return applied
+
+
 def apply_fixes_targeted(input_docx: Path, output_docx: Path, targeted_fixes: list[dict]):
     """Apply fixes only at specific paragraph + char-offset locations (editor per-occurrence mode).
 
@@ -339,6 +383,14 @@ def apply_fixes_targeted(input_docx: Path, output_docx: Path, targeted_fixes: li
 
             tree = etree.parse(str(xml_file))
             root = tree.getroot()
+
+            # Footnotes / endnotes: findings point at the note (para_index 10000 / 20000 +
+            # note id, source "footnote" / "endnote") with an offset in the note's text;
+            # body paragraph indexes never apply here.
+            if xml_file.name in ("footnotes.xml", "endnotes.xml"):
+                _apply_targeted_fixes_to_notes(root, xml_file.name, targeted_fixes)
+                tree.write(str(xml_file), xml_declaration=True, encoding="UTF-8", standalone="yes")
+                continue
 
             para_counter = 0
             for p in root.findall(f".//{qn('w:p')}"):
@@ -462,13 +514,21 @@ def apply_fixes_to_docx(input_docx: Path, output_docx: Path, fixes: list[dict], 
             root = tree.getroot()
 
             in_reference_block = False
-            current_region = "front"
+            # Notes are text of the body region (no <front>/<body> markers inside notes)
+            in_notes = xml_file.name in ("footnotes.xml", "endnotes.xml")
+            current_region = "body" if in_notes else "front"
+            note_tag = qn("w:footnote") if xml_file.name == "footnotes.xml" else qn("w:endnote")
 
             for p in root.findall(f".//{qn('w:p')}"):
                 # Determine source type for source_filter support
                 source = "body"
                 ancestors = [a.tag for a in p.iterancestors()]
-                if qn("w:tbl") in ancestors:
+                if in_notes:
+                    note_el = next((a for a in p.iterancestors() if a.tag == note_tag), None)
+                    if note_el is None or (note_el.get(qn("w:type")) or "normal") != "normal":
+                        continue  # separators
+                    source = "footnote" if xml_file.name == "footnotes.xml" else "endnote"
+                elif qn("w:tbl") in ancestors:
                     source = "table"
                 elif qn("w:txbxContent") in ancestors or any(a.endswith("}textbox") for a in ancestors):
                     source = "textbox"
@@ -730,10 +790,30 @@ def _highlight_pattern_in_para(para, pattern, doc):
 
 
 def apply_te_highlights_to_docx(input_path: str, output_path: str, highlight_texts: list):
-    """Apply yellow highlight to TE findings that have no replacement."""
+    """Apply yellow highlight to TE findings that have no replacement (body and notes)."""
     from docx import Document
+    try:
+        from app.processing import word_notes  # footnotes / endnotes as live, saved parts
+    except ImportError:  # manuscript_core used on its own
+        word_notes = None
 
     doc = Document(input_path)
+    # Footnotes and endnotes (body-region text). A highlight that names its source only
+    # goes there; one without a source applies to notes as it does to the body.
+    for kind in (word_notes.KINDS if word_notes else ()):
+        part = word_notes.notes_part(doc, kind)
+        if part is None:
+            continue
+        hls = [h for h in highlight_texts
+               if h.get("region", "body") == "body" and h.get("source") in (None, "", kind)]
+        if not hls:
+            continue
+        for note in word_notes.iter_notes(doc, kind):
+            for p in note.iter(qn("w:p")):
+                para = word_notes.note_paragraph(p, part)
+                for hl in hls:
+                    _highlight_pattern_in_para(para, hl["pattern"], doc)
+
     current_region = "body"
 
     for para in doc.paragraphs:
