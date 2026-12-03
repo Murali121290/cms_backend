@@ -320,6 +320,7 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
 
     note_definitions: dict[tuple, list] = defaultdict(list)
     curr_chapter_num = 0
+    known_chapters = {c[0] for c in chapter_page_ranges} if chapter_page_ranges else set()
 
     for page_idx in ref_pages:
         page = doc[page_idx]
@@ -360,6 +361,15 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                 if m_chap:
                     curr_chapter_num = int(m_chap.group(1))
                     continue
+                if known_chapters and line.get("spans") and '\t' not in line_text:
+                    sp0 = line["spans"][0]
+                    is_heading_span = bool(sp0.get("flags", 0) & 16) or any(
+                        k in (sp0.get("font") or "").lower() for k in ("bold", "semibold", "demi", "heavy", "black")
+                    ) or float(sp0.get("size", 9.0)) >= 10.5
+                    m_num_chap = re.match(r'^(\d{1,3})\.?\s+([A-Z‘“"\'].+)$', line_text)
+                    if is_heading_span and m_num_chap and int(m_num_chap.group(1)) in known_chapters:
+                        curr_chapter_num = int(m_num_chap.group(1))
+                        continue
                 if re.match(r'^(?:Conclusion(?:[:\-–—].*)?)$', line_text, re.IGNORECASE):
                     curr_chapter_num = 6
                     continue
