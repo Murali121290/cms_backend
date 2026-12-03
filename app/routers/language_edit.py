@@ -1559,6 +1559,82 @@ def _build_ambiguous_scan_map(
     return out
 
 
+def _build_para_index_translator_for_job(
+    job: LanguageEditJob, db: Session,
+) -> dict[int, int]:
+    """Convenience helper: resolve the job's DOCX, read it, and build
+    the engine→XHTML paragraph-index translator.
+
+    Mirrors the lookup ``_build_first_definition_map`` performs (file
+    record → resolved path → docx Document) so a single translator can
+    be reused by both the finding serializer and the reference-location
+    map builders without each path re-reading the DOCX. Returns ``{}``
+    on any failure — the caller falls back to identity mapping which is
+    safe for documents without nested-paragraph divergence.
+    """
+    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
+    if not file_record:
+        return {}
+    resolved = _resolve_file_path(file_record.path or "")
+    if not resolved:
+        return {}
+    try:
+        doc_obj, _ = docx_io.read_paragraphs(resolved)
+    except Exception as exc:
+        logger.warning("para-idx translator (job %s) read failed: %s", job.job_id, exc)
+        return {}
+    return _build_body_para_index_translator(doc_obj)
+
+
+def _build_body_para_index_translator(doc_obj) -> dict[int, int]:
+    """Build a ``docx_io.read_paragraphs`` index → ``docx_to_xhtml_runs``
+    ``data-para-idx`` index translator.
+
+    ``read_paragraphs`` enumerates ``doc.paragraphs`` which returns ONLY
+    top-level ``<w:p>`` elements in the body. ``docx_to_xhtml_runs``
+    stamps every ``<p>`` element with ``data-para-idx`` built from
+    ``doc.element.body.iter(w:p)`` — this enumeration ALSO includes
+    ``<w:p>`` nested inside tables and SDTs. For documents without
+    tables / SDTs the two numbering systems coincide; for Jensen-style
+    manuscripts (which embed vignette tables partway through) they
+    diverge from the first table onwards.
+
+    Without this translation the frontend's reference-highlight plugin
+    walks the ProseMirror doc for a block whose ``paraIdx`` matches
+    ``first_definition.para_index`` — if the two numbering systems
+    diverge, the plugin lands on the WRONG paragraph and paints the
+    amber highlight over unrelated text (QA regression: "scroll works,
+    highlight on wrong phrase").
+
+    The translator maps each engine paragraph index to the corresponding
+    body-iter index by comparing the underlying ``<w:p>`` element.
+    Falls back to identity when the element can't be resolved — safe for
+    the simple-doc common case.
+    """
+    try:
+        from docx.oxml.ns import qn
+    except Exception:
+        return {}
+    try:
+        body_index: dict = {}
+        for idx, p_elem in enumerate(doc_obj.element.body.iter(qn("w:p"))):
+            body_index[p_elem] = idx
+        out: dict[int, int] = {}
+        top_level = list(doc_obj.paragraphs)
+        for engine_idx, para in enumerate(top_level):
+            try:
+                elem = para._element
+            except AttributeError:
+                continue
+            xhtml_idx = body_index.get(elem)
+            if xhtml_idx is not None:
+                out[engine_idx] = xhtml_idx
+        return out
+    except Exception as exc:
+        logger.warning("para-idx translator build failed: %s", exc)
+        return {}
+
+
 def _build_first_definition_map(job: LanguageEditJob, db: Session) -> dict[str, dict]:
     """Per-abbreviation first-definition lookup, computed once per
     GET/decide response so the serializer can attach a reference
@@ -1570,10 +1646,16 @@ def _build_first_definition_map(job: LanguageEditJob, db: Session) -> dict[str, 
     stay excluded here too. Returns an empty map when the DOCX can't
     be read; the serializer then just omits the reference field.
 
+    ``para_index`` is translated to the body-iter numbering so the
+    frontend's reference-highlight plugin (which indexes paragraphs by
+    the XHTML's ``data-para-idx`` attribute, built from
+    ``body.iter(w:p)``) can find the right block. See
+    ``_build_body_para_index_translator`` for the full reasoning.
+
     Returned shape per abbreviation:
 
         {
-          "para_index":    int,   # 0-based paragraph index
+          "para_index":    int,   # XHTML data-para-idx (body-iter)
           "start_offset":  int,
           "end_offset":    int,
           "text":          str,   # exact surface in the document
@@ -1606,13 +1688,15 @@ def _build_first_definition_map(job: LanguageEditJob, db: Session) -> dict[str, 
     except Exception as exc:
         logger.warning("first-def map: state build failed: %s", exc)
         return {}
+    idx_translator = _build_body_para_index_translator(doc_obj)
     out: dict[str, dict] = {}
     for abbr, s in state.items():
         if not s.definitions:
             continue
         pi, start, end, surface, kind = s.definitions[0]
+        xhtml_pi = idx_translator.get(int(pi), int(pi))
         out[abbr] = {
-            "para_index": int(pi),
+            "para_index": int(xhtml_pi),
             "start_offset": int(start),
             "end_offset": int(end),
             "text": surface,
@@ -1678,6 +1762,13 @@ def _build_ab03_pair_map(job: LanguageEditJob, db: Session) -> dict[str, dict]:
     except Exception as exc:
         logger.warning("ab03 pair map: state build failed: %s", exc)
         return {}
+    idx_translator = _build_body_para_index_translator(doc_obj)
+    # Map engine para_idx -> text so the first-use surface resolver
+    # below finds the right paragraph buffer regardless of whether
+    # ``paragraphs`` happens to be a flat list or a (idx, text) tuple
+    # list (``read_paragraphs`` returns tuples — indexing by position
+    # does not equal indexing by engine para_idx once filtered).
+    para_text_by_engine_idx = {pi: txt for pi, txt in paragraphs}
     out: dict[str, dict] = {}
     for abbr, s in state.items():
         first_abbr = s.first_abbr_position()
@@ -1693,19 +1784,24 @@ def _build_ab03_pair_map(job: LanguageEditJob, db: Session) -> dict[str, dict]:
         # occurrences). Fall back to the abbreviation token if the
         # paragraph is unreachable for any reason.
         fa_text = abbr
-        if 0 <= fa_para < len(paragraphs):
-            para_text = paragraphs[fa_para] or ""
-            if 0 <= fa_s < fa_e <= len(para_text):
-                fa_text = para_text[fa_s:fa_e] or abbr
+        para_text = para_text_by_engine_idx.get(int(fa_para)) or ""
+        if 0 <= fa_s < fa_e <= len(para_text):
+            fa_text = para_text[fa_s:fa_e] or abbr
+        # Translate both halves of the pair to the XHTML's data-para-idx
+        # numbering so the frontend's scroll + highlight lands on the
+        # right paragraphs even when nested table paragraphs have
+        # shifted the two indexing systems apart.
+        fa_xhtml = idx_translator.get(int(fa_para), int(fa_para))
+        fd_xhtml = idx_translator.get(int(fd_para), int(fd_para))
         out[abbr] = {
             "first_use": {
-                "para_index": int(fa_para),
+                "para_index": int(fa_xhtml),
                 "start_offset": int(fa_s),
                 "end_offset": int(fa_e),
                 "text": fa_text,
             },
             "definition": {
-                "para_index": int(fd_para),
+                "para_index": int(fd_xhtml),
                 "start_offset": int(fd_s),
                 "end_offset": int(fd_e),
                 "text": fd_surface,
@@ -1737,6 +1833,7 @@ def get_job_findings(
     first_def_map = _build_first_definition_map(job, db)
     ambiguous_scan_map = _build_ambiguous_scan_map(job, db, findings)
     ab03_pair_map = _build_ab03_pair_map(job, db)
+    idx_translator = _build_para_index_translator_for_job(job, db)
 
     return {
         "job": {
@@ -1750,7 +1847,9 @@ def get_job_findings(
             "rejected_count": job.rejected_count,
         },
         "findings": [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
+            _serialize_finding_row(
+                f, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
+            )
             for f in findings
         ],
     }
@@ -1761,6 +1860,7 @@ def _serialize_finding_row(
     first_def_map: Optional[dict[str, dict]] = None,
     ambiguous_scan_map: Optional[dict[int, list[dict]]] = None,
     ab03_pair_map: Optional[dict[str, dict]] = None,
+    idx_translator: Optional[dict[int, int]] = None,
 ) -> dict:
     """Row-shape helper for the GET /findings serializer AND the
     decide endpoint's refreshed-findings bundle. Keeps the two paths
@@ -1778,10 +1878,22 @@ def _serialize_finding_row(
     each AB03 finding pointing at the OTHER side of the pair (the
     premature first use OR the later definition the move targets), so
     both sides stay visible on a single card. Omitted / ``None`` leaves
-    the field absent on every row — same shape as before."""
+    the field absent on every row — same shape as before.
+
+    ``idx_translator`` maps the engine's stored ``para_index`` (from
+    ``enumerate(doc.paragraphs)`` — top-level only) to the XHTML's
+    ``data-para-idx`` numbering (from ``body.iter(w:p)`` — includes
+    nested paragraphs in tables / SDTs). Without this translation, the
+    frontend's ``focusOccurrenceInEditor`` + OccurrenceHighlight scoring
+    (which compares ``occ.para_index`` to each block's ``paraIdx``)
+    picks the wrong paragraph when the two indexings diverge — causing
+    the finding click and the First-Occurrence Reference click to
+    collapse onto the same location. Identity fallback is safe for
+    documents without any nested-paragraph divergence."""
+    xhtml_para_idx = (idx_translator or {}).get(int(f.para_index), int(f.para_index))
     return {
         "id": f.id,
-        "para_index": f.para_index,
+        "para_index": int(xhtml_para_idx),
         "start_offset": f.start_offset,
         "end_offset": f.end_offset,
         "rule_id": f.rule_id,
@@ -2477,8 +2589,11 @@ def decide_finding(
             _build_ambiguous_scan_map(job, db, refreshed_rows) if job else {}
         )
         ab03_pair_map = _build_ab03_pair_map(job, db) if job else {}
+        idx_translator = _build_para_index_translator_for_job(job, db) if job else {}
         response["findings"] = [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
+            _serialize_finding_row(
+                f, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
+            )
             for f in refreshed_rows
         ]
         response["reanalyzed"] = True
@@ -2496,8 +2611,11 @@ def decide_finding(
         )
         ambiguous_scan_map = _build_ambiguous_scan_map(job, db, refreshed_all)
         ab03_pair_map = _build_ab03_pair_map(job, db)
+        idx_translator = _build_para_index_translator_for_job(job, db)
         response["findings"] = [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
+            _serialize_finding_row(
+                f, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
+            )
             for f in refreshed_all
         ]
         response["cascaded_ids"] = cascaded_ids
@@ -2599,8 +2717,11 @@ def restore_finding(
         )
         ambiguous_scan_map = _build_ambiguous_scan_map(job, db, refreshed_all)
         ab03_pair_map = _build_ab03_pair_map(job, db)
+        idx_translator = _build_para_index_translator_for_job(job, db)
         response["findings"] = [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
+            _serialize_finding_row(
+                f, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
+            )
             for f in refreshed_all
         ]
     else:
@@ -2611,8 +2732,9 @@ def restore_finding(
             _build_ambiguous_scan_map(job, db, [finding]) if job else {}
         )
         ab03_pair_map = _build_ab03_pair_map(job, db) if job else {}
+        idx_translator = _build_para_index_translator_for_job(job, db) if job else {}
         response["finding"] = _serialize_finding_row(
-            finding, first_def_map, ambiguous_scan_map, ab03_pair_map,
+            finding, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
         )
     return response
 
@@ -2779,8 +2901,11 @@ def batch_decide_findings(
             _build_ambiguous_scan_map(job, db, refreshed_rows) if job else {}
         )
         ab03_pair_map = _build_ab03_pair_map(job, db) if job else {}
+        idx_translator = _build_para_index_translator_for_job(job, db) if job else {}
         response["findings"] = [
-            _serialize_finding_row(f, first_def_map, ambiguous_scan_map, ab03_pair_map)
+            _serialize_finding_row(
+                f, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
+            )
             for f in refreshed_rows
         ]
         response["reanalyzed"] = True

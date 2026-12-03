@@ -2114,9 +2114,21 @@ export function LanguageReviewPage() {
             this card itself IS the first-use position. */}
         {(f.rule_id === 'AB02' || f.rule_id === 'AB04') && f.first_definition && (() => {
           const ref = f.first_definition
+          // IMPORTANT: pass endOffset so scrollEditorToParaIndex paints
+          // the amber reference-highlight decoration over the exact
+          // phrase. Without endOffset the plugin treats the click as
+          // "clear" (dispatches null) and the user sees scroll-only,
+          // no highlight. Backend ``first_definition`` always carries
+          // ``end_offset``, but fall back to ``start + text.length``
+          // for forward compatibility if an older cached job is served
+          // whose payload predates the end_offset field.
+          const refEndOffset =
+            ref.end_offset != null && ref.end_offset > ref.start_offset
+              ? ref.end_offset
+              : ref.start_offset + (ref.text?.length ?? 0)
           const jumpToReference = (e: React.MouseEvent | React.KeyboardEvent) => {
             e.stopPropagation()
-            scrollEditorToParaIndex(ref.para_index, ref.start_offset)
+            scrollEditorToParaIndex(ref.para_index, ref.start_offset, refEndOffset)
           }
           return (
             <div
@@ -2158,9 +2170,14 @@ export function LanguageReviewPage() {
             the grouped-card renderer surfaces the same payload. */}
         {f.rule_id === 'AB03' && f.related_occurrence && (() => {
           const ref = f.related_occurrence
+          // Same endOffset requirement as the AB02/AB04 branch above.
+          const refEndOffset =
+            ref.end_offset != null && ref.end_offset > ref.start_offset
+              ? ref.end_offset
+              : ref.start_offset + (ref.text?.length ?? 0)
           const jumpToRelated = (e: React.MouseEvent | React.KeyboardEvent) => {
             e.stopPropagation()
-            scrollEditorToParaIndex(ref.para_index, ref.start_offset)
+            scrollEditorToParaIndex(ref.para_index, ref.start_offset, refEndOffset)
           }
           const isFirstUse = ref.role === 'first_use'
           const label = isFirstUse

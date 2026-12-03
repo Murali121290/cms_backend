@@ -93,9 +93,23 @@ describe("ReferenceHighlight", () => {
     const spec: any = (decos[0] as any).type.attrs;
     expect(spec.class).toContain("occurrence-reference");
     expect(spec.class).toContain("occurrence-reference-active");
-    expect(spec.class).toContain("occurrence-highlight");
-    expect(spec.class).toContain("occurrence-abbreviations");
+    // The generic ``occurrence-*`` classes must NOT be on the span —
+    // they would let the WysiwygEditor ``.occurrence-highlight`` orange
+    // background (same !important weight) claim the span and hide the
+    // amber reference colour. QA regression: this is the root cause of
+    // the "scroll works, no highlight" bug reported against AB02 BP.
+    expect(spec.class).not.toContain("occurrence-highlight");
+    expect(spec.class).not.toContain("occurrence-abbreviations");
     expect(spec["data-reference-highlight"]).toBe("true");
+    // The inline style on the decoration encodes amber background,
+    // orange outline, and box-shadow — inline style beats every
+    // external CSS rule regardless of specificity or !important, so
+    // the highlight is guaranteed visible even against a conflicting
+    // future stylesheet.
+    expect(spec.style).toContain("background-color: rgba(251, 191, 36");
+    expect(spec.style).toContain("outline: 2px solid #d97706");
+    expect(spec.style).toContain("box-shadow: 0 0 0 4px rgba(217, 119, 6");
+    expect(spec.style).toContain("border-bottom: 0");
   });
 
   it("renders the data-reference-highlight attribute in the DOM so the CSS applies", () => {
