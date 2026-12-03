@@ -189,6 +189,71 @@ def subcategory_for(rule_id: str) -> Optional[str]:
     return _SHEET_TO_LABEL.get(sheet)
 
 
+@lru_cache(maxsize=1)
+def _rule_metadata_by_id() -> dict[str, dict[str, str]]:
+    """Rule ID → metadata dict from the workbook. Each entry carries
+    the workbook's ``rule_subcategory`` and ``explanation`` columns so
+    the GET /findings serializer can surface them as the editorial
+    hint the reviewer sees under the suggestion.
+
+    Keys populated when present: ``rule_subcategory``, ``explanation``,
+    ``rule_name``, ``corrected_example``.
+    """
+    out: dict[str, dict[str, str]] = {}
+    for r in _load().get("rules", []):
+        rid = r.get("rule_id")
+        if not rid:
+            continue
+        entry: dict[str, str] = {}
+        for key in ("rule_subcategory", "explanation", "rule_name",
+                    "corrected_example", "incorrect_example"):
+            v = r.get(key)
+            if v:
+                entry[key] = str(v)
+        if entry:
+            out[rid] = entry
+    return out
+
+
+def rule_subcategory_for(rule_id: str) -> Optional[str]:
+    """Return the workbook ``rule_subcategory`` column value for a
+    finding's rule_id (e.g. ``wordiness`` / ``informal expression`` /
+    ``intensifier or filler`` / ``vague word`` / ``redundancy`` /
+    ``collocation`` / ``inclusive wording`` / ``jargon`` /
+    ``nominalization``). None when the rule_id isn't a workbook rule
+    or the sheet row leaves the column blank.
+
+    Used alongside :func:`rule_editorial_hint_for` so the Word/Phrase
+    Choice cards can show a fine-grained subcategory chip on findings
+    where the workbook has no concrete replacement (``very``,
+    ``totally``, ``gonna``, …). Purely data-driven — every
+    subcategory value comes from the imported workbook column; no
+    hardcoded list."""
+    if not rule_id:
+        return None
+    meta = _rule_metadata_by_id().get(rule_id) or {}
+    v = meta.get("rule_subcategory")
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def rule_editorial_hint_for(rule_id: str) -> Optional[str]:
+    """Return a short editorial hint built from the workbook's
+    ``explanation`` column (falling back to ``rule_name``). Shown under
+    a Word/Phrase Choice finding card so the reviewer understands the
+    intent of a rule that doesn't carry a direct replacement.
+
+    The workbook's explanation column is already written in a
+    reviewer-friendly voice (``An intensifier adds little; a precise
+    word or a number is better.``), so we pass it through unchanged —
+    no hardcoded rewrite."""
+    if not rule_id:
+        return None
+    meta = _rule_metadata_by_id().get(rule_id) or {}
+    hint = meta.get("explanation") or meta.get("rule_name") or ""
+    hint = hint.strip() if isinstance(hint, str) else ""
+    return hint or None
+
+
 def clear_cache() -> None:
     """Drop the per-process caches. Called from test fixtures so a test
     that monkey-patches the sidecar JSON path sees the new content on
@@ -196,6 +261,7 @@ def clear_cache() -> None:
     _load.cache_clear()
     _compiled_rules.cache_clear()
     _rule_id_to_worksheet.cache_clear()
+    _rule_metadata_by_id.cache_clear()
 
 
 # ────────────────────────────────────────────────────────────────────

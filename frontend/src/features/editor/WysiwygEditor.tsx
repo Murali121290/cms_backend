@@ -1467,6 +1467,17 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           // The replacement keeps the formatting of the text it replaces (italic, bold,
           // superscript, small caps …); a format option (p value, part label) changes only its mark.
           const changeId = crypto.randomUUID();
+          // Upstream ``trackedReplace`` helper factors the mark-
+          // inheritance pattern this branch originally added inline:
+          // ``marksOfRange`` snapshots the formatting of the deleted
+          // range's first character, ``contentMarks`` strips review
+          // marks (del / ins / occurrenceHighlight / …), and the
+          // helper applies them to the inserted text alongside the
+          // ``ins`` mark. So the TC-replacement font inheritance
+          // this round shipped is still in place — just via the
+          // shared helper now, which the rest of the editor
+          // (SpecialCharPicker, Replace & Next, Apply All, …) also
+          // uses so every path stays consistent.
           trackedReplace(tr, schema, from, to, replacementText, {
             track: asTrack,
             author: tcAuthor,

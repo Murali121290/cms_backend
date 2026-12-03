@@ -56,14 +56,21 @@ function buildDecorations(
     return false;
   });
   if (fromPos === null || toPos === null) return DecorationSet.empty;
-  // Mirror the finding-selected class set so .occurrence-highlight-selected
-  // CSS (green fill + outline) applies with identical visual weight.
+  // Dedicated reference-highlight styling — distinct from the green
+  // "finding selected" highlight so the reviewer can tell the two
+  // apart when both are visible (e.g. a Repeated Expansion finding
+  // is selected AND its First Occurrence · Reference is being
+  // previewed). Keeps the generic ``occurrence-highlight`` /
+  // ``occurrence-abbreviations`` classes so the base layout still
+  // applies, but swaps ``-selected`` for ``occurrence-reference`` —
+  // the CSS below gives it an amber outline with a one-shot pulse
+  // animation so the span is obviously the "reference" even without
+  // scroll context.
   const classes = [
     "occurrence-highlight",
-    "occurrence-highlight-selected",
     "occurrence-abbreviations",
-    "occurrence-abbreviations-selected",
     "occurrence-reference",
+    "occurrence-reference-active",
   ].join(" ");
   const dec = Decoration.inline(fromPos, toPos, {
     class: classes,

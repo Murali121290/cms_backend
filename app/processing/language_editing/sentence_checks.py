@@ -71,6 +71,36 @@ _ENUM_LIST_PREFIX_RE = re.compile(
     r"^\s*(?:[A-Za-z]|\d{1,3}|[IVXLCDM]+)\.(?=[\s\t]|$)"
 )
 
+# URL / email / DOI / filename token recognisers for the sentence end.
+# Editorial convention: a sentence that trails off into a URL
+# (``Visit https://example.com``) or email address
+# (``Contact admin@example.com``) does NOT get a period appended —
+# a trailing ``.`` fuses into the URL and breaks link detection.
+# Match the LAST non-whitespace token of the sentence against these
+# patterns.
+_URL_LIKE_TOKEN_RE = re.compile(
+    r"(?:"
+    r"https?://|ftp://|www\.|doi\.org/|doi:"      # URL scheme / prefix
+    r"|\b\S+@\S+\.[A-Za-z]{2,}"                     # email
+    r"|\b10\.\d{4,9}/\S+"                            # DOI bare
+    r"|\b\S+\.(?:com|org|net|edu|gov|io|co|uk|de|fr|jp|cn|ru|au|ca|us|edu)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Labeled-note paragraph (``ANALYSIS: Impaired GI function`` /
+# ``PALPATION: Tenderness noted …``). A publisher-authored clinical
+# note or structured key: value block where the opening token is an
+# ALL-CAPS label followed by a colon and whitespace. The content is
+# conventionally fragmentary — the author may not terminate the final
+# line, and forcing one would wrongly editorialise a structured note.
+# Accepts optional leading markup tag so Jensen's ``<CJC-TXT>`` /
+# ``<CJC-NN-TXT>`` wrappers don't block detection.
+_LABELED_NOTE_RE = re.compile(
+    r"^\s*(?:<[^>]+>\s*)*"
+    r"[A-Z][A-Z0-9][A-Z0-9 /\-]*:[ \t]"
+)
+
 
 def _strip_structural_prefix(text: str) -> str:
     """Peel leading markup tags, bullet glyphs, and enumerated list
@@ -184,6 +214,18 @@ def terminal_punctuation(sent: str, off: int, rule: Rule, params: dict[str, Any]
     para_role = (params or {}).get("_paragraph_role") or {}
     if para_role.get("is_list_item"):
         return []
+    # URL / email / DOI ending — the sentence trails off into a
+    # structured token where a trailing ``.`` would fuse into the
+    # URL (``Visit https://example.com.`` breaks the link). Editorial
+    # convention is to leave these un-terminated.
+    if _ends_with_url_like_token(t):
+        return []
+    # Labeled note / clinical-note shape — paragraph opens with
+    # ``LABEL:`` (``ANALYSIS:``, ``PALPATION:``, ``RECOMMENDATIONS:``).
+    # These are structured key: value notes, not prose sentences. Skip
+    # every sentence inside such a paragraph.
+    if para_text and _looks_like_labeled_note(para_text):
+        return []
     return [Finding(
         rule_id=rule.id,
         category="sentence",
@@ -195,6 +237,81 @@ def terminal_punctuation(sent: str, off: int, rule: Rule, params: dict[str, Any]
         severity=rule.severity or "warning",
         autofixable=False
     )]
+
+
+def _ends_with_structured_token(text: str) -> bool:
+    """True when the last non-whitespace token of ``text`` is a
+    structured (non-prose) token where appending ``.`` would corrupt
+    the content:
+
+      * URL / email / DOI / domain (``https://…``, ``admin@foo.com``,
+        ``doi.org/10.1000/xyz``) — a trailing ``.`` fuses into the URL
+        and breaks downstream link detection.
+      * Markup tag (``</p>``, ``<br/>``, ``<CJC-TTL>``) — the author
+        closed the sentence with structural markup, not prose. The
+        enclosing document already separates blocks; no ``.`` is
+        needed.
+      * Placeholder shapes commonly found in publisher templates
+        (``{{foo}}``, ``[[bar]]``, ``[TBD]``, ``<<Insert Figure>>``).
+
+    Extracted as its own predicate so the rule can be re-used from any
+    future period-adding check (basic_grammar, LWW-NE, etc.). Purely
+    syntactic — matches any URL / markup shape, not a specific domain
+    or tag name."""
+    t = text.rstrip()
+    if not t:
+        return False
+    # Last whitespace-delimited token.
+    last_sp = t.rfind(" ")
+    last_tab = t.rfind("\t")
+    cut = max(last_sp, last_tab)
+    tail = t[cut + 1:] if cut >= 0 else t
+    if not tail:
+        return False
+    if _URL_LIKE_TOKEN_RE.search(tail):
+        return True
+    # Markup / placeholder: last token starts with an opener (``<`` /
+    # ``{`` / ``[``) and ends with the matching closer. Covers
+    # bare-tag endings like ``Replace {{foo}}``, ``The field is [TBD]``.
+    opener_closer = {"<": ">", "{": "}", "[": "]"}
+    first_ch = tail[0]
+    last_ch = tail[-1]
+    expected = opener_closer.get(first_ch)
+    if expected and last_ch == expected:
+        return True
+    # Markup tag flush against prose (``<p>Some text</p>`` — the last
+    # whitespace-token is ``text</p>`` which doesn't start with ``<``).
+    # Recognise the tag ending by scanning backward from the end: if
+    # the last non-whitespace char is ``>`` and the matching ``<``
+    # appears without another ``>`` between them, the sentence ends
+    # inside a tag.
+    if last_ch == ">":
+        close_open = t.rfind("<")
+        close_close_prev = t.rfind(">", 0, len(t) - 1)
+        if close_open > close_close_prev:
+            return True
+    return False
+
+
+# Backwards-compatible alias — earlier calls used the URL-specific name.
+_ends_with_url_like_token = _ends_with_structured_token
+
+
+def _looks_like_labeled_note(para_text: str) -> bool:
+    """True when the paragraph is a clinical / structured note that
+    opens with an ALL-CAPS label and a colon (``ANALYSIS: Impaired GI
+    function`` / ``PALPATION: Tenderness noted …`` /
+    ``RECOMMENDATIONS: Continue therapy``). Covers the Jensen CJC-TXT
+    / CJC-NN-TXT style (Clinical Judgment Case narrative) and any
+    publisher convention that uses ``LABEL:`` as a structural prefix.
+
+    Accepts an optional leading markup tag (``<CJC-TXT>``) so Jensen's
+    tag-wrapped paragraphs register. The label must be ALL-CAPS and
+    at least two characters so ordinary ``Name: value`` prose
+    (``John: hello``) doesn't accidentally match."""
+    if not para_text:
+        return False
+    return bool(_LABELED_NOTE_RE.match(para_text))
 
 
 def _looks_like_list_paragraph(para_text: str) -> bool:

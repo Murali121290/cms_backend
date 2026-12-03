@@ -1815,6 +1815,8 @@ def _serialize_finding_row(
             else None
         ),
         "subcategory": basic_grammar.subcategory_for(f.rule_id),
+        "rule_subcategory": basic_grammar.rule_subcategory_for(f.rule_id),
+        "editorial_hint": basic_grammar.rule_editorial_hint_for(f.rule_id),
         "decided_at": (
             f.decided_at.replace(tzinfo=datetime.timezone.utc).isoformat()
             if f.decided_at and f.decided_at.tzinfo is None

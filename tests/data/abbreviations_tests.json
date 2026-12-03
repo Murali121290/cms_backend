@@ -97,12 +97,12 @@
     },
     {
       "area": "First-use rule",
-      "expected": "Heart failure is common.",
+      "expected": "Heart failure (HF) is common.",
       "id": "T-011",
       "input": "Heart failure (HF) is common.",
-      "notes": "AB05: a lone definition loses its parentheses",
+      "notes": "AB05 no longer collapses a correctly-introduced single-use ``expansion (ABBR)`` form. The workbook has no field requiring that collapse, and firing the suggestion produced false positives on every single-mention workbook abbreviation (GU, MRI, CT, ECG, EEG, EMG, BP, Hgb, HTN, …). Reviewers expect ``Heart failure (HF)`` to stand as-written. AB05 still fires on the ``lone bare abbreviation never defined anywhere`` case (see T-010 / covering lone_abbr behaviour).",
       "settings": "audience=general; minUses=2",
-      "test_type": "Should change"
+      "test_type": "Must not change"
     },
     {
       "area": "First-use rule",
