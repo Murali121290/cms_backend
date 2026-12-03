@@ -41,23 +41,14 @@ def generate_bod_history_csv(job, target_dir: str) -> str:
     Generates the standard BOD history.csv for the given job in target_dir.
     Format:
     Project,Status,Format,Layout,User,Correction Type,Correction Request,File Size,Conformity level WCAG,Level of Complexity,Non-Accessible Elements,Primary Content Type,Content Type
-    {eisbn},y,ePub all,Reflowable,,,,{file_size},A,simple,n,textual,textual visual
+    {isbn},y,ePub all,Reflowable,,,,{file_size},A,simple,n,textual,textual visual
     """
-    # Primary source: bod_jobs.eisbn
-    eisbn = (getattr(job, "eisbn", None) or "").strip()
-    if not eisbn:
-        for candidate in (getattr(job, "pdf_filename", None), getattr(job, "epub_filename", None), getattr(job, "project_name", None)):
-            if candidate:
-                m_isbn = re.search(r'(\d{10,13})', str(candidate))
-                if m_isbn:
-                    eisbn = m_isbn.group(1)
-                    break
-
-    if not eisbn:
-        if getattr(job, "project_name", None):
-            eisbn = str(job.project_name).strip()
-        elif getattr(job, "epub_filename", None):
-            eisbn = job.epub_filename.rsplit('.', 1)[0].strip()
+    # Primary source: bod_jobs.isbn
+    isbn_val = (
+        (getattr(job, "isbn", None) or "").strip()
+        or (getattr(job, "project_name", None) or "").strip()
+        or (getattr(job, "epub_filename", None) or "").rsplit(".", 1)[0].strip()
+    )
 
     file_size = 0
     epub_fp = getattr(job, "epub_filepath", None)
@@ -108,7 +99,7 @@ def generate_bod_history_csv(job, target_dir: str) -> str:
             pass
 
     history_header = "Project,Status,Format,Layout,User,Correction Type,Correction Request,File Size,Conformity level WCAG,Level of Complexity,Non-Accessible Elements,Primary Content Type,Content Type"
-    history_row = f"{eisbn},y,ePub all,Reflowable,,,,{file_size_str},{wcag_conformance},simple,n,textual,textual visual"
+    history_row = f"{isbn_val},y,ePub all,Reflowable,,,,{file_size_str},{wcag_conformance},simple,n,textual,textual visual"
     history_row_clean = history_row.replace("\r", " ").replace("\n", " ").strip()
     history_csv_content = f"{history_header}\n{history_row_clean}\n"
 

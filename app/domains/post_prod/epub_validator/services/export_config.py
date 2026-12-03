@@ -25,30 +25,20 @@ def get_export_filename(
     project_name: str | None,
     folder_name: str,
     customer_code: str | None,
+    isbn: str | None = None,
 ) -> str:
-    """Generate export filename based on customer configuration and available identifiers.
-
-    Args:
-        eisbn: eISBN from database
-        project_name: Project name from database
-        folder_name: Folder name (disk key)
-        customer_code: Customer code to load configuration
-
-    Returns:
-        Filename for the exported EPUB
-    """
+    """Generate export filename based on customer configuration and available identifiers."""
     export_config = _get_customer_config(customer_code) if customer_code else {}
 
     # Default format if not configured
     filename_format = export_config.get("filename_format", "{eisbn}_EPUB.epub")
 
-    # Use eISBN if available
-    if eisbn:
-        return filename_format.replace("{eisbn}", eisbn)
+    fallback_name = (project_name or "").strip() or folder_name
+    resolved_isbn = (isbn or "").strip() or fallback_name
+    resolved_eisbn = (eisbn or "").strip() or fallback_name
 
-    # Fallback to project_name
-    if project_name:
-        return filename_format.replace("{eisbn}", project_name)
-
-    # Final fallback to folder_name
-    return filename_format.replace("{eisbn}", folder_name)
+    return (
+        filename_format
+        .replace("{isbn}", resolved_isbn)
+        .replace("{eisbn}", resolved_eisbn)
+    )

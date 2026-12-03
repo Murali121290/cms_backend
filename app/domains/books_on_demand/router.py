@@ -42,21 +42,37 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _resolve_job_eisbn(job: BodJob) -> str:
-    """Resolve the canonical eISBN string for a BOD job."""
-    eisbn = (getattr(job, "eisbn", None) or "").strip()
-    if eisbn:
-        return eisbn
+def _extract_isbn_digits_from_text(candidate: str | None) -> str:
+    """Extract 10- or 13-digit ISBN (preferring prefix before '_') from a filename or project name."""
+    text_val = (candidate or "").strip()
+    if not text_val:
+        return ""
+    stem = os.path.basename(text_val).rsplit(".", 1)[0]
+    if "_" in stem:
+        prefix = stem.split("_", 1)[0].strip()
+        if prefix.isdigit() and len(prefix) in (10, 13):
+            return prefix
+    m_isbn = re.search(r"(\d{10,13})", text_val)
+    return m_isbn.group(1) if m_isbn else ""
+
+
+def _resolve_job_isbn(job: BodJob) -> str:
+    """Resolve the canonical 10/13-digit ISBN string for a BOD job (DB isbn > PDF filename/project name > stem)."""
+    isbn = (getattr(job, "isbn", None) or "").strip()
+    if isbn:
+        return isbn
     for candidate in (job.pdf_filename, job.project_name):
-        if candidate:
-            m_isbn = re.search(r'(\d{10,13})', str(candidate))
-            if m_isbn:
-                return m_isbn.group(1)
+        extracted = _extract_isbn_digits_from_text(candidate)
+        if extracted:
+            return extracted
     if job.pdf_filename:
         return job.pdf_filename.rsplit('.', 1)[0].strip()
     if job.project_name:
         return str(job.project_name).strip()
     return ""
+
+
+_resolve_job_eisbn = _resolve_job_isbn
 
 
 def _mark_production_work_started(job: BodJob, db: Session, force: bool = False) -> None:
@@ -272,8 +288,8 @@ def download_source_zip(
     if not has_pdf and not has_cover:
         raise HTTPException(status_code=404, detail="Source PDF and cover image not found on disk")
 
-    eisbn = _resolve_job_eisbn(job) or f"job_{job.id}"
-    zip_filename = f"{eisbn}.zip"
+    isbn_val = _resolve_job_isbn(job) or f"job_{job.id}"
+    zip_filename = f"{isbn_val}.zip"
 
     tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
     tmp_path = tmp_file.name
@@ -448,24 +464,11 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     os.makedirs(local_dir, exist_ok=True)
     zip_filepath = os.path.join(local_dir, zip_filename)
 
-    eisbn = getattr(job, "eisbn", None) or ""
-    if not eisbn:
-        for candidate in (job.pdf_filename, job.epub_filename, job.project_name):
-            if candidate:
-                m_isbn = re.search(r'(\d{10,13})', candidate)
-                if m_isbn:
-                    eisbn = m_isbn.group(1)
-                    break
+    isbn_val = _resolve_job_isbn(job)
+    if not isbn_val and job.epub_filename:
+        isbn_val = _extract_isbn_digits_from_text(job.epub_filename) or job.epub_filename.rsplit('.', 1)[0].strip()
 
-    if not eisbn:
-        if job.pdf_filename:
-            eisbn = job.pdf_filename.rsplit('.', 1)[0].strip()
-        elif job.project_name:
-            eisbn = str(job.project_name).strip()
-        elif job.epub_filename:
-            eisbn = job.epub_filename.rsplit('.', 1)[0].strip()
-
-    target_epub_entry_name = f"{eisbn}_1_ePub_all.epub" if eisbn else (
+    target_epub_entry_name = f"{isbn_val}_1_ePub_all.epub" if isbn_val else (
         os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath)
     )
 
@@ -2056,9 +2059,9 @@ def upload_epub(
     if not upload_filename.endswith('.epub'):
         raise HTTPException(status_code=400, detail="File name incorrect. File must be an EPUB (.epub)")
 
-    expected_eisbn = _resolve_job_eisbn(job)
-    expected_filename = f"{expected_eisbn}_1_ePub_all.epub"
-    if not expected_eisbn or upload_filename != expected_filename:
+    expected_isbn = _resolve_job_isbn(job)
+    expected_filename = f"{expected_isbn}_1_ePub_all.epub"
+    if not expected_isbn or upload_filename != expected_filename:
         raise HTTPException(
             status_code=400,
             detail=f"File name incorrect. Expected '{expected_filename}'"
@@ -2359,20 +2362,19 @@ def create_job(
             with open(cover_filepath, "wb") as c_buf:
                 shutil.copyfileobj(cover_file.file, c_buf)
 
-    # Automatically extract eISBN if present in filename or project_name
-    extracted_eisbn = None
+    # Automatically extract 10/13-digit ISBN if present in filename or project_name
+    extracted_isbn = None
     for cand in (file.filename, project_name):
-        if cand:
-            m_isbn = re.search(r'(\d{10,13})', cand)
-            if m_isbn:
-                extracted_eisbn = m_isbn.group(1)
-                break
+        extracted = _extract_isbn_digits_from_text(cand)
+        if extracted:
+            extracted_isbn = extracted
+            break
 
     new_job = BodJob(
         project_name=project_name,
         pdf_filename=file.filename,
         pdf_filepath=local_path,
-        eisbn=extracted_eisbn,
+        isbn=extracted_isbn,
         cover_filename=cover_filename,
         cover_filepath=cover_filepath,
         pdf_page_count=page_count,
@@ -2471,11 +2473,9 @@ def sync_job_to_validator(
 
     # Priority source: isbn / eisbn from bod_jobs table (always synced to EPUB Validator)
     job_isbn = (getattr(job, "isbn", None) or "").strip() or None
+    if not job_isbn:
+        job_isbn = _extract_isbn_digits_from_text(job.pdf_filename) or _extract_isbn_digits_from_text(job.project_name) or None
     job_eisbn = (getattr(job, "eisbn", None) or "").strip() or None
-    if not job_eisbn:
-        m = re.search(r'(\d{10,13})', job.epub_filename or "")
-        if m:
-            job_eisbn = m.group(1)
 
     user_id = current_user.get("id") if isinstance(current_user, dict) else getattr(current_user, "id", None)
     username = current_user.get("username") if isinstance(current_user, dict) else getattr(current_user, "username", None)
