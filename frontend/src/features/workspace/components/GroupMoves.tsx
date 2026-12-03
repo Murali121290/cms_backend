@@ -32,10 +32,12 @@ interface Props {
   onDone: () => void;
   /** Open a group dialog from outside (e.g. a card's own "Move to next stage" button); a new nonce re-opens it. */
   openAction?: { action: BulkAction; nonce: number } | null;
+  /** Render the action bar inside the page toolbar instead of floating at the bottom. */
+  inline?: boolean;
 }
 
 /** Group action bar + dialogs + results for pages outside the workspace (e.g. the project chapter page). */
-export function GroupMoves({ tasks, selected, onSelected, actionsOf, peopleFor, ownerOf, nameOf, todayKey, onDone, openAction }: Props) {
+export function GroupMoves({ tasks, selected, onSelected, actionsOf, peopleFor, ownerOf, nameOf, todayKey, onDone, openAction, inline }: Props) {
   const [dialog, setDialog] = useState<Dialog>(null);
   useEffect(() => {
     if (!openAction) return;
@@ -51,13 +53,15 @@ export function GroupMoves({ tasks, selected, onSelected, actionsOf, peopleFor, 
   const close = () => setDialog(null);
 
   const run = async (action: BulkAction, body: Partial<BulkRequest> = {}) => {
-    const ids = chosen.filter((i) => isEligible(action, i)).map((i) => i.id);
+    // A dialog may narrow the chapters (e.g. Move: one stage at a time) by passing task_ids.
+    const ids = body.task_ids ?? chosen.filter((i) => isEligible(action, i)).map((i) => i.id);
     close();
     if (!ids.length) return;
     setBusy(true);
     try {
-      const res = await workspaceApi.bulk({ action, task_ids: ids, notify: true, ...body });
-      onSelected(new Set());
+      const res = await workspaceApi.bulk({ action, notify: true, ...body, task_ids: ids });
+      // Keep the rest of the selection (e.g. the other stage's chapters) for the next move.
+      onSelected(new Set([...selected].filter((id) => !ids.includes(id))));
       setDialog({ kind: "results", results: res.results });
     } catch (error) {
       toast.error(getApiErrorMessage(error, "The group move failed."));
@@ -85,10 +89,16 @@ export function GroupMoves({ tasks, selected, onSelected, actionsOf, peopleFor, 
             else setDialog({ kind: "confirm", action, assignee: assignee ?? null });
           }}
           onClear={() => onSelected(new Set())}
+          inline={inline}
         />
       )}
       {busy && (
-        <div role="status" className="fixed bottom-5 left-1/2 z-[25] -translate-x-1/2 rounded-2xl bg-slate-900 px-4 py-2 text-sm text-white shadow-2xl">
+        <div
+          role="status"
+          className={inline
+            ? "rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs text-text"
+            : "fixed bottom-5 left-1/2 z-[25] -translate-x-1/2 rounded-2xl bg-slate-900 px-4 py-2 text-sm text-white shadow-2xl"}
+        >
           Moving {chosen.length} chapter{chosen.length === 1 ? "" : "s"}…
         </div>
       )}

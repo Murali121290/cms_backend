@@ -13,9 +13,12 @@ interface Props {
   peopleFootnote?: string;
   onAction: (action: BulkAction, assignee?: string | null) => void;
   onClear: () => void;
+  /** Toolbar placement (chapter page): sits in the page instead of floating, and shows only the actions that apply. */
+  inline?: boolean;
 }
 
-const barBtn = "inline-flex h-7 items-center gap-1 rounded-lg bg-white/15 px-2.5 text-xs font-semibold text-white hover:bg-white/25 disabled:opacity-35 dark:bg-black/15 dark:text-black";
+const floatBtn = "inline-flex h-7 items-center gap-1 rounded-lg bg-white/15 px-2.5 text-xs font-semibold text-white hover:bg-white/25 disabled:opacity-35 dark:bg-black/15 dark:text-black";
+const inlineBtn = "inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-40";
 
 const LABEL: Record<Exclude<BulkAction, "assign">, string> = {
   handback: "Hand back",
@@ -25,17 +28,24 @@ const LABEL: Record<Exclude<BulkAction, "assign">, string> = {
 };
 
 /** Floating bar for group moves; shows only the actions the viewer has on at least one selected chapter. */
-export function GroupActionBar({ selected, actionsOf, people, nameOf, peopleFootnote, onAction, onClear }: Props) {
+export function GroupActionBar({ selected, actionsOf, people, nameOf, peopleFootnote, onAction, onClear, inline }: Props) {
   if (!selected.length) return null;
   const count = (a: BulkAction) => selected.filter((i) => actionsOf(i).includes(a)).length;
   const anyManage = selected.some((i) => actionsOf(i).some((a) => a !== "handback"));
   const assignN = count("assign");
   const suffix = (n: number) => (n ? ` (${n})` : "");
+  const barBtn = inline ? inlineBtn : floatBtn;
 
   return (
-    <div role="region" aria-label="Bulk actions" className="fixed bottom-5 left-1/2 z-[25] flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl bg-slate-900 py-2 pr-2 pl-4 text-white shadow-2xl dark:bg-slate-100 dark:text-black">
-      <b className="text-sm">{selected.length} selected</b>
-      {anyManage && (
+    <div
+      role="region"
+      aria-label="Bulk actions"
+      className={inline
+        ? "flex flex-wrap items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 py-1 pr-1 pl-3 text-text"
+        : "fixed bottom-5 left-1/2 z-[25] flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl bg-slate-900 py-2 pr-2 pl-4 text-white shadow-2xl dark:bg-slate-100 dark:text-black"}
+    >
+      <b className={inline ? "text-xs" : "text-sm"}>{selected.length} selected</b>
+      {anyManage && (!inline || assignN > 0) && (
         <AssigneePicker
           people={people}
           nameOf={nameOf}
@@ -53,13 +63,21 @@ export function GroupActionBar({ selected, actionsOf, people, nameOf, peopleFoot
       {(["handback", "approve", "rework", "move_next"] as const).map((a) => {
         const n = count(a);
         if (a !== "handback" && !anyManage) return null;
+        if (inline && !n) return null; // toolbar: only the actions that apply to the selection
         return (
           <button key={a} type="button" className={barBtn} disabled={!n} onClick={() => onAction(a)}>
             {LABEL[a]}{suffix(n)}
           </button>
         );
       })}
-      <button type="button" className={barBtn} onClick={onClear} aria-label="Clear selection"><X className="size-3.5" /></button>
+      <button
+        type="button"
+        className={inline ? "grid size-7 place-items-center rounded-lg text-muted hover:bg-background hover:text-text" : barBtn}
+        onClick={onClear}
+        aria-label="Clear selection"
+      >
+        <X className="size-3.5" />
+      </button>
     </div>
   );
 }

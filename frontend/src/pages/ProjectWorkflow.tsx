@@ -284,8 +284,10 @@ function getUserDisplayName(user_name: string | null | undefined, users: AppUser
   return user_name
 }
 
-function AssigneeSelect({ value, users, onChange, disabled, widthCls = 'w-28', className, onClick, updating, stageName, stageRolesMap }: {
+function AssigneeSelect({ value, users, onChange, disabled, widthCls = 'w-28', className, onClick, updating, stageName, stageRolesMap, emptyLabel }: {
   value: string | null
+  /** What to show when no one is set (default "Unassigned"), e.g. the stage owner in a direct-move stage. */
+  emptyLabel?: string
   users: AppUser[]
   onChange: (val: string) => void
   disabled?: boolean
@@ -302,7 +304,7 @@ function AssigneeSelect({ value, users, onChange, disabled, widthCls = 'w-28', c
   const { canAccess } = useRBAC()
   const canEdit = canAccess(ROLE_PERMISSIONS.edit_assignee)
 
-  const currentDisplay = getUserDisplayName(value, users)
+  const currentDisplay = value ? getUserDisplayName(value, users) : (emptyLabel ?? 'Unassigned')
 
   if (!canEdit) {
     return (
@@ -575,9 +577,11 @@ interface ChapterCardProps {
   onToggleSelect?: (on: boolean) => void
   /** Direct-move stage: open the Move-to-next-stage dialog for this chapter. */
   onMove?: () => void
+  /** Stage owner's name: who is working on a direct-move chapter when no one else is set. */
+  stageOwnerName?: string | null
 }
 
-function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove }: ChapterCardProps) {
+function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove, stageOwnerName }: ChapterCardProps) {
   const [updating, setUpdating] = useState(false)
 
   const status = statusMeta(chapter.status)
@@ -877,15 +881,26 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
           <div className="flex items-center gap-1.5">
             <User size={11} className="text-muted flex-shrink-0" />
             {task ? (
-              // Direct-move stage: no worker/QA — the stage owner just moves it on.
+              // Direct-move stage: no worker/QA — one person works on it (shown + changeable here), then it moves on.
               task.item.direct_move ? (
-                selected !== undefined && onMove ? (
-                  <button type="button" onClick={onMove} className="text-[11px] font-semibold text-primary hover:underline">
-                    Move to {task.item.next_stage ?? 'next stage'} →
-                  </button>
-                ) : (
-                  <span className="text-[11px] text-muted italic">In stage · direct move</span>
-                )
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <AssigneeSelect
+                    value={task.item.assignee_name ?? chapter.current_assignee_name}
+                    emptyLabel={stageOwnerName ? `${stageOwnerName} (owner)` : undefined}
+                    widthCls="w-36"
+                    users={users}
+                    onChange={handleAssignee}
+                    disabled={updating || selected === undefined}
+                    updating={updating}
+                    stageName={chapter.stage_name}
+                    stageRolesMap={stageRolesMap}
+                  />
+                  {selected !== undefined && onMove && (
+                    <button type="button" onClick={onMove} className="text-[11px] font-semibold text-primary hover:underline whitespace-nowrap">
+                      Move to {task.item.next_stage ?? 'next stage'} →
+                    </button>
+                  )}
+                </span>
               ) :
               // Workspace-run chapter: worker + QA are set together (tick → Assign), so the QA person is never skipped.
               task.item.custody_status === 'unassigned' ? (
@@ -1241,6 +1256,16 @@ export function ProjectWorkflow() {
     [filtered, taskByChapter, groupActionsOf],
   )
   const allVisibleSelected = selectableTaskIds.length > 0 && selectableTaskIds.every(tid => groupSelected.has(tid))
+  // The same, grouped by stage — "Select stage ▾" picks e.g. only the 5 Language Editing chapters.
+  const selectableByStage = useMemo(() => {
+    const m = new Map<string, number[]>()
+    filtered.forEach(ch => {
+      const t = taskByChapter.get(ch.id)?.item
+      if (t && groupActionsOf(t).length > 0) m.set(t.stage_name, [...(m.get(t.stage_name) ?? []), t.id])
+    })
+    const order = orderedStages.map(s => s.stage_name)
+    return [...m.entries()].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
+  }, [filtered, taskByChapter, groupActionsOf, orderedStages])
 
   // Drop selections that are no longer movable (after a refresh) and start fresh when the view changes.
   useEffect(() => {
@@ -1882,7 +1907,7 @@ export function ProjectWorkflow() {
             </button>
           )}
 
-          {/* Group moves: tick chapters (or select all) → action bar at the bottom */}
+          {/* Group moves: tick chapters (or select all) → the actions appear right here in the toolbar */}
           {selectableTaskIds.length > 0 && (
             <>
               <span className="w-px h-5 bg-border mx-1" />
@@ -1894,7 +1919,37 @@ export function ProjectWorkflow() {
                 <Layers size={12} />
                 {allVisibleSelected ? 'Clear selection' : `Select all (${selectableTaskIds.length})`}
               </button>
+              {selectableByStage.length > 1 && (
+                <select
+                  aria-label="Select chapters of one stage"
+                  value=""
+                  onChange={e => {
+                    const ids = selectableByStage.find(([s]) => s === e.target.value)?.[1] ?? []
+                    setGroupSelected(new Set(ids))
+                  }}
+                  className="text-xs font-medium px-2 py-1.5 rounded-lg border border-border bg-card text-text hover:bg-surface"
+                >
+                  <option value="" disabled>Select stage…</option>
+                  {selectableByStage.map(([s, ids]) => <option key={s} value={s}>{s} ({ids.length})</option>)}
+                </select>
+              )}
             </>
+          )}
+          {/* Unassigned → In progress → Assigned to QA → Ready to move → next stage (direct-move stages: just Move) */}
+          {tasksQuery.data && (
+            <GroupMoves
+              inline
+              tasks={tasksQuery.data.tasks.map(t => t.item)}
+              selected={groupSelected}
+              onSelected={setGroupSelected}
+              actionsOf={groupActionsOf}
+              peopleFor={groupPeopleFor}
+              ownerOf={stage => tasksQuery.data?.owners[stage]}
+              nameOf={u => (u ? getUserDisplayName(u, users) : 'Unassigned')}
+              todayKey={toDayKey(new Date())}
+              onDone={() => void refreshAfterGroupMove()}
+              openAction={moveRequest}
+            />
           )}
 
           {showBatchButtons && activeTab === 'manuscript' && (
@@ -2112,6 +2167,7 @@ export function ProjectWorkflow() {
                       const t = taskByChapter.get(ch.id)?.item
                       if (t) toggleGroupTask(t.id, on)
                     }}
+                    stageOwnerName={ch.stage_name ? tasksQuery.data?.owners[ch.stage_name] : null}
                     onMove={() => {
                       // Direct-move stage: open the move dialog for just this chapter.
                       const t = taskByChapter.get(ch.id)?.item
@@ -2894,21 +2950,6 @@ export function ProjectWorkflow() {
         loading={deletingChapter}
       />
 
-      {/* Group moves: Unassigned → In progress → Assigned to QA → Ready to move → next stage */}
-      {tasksQuery.data && (
-        <GroupMoves
-          tasks={tasksQuery.data.tasks.map(t => t.item)}
-          selected={groupSelected}
-          onSelected={setGroupSelected}
-          actionsOf={groupActionsOf}
-          peopleFor={groupPeopleFor}
-          ownerOf={stage => tasksQuery.data?.owners[stage]}
-          nameOf={u => (u ? getUserDisplayName(u, users) : 'Unassigned')}
-          todayKey={toDayKey(new Date())}
-          onDone={() => void refreshAfterGroupMove()}
-          openAction={moveRequest}
-        />
-      )}
 
       {/* Bulk Download & Bulk Upload Modals */}
       {project && (
