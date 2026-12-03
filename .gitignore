@@ -20,6 +20,10 @@ frontend/dist/
 # Logs
 *.log
 *.bak
+*.md
+*.docx
+*.xlsx
+docs/
 # Local env files
 .env
 .env.local
