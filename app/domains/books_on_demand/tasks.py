@@ -128,32 +128,70 @@ def _move_ftp_file_to_project_prod(
             pass
 
 
+def _extract_valid_isbn_digits(raw_val: str) -> str:
+    """Strip hyphens/whitespace and return 10- or 13-digit ISBN/eISBN, rejecting scientific notation."""
+    cleaned = (raw_val or "").strip()
+    if not cleaned or "e+" in cleaned.lower() or "e-" in cleaned.lower():
+        return ""
+    digits = "".join(ch for ch in cleaned.replace("-", "") if ch.isdigit())
+    return digits if len(digits) in (10, 13) else ""
+
+
+def _detect_csv_delimiter(first_line: str) -> str:
+    """Detect delimiter (comma, tab, semicolon) ignoring characters inside quoted fields."""
+    best_delim = ","
+    best_count = 1
+    for cand in (",", "\t", ";"):
+        try:
+            cols = len(next(csv.reader([first_line], delimiter=cand), []))
+            if cols > best_count:
+                best_count = cols
+                best_delim = cand
+        except Exception:
+            continue
+    return best_delim
+
+
+def _prepare_csv_lines_and_delimiter(csv_content: str) -> tuple[list[str], str]:
+    """Normalize BOM/blank lines and unwrap whole-line quoted CSV/TSV exports (e.g. Excel single-cell pastes)."""
+    lines = [ln for ln in (csv_content or "").lstrip("\ufeff").strip().splitlines() if ln.strip()]
+    if not lines:
+        return [], ","
+
+    delimiter = _detect_csv_delimiter(lines[0])
+    parsed_header = next(csv.reader([lines[0]], delimiter=delimiter), [])
+    if len(parsed_header) == 1:
+        unwrapped_delim = _detect_csv_delimiter(parsed_header[0])
+        if len(next(csv.reader([parsed_header[0]], delimiter=unwrapped_delim), [])) > 1:
+            unwrapped_lines = []
+            for ln in lines:
+                cells = next(csv.reader([ln], delimiter=delimiter), [])
+                unwrapped_lines.append(cells[0] if len(cells) == 1 else ln)
+            return unwrapped_lines, unwrapped_delim
+
+    return lines, delimiter
+
+
 def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str) -> list[dict]:
     """
     Parses CSV content and stores new rows/ISBNs into bod_csv_entries table.
-    If an entry with the same ISBN or filename already exists, it does NOT overwrite
+    If an entry with the same ISBN/eISBN or filename already exists, it does NOT overwrite
     the existing DB record and marks the item as duplicate for acknowledgement reporting.
     Supports comma, tab, and semicolon delimited files.
     """
     parsed_records: list[dict] = []
     seen_isbns: set[str] = set()
+    seen_eisbns: set[str] = set()
     seen_filenames: set[str] = set()
     try:
-        lines = csv_content.strip().splitlines()
+        lines, delimiter = _prepare_csv_lines_and_delimiter(csv_content)
         if not lines:
             return []
-
-        # Determine delimiter automatically (supports comma, tab, semicolon)
-        first_line = lines[0]
-        delimiter = ','
-        if '\t' in first_line:
-            delimiter = '\t'
-        elif ';' in first_line and ',' not in first_line:
-            delimiter = ';'
 
         reader = csv.DictReader(lines, delimiter=delimiter)
         if reader.fieldnames:
             isbn_col = None
+            eisbn_col = None
             filename_col = None
             pages_col = None
             pdf_type_col = None
@@ -163,7 +201,9 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
                 if not col:
                     continue
                 cl = col.strip()
-                if re.search(r'\b(?:e-?isbn|isbn)\b', cl, re.IGNORECASE):
+                if re.search(r'\be-?isbn\b', cl, re.IGNORECASE):
+                    eisbn_col = col
+                elif re.search(r'\b(?:p-?isbn|print\s*isbn|isbn)\b', cl, re.IGNORECASE):
                     isbn_col = col
                 elif re.search(r'\b(?:file\s*name|filename|file)\b', cl, re.IGNORECASE):
                     filename_col = col
@@ -176,24 +216,20 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
 
             for row in reader:
                 raw_isbn = str(row.get(isbn_col, "") or "").strip() if isbn_col else ""
+                raw_eisbn = str(row.get(eisbn_col, "") or "").strip() if eisbn_col else ""
                 raw_fn = str(row.get(filename_col, "") or "").strip() if filename_col else ""
 
-                # Check if raw_fn has clean 10 or 13 digit ISBN (e.g. before '_' in '0220756597_1_1_B.pdf')
+                # PDF filename prefix (before '_') is the 10- or 13-digit print ISBN
                 fn_digits = _extract_isbn_from_filename(raw_fn) if raw_fn else ""
 
-                # Valid ISBNs are standard 10 or 13 digits
-                isbn_digits = ""
-                raw_digits = "".join(ch for ch in raw_isbn if ch.isdigit())
+                isbn_digits = _extract_valid_isbn_digits(raw_isbn)
+                if not isbn_digits and ("e+" in raw_isbn.lower() or not raw_isbn) and len(fn_digits) in (10, 13):
+                    isbn_digits = fn_digits
 
-                if "e+" in raw_isbn.lower() and len(fn_digits) in (10, 13):
-                    isbn_digits = fn_digits
-                elif len(raw_digits) in (10, 13):
-                    isbn_digits = raw_digits
-                elif len(fn_digits) in (10, 13):
-                    isbn_digits = fn_digits
+                eisbn_digits = _extract_valid_isbn_digits(raw_eisbn)
 
                 # Do NOT treat random numbers like "3" from "Demo_Book_3.pdf" as an ISBN!
-                if not isbn_digits and not raw_fn:
+                if not isbn_digits and not eisbn_digits and not raw_fn:
                     continue
 
                 # Parse optional columns
@@ -206,17 +242,19 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
                 ptype_val = str(row.get(pdf_type_col, "") or "").strip() if pdf_type_col else None
                 lang_val = str(row.get(lang_col, "") or "").strip() if lang_col else None
 
-                # Look up existing entry strictly by unique ISBN when available
+                # Look up existing entry strictly by unique ISBN / eISBN when available
                 # (fall back to raw_filename only if row has no valid ISBN); never overwrite duplicates
                 existing = None
+                is_in_csv_dup = False
                 if isbn_digits:
                     existing = db.query(BodCsvEntry).filter(BodCsvEntry.isbn == isbn_digits).first()
                     is_in_csv_dup = isbn_digits in seen_isbns
-                elif raw_fn:
+                if existing is None and eisbn_digits:
+                    existing = db.query(BodCsvEntry).filter(BodCsvEntry.eisbn == eisbn_digits).first()
+                    is_in_csv_dup = is_in_csv_dup or (eisbn_digits in seen_eisbns)
+                if existing is None and not isbn_digits and not eisbn_digits and raw_fn:
                     existing = db.query(BodCsvEntry).filter(BodCsvEntry.raw_filename.ilike(raw_fn)).first()
                     is_in_csv_dup = raw_fn.lower() in seen_filenames
-                else:
-                    is_in_csv_dup = False
 
                 if existing is not None or is_in_csv_dup:
                     parsed_records.append({
@@ -234,26 +272,39 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
                             else None
                         ),
                         "isbn": isbn_digits or None,
+                        "eisbn": eisbn_digits or None,
                         "raw_filename": raw_fn or None,
                         "pages": pages_val,
                         "pdf_type": ptype_val or None,
                         "language": lang_val or None,
-                        "extra_data": dict(row),
+                        "extra_data": {
+                            (k.strip() if isinstance(k, str) else k): (v.strip() if isinstance(v, str) else v)
+                            for k, v in row.items()
+                            if k is not None
+                        },
                     })
                 else:
+                    clean_extra = {
+                        (k.strip() if isinstance(k, str) else k): (v.strip() if isinstance(v, str) else v)
+                        for k, v in row.items()
+                        if k is not None
+                    }
                     entry = BodCsvEntry(
                         isbn=isbn_digits or None,
+                        eisbn=eisbn_digits or None,
                         raw_filename=raw_fn or None,
                         source_csv_filename=source_csv_filename,
                         pages=pages_val,
                         pdf_type=ptype_val or None,
                         language=lang_val or None,
-                        extra_data=dict(row)
+                        extra_data=clean_extra
                     )
                     db.add(entry)
                     if isbn_digits:
                         seen_isbns.add(isbn_digits)
-                    elif raw_fn:
+                    if eisbn_digits:
+                        seen_eisbns.add(eisbn_digits)
+                    if not isbn_digits and not eisbn_digits and raw_fn:
                         seen_filenames.add(raw_fn.lower())
                     parsed_records.append({"entry": entry, "is_duplicate": False})
 
@@ -272,12 +323,57 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
     return []
 
 
+def _sync_csv_metadata_to_job(
+    job: BodJob,
+    csv_entry: BodCsvEntry | None,
+    pdf_isbn: str | None = None,
+    matched_isbn: str | None = None,
+    override_language: bool = False,
+) -> bool:
+    """Populate missing isbn/eisbn and CSV metadata onto an existing BodJob."""
+    changed = False
+    resolved_isbn = (csv_entry.isbn if csv_entry and csv_entry.isbn else None) or pdf_isbn
+    if resolved_isbn and not job.isbn:
+        job.isbn = resolved_isbn
+        changed = True
+
+    resolved_eisbn = csv_entry.eisbn if (csv_entry and csv_entry.eisbn) else None
+    if resolved_eisbn:
+        if not job.eisbn:
+            job.eisbn = resolved_eisbn
+            changed = True
+        elif job.eisbn in (pdf_isbn, job.isbn):
+            job.eisbn = resolved_eisbn
+            changed = True
+
+    if csv_entry:
+        if not csv_entry.matched_job_id:
+            csv_entry.matched_job_id = job.id
+            changed = True
+        if csv_entry.pages and not job.pdf_page_count:
+            job.pdf_page_count = csv_entry.pages
+            changed = True
+        if csv_entry.pdf_type and not job.pdf_type:
+            job.pdf_type = csv_entry.pdf_type
+            changed = True
+        csv_lang = (csv_entry.language or "").strip()
+        if csv_lang and csv_lang.lower() != "none":
+            if override_language or not job.pdf_language or job.pdf_language == "None":
+                if job.pdf_language != csv_lang:
+                    job.pdf_language = csv_lang
+                    changed = True
+
+    return changed
+
+
 def _find_matching_isbn_for_pdf(db, pdf_filename: str) -> tuple[str | None, BodCsvEntry | None]:
     """
     Checks if a PDF matches any stored BodCsvEntry in the database.
+    The 10- or 13-digit number in the PDF filename is the ISBN; returns the matched
+    eISBN (if present on BodCsvEntry, else ISBN) and the matching BodCsvEntry.
     Matches by:
     1. Exact filename match (e.g. raw_filename == 'Demo_Book_1.pdf' or '0220756597_1_1_B.pdf')
-    2. Exact 10- or 13-digit ISBN match (e.g. prefix before '_' or full stem)
+    2. Exact 10- or 13-digit ISBN match against BodCsvEntry.isbn (or eisbn fallback)
     """
     clean_pdf_digits = _extract_isbn_from_filename(pdf_filename)
 
@@ -285,24 +381,32 @@ def _find_matching_isbn_for_pdf(db, pdf_filename: str) -> tuple[str | None, BodC
     entry = db.query(BodCsvEntry).filter(
         BodCsvEntry.raw_filename.ilike(pdf_filename.strip())
     ).first()
-    if entry and entry.isbn:
-        return entry.isbn, entry
+    if entry and (entry.eisbn or entry.isbn):
+        return (entry.eisbn or entry.isbn), entry
 
-    # 2. Check by valid ISBN digits (only if 10 or 13 digits)
+    # 2. Check by valid 10- or 13-digit ISBN extracted from PDF filename
     if len(clean_pdf_digits) in (10, 13):
-        # Direct equality
         entry = db.query(BodCsvEntry).filter(
             BodCsvEntry.isbn == clean_pdf_digits
         ).first()
         if entry:
-            return entry.isbn, entry
+            return (entry.eisbn or entry.isbn), entry
+
+        entry = db.query(BodCsvEntry).filter(
+            BodCsvEntry.eisbn == clean_pdf_digits
+        ).first()
+        if entry:
+            return entry.eisbn, entry
 
         # Partial match only when both have valid 10/13-digit ISBN lengths
-        all_entries = db.query(BodCsvEntry).filter(BodCsvEntry.isbn != None).all()
+        all_entries = db.query(BodCsvEntry).filter(
+            (BodCsvEntry.isbn != None) | (BodCsvEntry.eisbn != None)
+        ).all()
         for e in all_entries:
-            if e.isbn and len(e.isbn) in (10, 13):
-                if e.isbn in clean_pdf_digits or clean_pdf_digits in e.isbn:
-                    return e.isbn, e
+            for cand in (e.isbn, e.eisbn):
+                if cand and len(cand) in (10, 13):
+                    if cand in clean_pdf_digits or clean_pdf_digits in cand:
+                        return (e.eisbn or e.isbn), e
 
     return None, None
 
@@ -504,38 +608,36 @@ def watch_ftp_for_new_pdfs():
                 add_job_stage = stages[0] if len(stages) > 0 else "Add job"
                 job_analysis_stage = stages[1] if len(stages) > 1 else "Job Analysis"
 
-                # 1. Check all existing pending jobs in 'Add job' stage in the database.
-                # If matching ISBN/metadata exists in the stored CSV entries, advance them to 'Job Analysis'!
-                pending_add_jobs = db.query(BodJob).filter(
-                    BodJob.current_stage_name == add_job_stage,
-                    BodJob.is_deleted == False
+                # 1. Advance pending 'Add job' items matching stored CSV entries to 'Job Analysis',
+                # and backfill missing isbn/eisbn/metadata on active already-uploaded jobs.
+                active_sync_jobs = db.query(BodJob).filter(
+                    BodJob.is_deleted == False,
+                    (BodJob.current_stage_name == add_job_stage) | (BodJob.isbn == None) | (BodJob.eisbn == None),
                 ).all()
 
                 now_utc = datetime.now(timezone.utc)
                 now_iso = now_utc.isoformat()
 
-                for existing_job in pending_add_jobs:
+                for existing_job in active_sync_jobs:
                     pdf_name = existing_job.pdf_filename
+                    pdf_isbn = _extract_isbn_from_filename(pdf_name) or None
                     matched_isbn, csv_entry = _find_matching_isbn_for_pdf(db, pdf_name)
+                    is_add_job = existing_job.current_stage_name == add_job_stage
 
-                    if matched_isbn:
+                    if is_add_job and matched_isbn:
                         src_csv = csv_entry.source_csv_filename if csv_entry else "stored_csv"
-                        logger.info(f"Matching stored CSV entry ({src_csv}) found for existing pending job {existing_job.id} ({pdf_name}). Moving to '{job_analysis_stage}' with eISBN {matched_isbn}.")
-                        existing_job.eisbn = matched_isbn
+                        _sync_csv_metadata_to_job(
+                            existing_job,
+                            csv_entry,
+                            pdf_isbn=pdf_isbn,
+                            matched_isbn=matched_isbn,
+                            override_language=True,
+                        )
+                        logger.info(
+                            f"Matching stored CSV entry ({src_csv}) found for existing pending job {existing_job.id} ({pdf_name}). Moving to '{job_analysis_stage}' with ISBN {existing_job.isbn} / eISBN {existing_job.eisbn}."
+                        )
                         existing_job.current_stage_name = job_analysis_stage
                         existing_job.current_stage_index = stages.index(job_analysis_stage) if job_analysis_stage in stages else 1
-                        
-                        # Populate any extra metadata from CSV; CSV language always takes priority over auto-detection
-                        if csv_entry:
-                            csv_entry.matched_job_id = existing_job.id
-                            if csv_entry.pages and not existing_job.pdf_page_count:
-                                existing_job.pdf_page_count = csv_entry.pages
-                            if csv_entry.pdf_type and not existing_job.pdf_type:
-                                existing_job.pdf_type = csv_entry.pdf_type
-                            csv_lang = (csv_entry.language or "").strip()
-                            if csv_lang and csv_lang.lower() != "none":
-                                existing_job.pdf_language = csv_lang
-
                         existing_job.due_date = calculate_bod_due_date(existing_job.pdf_type, existing_job.pdf_page_count, now_utc)
 
                         history = dict(existing_job.stage_history) if existing_job.stage_history else {}
@@ -550,6 +652,17 @@ def watch_ftp_for_new_pdfs():
                         from sqlalchemy.orm.attributes import flag_modified
                         flag_modified(existing_job, "stage_history")
                         db.commit()
+                    elif _sync_csv_metadata_to_job(
+                        existing_job,
+                        csv_entry,
+                        pdf_isbn=pdf_isbn,
+                        matched_isbn=matched_isbn,
+                        override_language=False,
+                    ):
+                        logger.info(
+                            f"Synced ISBN/CSV metadata onto active job {existing_job.id} ({pdf_name}): isbn={existing_job.isbn}, eisbn={existing_job.eisbn}"
+                        )
+                        db.commit()
 
                 # 2. Process all incoming PDFs currently on FTP
                 for pdf_name in pdfs:
@@ -559,10 +672,21 @@ def watch_ftp_for_new_pdfs():
                         BodJob.is_deleted == False
                     ).first()
 
-                    # SCENARIO 2: Check matching ISBN in stored CSV entries (whether uploaded now or earlier)
+                    # SCENARIO 2: Extract ISBN from PDF filename and look up matching eISBN in stored CSV entries
+                    pdf_isbn = _extract_isbn_from_filename(pdf_name) or None
                     matched_isbn, csv_entry = _find_matching_isbn_for_pdf(db, pdf_name)
+                    job_isbn = (csv_entry.isbn if csv_entry and csv_entry.isbn else None) or pdf_isbn
+                    job_eisbn = csv_entry.eisbn if (csv_entry and csv_entry.eisbn) else None
 
                     if active_job:
+                        if _sync_csv_metadata_to_job(
+                            active_job,
+                            csv_entry,
+                            pdf_isbn=pdf_isbn,
+                            matched_isbn=matched_isbn,
+                            override_language=False,
+                        ):
+                            db.commit()
                         processed_file_mtimes.append((pdf_name, all_ftp_mtimes.get(pdf_name)))
                         continue
 
@@ -580,7 +704,7 @@ def watch_ftp_for_new_pdfs():
                     cover_filename = None
                     cover_filepath = None
                     candidate_match = _find_matching_cover_in_ftp_files(
-                        all_ftp_files, project_name, matched_isbn=matched_isbn, pdf_filename=pdf_name
+                        all_ftp_files, project_name, matched_isbn=job_isbn, pdf_filename=pdf_name
                     )
                     if candidate_match:
                         cover_filename = candidate_match
@@ -668,7 +792,8 @@ def watch_ftp_for_new_pdfs():
                         project_name=project_name,
                         pdf_filename=pdf_name,
                         pdf_filepath=local_path,
-                        eisbn=matched_isbn,
+                        isbn=job_isbn,
+                        eisbn=job_eisbn,
                         cover_filename=cover_filename,
                         cover_filepath=cover_filepath,
                         pdf_page_count=page_count,
@@ -721,7 +846,7 @@ def watch_ftp_for_new_pdfs():
                     ).first()
                     if not matching_job and cover_isbn:
                         matching_job = db.query(BodJob).filter(
-                            BodJob.eisbn == cover_isbn,
+                            (BodJob.isbn == cover_isbn) | (BodJob.eisbn == cover_isbn),
                             BodJob.is_deleted == False,
                         ).first()
                     if not matching_job and cover_isbn:
@@ -801,7 +926,12 @@ def _resolve_matched_job_for_csv_entry(db, entry: BodCsvEntry) -> BodJob | None:
     if not matched_job and entry.isbn:
         matched_job = db.query(BodJob).filter(
             BodJob.is_deleted == False,
-            BodJob.eisbn == entry.isbn,
+            (BodJob.isbn == entry.isbn) | (BodJob.eisbn == entry.isbn),
+        ).first()
+    if not matched_job and entry.eisbn:
+        matched_job = db.query(BodJob).filter(
+            BodJob.is_deleted == False,
+            BodJob.eisbn == entry.eisbn,
         ).first()
     if not matched_job and entry.raw_filename:
         matched_job = db.query(BodJob).filter(
@@ -897,6 +1027,7 @@ def _send_fetched_csv_acknowledgements(
                     existing_entry = entries_by_id.get(item.get("existing_id"))
                     transient_entry = BodCsvEntry(
                         isbn=item.get("isbn"),
+                        eisbn=item.get("eisbn"),
                         raw_filename=item.get("raw_filename"),
                         source_csv_filename=csv_name,
                         pages=item.get("pages"),
@@ -927,8 +1058,13 @@ def _send_fetched_csv_acknowledgements(
                     if not entry:
                         continue
                     matched_job = _resolve_matched_job_for_csv_entry(db, entry)
-                    if matched_job and not entry.matched_job_id:
-                        entry.matched_job_id = matched_job.id
+                    if matched_job:
+                        _sync_csv_metadata_to_job(
+                            matched_job,
+                            entry,
+                            pdf_isbn=_extract_isbn_from_filename(matched_job.pdf_filename) or None,
+                            matched_isbn=(entry.eisbn or entry.isbn),
+                        )
                     ack_rows.append(_build_csv_entry_summary_row(entry, matched_job, display_date, kolkata_tz))
             db.commit()
 

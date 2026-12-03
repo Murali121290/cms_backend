@@ -191,14 +191,21 @@ export function calculateDefaultBodDueDate(
 }
 
 /**
- * Resolve the canonical eISBN string for a BOD job (falling back to ISBN in filename/project name).
+ * Resolve the canonical 10/13-digit ISBN string for a BOD job
+ * (job.isbn > 10/13-digit prefix/number in pdf_filename or project_name > stem).
  */
-export function resolveBodJobEisbn(jobObj: any): string {
-  const direct = (jobObj?.eisbn || '').trim()
+export function resolveBodJobIsbn(jobObj: any): string {
+  const direct = (jobObj?.isbn || '').trim()
   if (direct) return direct
   for (const candidate of [jobObj?.pdf_filename, jobObj?.project_name]) {
     if (candidate) {
-      const m = String(candidate).match(/(\d{10,13})/)
+      const raw = String(candidate).trim()
+      const stem = raw.replace(/\.[^.]+$/, '')
+      if (stem.includes('_')) {
+        const prefix = stem.split('_', 1)[0].trim()
+        if (/^\d{10}$|^\d{13}$/.test(prefix)) return prefix
+      }
+      const m = raw.match(/(\d{10,13})/)
       if (m) return m[1]
     }
   }
@@ -206,3 +213,5 @@ export function resolveBodJobEisbn(jobObj: any): string {
   if (jobObj?.project_name) return String(jobObj.project_name).trim()
   return ''
 }
+
+export const resolveBodJobEisbn = resolveBodJobIsbn

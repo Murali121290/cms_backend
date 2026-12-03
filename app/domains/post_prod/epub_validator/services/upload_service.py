@@ -82,8 +82,12 @@ async def process_upload(
             filename_format = client_config.get("upload", {}).get("filename_format")
 
             if filename_format:
-                # Convert '{eisbn}' placeholder to a regex matching 10-13 digits
-                pattern = re.escape(filename_format).replace(r'\{eisbn\}', r'\d{10,13}')
+                # Convert '{isbn}' / '{eisbn}' placeholder to a regex matching 10-13 digits
+                pattern = (
+                    re.escape(filename_format)
+                    .replace(r'\{isbn\}', r'\d{10,13}')
+                    .replace(r'\{eisbn\}', r'\d{10,13}')
+                )
                 regex = f"^{pattern}$"
                 
                 if not re.match(regex, os.path.basename(epub_entry), re.IGNORECASE):
@@ -91,7 +95,7 @@ async def process_upload(
                     shutil.rmtree(upload_folder, ignore_errors=True)
                     return {
                         "status": False,
-                        "message": f"EPUB filename in ZIP must strictly follow the format '{filename_format}' (where eisbn is 10-13 digits).",
+                        "message": f"EPUB filename in ZIP must strictly follow the format '{filename_format}' (where isbn/eisbn is 10-13 digits).",
                     }
 
             os.makedirs(extract_folder)

@@ -27,6 +27,7 @@ def _serialize(p: EvProject) -> dict[str, Any]:
         "validation_status": p.validation_status,
         "latest_validation_file": p.latest_validation_file,
         "assignee": p.assignee,
+        "isbn": getattr(p, "isbn", None),
         "eisbn": getattr(p, "eisbn", None),
         "copyright_year": getattr(p, "copyright_year", None),
         "language": getattr(p, "language", None),
@@ -38,9 +39,10 @@ def _serialize(p: EvProject) -> dict[str, Any]:
 
 
 def _ensure_columns_exist(db: Session) -> None:
-    """Ensure eisbn, copyright_year, and language columns exist on post_prod_ev_projects table."""
+    """Ensure isbn, eisbn, copyright_year, and language columns exist on post_prod_ev_projects table."""
     try:
         from sqlalchemy import text
+        db.execute(text("ALTER TABLE post_prod_ev_projects ADD COLUMN IF NOT EXISTS isbn VARCHAR(100);"))
         db.execute(text("ALTER TABLE post_prod_ev_projects ADD COLUMN IF NOT EXISTS eisbn VARCHAR(100);"))
         db.execute(text("ALTER TABLE post_prod_ev_projects ADD COLUMN IF NOT EXISTS copyright_year VARCHAR(50);"))
         db.execute(text("ALTER TABLE post_prod_ev_projects ADD COLUMN IF NOT EXISTS language VARCHAR(50);"))
@@ -89,6 +91,7 @@ def create_project(
     total_files: int,
     user_id: Optional[int],
     assignee: Optional[str] = None,
+    isbn: Optional[str] = None,
     eisbn: Optional[str] = None,
     copyright_year: Optional[str] = None,
     language: Optional[str] = None,
@@ -110,6 +113,7 @@ def create_project(
         total_files=total_files,
         status="uploaded",
         assignee=assignee,
+        isbn=isbn,
         eisbn=eisbn,
         copyright_year=copyright_year,
         language=language,
@@ -128,6 +132,7 @@ def update_project(
     project_id: int,
     *,
     assignee: Optional[str] = None,
+    isbn: Optional[str] = None,
     eisbn: Optional[str] = None,
     copyright_year: Optional[str] = None,
     language: Optional[str] = None,
@@ -156,6 +161,8 @@ def update_project(
             )
             db.add(history)
             p.assignee = target_val
+    if isbn is not None:
+        p.isbn = isbn.strip() if isbn.strip() else None
     if eisbn is not None:
         p.eisbn = eisbn.strip() if eisbn.strip() else None
     if copyright_year is not None:

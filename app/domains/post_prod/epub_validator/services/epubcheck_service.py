@@ -128,22 +128,26 @@ def generate_epubcheck_txt_report(
 
     Returns:
         (txt_content, download_filename, txt_file_path)
-        filename format: <eisbn>_log.txt or <project_name>_log.txt or <folder_name>_log.txt
+        filename format: <isbn>_log.txt (for BOD) or <eisbn>_log.txt or <project_name>_log.txt or <folder_name>_log.txt
     """
-    eisbn = None
+    id_val = None
     project_name = None
     if db is not None:
         try:
             from . import ev_projects_db
             project = ev_projects_db.get_project_by_folder(db, folder_name)
             if project:
-                eisbn = getattr(project, "eisbn", None)
+                is_bod = (
+                    (getattr(project, "client_code", None) or "").strip().upper() == "BOD"
+                    or (getattr(project, "client", None) or "").strip().lower() == "books on demand"
+                )
+                id_val = getattr(project, "isbn", None) if is_bod else getattr(project, "eisbn", None)
                 project_name = getattr(project, "project_name", None)
         except Exception:
             pass
 
-    if eisbn and eisbn.strip():
-        filename = f"{eisbn.strip()}_log.txt"
+    if id_val and id_val.strip():
+        filename = f"{id_val.strip()}_log.txt"
     elif project_name and project_name.strip():
         filename = f"{project_name.strip()}_log.txt"
     else:
