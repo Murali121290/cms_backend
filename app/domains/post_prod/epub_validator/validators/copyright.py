@@ -816,11 +816,10 @@ def validate_copyright_publisher_address_by_language(file_details, rule_config=N
 @rule("BOD-COPY-007")
 def validate_copyright_isbn_from_db(file_details, rule_config=None):
     """
-    Validates that the copyright page contains the correct 13-digit ISBN/eISBN:
-    1. Fetches the expected eISBN from the database (BodJob.eisbn or EvProject.eisbn).
-       Fallback to OPF <dc:identifier> if not set in DB.
+    Validates that the copyright page contains the correct 13-digit ISBN:
+    1. Fetches the expected ISBN from the database (EvProject.isbn synced from BodJob.isbn).
     2. Verifies that the ISBN appears on the copyright page with a 13-digit pattern
-       (e.g., <p class="cpytxt-top-space">ISBN: 9783696345518</p> or <p class="cpytxt">ISDN: 9783695720996</p>).
+       (e.g., <p class="cpytxt-top-space">ISBN: 9783696345518</p>).
     """
     import os
     import re
@@ -839,8 +838,8 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
     except Exception:
         return {"issues_count": 0, "issues": []}
 
-    # 1. Resolve expected eISBN from post_prod_ev_projects table
-    expected_eisbn = None
+    # 1. Resolve expected ISBN from post_prod_ev_projects table
+    expected_isbn = None
     folder_name = file_details.get("folder_name", "")
     detected_lang = (file_details.get("language") or "").strip().lower()
 
@@ -852,8 +851,8 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
             try:
                 proj = db.query(EvProject).filter(EvProject.folder_name == folder_name).first()
                 if proj:
-                    if proj.eisbn:
-                        expected_eisbn = str(proj.eisbn).strip()
+                    if getattr(proj, "isbn", None):
+                        expected_isbn = str(proj.isbn).strip()
                     if not detected_lang and proj.language:
                         detected_lang = proj.language.strip().lower()
             finally:
@@ -869,13 +868,13 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
     lang_key = detected_lang.split("-")[0].split("_")[0].strip().lower()
     is_swedish = lang_key in ("sv", "se") or "swedish" in detected_lang
 
-    # Normalize expected eISBN to digits only
-    expected_digits = "".join(ch for ch in (expected_eisbn or "") if ch.isdigit())
+    # Normalize expected ISBN to digits only
+    expected_digits = "".join(ch for ch in (expected_isbn or "") if ch.isdigit())
 
     if not expected_digits:
         issues.append({
-            "type": "eisbn_not_configured_in_db",
-            "message": "eISBN value not given. Please update in BoD dashboard.",
+            "type": "isbn_not_configured_in_db",
+            "message": "ISBN value not given. Please update in BoD dashboard.",
             "category": "Warning",
             "file_path": rel_path,
             "line_number": 1,
@@ -951,13 +950,13 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
             extract_token = expected_digits
         elif found_isbns:
             found_str = ", ".join(f"'{f[1]}'" for f in found_isbns)
-            msg = f"Copyright page ISBN does not match the expected eISBN '{expected_digits}'. Found: {found_str}"
+            msg = f"Copyright page ISBN does not match the expected ISBN '{expected_digits}'. Found: {found_str}"
             snippet = found_isbns[0][2]
             extract_token = found_isbns[0][1]
         else:
             msg = f"Copyright page is missing the expected {expected_format_desc}"
             snippet = f"Expected: ISBN: {expected_digits}"
-            extract_token = f"Expected eISBN: {expected_digits}"
+            extract_token = f"Expected ISBN: {expected_digits}"
 
         issues.append({
             "type": "copyright_isbn_mismatch",

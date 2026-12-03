@@ -690,7 +690,7 @@
     },
     {
       "id": "BOD-COPY-007",
-      "name": "Copyright 13-digit eISBN check",
+      "name": "Copyright 13-digit ISBN check",
       "target_path": "OEBPS/xhtml",
       "file_name_pattern": [
         "*impressum*.xhtml",
@@ -1517,10 +1517,10 @@
     }
   ],
   "export": {
-    "filename_format": "{eisbn}_1_ePub_all.ePub"
+    "filename_format": "{isbn}_1_ePub_all.ePub"
   },
   "upload": {
-    "filename_format": "{eisbn}_1_ePub_all.ePub"
+    "filename_format": "{isbn}_1_ePub_all.ePub"
   },
   "category_order": [
     "STRUCTURE CHECK",
