@@ -53,7 +53,7 @@ export function BodInternalPage() {
   const [savingFastrack, setSavingFastrack] = useState(false)
 
   // Date Filter states
-  const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'week' | 'month' | 'custom'>('today')
+  const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'week' | 'month' | 'custom'>('all')
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
   const [yearInput, setYearInput] = useState<string>(() => String(new Date().getFullYear()))
   const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth())
@@ -456,19 +456,21 @@ export function BodInternalPage() {
       return true
     }
 
-    // Active pipeline jobs (Fresh, Production, QC, Ready to Dispatch) are part of the daily operational floor
-    if (!isJobCompleted(job)) {
+    // Include any job whose Receipt (created_at), Due Date (due_date), or Dispatch date falls in the selected date window
+    const matchesCreatedOrDue =
+      isDateInPreset(job.created_at, datePreset) ||
+      isDateInPreset(job.due_date, datePreset)
+
+    if (matchesCreatedOrDue) {
       return true
     }
 
-    // For tomorrow, no jobs have been completed in the future
-    if (datePreset === 'tomorrow') {
-      return false
+    if (isJobCompleted(job)) {
+      const compDateStr = getCompletedDate(job)
+      return isDateInPreset(compDateStr, datePreset)
     }
 
-    // Completed jobs are included only if they were completed/dispatched within the selected date window
-    const compDateStr = getCompletedDate(job)
-    return isDateInPreset(compDateStr, datePreset) || isDateInPreset(job.created_at, datePreset)
+    return false
   }
 
   const isDateFilterActive = datePreset !== 'all' || Boolean(customFromDate || customToDate)
@@ -563,7 +565,6 @@ export function BodInternalPage() {
   const hasBaseFiltersActive = searchQuery.trim() !== '' || effectiveAssigneeFilter !== 'all' || isDateFilterActive
 
   // Base jobs filtered by base filters (Search, Assignee, Date)
-  // When 'fastrack' card filter is selected, date filtering is bypassed because Fastrack is independent of the date filter
   const baseJobs = jobs.filter(j => {
     const query = searchQuery.trim().toLowerCase()
     const matchesSearch = !query
@@ -574,7 +575,7 @@ export function BodInternalPage() {
     const matchesAssignee = effectiveAssigneeFilter === 'all'
       || (effectiveAssigneeFilter === 'unassigned' ? !currentAssignee : currentAssignee === effectiveAssigneeFilter)
 
-    const matchesDate = (cardFilter === 'fastrack' || cardFilter === 'hold' || cardFilter === 'support' || cardFilter === 'reopen') ? true : matchesDateFilter(j)
+    const matchesDate = matchesDateFilter(j)
 
     return matchesSearch && matchesAssignee && matchesDate
   })
@@ -592,15 +593,15 @@ export function BodInternalPage() {
     return 'Delay'
   }
 
-  // Fastrack count: completely independent of date filter, counts active fastrack jobs
-  const fastrackJobsCount = jobs.filter(j => !isJobCompleted(j) && Boolean(j.is_fastrack)).length
+  // Fastrack, Hold, Support, and Reopen counts derived from date/search-filtered baseJobs
+  const fastrackJobsCount = baseJobs.filter(j => !isJobCompleted(j) && Boolean(j.is_fastrack)).length
 
   // Hold & Support counts: active jobs on Hold or Support
-  const holdJobsCount = jobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
-  const supportJobsCount = jobs.filter(j => !isJobCompleted(j) && j.status === 'Support').length
+  const holdJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
+  const supportJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Support').length
 
   // Reopen count: active jobs that have been reopened (have revision / reopen history)
-  const reopenJobsCount = jobs.filter(j => !isJobCompleted(j) && (Boolean(j.revision) || (j.reopen_history && j.reopen_history.length > 0))).length
+  const reopenJobsCount = baseJobs.filter(j => !isJobCompleted(j) && (Boolean(j.revision) || (j.reopen_history && j.reopen_history.length > 0))).length
 
   // Metric card counts computed dynamically from baseJobs
   const totalJobs = baseJobs.length
