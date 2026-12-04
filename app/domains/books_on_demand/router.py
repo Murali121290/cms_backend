@@ -26,7 +26,11 @@ def get_local_iso() -> str:
 from app.database import get_db, SessionLocal
 from app.domains.books_on_demand.models import BodJob
 from app.domains.books_on_demand.services.ftp_service import BodFtpService
-from app.domains.books_on_demand.utils import calculate_bod_due_date, generate_bod_history_csv
+from app.domains.books_on_demand.utils import (
+    calculate_bod_due_date,
+    calculate_bod_fastrack_date,
+    generate_bod_history_csv,
+)
 from app.domains.notifications.email_service import (
     send_bod_qc_ready_email,
     send_bod_new_job_email,
@@ -131,6 +135,10 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "pdf_filepath": job.pdf_filepath,
             "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
+            "title": getattr(job, "title", None),
+            "author": getattr(job, "author", None),
+            "publisher": getattr(job, "publisher", None),
+            "bod_country": getattr(job, "bod_country", None),
             "cover_filename": getattr(job, "cover_filename", None),
             "cover_filepath": getattr(job, "cover_filepath", None),
             "pdf_page_count": job.pdf_page_count,
@@ -164,7 +172,7 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "is_fastrack": bool(job.is_fastrack),
             "fastrack_requested_date": job.fastrack_requested_date,
             "revision": job.revision,
-            "version": job.revision,
+            "version": getattr(job, "version", None) or job.revision,
             "reopen_history": job.reopen_history or [],
             "file_history": job.file_history or [],
             "hold_support_history": job.hold_support_history or [],
@@ -205,6 +213,10 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "pdf_filepath": job.pdf_filepath,
         "isbn": getattr(job, "isbn", None),
         "eisbn": getattr(job, "eisbn", None),
+        "title": getattr(job, "title", None),
+        "author": getattr(job, "author", None),
+        "publisher": getattr(job, "publisher", None),
+        "bod_country": getattr(job, "bod_country", None),
         "cover_filename": getattr(job, "cover_filename", None),
         "cover_filepath": getattr(job, "cover_filepath", None),
         "pdf_page_count": job.pdf_page_count,
@@ -232,7 +244,7 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "is_fastrack": bool(job.is_fastrack),
         "fastrack_requested_date": job.fastrack_requested_date,
         "revision": job.revision,
-        "version": job.revision,
+        "version": getattr(job, "version", None) or job.revision,
         "reopen_history": job.reopen_history or [],
         "file_history": job.file_history or [],
         "hold_support_history": job.hold_support_history or [],
@@ -610,6 +622,10 @@ def get_customer_report(
             "pdf_filename": job.pdf_filename,
             "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
+            "title": getattr(job, "title", None),
+            "author": getattr(job, "author", None),
+            "publisher": getattr(job, "publisher", None),
+            "bod_country": getattr(job, "bod_country", None),
             "cover_filename": getattr(job, "cover_filename", None),
             "cover_filepath": getattr(job, "cover_filepath", None),
             "pdf_type": job.pdf_type,
@@ -627,7 +643,7 @@ def get_customer_report(
             "is_fastrack": bool(job.is_fastrack),
             "fastrack_requested_date": job.fastrack_requested_date,
             "revision": job.revision,
-            "version": job.revision,
+            "version": getattr(job, "version", None) or job.revision,
             "reopen_history": job.reopen_history or [],
             "due_date_history": job.due_date_history,
             "hold_support_history": job.hold_support_history or []
@@ -1293,12 +1309,12 @@ def reopen_job(
         "status": "success",
         "message": f"Job reopened successfully as revision {new_version}",
         "revision": job.revision,
-        "version": job.revision,
+        "version": getattr(job, "version", None) or job.revision,
         "reopen_history": job.reopen_history,
         "job": {
             "id": job.id,
             "revision": job.revision,
-            "version": job.revision,
+            "version": getattr(job, "version", None) or job.revision,
             "status": job.status,
             "current_stage_name": job.current_stage_name,
             "current_assignee": job.current_assignee,
@@ -1589,6 +1605,10 @@ def update_job_analysis(
             "pdf_filepath": job.pdf_filepath,
             "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
+            "title": getattr(job, "title", None),
+            "author": getattr(job, "author", None),
+            "publisher": getattr(job, "publisher", None),
+            "bod_country": getattr(job, "bod_country", None),
             "pdf_page_count": job.pdf_page_count,
             "pdf_type": job.pdf_type,
             "pdf_language": job.pdf_language,
@@ -2370,6 +2390,12 @@ def create_job(
             extracted_isbn = extracted
             break
 
+    from app.domains.books_on_demand.tasks import (
+        _find_matching_isbn_for_pdf,
+        _sync_csv_metadata_to_job,
+    )
+    matched_isbn, matched_csv_entry = _find_matching_isbn_for_pdf(db, file.filename)
+
     new_job = BodJob(
         project_name=project_name,
         pdf_filename=file.filename,
@@ -2386,11 +2412,23 @@ def create_job(
         status="Active",
         created_at=now_utc,
         due_date=calculate_bod_due_date(pdf_type, page_count, now_utc),
-        is_fastrack=is_fastrack
+        is_fastrack=is_fastrack,
+        fastrack_requested_date=calculate_bod_fastrack_date(now_utc) if is_fastrack else None,
+    )
+    _sync_csv_metadata_to_job(
+        new_job,
+        matched_csv_entry,
+        pdf_isbn=extracted_isbn,
+        matched_isbn=matched_isbn,
+        override_language=False,
     )
     db.add(new_job)
     db.commit()
     db.refresh(new_job)
+
+    if matched_csv_entry and not matched_csv_entry.matched_job_id:
+        matched_csv_entry.matched_job_id = new_job.id
+        db.commit()
     
     # Send email
     if settings.BOD_MANAGER_EMAIL:

@@ -10,6 +10,11 @@ class BodJob(Base):
     project_name = Column(String(255), nullable=True)
     isbn = Column(String(100), nullable=True)
     eisbn = Column(String(100), nullable=True)
+    title = Column(String(500), nullable=True)
+    author = Column(String(500), nullable=True)
+    publisher = Column(String(255), nullable=True)
+    bod_country = Column(String(100), nullable=True)
+    version = Column(String(50), nullable=True)
     pdf_filename = Column(String(255), nullable=False)
     pdf_filepath = Column(String(1024), nullable=True)
     cover_filename = Column(String(255), nullable=True)
@@ -42,15 +47,6 @@ class BodJob(Base):
     revision = Column(String(50), nullable=True) # e.g. "R1", "R2", etc.
     reopen_history = Column(JSON, nullable=False, default=list) # [{"revision": "R1", "reason": "...", "reopened_by": "...", "reopened_at": "...", "previous_stage": "..."}]
 
-    @property
-    def version(self):
-        """Backward compatibility alias for revision."""
-        return self.revision
-
-    @version.setter
-    def version(self, val):
-        self.revision = val
-
 
 class BodCsvEntry(Base):
     """
@@ -60,14 +56,24 @@ class BodCsvEntry(Base):
     __tablename__ = "bod_csv_entries"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    isbn = Column(String(100), nullable=True, index=True)
-    eisbn = Column(String(100), nullable=True, index=True)
-    raw_filename = Column(String(255), nullable=True) # File Name in CSV if present (e.g. Demo_Book_1.pdf)
+    isbn = Column(String(100), nullable=True, index=True)          # CSV: ISBN Print
+    eisbn = Column(String(100), nullable=True, index=True)        # CSV: ISBN-eBook
+    title = Column(String(500), nullable=True)                    # CSV: Titel / Title
+    author = Column(String(500), nullable=True)                   # CSV: Autor / Author
+    publisher = Column(String(255), nullable=True)                # CSV: Verlag -> Publisher
+    language = Column(String(50), nullable=True)                  # CSV: Sprache -> Language
+    bod_country = Column(String(100), nullable=True)              # CSV: BoD-Country
+    type = Column(String(100), nullable=True)                     # CSV: Type
+    client = Column(String(100), nullable=True)                   # CSV: Mandant -> Client
+    version = Column(String(50), nullable=True)                   # CSV: Version
+    doi = Column(String(255), nullable=True)                      # CSV: DOI
+    priority = Column(String(50), nullable=True)                  # CSV: Priority
+    width = Column(String(50), nullable=True)                     # CSV: Breite -> Width
+    height = Column(String(50), nullable=True)                    # CSV: Hoehe -> Height
+    easytaz = Column(String(50), nullable=True)                   # CSV: easyTAZ
+    raw_filename = Column(String(255), nullable=True)             # File Name in CSV if present (e.g. Demo_Book_1.pdf)
     source_csv_filename = Column(String(255), nullable=True)
-    pages = Column(Integer, nullable=True)
-    pdf_type = Column(String(50), nullable=True)
-    language = Column(String(50), nullable=True)
-    extra_data = Column(JSON, nullable=True) # Full row data as dict
+    extra_data = Column(JSON, nullable=True)                      # Full row data as dict
     matched_job_id = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))

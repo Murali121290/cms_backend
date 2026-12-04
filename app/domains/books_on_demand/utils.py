@@ -4,36 +4,54 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import zoneinfo
 
-LOCAL_TZ = zoneinfo.ZoneInfo("Asia/Kolkata")
+from app.domains.books_on_demand.config import (
+    BOD_DUE_DAYS_IMAGE,
+    BOD_DUE_DAYS_TEXT,
+    BOD_FASTRACK_DEFAULT_DAYS,
+    BOD_TIMEZONE,
+)
+
+LOCAL_TZ = BOD_TIMEZONE
+
+
+def _add_working_days(from_date: Optional[datetime], days: int) -> datetime:
+    """Add business days (Monday to Friday) to from_date in BOD timezone."""
+    if from_date is None:
+        base_dt = datetime.now(LOCAL_TZ)
+    elif from_date.tzinfo is not None:
+        base_dt = from_date.astimezone(LOCAL_TZ)
+    else:
+        base_dt = from_date.replace(tzinfo=LOCAL_TZ)
+
+    current = base_dt
+    added = 0
+    while added < days:
+        current += timedelta(days=1)
+        if current.weekday() < 5:  # 0 = Monday .. 4 = Friday
+            added += 1
+    return current
 
 
 def calculate_bod_due_date(
-    pdf_type: Optional[str], 
-    page_count: Optional[int] = None, 
-    from_date: Optional[datetime] = None
+    pdf_type: Optional[str],
+    page_count: Optional[int] = None,
+    from_date: Optional[datetime] = None,
 ) -> datetime:
     """
     Calculate BOD Job due date counting only business days (Monday to Friday):
     Text PDF: 4 working days
     Image PDF: 7 working days
     """
-    if from_date is None:
-        from_date = datetime.now(LOCAL_TZ)
-    elif from_date.tzinfo is not None:
-        from_date = from_date.astimezone(LOCAL_TZ)
-
     is_image = bool(pdf_type and "image" in str(pdf_type).lower())
-    # days = 6 if is_image else 3
-    days = 7 if is_image else 4
+    days = BOD_DUE_DAYS_IMAGE if is_image else BOD_DUE_DAYS_TEXT
+    return _add_working_days(from_date, days)
 
-    current = from_date
-    added = 0
-    while added < days:
-        current += timedelta(days=1)
-        if current.weekday() < 5:  # 0 = Monday .. 4 = Friday
-            added += 1
 
-    return current
+def calculate_bod_fastrack_date(from_date: Optional[datetime] = None) -> datetime:
+    """
+    Calculate default Fastrack target date (2 working days) for both Image and Text PDFs.
+    """
+    return _add_working_days(from_date, BOD_FASTRACK_DEFAULT_DAYS)
 
 
 def generate_bod_history_csv(job, target_dir: str) -> str:

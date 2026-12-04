@@ -245,6 +245,31 @@ def init_data():
                 "ALTER TABLE files ADD COLUMN IF NOT EXISTS active_lock_session_id INTEGER",
                 # BOD CSS Match HTML report column (alembic 0083)
                 "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS css_report_filepath VARCHAR(1024)",
+                # BOD CSV manifest columns (alembic 0086)
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS title VARCHAR(500)",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS titel",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS author VARCHAR(500)",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS autor",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS publisher VARCHAR(255)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS bod_country VARCHAR(100)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS type VARCHAR(100)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS client VARCHAR(100)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS version VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS doi VARCHAR(255)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS priority VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS width VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS height VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS easytaz VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS breite",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS hoehe",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS pages",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS pdf_type",
+                # BOD jobs CSV metadata columns (alembic 0086)
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS title VARCHAR(500)",
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS author VARCHAR(500)",
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS publisher VARCHAR(255)",
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS bod_country VARCHAR(100)",
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS version VARCHAR(50)",
             ]:
                 try:
                     db.execute(text(stmt))
