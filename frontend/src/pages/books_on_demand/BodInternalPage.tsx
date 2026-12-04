@@ -14,6 +14,7 @@ import { formatDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/util
 import {
   calculateDefaultBodDueDate,
   getChronologicalStageTimeline as buildChronologicalStageTimeline,
+  resolveBodJobIsbn,
   resolveBodJobEisbn,
 } from './bodTimelineUtils'
 
@@ -88,6 +89,7 @@ export function BodInternalPage() {
   // Table heading filters & sorting
   const [colFilters, setColFilters] = useState({
     name: '',
+    eisbn: '',
     revision: 'all',
     fastrack: 'all',
     pages: '',
@@ -506,6 +508,7 @@ export function BodInternalPage() {
 
   const hasColFilters = Boolean(
     colFilters.name ||
+    colFilters.eisbn ||
     (colFilters.revision && colFilters.revision !== 'all') ||
     (colFilters.fastrack && colFilters.fastrack !== 'all') ||
     colFilters.pages ||
@@ -522,6 +525,7 @@ export function BodInternalPage() {
   const clearColFilters = () => {
     setColFilters({
       name: '',
+      eisbn: '',
       revision: 'all',
       fastrack: 'all',
       pages: '',
@@ -568,6 +572,9 @@ export function BodInternalPage() {
   const baseJobs = jobs.filter(j => {
     const query = searchQuery.trim().toLowerCase()
     const matchesSearch = !query
+      || resolveBodJobIsbn(j).toLowerCase().includes(query)
+      || (j.isbn && String(j.isbn).toLowerCase().includes(query))
+      || (j.eisbn && String(j.eisbn).toLowerCase().includes(query))
       || j.pdf_filename.toLowerCase().includes(query)
       || (j.client_name && j.client_name.toLowerCase().includes(query))
 
@@ -992,9 +999,16 @@ export function BodInternalPage() {
     // Column Filters from table heading
     if (colFilters.name) {
       const q = colFilters.name.toLowerCase().trim()
-      const matchName = (j.pdf_filename && j.pdf_filename.toLowerCase().includes(q)) ||
-        (j.epub_filename && j.epub_filename.toLowerCase().includes(q))
+      const isbnVal = resolveBodJobIsbn(j).toLowerCase()
+      const matchName = isbnVal.includes(q) ||
+        (j.isbn && String(j.isbn).toLowerCase().includes(q)) ||
+        (j.pdf_filename && j.pdf_filename.toLowerCase().includes(q))
       if (!matchName) return false
+    }
+
+    if (colFilters.eisbn) {
+      const q = colFilters.eisbn.toLowerCase().trim()
+      if (!j.eisbn || !String(j.eisbn).toLowerCase().includes(q)) return false
     }
 
     if (colFilters.revision && colFilters.revision !== 'all') {
@@ -1121,8 +1135,11 @@ export function BodInternalPage() {
       let valB: any = ''
 
       if (sortField === 'name') {
-        valA = (a.pdf_filename || '').toLowerCase()
-        valB = (b.pdf_filename || '').toLowerCase()
+        valA = resolveBodJobIsbn(a).toLowerCase()
+        valB = resolveBodJobIsbn(b).toLowerCase()
+      } else if (sortField === 'eisbn') {
+        valA = (a.eisbn || '').toLowerCase()
+        valB = (b.eisbn || '').toLowerCase()
       } else if (sortField === 'revision') {
         valA = (a.revision || '').toLowerCase()
         valB = (b.revision || '').toLowerCase()
@@ -2145,7 +2162,7 @@ export function BodInternalPage() {
               <table className="w-full text-left text-xs text-text table-fixed">
                 <thead className="bg-accent/50 border-b border-border text-[11px] font-bold text-muted uppercase tracking-wider">
                   <tr className="select-none">
-                    <th className="px-1 py-2 text-center w-[3%] overflow-hidden">
+                    <th className="px-1 py-2 text-center w-[2.5%] overflow-hidden">
                       <input
                         type="checkbox"
                         checked={allDispatchableSelected}
@@ -2155,100 +2172,128 @@ export function BodInternalPage() {
                         className="w-3.5 h-3.5 rounded border-border text-emerald-600 focus:ring-emerald-500 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                       />
                     </th>
-                    <th onClick={() => handleSort('name')} className="px-2 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[15%] overflow-hidden">
+                    <th onClick={() => handleSort('name')} className="px-2 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[9.5%] overflow-hidden">
                       <div className="flex items-center gap-1">
-                        <span className="truncate">Job Name</span>
+                        <span className="truncate">ISBN</span>
                         {renderSortIcon('name')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('revision')} className="px-1 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[6%] text-center overflow-hidden">
+                    <th onClick={() => handleSort('eisbn')} className="px-2 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[9.5%] overflow-hidden">
+                      <div className="flex items-center gap-1">
+                        <span className="truncate">eISBN</span>
+                        {renderSortIcon('eisbn')}
+                      </div>
+                    </th>
+                    <th onClick={() => handleSort('revision')} className="px-1 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[5.5%] text-center overflow-hidden">
                       <div className="flex items-center justify-center gap-0.5">
                         <RotateCcw size={11} className="text-rose-500" />
                         <span className="truncate font-bold">Revision</span>
                         {renderSortIcon('revision')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('fastrack')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7.5%] text-center overflow-hidden">
+                    <th onClick={() => handleSort('fastrack')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[6.5%] text-center overflow-hidden">
                       <div className="flex items-center justify-center gap-0.5">
                         <Zap size={11} className="text-amber-500 fill-amber-500" />
                         <span className="truncate font-bold">Fastrack</span>
                         {renderSortIcon('fastrack')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('pages')} className="px-1 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[5%] text-center overflow-hidden">
+                    <th onClick={() => handleSort('pages')} className="px-1 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[4.5%] text-center overflow-hidden">
                       <div className="flex items-center justify-center gap-0.5">
                         <span className="truncate">Pages</span>
                         {renderSortIcon('pages')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('type')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7%] overflow-hidden">
+                    <th onClick={() => handleSort('type')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[6%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Type</span>
                         {renderSortIcon('type')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('language')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7%] overflow-hidden">
+                    <th onClick={() => handleSort('language')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[6%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Language</span>
                         {renderSortIcon('language')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('created')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[9%] overflow-hidden">
+                    <th onClick={() => handleSort('created')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7.5%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Received On</span>
                         {renderSortIcon('created')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('dueDate')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[8%] overflow-hidden">
+                    <th onClick={() => handleSort('dueDate')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Due Date</span>
                         {renderSortIcon('dueDate')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('dispatchedDate')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[9%] overflow-hidden">
+                    <th onClick={() => handleSort('dispatchedDate')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7.5%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Dispatched Date</span>
                         {renderSortIcon('dispatchedDate')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('assignee')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[10.5%] overflow-hidden">
+                    <th onClick={() => handleSort('assignee')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[9%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Assignee</span>
                         {renderSortIcon('assignee')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('progress')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[10%] overflow-hidden">
+                    <th onClick={() => handleSort('progress')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[7.5%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Progress</span>
                         {renderSortIcon('progress')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('status')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[10%] overflow-hidden">
+                    <th onClick={() => handleSort('status')} className="px-1.5 py-2 cursor-pointer hover:bg-accent/80 transition-colors group w-[8%] overflow-hidden">
                       <div className="flex items-center gap-1">
                         <span className="truncate">Status</span>
                         {renderSortIcon('status')}
                       </div>
                     </th>
-                    <th className="px-1 py-2 text-center w-[4%]"></th>
+                    <th className="px-1 py-2 text-center w-[3.5%]"></th>
                   </tr>
 
                   <tr className="border-b border-border bg-accent/20 font-normal normal-case tracking-normal">
                     {/* Select All placeholder */}
                     <th className="px-1 py-1 font-normal text-center overflow-hidden"></th>
 
-                    {/* Job Name */}
+                    {/* ISBN */}
                     <th className="px-1.5 py-1 font-normal overflow-hidden">
                       <div className="relative">
                         <input
                           type="text"
                           value={colFilters.name}
                           onChange={(e) => setColFilters(prev => ({ ...prev, name: e.target.value }))}
-                          placeholder="Filter..."
+                          placeholder="Filter ISBN..."
                           className="w-full h-[26px] bg-background/90 hover:bg-background border border-border/80 hover:border-primary/50 focus:border-primary rounded-md px-2 text-[11px] font-medium text-text placeholder:text-muted/50 focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all font-sans shadow-xs"
                         />
                         {colFilters.name && (
                           <button
                             onClick={() => setColFilters(prev => ({ ...prev, name: '' }))}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-text"
+                            title="Clear"
+                          >
+                            <X size={10} />
+                          </button>
+                        )}
+                      </div>
+                    </th>
+
+                    {/* eISBN */}
+                    <th className="px-1.5 py-1 font-normal overflow-hidden">
+                      <div className="relative">
+                        <input
+                          type="text"
+                          value={colFilters.eisbn}
+                          onChange={(e) => setColFilters(prev => ({ ...prev, eisbn: e.target.value }))}
+                          placeholder="Filter eISBN..."
+                          className="w-full h-[26px] bg-background/90 hover:bg-background border border-border/80 hover:border-primary/50 focus:border-primary rounded-md px-2 text-[11px] font-medium text-text placeholder:text-muted/50 focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all font-sans shadow-xs"
+                        />
+                        {colFilters.eisbn && (
+                          <button
+                            onClick={() => setColFilters(prev => ({ ...prev, eisbn: '' }))}
                             className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-text"
                             title="Clear"
                           >
@@ -2472,7 +2517,7 @@ export function BodInternalPage() {
                 <tbody className="divide-y divide-border/60">
                   {filteredJobs.length === 0 ? (
                     <tr>
-                      <td colSpan={12} className="text-center py-16 text-muted">
+                      <td colSpan={15} className="text-center py-16 text-muted">
                         <p className="text-xs font-medium">No jobs match the current filters</p>
                         <button
                           onClick={clearFilters}
@@ -2525,16 +2570,28 @@ export function BodInternalPage() {
                             )}
                           </td>
                           <td className="px-2 py-2 overflow-hidden">
-                            <h3 className="font-semibold text-xs truncate m-0 text-text" title={job.pdf_filename}>{job.pdf_filename}</h3>
-                            {job.eisbn && (
-                              <p className="text-[10px] text-muted font-mono truncate mt-0.5" title={`eISBN: ${job.eisbn}`}>
-                                eISBN: {job.eisbn}
-                              </p>
-                            )}
-                            {job.epub_filename && (
-                              <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium truncate mt-0.5" title={job.epub_filename}>
-                                {job.epub_filename}
-                              </p>
+                            {(() => {
+                              const isbnValue = resolveBodJobIsbn(job) || job.pdf_filename || '—'
+                              return (
+                                <h3
+                                  className="font-semibold font-mono text-xs truncate m-0 text-text"
+                                  title={job.pdf_filename ? `ISBN: ${isbnValue} • PDF: ${job.pdf_filename}` : isbnValue}
+                                >
+                                  {isbnValue}
+                                </h3>
+                              )
+                            })()}
+                          </td>
+                          <td className="px-2 py-2 overflow-hidden">
+                            {job.eisbn ? (
+                              <span
+                                className="font-medium font-mono text-xs truncate block text-text"
+                                title={job.eisbn}
+                              >
+                                {job.eisbn}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-muted/60">—</span>
                             )}
                           </td>
                           <td className="px-1 py-2 text-center overflow-hidden">
@@ -2792,15 +2849,20 @@ export function BodInternalPage() {
                           </div>
                         )}
                         <div className="min-w-0">
-                          <h3 className="font-semibold text-sm text-text truncate m-0" title={job.pdf_filename}>{job.pdf_filename}</h3>
+                          {(() => {
+                            const isbnValue = resolveBodJobIsbn(job) || job.pdf_filename || '—'
+                            return (
+                              <h3
+                                className="font-semibold font-mono text-sm text-text truncate m-0"
+                                title={job.pdf_filename ? `ISBN: ${isbnValue} • PDF: ${job.pdf_filename}` : isbnValue}
+                              >
+                                {isbnValue}
+                              </h3>
+                            )
+                          })()}
                           {job.eisbn && (
                             <p className="text-[10px] text-muted font-mono truncate mt-0.5" title={`eISBN: ${job.eisbn}`}>
                               eISBN: {job.eisbn}
-                            </p>
-                          )}
-                          {job.epub_filename && (
-                            <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium truncate mt-0.5" title={job.epub_filename}>
-                              {job.epub_filename}
                             </p>
                           )}
                           <p className="text-[11px] text-muted mt-0.5 flex items-center flex-wrap gap-2">
