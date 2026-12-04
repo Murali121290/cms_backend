@@ -243,9 +243,8 @@ def init_data():
                 # File lock sessions (alembic 0074); the table itself comes from create_all below.
                 "ALTER TABLE files ADD COLUMN IF NOT EXISTS lock_kind VARCHAR(30)",
                 "ALTER TABLE files ADD COLUMN IF NOT EXISTS active_lock_session_id INTEGER",
-                # QA person per stage row (alembic 0077)
-                "ALTER TABLE stages_details ADD COLUMN IF NOT EXISTS qa_assignee VARCHAR(150)",
-                "CREATE INDEX IF NOT EXISTS ix_stages_details_qa_assignee ON stages_details (qa_assignee)",
+                # BOD CSS Match HTML report column (alembic 0083)
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS css_report_filepath VARCHAR(1024)",
             ]:
                 try:
                     db.execute(text(stmt))

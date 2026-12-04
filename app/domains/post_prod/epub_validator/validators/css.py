@@ -120,6 +120,21 @@ def validate_css_w3c(file_details, rule_config=None):
     return {"issues_count": len(issues), "issues": issues}
 
 
+def resolve_master_css_path(master_css_rel: str | None) -> str | None:
+    """Resolve a master CSS path from rule_config to an existing file on disk."""
+    import os
+
+    if not master_css_rel:
+        return None
+    if os.path.isabs(master_css_rel):
+        return master_css_rel if os.path.exists(master_css_rel) else None
+    possible_paths = [
+        os.path.abspath(master_css_rel),
+        os.path.join("/app", master_css_rel),
+    ]
+    return next((p for p in possible_paths if os.path.exists(p)), None)
+
+
 @rule("BOD-CSS-001")
 def validate_css_matcher(file_details, rule_config=None):
     """
@@ -175,15 +190,7 @@ def validate_css_matcher(file_details, rule_config=None):
             "file_path": rel_path,
         }]}
 
-    # Resolve master CSS path: if absolute use directly, else search relative to current working dir or app root
-    if os.path.isabs(master_css_rel):
-        master_css_path = master_css_rel if os.path.exists(master_css_rel) else None
-    else:
-        possible_paths = [
-            os.path.abspath(master_css_rel),
-            os.path.join("/app", master_css_rel),
-        ]
-        master_css_path = next((p for p in possible_paths if os.path.exists(p)), None)
+    master_css_path = resolve_master_css_path(master_css_rel)
 
     if not master_css_path:
         return {"issues_count": 1, "issues": [{
@@ -367,6 +374,30 @@ def validate_css_matcher(file_details, rule_config=None):
                             })
             if "}" in trimmed:
                 in_block = False
+
+    # Save CSS Matcher report files (report.html, report.csv, report.json) under {UPLOAD_DIR}/{folder_name}/css/
+    try:
+        folder_name = file_details.get("folder_name")
+        epub_root = file_details.get("epub_root")
+        if folder_name and epub_root and os.path.isdir(epub_root):
+            import json
+            from app.domains.post_prod.css_matcher.epub_utils import load_epub_from_dir
+            from app.domains.post_prod.css_matcher.report import build_report, to_csv, to_html
+            from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR
+
+            epub_info = load_epub_from_dir(epub_root)
+            if epub_info.stylesheets:
+                css_report = build_report(epub_info, master_css_text)
+                css_report_dir = os.path.join(UPLOAD_DIR, folder_name, "css")
+                os.makedirs(css_report_dir, exist_ok=True)
+                with open(os.path.join(css_report_dir, "report.html"), "w", encoding="utf-8") as rf:
+                    rf.write(to_html(css_report))
+                with open(os.path.join(css_report_dir, "report.csv"), "w", encoding="utf-8") as rf:
+                    rf.write(to_csv(css_report))
+                with open(os.path.join(css_report_dir, "report.json"), "w", encoding="utf-8") as rf:
+                    json.dump(css_report, rf, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
 
     return {"issues_count": len(issues), "issues": issues}
 

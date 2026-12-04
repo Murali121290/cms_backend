@@ -95,7 +95,10 @@ describe("board moves and actions", () => {
       const it = makeItem({ custody_status: s, direct_move: true, assignee_name: "priya.nair" });
       expect(availableActions(it, owner)).toEqual(["move_next"]);
       expect(bulkActionsFor(it, owner)).toEqual(["move_next"]);
-      expect(availableActions(it, { viewer: "priya.nair", canManage: false })).toEqual([]);
+      // the person the chapter is with moves it on too; anyone else can't
+      expect(availableActions(it, { viewer: "priya.nair", canManage: false })).toEqual(["move_next"]);
+      expect(bulkActionsFor(it, { viewer: "priya.nair", canManage: false })).toEqual(["move_next"]);
+      expect(availableActions(it, { viewer: "arun.s", canManage: false })).toEqual([]);
     }
     expect(availableActions(makeItem({ custody_status: "transitioned", direct_move: true }), owner)).toEqual([]);
   });

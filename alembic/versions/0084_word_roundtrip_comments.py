@@ -1,7 +1,7 @@
 """Word round-trip: comment replies, Word ids, stage authors, soft delete; review audit trail.
 
-Revision ID: 0083_word_roundtrip_comments
-Revises: 0082_stage_direct_move
+Revision ID: 0084_word_roundtrip_comments
+Revises: 0083_bod_css_report
 Create Date: 2026-12-02 16:00:00.000000
 
 Comments from the uploaded Word file and comments added on the review pages are carried
@@ -13,8 +13,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0083_word_roundtrip_comments"
-down_revision: Union[str, Sequence[str], None] = "0082_stage_direct_move"
+revision: str = "0084_word_roundtrip_comments"
+down_revision: Union[str, Sequence[str], None] = "0083_bod_css_report"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

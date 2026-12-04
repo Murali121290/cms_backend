@@ -297,11 +297,21 @@ def _read_notes(docx_path: Path, part_name: str) -> dict[str, str]:
         note_type = note.get(f"{{{W_NS}}}type")
         if note_type and note_type != "normal":
             continue
-        texts = [t.text or "" for t in note.iter(f"{{{W_NS}}}t")]
-        combined = "".join(texts).strip()
+        combined = note_segment_text(note).strip()
         if combined:
             notes[note_id] = combined
     return notes
+
+
+def note_paragraph_texts(note) -> list[str]:
+    """Text of each paragraph of a footnote / endnote (all w:t, as the fixer reads it)."""
+    return ["".join(t.text or "" for t in p.iter(f"{{{W_NS}}}t")) for p in note.iter(f"{{{W_NS}}}p")]
+
+
+def note_segment_text(note) -> str:
+    """A note's paragraphs joined by a line break (never glued: "two.Second" is no finding).
+    The fixer maps a finding's offset back to its paragraph with the same joining."""
+    return "\n".join(note_paragraph_texts(note))
 
 
 # ---------------------------------------------------------------------------

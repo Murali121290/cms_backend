@@ -480,13 +480,31 @@ function ProjectCard({ project, users, onDelete, onEdit, onRefresh, onSelect }: 
             </div>
           )}
           {project.completed_at && (
-            <div className="flex flex-col col-span-2">
+            <div className="flex flex-col">
               <span className="text-muted/70 text-[9px]">Completed</span>
               <span className="text-emerald-600 font-medium truncate" title={formatDateTime(project.completed_at)}>
                 {formatDateTime(project.completed_at)}
               </span>
             </div>
           )}
+          {(() => {
+            const startIso = project.started_at || project.assigned_at;
+            const endIso = project.completed_at;
+            if (!startIso || !endIso) return null;
+            const diffMs = new Date(endIso).getTime() - new Date(startIso).getTime();
+            if (!Number.isFinite(diffMs) || diffMs < 0) return null;
+            const totalMinutes = Math.round(diffMs / 60000);
+            const hours = Math.floor(totalMinutes / 60);
+            const mins = totalMinutes % 60;
+            return (
+              <div className="flex flex-col">
+                <span className="text-muted/70 text-[9px]">Total Hours</span>
+                <span className="text-primary font-semibold truncate" title={`${hours}hrs ${mins}m`}>
+                  {hours}hrs {mins}m
+                </span>
+              </div>
+            );
+          })()}
         </div>
       )}
 

@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, RefreshCw, ChevronRight, ChevronDown, ArrowLeft, XCircle, Upload, CheckCircle2, CheckCircle, Layers, AlertCircle, User, Search, Filter, FolderOpen, ArrowRight, Trash2, LayoutGrid, List, Clock, Download, Sparkles, Calendar, Edit3, ArrowUp, ArrowDown, ArrowUpDown, X, Send, Loader2, Zap, History, FileText, PauseCircle, HelpCircle, RotateCcw, Paperclip, FileSpreadsheet, Image as ImageIcon } from 'lucide-react'
+import { Plus, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, XCircle, Upload, CheckCircle2, CheckCircle, Layers, AlertCircle, User, Search, Filter, FolderOpen, ArrowRight, Trash2, LayoutGrid, List, Clock, Download, Sparkles, Calendar, Edit3, ArrowUp, ArrowDown, ArrowUpDown, X, Send, Loader2, Zap, History, FileText, PauseCircle, HelpCircle, RotateCcw, Paperclip, FileSpreadsheet, Image as ImageIcon } from 'lucide-react'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useRBAC } from '@/hooks/useRBAC'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -53,9 +53,32 @@ export function BodInternalPage() {
   const [savingFastrack, setSavingFastrack] = useState(false)
 
   // Date Filter states
-  const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'day_3' | 'day_4' | 'day_5' | 'week' | 'month' | 'custom'>('today')
+  const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'week' | 'month' | 'custom'>('all')
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
+  const [yearInput, setYearInput] = useState<string>(() => String(new Date().getFullYear()))
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth())
+  const [monthMenuOpen, setMonthMenuOpen] = useState(false)
+  const monthMenuRef = useRef<HTMLDivElement>(null)
   const [customFromDate, setCustomFromDate] = useState('')
   const [customToDate, setCustomToDate] = useState('')
+
+  useEffect(() => {
+    if (!monthMenuOpen) return
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (monthMenuRef.current && !monthMenuRef.current.contains(e.target as Node)) {
+        setMonthMenuOpen(false)
+      }
+    }
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMonthMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [monthMenuOpen])
 
   // History Drawer state
   const [historyJob, setHistoryJob] = useState<any | null>(null)
@@ -370,6 +393,31 @@ export function BodInternalPage() {
     return d >= now && d < tomorrow
   }
 
+  const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const
+
+  const getMonthEndDay = (monthIdx: number, year: number, now: Date): number => {
+    if (year === now.getFullYear() && monthIdx === now.getMonth()) {
+      return now.getDate()
+    }
+    return new Date(year, monthIdx + 1, 0).getDate()
+  }
+
+  const getMonthRange = (monthIdx: number, year: number, now: Date) => {
+    const start = new Date(year, monthIdx, 1, 0, 0, 0, 0)
+    // For the current month & year, cap at today (e.g., Dec 1-3 when today is Dec 3) instead of end of month
+    const endExclusive =
+      year === now.getFullYear() && monthIdx === now.getMonth()
+        ? new Date(year, monthIdx, now.getDate() + 1, 0, 0, 0, 0)
+        : new Date(year, monthIdx + 1, 1, 0, 0, 0, 0)
+    return { start, endExclusive }
+  }
+
+  const updateYear = (nextYear: number) => {
+    const clamped = Math.max(2000, Math.min(2100, nextYear))
+    setSelectedYear(clamped)
+    setYearInput(String(clamped))
+  }
+
   const isDateInPreset = (dateStr: string | null | undefined, preset: string): boolean => {
     if (!dateStr) return false
     const d = parseSafeDate(dateStr)
@@ -378,21 +426,17 @@ export function BodInternalPage() {
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
     const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
     const startOfAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0)
-    const startOfDay4 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3, 0, 0, 0, 0)
-    const startOfDay5 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 4, 0, 0, 0, 0)
-    const startOfDay6 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 5, 0, 0, 0, 0)
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
     const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, 0, 0, 0, 0)
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 0, 0, 0, 0)
 
     if (preset === 'today') return d >= startOfToday && d < startOfTomorrow
     if (preset === 'yesterday') return d >= startOfYesterday && d < startOfToday
     if (preset === 'tomorrow') return d >= startOfTomorrow && d < startOfAfterTomorrow
-    if (preset === 'day_3') return d >= startOfAfterTomorrow && d < startOfDay4
-    if (preset === 'day_4') return d >= startOfDay4 && d < startOfDay5
-    if (preset === 'day_5') return d >= startOfDay5 && d < startOfDay6
     if (preset === 'week') return d >= startOfWeek && d < startOfTomorrow
-    if (preset === 'month') return d >= startOfMonth && d < startOfTomorrow
+    if (preset === 'month') {
+      const { start, endExclusive } = getMonthRange(selectedMonth, selectedYear, now)
+      return d >= start && d < endExclusive
+    }
     if (preset === 'custom') {
       if (customFromDate) {
         const from = new Date(`${customFromDate}T00:00:00`)
@@ -408,64 +452,25 @@ export function BodInternalPage() {
   }
 
   const matchesDateFilter = (job: any): boolean => {
-    if (datePreset === 'all' && !customFromDate && !customToDate) return true
-
-    const now = new Date()
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
-    const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
-    const startOfAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0)
-    const startOfDay4 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3, 0, 0, 0, 0)
-    const startOfDay5 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 4, 0, 0, 0, 0)
-    const startOfDay6 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 5, 0, 0, 0, 0)
-    const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
-    const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, 0, 0, 0, 0)
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 0, 0, 0, 0)
-
-    // Helper to test if a given date string falls within the selected preset
-    const dateMatchesPreset = (dateStr: string | null | undefined): boolean => {
-      if (!dateStr) return false
-      const d = parseSafeDate(dateStr)
-      if (!d || isNaN(d.getTime())) return false
-
-      if (datePreset === 'today') return d >= startOfToday && d < startOfTomorrow
-      if (datePreset === 'yesterday') return d >= startOfYesterday && d < startOfToday
-      if (datePreset === 'tomorrow') return d >= startOfTomorrow && d < startOfAfterTomorrow
-      if (datePreset === 'day_3') return d >= startOfAfterTomorrow && d < startOfDay4
-      if (datePreset === 'day_4') return d >= startOfDay4 && d < startOfDay5
-      if (datePreset === 'day_5') return d >= startOfDay5 && d < startOfDay6
-      if (datePreset === 'week') return d >= startOfWeek && d < startOfTomorrow
-      if (datePreset === 'month') return d >= startOfMonth && d < startOfTomorrow
-      if (datePreset === 'custom') {
-        if (customFromDate) {
-          const from = new Date(`${customFromDate}T00:00:00`)
-          if (d < from) return false
-        }
-        if (customToDate) {
-          const to = new Date(`${customToDate}T23:59:59.999`)
-          if (d > to) return false
-        }
-        return true
-      }
-      return true
-    }
-
     if (datePreset === 'all' && !customFromDate && !customToDate) {
       return true
     }
 
-    // Active pipeline jobs (Fresh, Production, QC, Ready to Dispatch) are part of the daily operational floor
-    if (!isJobCompleted(job)) {
+    // Include any job whose Receipt (created_at), Due Date (due_date), or Dispatch date falls in the selected date window
+    const matchesCreatedOrDue =
+      isDateInPreset(job.created_at, datePreset) ||
+      isDateInPreset(job.due_date, datePreset)
+
+    if (matchesCreatedOrDue) {
       return true
     }
 
-    // For tomorrow and future days, no jobs have been completed in the future
-    if (datePreset === 'tomorrow' || datePreset === 'day_3' || datePreset === 'day_4' || datePreset === 'day_5') {
-      return false
+    if (isJobCompleted(job)) {
+      const compDateStr = getCompletedDate(job)
+      return isDateInPreset(compDateStr, datePreset)
     }
 
-    // Completed jobs are included only if they were completed/dispatched within the selected date window
-    const compDateStr = getCompletedDate(job)
-    return dateMatchesPreset(compDateStr) || dateMatchesPreset(job.created_at)
+    return false
   }
 
   const isDateFilterActive = datePreset !== 'all' || Boolean(customFromDate || customToDate)
@@ -560,7 +565,6 @@ export function BodInternalPage() {
   const hasBaseFiltersActive = searchQuery.trim() !== '' || effectiveAssigneeFilter !== 'all' || isDateFilterActive
 
   // Base jobs filtered by base filters (Search, Assignee, Date)
-  // When 'fastrack' card filter is selected, date filtering is bypassed because Fastrack is independent of the date filter
   const baseJobs = jobs.filter(j => {
     const query = searchQuery.trim().toLowerCase()
     const matchesSearch = !query
@@ -571,7 +575,7 @@ export function BodInternalPage() {
     const matchesAssignee = effectiveAssigneeFilter === 'all'
       || (effectiveAssigneeFilter === 'unassigned' ? !currentAssignee : currentAssignee === effectiveAssigneeFilter)
 
-    const matchesDate = (cardFilter === 'fastrack' || cardFilter === 'hold' || cardFilter === 'support' || cardFilter === 'reopen') ? true : matchesDateFilter(j)
+    const matchesDate = matchesDateFilter(j)
 
     return matchesSearch && matchesAssignee && matchesDate
   })
@@ -589,15 +593,15 @@ export function BodInternalPage() {
     return 'Delay'
   }
 
-  // Fastrack count: completely independent of date filter, counts active fastrack jobs
-  const fastrackJobsCount = jobs.filter(j => !isJobCompleted(j) && Boolean(j.is_fastrack)).length
+  // Fastrack, Hold, Support, and Reopen counts derived from date/search-filtered baseJobs
+  const fastrackJobsCount = baseJobs.filter(j => !isJobCompleted(j) && Boolean(j.is_fastrack)).length
 
   // Hold & Support counts: active jobs on Hold or Support
-  const holdJobsCount = jobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
-  const supportJobsCount = jobs.filter(j => !isJobCompleted(j) && j.status === 'Support').length
+  const holdJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
+  const supportJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Support').length
 
   // Reopen count: active jobs that have been reopened (have revision / reopen history)
-  const reopenJobsCount = jobs.filter(j => !isJobCompleted(j) && (Boolean(j.revision) || (j.reopen_history && j.reopen_history.length > 0))).length
+  const reopenJobsCount = baseJobs.filter(j => !isJobCompleted(j) && (Boolean(j.revision) || (j.reopen_history && j.reopen_history.length > 0))).length
 
   // Metric card counts computed dynamically from baseJobs
   const totalJobs = baseJobs.length
@@ -647,7 +651,7 @@ export function BodInternalPage() {
   const getOverdueDateRef = (): Date | null => {
     const now = new Date()
     now.setHours(0, 0, 0, 0)
-    if (datePreset === 'tomorrow' || datePreset === 'day_3' || datePreset === 'day_4' || datePreset === 'day_5') {
+    if (datePreset === 'tomorrow') {
       return null // No overdue for future dates
     }
     if (datePreset === 'today' || datePreset === 'all') {
@@ -668,9 +672,7 @@ export function BodInternalPage() {
       return wk
     }
     if (datePreset === 'month') {
-      const m = new Date(now)
-      m.setDate(m.getDate() - 30)
-      return m
+      return new Date(selectedYear, selectedMonth, 1, 0, 0, 0, 0)
     }
     return now
   }
@@ -1327,7 +1329,7 @@ export function BodInternalPage() {
 
       {/* Metrics Section: 2 Compact Rows */}
       <div className="space-y-1.5">
-        {/* Row 1: Deadlines & Dates (Overdue, Tomorrow Due, Completed, Date Filters) */}
+        {/* Row 1: Deadlines & Dates (Overdue, Fastrack, Today Due, Today Receipt, Date Filters, Total) */}
         <div>
           <div className="flex items-center justify-between mb-1 px-0.5">
             <span className="text-[10px] font-bold tracking-wider uppercase text-muted flex items-center gap-1.5">
@@ -1340,7 +1342,7 @@ export function BodInternalPage() {
               </span>
             )}
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-9 gap-2">
             {/* 1. Overdue */}
             <div
               onClick={() => setCardFilter(cardFilter === 'overdue' ? 'all' : 'overdue')}
@@ -1358,7 +1360,25 @@ export function BodInternalPage() {
               </div>
             </div>
 
-            {/* 2. Today / Selected Date Due (Light Butter #FEF3C7) */}
+            {/* 2. Fastrack (placed before Today Due) */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'fastrack' ? 'all' : 'fastrack')}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'fastrack' ? 'border-amber-500/60 ring-2 ring-amber-500/20 bg-amber-500/[0.04]' : 'border-border/80 hover:border-amber-500/40'}`}
+              title="Click to view all active Fastrack jobs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold uppercase tracking-wider truncate">Fastrack</span>
+                <div className="p-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded">
+                  <Zap size={12} className="fill-amber-500 text-amber-500" />
+                </div>
+              </div>
+              <div className="flex items-baseline justify-between mt-1">
+                <span className="text-lg font-bold text-amber-600 dark:text-amber-400 leading-none">{fastrackJobsCount}</span>
+                <span className="text-[8px] text-amber-600/80 dark:text-amber-400/80 truncate">Priority</span>
+              </div>
+            </div>
+
+            {/* 3. Today / Selected Date Due (Light Butter #FEF3C7) */}
             <div
               onClick={() => setCardFilter(cardFilter === 'today_due' ? 'all' : 'today_due')}
               className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'today_due' ? 'border-[#FCD34D] ring-2 ring-[#FEF3C7]/60 bg-[#FEF3C7] dark:bg-[#78350F]/30' : 'border-border/80 hover:border-[#FCD34D]'}`}
@@ -1369,15 +1389,11 @@ export function BodInternalPage() {
                     ? 'Today Due'
                     : datePreset === 'tomorrow'
                       ? 'Tomorrow Due'
-                      : datePreset === 'day_3'
-                        ? 'Day 3 Due'
-                        : datePreset === 'day_4'
-                          ? 'Day 4 Due'
-                          : datePreset === 'day_5'
-                            ? 'Day 5 Due'
-                            : datePreset === 'yesterday'
-                              ? 'Yesterday Due'
-                              : 'Period Due'}
+                      : datePreset === 'yesterday'
+                        ? 'Yesterday Due'
+                        : datePreset === 'month'
+                          ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} Due`
+                          : 'Period Due'}
                 </span>
                 <div className="p-1 bg-[#FEF3C7] text-[#B45309] dark:bg-[#78350F]/50 dark:text-[#FDE68A] rounded">
                   <Calendar size={12} className="text-[#D97706] dark:text-[#FBBF24]" />
@@ -1390,20 +1406,16 @@ export function BodInternalPage() {
                     ? 'Due today'
                     : datePreset === 'tomorrow'
                       ? 'Due tomorrow'
-                      : datePreset === 'day_3'
-                        ? 'Due Day 3'
-                        : datePreset === 'day_4'
-                          ? 'Due Day 4'
-                          : datePreset === 'day_5'
-                            ? 'Due Day 5'
-                            : datePreset === 'yesterday'
-                              ? 'Due yesterday'
-                              : 'Due in range'}
+                      : datePreset === 'yesterday'
+                        ? 'Due yesterday'
+                        : datePreset === 'month'
+                          ? `1–${getMonthEndDay(selectedMonth, selectedYear, new Date())} ${MONTH_NAMES[selectedMonth]}`
+                          : 'Due in range'}
                 </span>
               </div>
             </div>
 
-            {/* 3. Today / Selected Date Receipt */}
+            {/* 4. Today / Selected Date Receipt */}
             <div
               onClick={() => setCardFilter(cardFilter === 'total_intake' ? 'all' : 'total_intake')}
               className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'total_intake' ? 'border-primary/60 ring-2 ring-primary/20' : 'border-border/80 hover:border-primary/40'}`}
@@ -1416,13 +1428,9 @@ export function BodInternalPage() {
                       ? 'Yesterday Receipt'
                       : datePreset === 'tomorrow'
                         ? 'Tomorrow Receipt'
-                        : datePreset === 'day_3'
-                          ? 'Day 3 Receipt'
-                          : datePreset === 'day_4'
-                            ? 'Day 4 Receipt'
-                            : datePreset === 'day_5'
-                              ? 'Day 5 Receipt'
-                              : 'Period Receipt'}
+                        : datePreset === 'month'
+                          ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} Receipt`
+                          : 'Period Receipt'}
                 </span>
                 <div className="p-1 bg-primary/10 text-primary rounded">
                   <Layers size={12} />
@@ -1430,13 +1438,17 @@ export function BodInternalPage() {
               </div>
               <div className="flex items-baseline justify-between mt-1">
                 <span className="text-lg font-bold text-primary leading-none">{totalIntakeJobs}</span>
-                <span className="text-[8px] text-primary/80 truncate">Intake count</span>
+                <span className="text-[8px] text-primary/80 truncate">
+                  {datePreset === 'month'
+                    ? `1–${getMonthEndDay(selectedMonth, selectedYear, new Date())} ${MONTH_NAMES[selectedMonth]}`
+                    : 'Intake count'}
+                </span>
               </div>
             </div>
 
-            {/* 4. Date Filters Card */}
+            {/* 5. Date Filters Card */}
             <div
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs col-span-1 sm:col-span-2 lg:col-span-3 xl:col-span-3 min-h-[62px] ${isDateFilterActive ? 'border-primary/60 ring-2 ring-primary/20 bg-primary/[0.02]' : 'border-border/80 hover:border-primary/30'}`}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs col-span-1 sm:col-span-2 lg:col-span-3 xl:col-span-4 min-h-[62px] ${isDateFilterActive ? 'border-primary/60 ring-2 ring-primary/20 bg-primary/[0.02]' : 'border-border/80 hover:border-primary/30'}`}
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1 border-b border-border/50">
                 <div className="flex items-center gap-1.5">
@@ -1467,7 +1479,7 @@ export function BodInternalPage() {
                 )}
               </div>
 
-              {/* Preset buttons + Custom Date Picker */}
+              {/* Preset buttons + Month dropdown + Custom Date Picker */}
               <div className="flex flex-wrap items-center justify-between gap-1 pt-1">
                 <div className="flex items-center gap-1 flex-wrap">
                   {[
@@ -1475,11 +1487,6 @@ export function BodInternalPage() {
                     { id: 'yesterday', label: 'Yesterday' },
                     { id: 'today', label: 'Today' },
                     { id: 'tomorrow', label: 'Tomorrow' },
-                    { id: 'day_3', label: 'Day 3' },
-                    { id: 'day_4', label: 'Day 4' },
-                    { id: 'day_5', label: 'Day 5' },
-                    { id: 'month', label: 'Month' },
-                    { id: 'custom', label: 'Custom' },
                   ].map((p) => (
                     <button
                       key={p.id}
@@ -1493,6 +1500,172 @@ export function BodInternalPage() {
                       {p.label}
                     </button>
                   ))}
+
+                  <div className="relative" ref={monthMenuRef}>
+                    {(() => {
+                      const now = new Date()
+                      const activeEndDay = getMonthEndDay(selectedMonth, selectedYear, now)
+                      const isMonthActive = datePreset === 'month'
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setMonthMenuOpen((o) => !o)}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-semibold transition-all border cursor-pointer ${
+                              isMonthActive
+                                ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                                : 'bg-background/60 border-border/60 text-muted hover:text-text hover:bg-accent/50'
+                            }`}
+                            title="Filter by month & year (current month counts from day 1 up to today)"
+                          >
+                            <span>
+                              {isMonthActive
+                                ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} (1–${activeEndDay})`
+                                : 'Month'}
+                            </span>
+                            <ChevronDown
+                              size={10}
+                              className={`transition-transform duration-150 ${monthMenuOpen ? 'rotate-180' : ''}`}
+                            />
+                          </button>
+
+                          {monthMenuOpen && (
+                            <div className="absolute left-0 top-[calc(100%+6px)] w-[238px] bg-card border border-border/90 rounded-xl shadow-[0_12px_36px_-8px_rgba(0,0,0,0.22)] p-2 z-50 backdrop-blur-xl ring-1 ring-black/5">
+                              <div className="flex items-center justify-between gap-1 px-0.5 pb-1.5 mb-1.5 border-b border-border/60">
+                                <div className="inline-flex items-center bg-background/80 border border-border/70 rounded-lg px-0.5 py-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateYear(selectedYear - 1)}
+                                    className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                                    title="Previous year"
+                                  >
+                                    <ChevronLeft size={12} />
+                                  </button>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    maxLength={4}
+                                    value={yearInput}
+                                    onChange={(e) => {
+                                      const digits = e.target.value.replace(/\D/g, '').slice(0, 4)
+                                      setYearInput(digits)
+                                      if (digits.length === 4) {
+                                        const parsed = Number(digits)
+                                        if (parsed >= 2000 && parsed <= 2100) {
+                                          setSelectedYear(parsed)
+                                        }
+                                      }
+                                    }}
+                                    onBlur={() => {
+                                      const parsed = Number(yearInput)
+                                      if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
+                                        setSelectedYear(parsed)
+                                      } else {
+                                        setYearInput(String(selectedYear))
+                                      }
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        const parsed = Number(yearInput)
+                                        if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
+                                          setSelectedYear(parsed)
+                                        } else {
+                                          setYearInput(String(selectedYear))
+                                        }
+                                        e.currentTarget.blur()
+                                      } else if (e.key === 'ArrowUp') {
+                                        e.preventDefault()
+                                        updateYear(selectedYear + 1)
+                                      } else if (e.key === 'ArrowDown') {
+                                        e.preventDefault()
+                                        updateYear(selectedYear - 1)
+                                      }
+                                    }}
+                                    className="w-11 text-center bg-transparent border-0 text-[11px] font-bold text-text py-0.5 focus:outline-none focus:ring-0"
+                                    title="Type year or use < > buttons"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => updateYear(selectedYear + 1)}
+                                    className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                                    title="Next year"
+                                  >
+                                    <ChevronRight size={12} />
+                                  </button>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateYear(now.getFullYear())
+                                    setSelectedMonth(now.getMonth())
+                                    setDatePreset('month')
+                                    setMonthMenuOpen(false)
+                                  }}
+                                  className="text-[8px] font-semibold text-primary bg-primary/10 hover:bg-primary/20 px-1.5 py-0.5 rounded-full transition-colors cursor-pointer"
+                                  title="Jump to current month & year"
+                                >
+                                  This Month
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1">
+                                {MONTH_NAMES.map((mName, mIdx) => {
+                                  const isCurrentCalMonth =
+                                    selectedYear === now.getFullYear() && mIdx === now.getMonth()
+                                  const endDay = getMonthEndDay(mIdx, selectedYear, now)
+                                  const isSelected = isMonthActive && selectedMonth === mIdx
+                                  return (
+                                    <button
+                                      key={mName}
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedMonth(mIdx)
+                                        setDatePreset('month')
+                                        setMonthMenuOpen(false)
+                                      }}
+                                      className={`flex flex-col items-start px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                                        isSelected
+                                          ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                                          : 'bg-background/60 border-border/50 text-text hover:bg-accent/60 hover:border-primary/40'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between w-full">
+                                        <span className="text-[10px] font-bold leading-none">{mName}</span>
+                                        {isCurrentCalMonth && (
+                                          <span
+                                            className={`w-1.5 h-1.5 rounded-full ${
+                                              isSelected ? 'bg-primary-foreground' : 'bg-primary'
+                                            }`}
+                                          />
+                                        )}
+                                      </div>
+                                      <span
+                                        className={`text-[8px] mt-0.5 leading-none ${
+                                          isSelected ? 'text-primary-foreground/85' : 'text-muted'
+                                        }`}
+                                      >
+                                        1–{endDay}
+                                      </span>
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )
+                    })()}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setDatePreset('custom')}
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-semibold transition-all border ${datePreset === 'custom'
+                      ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                      : 'bg-background/60 border-border/60 text-muted hover:text-text hover:bg-accent/50'
+                      }`}
+                  >
+                    Custom
+                  </button>
                 </div>
 
                 {datePreset === 'custom' && (
@@ -1520,7 +1693,254 @@ export function BodInternalPage() {
               </div>
             </div>
 
-            {/* 5. Completed: subdivided into Ahead, On Time, and Delay */}
+            {/* 6. Total Jobs (placed next to Date Filters) */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'total_all' || cardFilter === 'all' ? 'all' : 'total_all')}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${(cardFilter === 'total_all' || (cardFilter === 'all' && hasActiveFilters)) ? 'border-primary/60 ring-2 ring-primary/20' : 'border-border/80 hover:border-primary/40'}`}
+              title="Show all jobs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[9px] font-bold text-primary uppercase tracking-wider truncate">Total</span>
+                <div className="p-1 bg-primary/10 text-primary rounded">
+                  <Layers size={12} />
+                </div>
+              </div>
+              <div className="flex items-baseline justify-between mt-1">
+                <span className="text-lg font-bold text-text leading-none">{totalJobs}</span>
+                <span className="text-[8px] text-primary/80 truncate">All jobs</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Row 2: Workflow Stages */}
+        <div>
+          <div className="flex items-center justify-between mb-1 px-0.5">
+            <span className="text-[10px] font-bold tracking-wider uppercase text-muted flex items-center gap-1.5">
+              <Layers size={12} className="text-primary" />
+              Workflow Stages
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-9 gap-2">
+            {/* 1. Add Job Stage */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'add_job_all' ? 'all' : 'add_job_all')}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'add_job_all' ? 'border-blue-400 ring-2 ring-blue-300/40 dark:bg-blue-950/40' : 'border-border/80 hover:border-blue-500/40'}`}
+              title="Jobs fetched from FTP awaiting CSV match"
+            >
+              <div className="flex items-center justify-between pb-1 border-b border-border/50">
+                <div className="flex items-center gap-1">
+                  <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded">
+                    <FileText size={11} />
+                  </div>
+                  <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider truncate">Add Job</span>
+                </div>
+              </div>
+              <div className="flex items-baseline justify-between mt-1 pt-0.5">
+                <span className="text-lg font-bold text-text leading-none">{addJobTotal}</span>
+                <span className="text-[8px] text-blue-600/80 dark:text-blue-400/80 truncate">Awaiting CSV</span>
+              </div>
+            </div>
+
+            {/* Container for Job Analysis, Production & QC */}
+            <div className="col-span-1 sm:col-span-2 lg:col-span-3 xl:col-span-4 grid grid-cols-1 sm:grid-cols-3 gap-2 min-w-0">
+              {/* 2. Job Analysis */}
+              <div
+                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('analysis') || cardFilter.startsWith('fresh') ? 'border-cyan-500/60 ring-2 ring-cyan-500/20' : 'border-border/80 hover:border-cyan-500/30'}`}
+              >
+                <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
+                  <div
+                    onClick={() => setCardFilter(cardFilter === 'analysis_all' ? 'all' : 'analysis_all')}
+                    className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
+                    title="Show all Job Analysis jobs"
+                  >
+                    <div className="p-0.5 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 rounded group-hover/title:bg-cyan-500/20 transition-colors shrink-0">
+                      <Plus size={11} />
+                    </div>
+                    <span className="text-[9px] font-bold text-cyan-600 dark:text-cyan-400 uppercase tracking-wider group-hover/title:underline truncate">Job Analysis</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'analysis_all' ? 'all' : 'analysis_all')}
+                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'analysis_all' ? 'bg-cyan-600 text-white' : 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20'}`}
+                    title="Show all Job Analysis jobs"
+                  >
+                    Total {analysisTotal}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 pt-1 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'analysis_previous' ? 'all' : 'analysis_previous')}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'analysis_previous' ? 'bg-cyan-500/10 border-cyan-500/40 ring-1 ring-cyan-500/30' : 'bg-background/60 border-border/60 hover:border-cyan-500/30 hover:bg-accent/40'}`}
+                    title="Job Analysis jobs added in previous days"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-cyan-600/80 dark:text-cyan-400/80 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-cyan-400/60 shrink-0"></span>
+                        Backlog
+                      </span>
+                      <span className="text-xs font-bold text-text shrink-0">{analysisPreviousJobs}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'analysis_today' ? 'all' : 'analysis_today')}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'analysis_today' ? 'bg-cyan-500/10 border-cyan-500/40 ring-1 ring-cyan-500/30' : 'bg-background/60 border-border/60 hover:border-cyan-500/30 hover:bg-accent/40'}`}
+                    title="Job Analysis jobs added today"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-cyan-600 dark:text-cyan-400 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-cyan-500 animate-pulse shrink-0"></span>
+                        Today
+                      </span>
+                      <span className="text-xs font-bold text-text shrink-0">{analysisTodayJobs}</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Production: subdivided into YTS and In Progress */}
+              <div
+                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('prod_') ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-border/80 hover:border-purple-500/30'}`}
+              >
+                <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
+                  <div
+                    onClick={() => setCardFilter(cardFilter === 'prod_all' ? 'all' : 'prod_all')}
+                    className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
+                    title="Show all Production jobs"
+                  >
+                    <div className="p-0.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded group-hover/title:bg-purple-500/20 transition-colors shrink-0">
+                      <RefreshCw size={11} />
+                    </div>
+                    <span className="text-[9px] font-bold text-purple-600 dark:text-purple-400 uppercase tracking-wider group-hover/title:underline truncate">Production</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'prod_all' ? 'all' : 'prod_all')}
+                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'prod_all' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20'}`}
+                    title="Show all Production jobs"
+                  >
+                    Total {prodTotal}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 pt-1 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'prod_yts' ? 'all' : 'prod_yts')}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'prod_yts' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
+                    title="Assigned, pending PDF download"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 dark:text-amber-400 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
+                        YTS
+                      </span>
+                      <span className="text-xs font-bold text-text shrink-0">{prodYtsJobs}</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'prod_in_progress' ? 'all' : 'prod_in_progress')}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'prod_in_progress' ? 'bg-purple-500/10 border-purple-500/40 ring-1 ring-purple-500/30' : 'bg-background/60 border-border/60 hover:border-purple-500/30 hover:bg-accent/40'}`}
+                    title="Work started, PDF downloaded"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-purple-600 dark:text-purple-400 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse shrink-0"></span>
+                        IN PROGRESS
+                      </span>
+                      <span className="text-xs font-bold text-text shrink-0">{prodInProgressJobs}</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* 4. QC: subdivided into YTS and In Progress */}
+              <div
+                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('qc_') ? 'border-blue-500/60 ring-2 ring-blue-500/20' : 'border-border/80 hover:border-blue-500/30'}`}
+              >
+                <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
+                  <div
+                    onClick={() => setCardFilter(cardFilter === 'qc_all' ? 'all' : 'qc_all')}
+                    className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
+                    title="Show all QC jobs"
+                  >
+                    <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded group-hover/title:bg-blue-500/20 transition-colors shrink-0">
+                      <CheckCircle2 size={11} />
+                    </div>
+                    <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider group-hover/title:underline truncate">QC</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'qc_all' ? 'all' : 'qc_all')}
+                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'qc_all' ? 'bg-blue-600 text-white' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20'}`}
+                    title="Show all QC jobs"
+                  >
+                    Total {qcTotal}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 pt-1 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'qc_yts' ? 'all' : 'qc_yts')}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'qc_yts' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
+                    title="Unassigned in QC"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 dark:text-amber-400 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
+                        YTS
+                      </span>
+                      <span className="text-xs font-bold text-text shrink-0">{qcYtsJobs}</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'qc_in_progress' ? 'all' : 'qc_in_progress')}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'qc_in_progress' ? 'bg-blue-500/10 border-blue-500/40 ring-1 ring-blue-500/30' : 'bg-background/60 border-border/60 hover:border-blue-500/30 hover:bg-accent/40'}`}
+                    title="Assigned in QC"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-blue-600 dark:text-blue-400 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0"></span>
+                        IN PROGRESS
+                      </span>
+                      <span className="text-xs font-bold text-text shrink-0">{qcInProgressJobs}</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* 5. Ready to Dispatch (Soft Emerald #D1FAE5) */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'ready_to_dispatch' ? 'all' : 'ready_to_dispatch')}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 sm:col-span-2 lg:col-span-2 xl:col-span-2 min-h-[62px] ${cardFilter === 'ready_to_dispatch' ? 'border-[#6EE7B7] ring-2 ring-[#D1FAE5]/60 bg-[#D1FAE5] dark:bg-[#064E3B]/30' : 'border-border/80 hover:border-[#6EE7B7]'}`}
+            >
+              <div className="flex items-center justify-between pb-1 border-b border-border/50">
+                <div className="flex items-center gap-1">
+                  <div className="p-0.5 bg-[#D1FAE5] text-[#047857] dark:bg-[#064E3B]/50 dark:text-[#A7F3D0] rounded">
+                    <Send size={11} className="text-[#059669] dark:text-[#6EE7B7]" />
+                  </div>
+                  <span className="text-[9px] font-bold text-[#065F46] dark:text-[#A7F3D0] uppercase tracking-wider">Ready to Dispatch</span>
+                </div>
+                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-[#D1FAE5] text-[#065F46] dark:bg-[#064E3B]/50 dark:text-[#A7F3D0]">
+                  Total {dispatchTotal}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between mt-1 pt-0.5">
+                <span className="text-lg font-bold text-[#064E3B] dark:text-[#ECFDF5] leading-none">{dispatchTotal}</span>
+                <span className="text-[8px] text-[#047857]/80 dark:text-[#A7F3D0]/80 truncate">Awaiting FTP Delivery</span>
+              </div>
+            </div>
+
+            {/* 6. Dispatched (placed next to Ready to Dispatch): subdivided into Ahead, On Time, and Delay */}
             <div
               className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 sm:col-span-2 lg:col-span-2 xl:col-span-2 min-h-[62px] ${(cardFilter === 'completed' || cardFilter.startsWith('completed_')) ? 'border-emerald-500/60 ring-2 ring-emerald-500/20' : 'border-border/80 hover:border-emerald-500/30'}`}
             >
@@ -1595,256 +2015,7 @@ export function BodInternalPage() {
           </div>
         </div>
 
-        {/* Row 2: Workflow Stages */}
-        <div>
-          <div className="flex items-center justify-between mb-1 px-0.5">
-            <span className="text-[10px] font-bold tracking-wider uppercase text-muted flex items-center gap-1.5">
-              <Layers size={12} className="text-primary" />
-              Workflow Stages
-            </span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-2">
-            {/* 1. Total Jobs (Spans 1 col, under Overdue) */}
-            <div
-              onClick={() => setCardFilter(cardFilter === 'total_all' || cardFilter === 'all' ? 'all' : 'total_all')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${(cardFilter === 'total_all' || (cardFilter === 'all' && hasActiveFilters)) ? 'border-primary/60 ring-2 ring-primary/20' : 'border-border/80 hover:border-primary/40'}`}
-              title="Show all jobs"
-            >
-              <div className="flex items-center justify-between pb-1 border-b border-border/50">
-                <div className="flex items-center gap-1">
-                  <div className="p-0.5 bg-primary/10 text-primary rounded">
-                    <Layers size={11} />
-                  </div>
-                  <span className="text-[9px] font-bold text-primary uppercase tracking-wider truncate">Total</span>
-                </div>
-              </div>
-              <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                <span className="text-lg font-bold text-text leading-none">{totalJobs}</span>
-                <span className="text-[8px] text-primary/80 truncate">All jobs</span>
-              </div>
-            </div>
-
-            {/* 2. Add Job Stage (Spans 1 col, under Today Due) */}
-            <div
-              onClick={() => setCardFilter(cardFilter === 'add_job_all' ? 'all' : 'add_job_all')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'add_job_all' ? 'border-blue-400 ring-2 ring-blue-300/40 dark:bg-blue-950/40' : 'border-border/80 hover:border-blue-500/40'}`}
-              title="Jobs fetched from FTP awaiting CSV match"
-            >
-              <div className="flex items-center justify-between pb-1 border-b border-border/50">
-                <div className="flex items-center gap-1">
-                  <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded">
-                    <FileText size={11} />
-                  </div>
-                  <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider truncate">Add Job</span>
-                </div>
-              </div>
-              <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                <span className="text-lg font-bold text-text leading-none">{addJobTotal}</span>
-                <span className="text-[8px] text-blue-600/80 dark:text-blue-400/80 truncate">Awaiting CSV</span>
-              </div>
-            </div>
-
-            {/* 3. Job Analysis (Spans 1 col, under Today Receipt) */}
-            <div
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter.startsWith('analysis') || cardFilter.startsWith('fresh') ? 'border-cyan-500/60 ring-2 ring-cyan-500/20' : 'border-border/80 hover:border-cyan-500/30'}`}
-            >
-              <div className="flex items-center justify-between pb-1 border-b border-border/50">
-                <div
-                  onClick={() => setCardFilter(cardFilter === 'analysis_all' ? 'all' : 'analysis_all')}
-                  className="flex items-center gap-1 cursor-pointer select-none group/title"
-                  title="Show all Job Analysis jobs"
-                >
-                  <div className="p-0.5 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 rounded group-hover/title:bg-cyan-500/20 transition-colors">
-                    <Plus size={11} />
-                  </div>
-                  <span className="text-[9px] font-bold text-cyan-600 dark:text-cyan-400 uppercase tracking-wider group-hover/title:underline truncate">Job Analysis</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCardFilter(cardFilter === 'analysis_all' ? 'all' : 'analysis_all')}
-                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 ${cardFilter === 'analysis_all' ? 'bg-cyan-600 text-white' : 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20'}`}
-                  title="Show all Job Analysis jobs"
-                >
-                  Total {analysisTotal}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setCardFilter(cardFilter === 'analysis_previous' ? 'all' : 'analysis_previous')}
-                  className={`px-2 py-1 rounded text-left transition-all border ${cardFilter === 'analysis_previous' ? 'bg-cyan-500/10 border-cyan-500/40 ring-1 ring-cyan-500/30' : 'bg-background/60 border-border/60 hover:border-cyan-500/30 hover:bg-accent/40'}`}
-                  title="Job Analysis jobs added in previous days"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[8px] font-bold uppercase tracking-wider text-cyan-600/80 dark:text-cyan-400/80 flex items-center gap-1 truncate">
-                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400/60 shrink-0"></span>
-                      Backlog
-                    </span>
-                    <span className="text-xs font-bold text-text shrink-0">{analysisPreviousJobs}</span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCardFilter(cardFilter === 'analysis_today' ? 'all' : 'analysis_today')}
-                  className={`px-2 py-1 rounded text-left transition-all border ${cardFilter === 'analysis_today' ? 'bg-cyan-500/10 border-cyan-500/40 ring-1 ring-cyan-500/30' : 'bg-background/60 border-border/60 hover:border-cyan-500/30 hover:bg-accent/40'}`}
-                  title="Job Analysis jobs added today"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[8px] font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 flex items-center gap-1 truncate">
-                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-500 animate-pulse shrink-0"></span>
-                      Today
-                    </span>
-                    <span className="text-xs font-bold text-text shrink-0">{analysisTodayJobs}</span>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* Container for Production & QC: exactly spanning 3 cols to align under Date Filters (cols 4, 5, 6) */}
-            <div className="col-span-1 sm:col-span-2 lg:col-span-2 xl:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-              {/* 4. Production: subdivided into YTS and In Progress */}
-              <div
-                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('prod_') ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-border/80 hover:border-purple-500/30'}`}
-              >
-                <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
-                  <div
-                    onClick={() => setCardFilter(cardFilter === 'prod_all' ? 'all' : 'prod_all')}
-                    className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
-                    title="Show all Production jobs"
-                  >
-                    <div className="p-0.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded group-hover/title:bg-purple-500/20 transition-colors shrink-0">
-                      <RefreshCw size={11} />
-                    </div>
-                    <span className="text-[9px] font-bold text-purple-600 dark:text-purple-400 uppercase tracking-wider group-hover/title:underline truncate">Production</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'prod_all' ? 'all' : 'prod_all')}
-                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'prod_all' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20'}`}
-                    title="Show all Production jobs"
-                  >
-                    Total {prodTotal}
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1 pt-1 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'prod_yts' ? 'all' : 'prod_yts')}
-                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'prod_yts' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
-                    title="Assigned, pending PDF download"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 dark:text-amber-400 flex items-center gap-0.5 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
-                        YTS
-                      </span>
-                      <span className="text-xs font-bold text-text shrink-0">{prodYtsJobs}</span>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'prod_in_progress' ? 'all' : 'prod_in_progress')}
-                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'prod_in_progress' ? 'bg-purple-500/10 border-purple-500/40 ring-1 ring-purple-500/30' : 'bg-background/60 border-border/60 hover:border-purple-500/30 hover:bg-accent/40'}`}
-                    title="Work started, PDF downloaded"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-purple-600 dark:text-purple-400 flex items-center gap-0.5 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse shrink-0"></span>
-                        IN PROGRESS
-                      </span>
-                      <span className="text-xs font-bold text-text shrink-0">{prodInProgressJobs}</span>
-                    </div>
-                  </button>
-                </div>
-              </div>
-
-              {/* 5. QC: subdivided into YTS and In Progress */}
-              <div
-                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('qc_') ? 'border-blue-500/60 ring-2 ring-blue-500/20' : 'border-border/80 hover:border-blue-500/30'}`}
-              >
-                <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
-                  <div
-                    onClick={() => setCardFilter(cardFilter === 'qc_all' ? 'all' : 'qc_all')}
-                    className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
-                    title="Show all QC jobs"
-                  >
-                    <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded group-hover/title:bg-blue-500/20 transition-colors shrink-0">
-                      <CheckCircle2 size={11} />
-                    </div>
-                    <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider group-hover/title:underline truncate">QC</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'qc_all' ? 'all' : 'qc_all')}
-                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'qc_all' ? 'bg-blue-600 text-white' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20'}`}
-                    title="Show all QC jobs"
-                  >
-                    Total {qcTotal}
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1 pt-1 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'qc_yts' ? 'all' : 'qc_yts')}
-                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'qc_yts' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
-                    title="Unassigned in QC"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 dark:text-amber-400 flex items-center gap-0.5 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
-                        YTS
-                      </span>
-                      <span className="text-xs font-bold text-text shrink-0">{qcYtsJobs}</span>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setCardFilter(cardFilter === 'qc_in_progress' ? 'all' : 'qc_in_progress')}
-                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'qc_in_progress' ? 'bg-blue-500/10 border-blue-500/40 ring-1 ring-blue-500/30' : 'bg-background/60 border-border/60 hover:border-blue-500/30 hover:bg-accent/40'}`}
-                    title="Assigned in QC"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-blue-600 dark:text-blue-400 flex items-center gap-0.5 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0"></span>
-                        IN PROGRESS
-                      </span>
-                      <span className="text-xs font-bold text-text shrink-0">{qcInProgressJobs}</span>
-                    </div>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* 6. Ready to Dispatch (Aligns under Dispatched = 2 cols, Soft Emerald #D1FAE5) */}
-            <div
-              onClick={() => setCardFilter(cardFilter === 'ready_to_dispatch' ? 'all' : 'ready_to_dispatch')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 sm:col-span-1 lg:col-span-1 xl:col-span-2 min-h-[62px] ${cardFilter === 'ready_to_dispatch' ? 'border-[#6EE7B7] ring-2 ring-[#D1FAE5]/60 bg-[#D1FAE5] dark:bg-[#064E3B]/30' : 'border-border/80 hover:border-[#6EE7B7]'}`}
-            >
-              <div className="flex items-center justify-between pb-1 border-b border-border/50">
-                <div className="flex items-center gap-1">
-                  <div className="p-0.5 bg-[#D1FAE5] text-[#047857] dark:bg-[#064E3B]/50 dark:text-[#A7F3D0] rounded">
-                    <Send size={11} className="text-[#059669] dark:text-[#6EE7B7]" />
-                  </div>
-                  <span className="text-[9px] font-bold text-[#065F46] dark:text-[#A7F3D0] uppercase tracking-wider">Ready to Dispatch</span>
-                </div>
-                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-[#D1FAE5] text-[#065F46] dark:bg-[#064E3B]/50 dark:text-[#A7F3D0]">
-                  Total {dispatchTotal}
-                </span>
-              </div>
-              <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                <span className="text-lg font-bold text-[#064E3B] dark:text-[#ECFDF5] leading-none">{dispatchTotal}</span>
-                <span className="text-[8px] text-[#047857]/80 dark:text-[#A7F3D0]/80 truncate">Awaiting FTP Delivery</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Row 3: Special Status & Priority (Fastrack, Hold, Support, Reopen) */}
+        {/* Row 3: Special Status & Priority (Hold, Support, Revise) */}
         <div>
           <div className="flex items-center justify-between mb-1 px-0.5">
             <span className="text-[10px] font-bold tracking-wider uppercase text-muted flex items-center gap-1.5">
@@ -1852,29 +2023,8 @@ export function BodInternalPage() {
               Special Attention & Status
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-            {/* 1. Fastrack */}
-            <div
-              onClick={() => setCardFilter(cardFilter === 'fastrack' ? 'all' : 'fastrack')}
-              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'fastrack' ? 'border-amber-500/60 ring-2 ring-amber-500/20 bg-amber-500/[0.04]' : 'border-border/80 hover:border-amber-500/40'}`}
-              title="Click to view all active Fastrack jobs"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg">
-                  <Zap size={16} className="fill-amber-500 text-amber-500" />
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Fastrack</span>
-                  <span className="text-[9px] text-muted">Priority Delivery Required</span>
-                </div>
-              </div>
-              <div className="text-right">
-                <span className="text-xl font-bold text-amber-600 dark:text-amber-400 leading-none">{fastrackJobsCount}</span>
-                <span className="text-[9px] text-amber-600/80 dark:text-amber-400/80 block mt-0.5">Active</span>
-              </div>
-            </div>
-
-            {/* 2. Hold */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {/* 1. Hold */}
             <div
               onClick={() => setCardFilter(cardFilter === 'hold' ? 'all' : 'hold')}
               className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'hold' ? 'border-sky-400 ring-2 ring-sky-300/40 dark:bg-sky-950/30' : 'border-border/80 hover:border-sky-300'}`}
@@ -3023,6 +3173,7 @@ export function BodInternalPage() {
                   const hasHistory = targetJob ? Boolean(targetJob.has_history_csv) : true;
                   const hasAce = targetJob ? Boolean(targetJob.has_ace || targetJob.ace_report_filepath) : true;
                   const hasEpubcheck = targetJob ? Boolean(targetJob.has_epubcheck || targetJob.epubcheck_report_filepath) : true;
+                  const hasCssReport = targetJob ? Boolean(targetJob.has_css_report || targetJob.css_report_filepath) : false;
                   const isReady = hasEpub && hasHistory && hasAce && hasEpubcheck;
 
                   return (
@@ -3052,6 +3203,12 @@ export function BodInternalPage() {
                         <li className="flex items-center gap-1.5">
                           {hasEpubcheck ? <CheckCircle2 size={12} className="text-emerald-500 shrink-0" /> : <XCircle size={12} className="text-rose-500 shrink-0" />}
                           <span className={hasEpubcheck ? "text-foreground" : "text-rose-500 font-medium"}>EPUBCheck validation log</span>
+                        </li>
+                        <li className="flex items-center gap-1.5">
+                          {hasCssReport ? <CheckCircle2 size={12} className="text-emerald-500 shrink-0" /> : <CheckCircle2 size={12} className="text-muted shrink-0" />}
+                          <span className={hasCssReport ? "text-foreground" : "text-muted"}>
+                            CSS Match HTML report {!hasCssReport && '(optional / if generated)'}
+                          </span>
                         </li>
                       </ul>
                     </div>

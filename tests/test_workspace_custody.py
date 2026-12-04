@@ -554,6 +554,34 @@ def test_direct_stage_group_move_mixed_statuses(world, as_user, mails):
     assert r.json()["results"][0]["status"] == "skipped"
 
 
+def test_direct_stage_assignee_moves_own_chapters(world, as_user, mails):
+    _make_direct(world)
+    db = world["db"]
+    mine = [StageDetail(client="CUP", project="P1", chapters=f"2{i}", stage_name="Copyediting", workflow="WF",
+                        stage_status="In-progress", custody_status="in_progress", assignee_name="ce_priya") for i in range(3)]
+    db.add_all(mine)
+    for r in mine:
+        db.add(ChapterInfo(client="CUP", project="P1", chapters=r.chapters, workflow="WF", stage_name="Copyediting", status="In-progress"))
+    db.commit()
+    emp, other = as_user(world["emp"]), as_user(world["emp2"])
+    # someone else can't move Priya's chapters
+    assert other.post(f"/api/v2/workspace/tasks/{mine[0].id}/move-next", json={}).status_code == 403
+    # Priya moves one, then the rest as a group with an edited email (stage owner copied)
+    assert emp.post(f"/api/v2/workspace/tasks/{mine[0].id}/move-next", json={"notify": False}).status_code == 200
+    mails.clear()
+    r = emp.post("/api/v2/workspace/tasks/bulk", json={"action": "move_next", "task_ids": [mine[1].id, mine[2].id, world["task"].id],
+                                                       "email": {"to": ["ts@example.com"], "subject": "MA done", "body": "{chapter_table}"}})
+    res = {x["task_id"]: x["status"] for x in r.json()["results"]}
+    assert res[mine[1].id] == "ok" and res[mine[2].id] == "ok"
+    assert res[world["task"].id] == "forbidden"                      # not hers (unassigned)
+    assert len(mails) == 1 and "ce_lead@example.com" in (mails[0]["cc_emails"] or [])
+
+
+def test_employee_cannot_move_in_worker_qa_stage(world, as_user):
+    ids = _rows(world, 1, "in_progress", "ce_priya")
+    assert as_user(world["emp"]).post(f"/api/v2/workspace/tasks/{ids[0]}/move-next", json={}).status_code == 403
+
+
 def test_non_direct_stage_still_needs_ready_to_move(world, as_user):
     t = world["task"].id
     r = as_user(world["lead"]).post(f"/api/v2/workspace/tasks/{t}/move-next", json={})
@@ -573,6 +601,25 @@ def test_legacy_row_without_qa_is_reviewed_by_owner(world, as_user):
     as_user(world["emp"]).post(f"/api/v2/workspace/tasks/{ids[0]}/handback", json={"notes": "Done, all clean now.", "checklist_confirmed": True})
     assert as_user(world["emp2"]).post(f"/api/v2/workspace/tasks/{ids[0]}/review", json={"decision": "approve"}).status_code == 403
     assert as_user(world["lead"]).post(f"/api/v2/workspace/tasks/{ids[0]}/review", json={"decision": "approve"}).status_code == 200
+
+
+def test_bulk_files_follow_chapter_rights(world, as_user):
+    from app.domains.projects.models import Project
+    db = world["db"]
+    p = Project(project_code="P1", project_title="Book P1", client_name="CUP")
+    db.add(p)
+    db.commit()
+    ch = db.query(ChapterInfo).filter(ChapterInfo.chapters == "Ch01").first()
+    lead, emp, other = as_user(world["lead"]), as_user(world["emp"]), as_user(world["emp2"])
+    # stage owner may change the chapter's files; the employees may not (not theirs yet)
+    assert ch.id in lead.get(f"/api/v2/workspace/projects/{p.id}/tasks").json()["writable_chapter_ids"]
+    assert emp.get(f"/api/v2/workspace/projects/{p.id}/tasks").json()["writable_chapter_ids"] == []
+    lead.post(f"/api/v2/workspace/tasks/{world['task'].id}/assign", json={"assignee": "ce_priya", "qa_assignee": "ce_lead", "notify": False})
+    assert ch.id in emp.get(f"/api/v2/workspace/projects/{p.id}/tasks").json()["writable_chapter_ids"]
+    # bulk download: someone who can't open the chapter gets 403, not its files
+    body = {"chapter_ids": [ch.id], "categories": ["Manuscript"]}
+    assert other.post(f"/api/v2/projects/{p.id}/bulk-download", json=body).status_code == 403
+    assert other.get(f"/api/v2/projects/{p.id}/bulk-files-summary").json()["chapters"] == []
 
 
 def test_project_tasks_lists_current_stage_rows(world, as_user):

@@ -452,6 +452,43 @@ describe("WorkspacePage", () => {
     expect(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Move to next stage \(2\)/ })).toBeEnabled();
   });
 
+  it("group move across two stages asks which stage to move and moves only that one", async () => {
+    const le = [1, 2].map((n) => makeItem({ chapters: `LE ${n}`, stage_name: "Copyediting", custody_status: "qa_approved", chapter_id: 900 + n }));
+    const ts = [3].map((n) => makeItem({ chapters: `TS ${n}`, stage_name: "Typesetting", custody_status: "qa_approved", chapter_id: 900 + n }));
+    api.getDashboard.mockResolvedValue(leadDashboard([...le, ...ts], { role: "manager", stages: [stage("Copyediting"), stage("Typesetting")] }));
+    api.bulk.mockResolvedValue({ results: le.map((x) => ({ task_id: x.id, status: "ok", message: null, item: { ...x, custody_status: "transitioned" } })) });
+    chaptersMock.getBulkTransitionConfig.mockResolvedValue({ has_config: true, to: ["next@example.com"], cc: [], subject: "s", body: "b", chapters: [] });
+    renderAt("/workspace?tab=queue&stage=Copyediting");
+    await screen.findByRole("checkbox", { name: "Select LE 1" });
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Stage" }), "all");
+    for (const x of [...le, ...ts]) await userEvent.click(await screen.findByRole("checkbox", { name: `Select ${x.chapters}` }));
+    await userEvent.click(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Move to next stage \(3\)/ }));
+    const chooser = await screen.findByRole("dialog", { name: /Move one stage at a time/ });
+    await userEvent.click(within(chooser).getByRole("button", { name: /Copyediting.*2 chapters/ }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByLabelText("To")).toHaveValue("next@example.com"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Move 2 chapters" }));
+    await waitFor(() => expect(api.bulk).toHaveBeenCalledWith(expect.objectContaining({ action: "move_next", task_ids: le.map((x) => x.id) })));
+  });
+
+  it("an employee moves their own direct-move chapters from My workspace", async () => {
+    const mine = [1, 2].map((n) => makeItem({ chapters: `MA ${n}`, stage_name: "Manuscript Analysis", custody_status: "in_progress",
+      assignee_name: "priya.nair", direct_move: true, chapter_id: 950 + n, next_stage: "Language Editing" }));
+    api.getDashboard.mockResolvedValue(employeeDashboard(mine));
+    api.bulk.mockResolvedValue({ results: mine.map((x) => ({ task_id: x.id, status: "ok", message: null, item: { ...x, custody_status: "transitioned" } })) });
+    chaptersMock.getBulkTransitionConfig.mockResolvedValue({ has_config: true, to: ["le@example.com"], cc: [], subject: "s", body: "b", chapters: [] });
+    renderAt();
+    const section = (await screen.findByRole("heading", { name: /In stage — yours to move on/ })).closest("section") as HTMLElement;
+    expect(within(section).getAllByRole("button", { name: /Move to Language Editing/ })).toHaveLength(2);
+    expect(screen.queryByRole("heading", { name: /^In progress/ })).toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "Select all (2)" }));
+    await userEvent.click(within(section).getByRole("button", { name: "Move to next stage (2)" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByLabelText("To")).toHaveValue("le@example.com"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Move 2 chapters" }));
+    await waitFor(() => expect(api.bulk).toHaveBeenCalledWith(expect.objectContaining({ action: "move_next", task_ids: mine.map((x) => x.id) })));
+  });
+
   it("caps the group assign due date at the stage due", async () => {
     const a = makeItem({ chapters: "Ch01 Introduction", stage_due_date: "2099-01-02" });
     api.getDashboard.mockResolvedValue(leadDashboard([a]));

@@ -1504,6 +1504,7 @@ class ProjectTasksResponse(BaseModel):
     tasks: list[ProjectTaskRow] = []
     people: dict[str, list[ChapterTaskPerson]] = {}   # stage -> assignable people (only stages the viewer manages)
     owners: dict[str, str | None] = {}                # stage -> stage owner display name
+    writable_chapter_ids: list[int] = []              # chapters whose files the viewer may change (Bulk Upload)
 
 
 class WorkspaceStats(BaseModel):

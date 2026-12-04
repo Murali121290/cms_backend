@@ -1,15 +1,20 @@
 import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 
+import { getApiErrorMessage } from "@/api/client";
 import { cn } from "@/utils/cn";
 
+import { workspaceApi } from "../api";
 import { Hero, StatCards } from "../components/Header";
 import { EmptyBox } from "../components/Primitives";
 import { TaskCard } from "../components/TaskCard";
-import { TONE_CLASSES, type Tone } from "../constants";
-import type { UserWorkspaceData } from "../types";
+import { DASHBOARD_QUERY_KEY, TONE_CLASSES, type Tone } from "../constants";
+import { BulkMoveModal } from "../modals/BulkMoveModal";
+import type { BulkRequest, UserWorkspaceData, WorkspaceItem } from "../types";
 import { isLate, isOpen } from "../utils/dates";
 import { byUrgency, pagesOf, uniqueSorted } from "../utils/items";
-import { isQaOf } from "../utils/moves";
+import { canMoveDirect, isQaOf } from "../utils/moves";
 import { useWorkspaceUi } from "../WorkspaceContext";
 
 interface Props {
@@ -31,6 +36,67 @@ function Section({ title, tone, children, count }: { title: string; tone: Tone; 
   );
 }
 
+/** My chapters in direct-move stages: tick them (or Select all) and move them to the next stage in one go. */
+function DirectMoves({ items, showStage }: { items: WorkspaceItem[]; showStage: boolean }) {
+  const ui = useWorkspaceUi();
+  const qc = useQueryClient();
+  const [sel, setSel] = useState<Set<number>>(new Set());
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const chosen = items.filter((i) => sel.has(i.id));
+  const allOn = items.length > 0 && items.every((i) => sel.has(i.id));
+  const toggle = (id: number, on: boolean) => setSel((s) => { const n = new Set(s); if (on) n.add(id); else n.delete(id); return n; });
+
+  const run = async (extra: Partial<BulkRequest>) => {
+    const ids = extra.task_ids ?? chosen.map((i) => i.id);
+    setOpen(false);
+    setBusy(true);
+    try {
+      const res = await workspaceApi.bulk({ action: "move_next", notify: true, ...extra, task_ids: ids });
+      const ok = res.results.filter((r) => r.status === "ok").length;
+      const failed = res.results.length - ok;
+      if (failed) toast.warning(`${ok} moved. ${failed} not moved — refresh and try again.`);
+      else toast.success(`${ok} chapter${ok === 1 ? "" : "s"} moved to the next stage.`);
+      setSel((s) => new Set([...s].filter((id) => !ids.includes(id))));
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, "The move failed."));
+    } finally {
+      setBusy(false);
+      void qc.invalidateQueries({ queryKey: [DASHBOARD_QUERY_KEY] });
+    }
+  };
+
+  return (
+    <>
+      <p className="mb-2 text-xs text-muted">Direct-move stages (no QA): when the work is done, move them to the next stage yourself.</p>
+      <div className="mb-2.5 flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => setSel(allOn ? new Set() : new Set(items.map((i) => i.id)))} className="rounded-lg border border-border bg-card px-3 py-1 text-xs font-medium text-text hover:bg-background">
+          {allOn ? "Clear selection" : `Select all (${items.length})`}
+        </button>
+        {chosen.length > 0 && (
+          <button type="button" disabled={busy} onClick={() => setOpen(true)} className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50">
+            {busy ? "Moving…" : `Move to next stage (${chosen.length})`}
+          </button>
+        )}
+      </div>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-2.5">
+        {items.map((i) => (
+          <TaskCard key={i.id} item={i} showStage={showStage} selected={sel.has(i.id)} onToggle={(on) => toggle(i.id, on)} />
+        ))}
+      </div>
+      {open && (
+        <BulkMoveModal
+          items={chosen}
+          nameOf={ui.nameOf}
+          isEligible={(a, i) => a === "move_next" && canMoveDirect(i, { viewer: ui.viewer, canManage: false })}
+          onClose={() => setOpen(false)}
+          onConfirm={(extra) => void run(extra)}
+        />
+      )}
+    </>
+  );
+}
+
 export function EmployeeView({ data, viewerName, subtitle }: Props) {
   const [stage, setStage] = useState("all");
   const stages = useMemo(() => uniqueSorted(data.assignments.map((a) => a.stage_name)), [data.assignments]);
@@ -39,7 +105,9 @@ export function EmployeeView({ data, viewerName, subtitle }: Props) {
   const ui = useWorkspaceUi();
   // Chapters handed to me as their QA person come in the same list; my own work is where I'm the worker.
   const toQa = mine.filter((i) => isOpen(i) && i.custody_status === "returned_for_review" && isQaOf(i, ui.viewer) && i.assignee_name !== ui.viewer).sort(byUrgency);
-  const open = mine.filter((i) => isOpen(i) && !toQa.includes(i));
+  // Direct-move (single-person) stages: no hand back / QA — I move these on myself when the work is done.
+  const toMove = mine.filter((i) => canMoveDirect(i, { viewer: ui.viewer, canManage: false })).sort(byUrgency);
+  const open = mine.filter((i) => isOpen(i) && !toQa.includes(i) && !toMove.includes(i));
   const rework = open.filter((i) => i.custody_status === "in_progress" && i.rework_count > 0).sort(byUrgency);
   const wip = open.filter((i) => i.custody_status === "in_progress" && i.rework_count === 0).sort(byUrgency);
   const review = open.filter((i) => i.custody_status === "returned_for_review");
@@ -72,6 +140,11 @@ export function EmployeeView({ data, viewerName, subtitle }: Props) {
             </button>
           ))}
         </div>
+      )}
+      {toMove.length > 0 && (
+        <Section title="In stage — yours to move on" tone="accent" count={toMove.length}>
+          <DirectMoves items={toMove} showStage={stages.length > 1} />
+        </Section>
       )}
       {toQa.length > 0 && <Section title="To QA" tone="violet" count={toQa.length}>{cards(toQa, "")}</Section>}
       {rework.length > 0 && <Section title="Needs rework" tone="warn" count={rework.length}>{cards(rework, "")}</Section>}

@@ -7334,12 +7334,18 @@ def _save_author(stage, viewer) -> str:
     return stage_author(stage, default=None) or getattr(viewer, "username", None) or "S4c"
 
 
-def _audit_save(db, viewer, file_id: int, payload) -> None:
+def _audit_save(db, viewer, file_id: int, payload, result=None) -> None:
     detail = None if payload.track_changes is not False else "Track Changes OFF"
     structuring_review_service.record_review_audit(
         db, file_id=file_id, stage=payload.stage, action="save" if detail is None else "edit_tc_off",
         user=viewer, detail=detail,
     )
+    # Footnotes / endnotes added, deleted or renumbered by this save
+    for ev in (result or {}).get("note_events") or []:
+        structuring_review_service.record_review_audit(
+            db, file_id=file_id, stage=payload.stage, action=ev.get("action") or "note",
+            user=viewer, detail=ev.get("detail"),
+        )
 
 
 @router.post("/files/{file_id}/xhtml/save")
@@ -7367,7 +7373,7 @@ def api_v2_save_file_xhtml(
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, result.get("file_id"))
-        _audit_save(db, viewer, file_id, payload)
+        _audit_save(db, viewer, file_id, payload, result)
         structuring_review_service.invalidate_ref_review_cache(
             structuring_review_service.resolve_processed_target(db, file_id=file_id)["processed_path"],
             logger=logger,
@@ -7433,7 +7439,7 @@ def api_v2_save_file_xhtml_runs(
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, result.get("file_id"))
-        _audit_save(db, viewer, file_id, payload)
+        _audit_save(db, viewer, file_id, payload, result)
         # Invalidate the reference review cache so next load is fresh
         structuring_review_service.invalidate_ref_review_cache(
             structuring_review_service.resolve_processed_target(db, file_id=file_id)["processed_path"],
@@ -8302,7 +8308,7 @@ def api_v2_reference_save(
         _editor_save_done(db, viewer, file_id, (save_result or {}).get("file_id"))
         if payload.stage is None:
             payload.stage = "reference"
-        _audit_save(db, viewer, file_id, payload)
+        _audit_save(db, viewer, file_id, payload, save_result)
         # Invalidate the reference review cache so next load is fresh
         structuring_review_service.invalidate_ref_review_cache(
             resolved["processed_path"],
@@ -12652,6 +12658,8 @@ def api_v2_get_project_bulk_files_summary(
         )
         .all()
     )
+    from app.domains.workflow import access as wf_access
+    chapters = [ch for ch in chapters if wf_access.can_view_chapter(db, viewer, ch)]
 
     # Single grouped count query
     counts_query = (
@@ -12758,6 +12766,16 @@ def api_v2_project_bulk_download(
             status_code=status.HTTP_400_BAD_REQUEST,
             code="INVALID_CHAPTERS",
             message="None of the specified chapters belong to this project.",
+        )
+
+    # Only chapters the viewer may open (assignee / QA holder, stage owner or lead, PM, Admin, …).
+    from app.domains.workflow import access as wf_access
+    chapters = [ch for ch in chapters if wf_access.can_view_chapter(db, viewer, ch)]
+    if not chapters:
+        return _error_response(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="CHAPTERS_FORBIDDEN",
+            message="You don't have access to the selected chapters.",
         )
 
     chapters_map = {ch.id: ch for ch in chapters}

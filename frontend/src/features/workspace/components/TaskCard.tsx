@@ -121,8 +121,10 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, on
             {item.qa_assignee ? `With QA · ${ui.nameOf(item.qa_assignee)}` : "Waiting for the stage owner's review"}
           </span>
         )}
-        {(item.custody_status === "qa_approved" || item.direct_move) && isOpen(item) && !canManage && (
-          <span className="text-xs text-muted">Waiting for the stage owner to move it</span>
+        {(item.custody_status === "qa_approved" || item.direct_move) && isOpen(item) && !actions.includes("move_next") && (
+          <span className="text-xs text-muted">
+            {item.direct_move ? "Only the person it's with or the stage owner can move it" : "Waiting for the stage owner to move it"}
+          </span>
         )}
         {actions.includes("move_next") && (
           <Button size="sm" onClick={() => ui.open.moveNext(item)}>

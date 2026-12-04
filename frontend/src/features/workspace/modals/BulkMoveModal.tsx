@@ -29,8 +29,16 @@ interface Props {
  * Without a valid To address it warns and offers to move without an email.
  */
 export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }: Props) {
-  const go = items.filter((i) => (isEligible ? isEligible("move_next", i) : i.custody_status === "qa_approved"));
-  const skip = items.filter((i) => !go.includes(i));
+  const movable = items.filter((i) => (isEligible ? isEligible("move_next", i) : i.custody_status === "qa_approved"));
+  // One stage at a time: each stage has its own next stage and its own hand-off email template.
+  const stageCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    movable.forEach((i) => m.set(i.stage_name, (m.get(i.stage_name) ?? 0) + 1));
+    return [...m.entries()];
+  }, [movable]);
+  const [stagePick, setStagePick] = useState<string | null>(stageCounts.length === 1 ? stageCounts[0][0] : null);
+  const go = movable.filter((i) => i.stage_name === stagePick);
+  const skip = items.filter((i) => !movable.includes(i));
   const chapterIds = useMemo(() => go.map((i) => i.chapter_id).filter((x): x is number => typeof x === "number"), [go]);
   const stage = go[0]?.stage_name ?? "";
   const config = useQuery({
@@ -64,11 +72,13 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
   const n = go.length;
 
   const confirm = (withEmail: boolean) => {
+    const task_ids = go.map((i) => i.id); // only this stage's chapters
     if (!withEmail) {
-      onConfirm({ notify: false });
+      onConfirm({ notify: false, task_ids });
       return;
     }
     onConfirm({
+      task_ids,
       notify: true,
       email: { to: splitEmails(to), cc: splitEmails(cc), subject: subject.trim(), body, shipment_notes: notes.trim() || null },
     });
@@ -81,6 +91,34 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
     }
     confirm(sendEmail);
   };
+
+  if (!stagePick) {
+    return (
+      <Modal
+        isOpen
+        onClose={onClose}
+        size="md"
+        title="Move one stage at a time"
+        description={`The selected chapters are in ${stageCounts.length} stages`}
+        footer={<div className="flex w-full justify-end"><Button variant="ghost" onClick={onClose}>Cancel</Button></div>}
+      >
+        <div className="flex flex-col gap-2">
+          <p className="text-sm text-text">Each stage moves to its own next stage with its own hand-off email. Pick the stage to move now:</p>
+          {stageCounts.map(([s, n]) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setStagePick(s)}
+              className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-left text-sm hover:border-primary hover:bg-primary/5"
+            >
+              <b className="text-text">{s}</b>
+              <span className="text-muted">{n} chapter{n === 1 ? "" : "s"} →</span>
+            </button>
+          ))}
+        </div>
+      </Modal>
+    );
+  }
 
   if (warnNoOwner) {
     return (
@@ -110,8 +148,10 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
       isOpen
       onClose={onClose}
       size="2xl"
-      title={`Move ${n} chapter${n === 1 ? "" : "s"} to the next stage`}
-      description="They arrive in the next stage as Unassigned · stage owner only"
+      title={`Move ${n} chapter${n === 1 ? "" : "s"} from ${stagePick} to the next stage`}
+      description={stageCounts.length > 1
+        ? `${stageCounts.length - 1} other stage${stageCounts.length > 2 ? "s" : ""} in your selection stay selected — move them next`
+        : "They arrive in the next stage as Unassigned · stage owner only"}
       footer={
         <div className="flex w-full items-center justify-end gap-2">
           {sendEmail && config.isSuccess && validTo.length === 0 && <span className="mr-auto text-xs text-amber-700">No “To” address yet</span>}

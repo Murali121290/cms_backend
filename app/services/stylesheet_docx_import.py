@@ -83,6 +83,16 @@ def _cell_lines(cell) -> list[str]:
     return [p.text.strip() for p in cell.paragraphs if p.text.strip()]
 
 
+def _parse_note_numbering(text: str) -> dict | None:
+    from app.processing.word_notes import parse_note_numbering
+    return parse_note_numbering(text, default_kind="footnote")
+
+
+def _note_numbering_display(nn: dict | None) -> str:
+    from app.processing.word_notes import describe_note_numbering
+    return describe_note_numbering(nn) or "—"
+
+
 def _setting_value(text: str) -> str | None:
     t = _norm(text)
     return None if t in ("", "-", "—") else t.replace(" ", "_")
@@ -101,6 +111,7 @@ class ParsedSheet:
     settings: dict[str, str | None] = field(default_factory=dict)  # book_type / list_style
     units: dict[str, str] = field(default_factory=dict)            # other unit rows (info only)
     references: dict[str, Any] = field(default_factory=dict)       # style_profile.reference_style
+    note_numbering: dict | None = None                             # style_profile.note_numbering
     found: set[str] = field(default_factory=set)                   # table keys present in the .docx
     warnings: list[str] = field(default_factory=list)
 
@@ -278,7 +289,11 @@ def parse_style_sheet_docx(content: bytes) -> ParsedSheet:
                     continue
                 name, value = cells[0].text.strip(), cells[1].text.strip()
                 setting = _UNIT_SETTINGS.get(_norm(name))
-                if setting:
+                if _norm(name) == _norm(exp.NOTE_NUMBERING_LABEL):
+                    out.note_numbering = _parse_note_numbering(value)
+                    if out.note_numbering is None and _setting_value(value):
+                        out.warnings.append(f"{exp.NOTE_NUMBERING_LABEL}: “{value}” was not understood; ignored.")
+                elif setting:
                     out.settings[setting] = _setting_value(value)
                 elif name:
                     out.units[_norm(name)] = value
@@ -534,6 +549,17 @@ def _diff_s4c(doc: ParsedSheet, current: dict, warnings: list[str]) -> list[dict
                                    None if cur is None else str(cur), None if new is None else str(new),
                                    "Changed in both places since the export." if conflict else "",
                                    selected=not conflict and new is not None, reference=key, value=new))
+    # Footnote / endnote numbering
+    if exp.CAP_UNITS in doc.found:
+        new, old = doc.note_numbering, base.note_numbering
+        cur = _parse_note_numbering(_note_numbering_display(profile.get("note_numbering")))
+        if new != old and new != cur:
+            conflict = cur != _parse_note_numbering(_note_numbering_display(base_profile.get("note_numbering")))
+            changes.append(_change("setting:note_numbering", "settings", "conflict" if conflict else "changed",
+                                   "note_numbering", exp.NOTE_NUMBERING_LABEL,
+                                   _note_numbering_display(cur), _note_numbering_display(new),
+                                   "Changed in both places since the export." if conflict else "",
+                                   selected=not conflict, setting="note_numbering", value=new))
     for name, value in doc.units.items():
         if _norm(value) != _norm(base.units.get(name, value)):
             warnings.append(f"Units and conventions: “{name}” was edited. This row is information only; the edit was ignored.")
@@ -568,6 +594,13 @@ def _diff_foreign(content: bytes, current: dict, warnings: list[str]) -> list[di
             changes.append(_change(f"{key}:add:{k}", SECTION_OF[key], "added", key, LIST_TITLES[key], None,
                                    _item_text(key, doc_lists[key][k]), "From the customer style sheet.",
                                    list=key, key=k, item=doc_lists[key][k]))
+    nn = (parsed.get("style_profile") or {}).get("note_numbering")
+    if nn and nn != (current.get("style_profile") or {}).get("note_numbering"):
+        changes.append(_change("setting:note_numbering", "settings", "changed", "note_numbering",
+                               exp.NOTE_NUMBERING_LABEL,
+                               _note_numbering_display((current.get("style_profile") or {}).get("note_numbering")),
+                               _note_numbering_display(nn), "From the customer style sheet.",
+                               setting="note_numbering", value=nn))
     for u in parsed.get("unresolved_specs") or []:
         warnings.append(f"Not matched to a rule: {u if isinstance(u, str) else u.get('text', u)}")
     return changes

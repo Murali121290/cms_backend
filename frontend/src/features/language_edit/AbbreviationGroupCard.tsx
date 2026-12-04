@@ -1,3 +1,4 @@
+import { paraLabel, paraPhrase } from '@/features/editor/noteNumbering'
 import React from 'react'
 import { ChevronRight } from 'lucide-react'
 
@@ -313,12 +314,12 @@ export function AbbreviationGroupCard(props: AbbreviationGroupCardProps): React.
                 onKeyDown={canJump ? (e) => { if (e.key === 'Enter' || e.key === ' ') jump(e) } : undefined}
                 role={canJump ? 'button' : undefined}
                 tabIndex={canJump ? 0 : undefined}
-                title={canJump ? `Jump to the first occurrence in paragraph ${ref.para_index + 1}` : undefined}
+                title={canJump ? `Jump to the first occurrence in ${paraPhrase(ref.para_index)}` : undefined}
               >
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                      Para {ref.para_index + 1}
+                      {paraLabel(ref.para_index)}
                     </span>
                     <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200">
                       ★ First Occurrence · Reference
@@ -352,8 +353,8 @@ export function AbbreviationGroupCard(props: AbbreviationGroupCardProps): React.
               ? '★ First Use · Before Definition'
               : '★ Later Definition · Reference'
             const titleHelp = isFirstUse
-              ? `Jump to the premature first use in paragraph ${ref.para_index + 1}`
-              : `Jump to the later definition in paragraph ${ref.para_index + 1}`
+              ? `Jump to the premature first use in ${paraPhrase(ref.para_index)}`
+              : `Jump to the later definition in ${paraPhrase(ref.para_index)}`
             return (
               <li
                 key={`ab03-rel-${ref.role}-${ref.para_index}-${ref.start_offset}`}
@@ -370,7 +371,7 @@ export function AbbreviationGroupCard(props: AbbreviationGroupCardProps): React.
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                      Para {ref.para_index + 1}
+                      {paraLabel(ref.para_index)}
                     </span>
                     <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200">
                       {label}
@@ -426,11 +427,11 @@ export function AbbreviationGroupCard(props: AbbreviationGroupCardProps): React.
                         onClick={(e) => e.stopPropagation()}
                         data-testid="abbr-row-select"
                         data-finding-id={f.id}
-                        aria-label={`Select occurrence in paragraph ${f.para_index + 1}`}
+                        aria-label={`Select occurrence in ${paraPhrase(f.para_index)}`}
                       />
                     ) : null}
                     <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                      Para {f.para_index + 1}
+                      {paraLabel(f.para_index)}
                     </span>
                     {isFirstOccurrence && group.items.length > 1 ? (
                       <span

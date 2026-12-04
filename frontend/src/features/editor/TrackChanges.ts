@@ -194,10 +194,24 @@ export function collectChanges(doc: any) {
     date: string;
     changeId: string;
     move?: string | null;
+    /** "Footnote 2" / "Endnote iii" for a change inside a note (or on its reference). */
+    where?: string | null;
   }[] = [];
 
+  // Changes inside a footnote / endnote say which one
+  let inNote: { end: number; where: string } | null = null;
+  const noteName = (kind: string, label: string) =>
+    `${kind === "endnote" ? "Endnote" : "Footnote"} ${label || ""}`.trim();
+
   doc.descendants((node: any, pos: number) => {
-    if (!node.isText) return true;
+    if (node.type?.name === "note") {
+      inNote = { end: pos + node.nodeSize, where: noteName(node.attrs.kind, node.attrs.label) };
+      return true;
+    }
+    if (inNote && pos >= inNote.end) inNote = null;
+    // Text, and inline atoms such as a footnote reference, carry ins / del marks
+    const isLeafInline = !node.isText && node.isInline && node.isLeaf;
+    if (!node.isText && !isLeafInline) return true;
 
     const insMark = node.marks.find((m: any) => m.type.name === "ins");
     const delMark = node.marks.find((m: any) => m.type.name === "del");
@@ -206,7 +220,14 @@ export function collectChanges(doc: any) {
     if (activeMark) {
       const type = insMark ? "ins" : "del";
       const { author, date, changeId, move } = activeMark.attrs;
-      const text = node.text || "";
+      let text = node.text || "";
+      let where: string | null = inNote ? (inNote as { where: string }).where : null;
+      if (node.type?.name === "noteRef") {
+        text = `[${noteName(node.attrs.kind, node.attrs.label)}]`;
+        where = where ?? noteName(node.attrs.kind, node.attrs.label);
+      } else if (isLeafInline) {
+        text = node.type?.name === "mathNode" ? "[equation]" : node.type?.name === "image" ? "[image]" : "";
+      }
 
       changes.push({
         from: pos,
@@ -217,6 +238,7 @@ export function collectChanges(doc: any) {
         date: date || "",
         changeId: changeId || "",
         move: move || null,
+        where,
       });
     }
     return false;
@@ -229,7 +251,8 @@ export function collectChanges(doc: any) {
       if (
         last.to === change.from &&
         last.type === change.type &&
-        last.changeId === change.changeId
+        last.changeId === change.changeId &&
+        (last.where ?? null) === (change.where ?? null)
       ) {
         last.to = change.to;
         last.text += change.text;

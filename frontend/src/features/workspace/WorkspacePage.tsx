@@ -186,9 +186,10 @@ export function WorkspacePage() {
 
   const runBulk = async (action: BulkAction, ids: number[], assignee: string | null, extra?: Partial<BulkRequest>) => {
     close();
-    const res = await actions.bulk({ action, task_ids: ids, assignee, notify: true, ...extra });
+    const sent = extra?.task_ids ?? ids; // a dialog may narrow the chapters (Move: one stage at a time)
+    const res = await actions.bulk({ action, assignee, notify: true, ...extra, task_ids: sent });
     if (!res) return;
-    setSelected(new Set());
+    setSelected((prev) => new Set([...prev].filter((id) => !sent.includes(id))));
     setDialog({ kind: "bulkResults", results: res.results });
   };
 

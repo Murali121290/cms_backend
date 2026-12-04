@@ -112,6 +112,7 @@ async def create_project(
     client: str = Form(...),
     client_code: str = Form(""),
     project_name: str = Form(...),
+    isbn: Optional[str] = Form(None),
     eisbn: Optional[str] = Form(None),
     copyright_year: Optional[str] = Form(None),
     file: UploadFile = File(...),
@@ -147,6 +148,7 @@ async def create_project(
         epub_path=result["epub_extract_path"],
         total_files=result.get("total_files", 0),
         user_id=user.id if user else None,
+        isbn=isbn,
         eisbn=result.get("eisbn_extracted") or eisbn,
         copyright_year=copyright_year,
         language=result.get("language"),
@@ -156,6 +158,7 @@ async def create_project(
 
 class ProjectUpdateRequest(BaseModel):
     assignee: Optional[str] = None
+    isbn: Optional[str] = None
     eisbn: Optional[str] = None
     copyright_year: Optional[str] = None
     language: Optional[str] = None
@@ -172,6 +175,7 @@ def update_project(
         db,
         project_id,
         assignee=body.assignee,
+        isbn=body.isbn,
         eisbn=body.eisbn,
         copyright_year=body.copyright_year,
         language=body.language,
@@ -927,16 +931,35 @@ async def export_epub(
     if not epub_dir.is_dir():
         raise HTTPException(status_code=404, detail="EPUB source directory not found.")
 
-    # Base name for filenames (eISBN from project > project_name > folder_name)
+    # Base name for filenames (ISBN for BOD; eISBN for other clients > project_name > folder_name)
     project = ev_projects_db.get_project_by_folder(db, folder_name)
-    if project and project.eisbn and project.eisbn.strip():
-        base_name = project.eisbn.strip()
-    elif project and project.project_name and project.project_name.strip():
-        base_name = project.project_name.strip()
+    is_bod = bool(
+        project
+        and (
+            (getattr(project, "client_code", None) or "").strip().upper() == "BOD"
+            or (getattr(project, "client", None) or "").strip().lower() == "books on demand"
+        )
+    )
+    proj_isbn = (getattr(project, "isbn", None) or "").strip() if project else ""
+    proj_eisbn = (getattr(project, "eisbn", None) or "").strip() if project else ""
+    proj_name = (getattr(project, "project_name", None) or "").strip() if project else ""
+
+    if is_bod:
+        base_name = proj_isbn or proj_name or folder_name
+    elif proj_eisbn:
+        base_name = proj_eisbn
+    elif proj_name:
+        base_name = proj_name
     else:
         base_name = folder_name
 
-    epub_filename = f"{base_name}_EPUB.epub"
+    epub_filename = get_export_filename(
+        eisbn=proj_eisbn or None,
+        project_name=proj_name or None,
+        folder_name=folder_name,
+        customer_code=getattr(project, "client_code", None) if project else None,
+        isbn=proj_isbn or None,
+    )
 
     def _build_epub_zip() -> bytes:
         buf = io.BytesIO()

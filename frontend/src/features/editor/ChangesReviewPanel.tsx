@@ -148,6 +148,11 @@ export function ChangesReviewPanel({ editor }: ChangesReviewPanelProps) {
                   }`}>
                     {change.move ? (isIns ? "Moved to" : "Moved from") : isIns ? "Inserted" : "Deleted"}
                   </span>
+                  {change.where && (
+                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wide bg-sky-950/40 text-sky-300 border border-sky-800/40" data-testid="change-where">
+                      {change.where}
+                    </span>
+                  )}
                   <span className="text-[10px] text-slate-500 font-mono">
                     {new Date(change.date).toLocaleDateString([], { month: "short", day: "numeric" })}
                   </span>

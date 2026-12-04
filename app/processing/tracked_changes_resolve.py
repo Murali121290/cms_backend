@@ -100,6 +100,9 @@ def resolve_in_root(root, action: str, *, change_ids: Iterable[str] = (), author
 
 def resolve_tracked_changes_in_doc(doc, action: str, *, change_ids: Iterable[str] = (),
                                    authors: Iterable[str] = (), everything: bool = False) -> int:
+    """Resolve in the body, footnotes and endnotes. A footnote/endnote whose reference goes
+    (deleted reference accepted, inserted reference rejected) is removed with it, as Word does."""
+    from app.processing import word_notes  # notes parts load as live XML (saved by doc.save)
     roots = [doc.element.body]
     for rel in doc.part.rels.values():
         if rel.reltype.endswith(("/footnotes", "/endnotes")):
@@ -107,5 +110,11 @@ def resolve_tracked_changes_in_doc(doc, action: str, *, change_ids: Iterable[str
                 roots.append(rel.target_part.element)
             except Exception:
                 pass
-    return sum(resolve_in_root(r, action, change_ids=change_ids, authors=authors, everything=everything)
-               for r in roots)
+    before = word_notes.reference_ids_in_body(doc)
+    n = sum(resolve_in_root(r, action, change_ids=change_ids, authors=authors, everything=everything)
+            for r in roots)
+    after = word_notes.reference_ids_in_body(doc)
+    for kind in word_notes.KINDS:
+        for nid in before[kind] - after[kind]:
+            word_notes.remove_note(doc, kind, nid)
+    return n

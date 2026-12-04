@@ -312,6 +312,14 @@ def can_review(db: Session, actor: User, sd: StageDetail) -> bool:
     return bool(sd.qa_assignee) and sd.qa_assignee == actor.username or access.can_manage_row(db, actor, sd.stage_name, sd.project)
 
 
+def can_move(db: Session, actor: User, sd: StageDetail) -> bool:
+    """Stage owner / lead / Admin may move a chapter on; in a direct-move (single-person) stage the person
+    the chapter is assigned to may move it too. Worker + QA stages stay owner-only."""
+    if access.can_manage_row(db, actor, sd.stage_name, sd.project):
+        return True
+    return bool(sd.assignee_name) and sd.assignee_name == actor.username and stage_service.is_direct_move(db, sd.stage_name)
+
+
 def _set_holder(db: Session, sd: StageDetail, username: Optional[str]) -> None:
     """Who holds the chapter right now (chapter page access, 'my chapters', file rights follow this)."""
     info = stage_service.chapter_info(db, sd.project, sd.chapters)
@@ -541,7 +549,9 @@ def plan_move(db: Session, actor: User, sd: StageDetail) -> MovePlan:
 
 def move_preview(db: Session, actor: User, task_id: int) -> dict:
     sd = load_task(db, task_id)
-    _ensure_manage(db, actor, sd)
+    if not can_move(db, actor, sd):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the person this chapter is with or the stage owner can move it.")
     plan = plan_move(db, actor, sd)
     return {
         "task_id": sd.id,
@@ -559,7 +569,9 @@ def move_preview(db: Session, actor: User, task_id: int) -> dict:
 def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, expected: Optional[str] = None,
               background: Optional[BackgroundTasks] = None) -> StageDetail:
     sd = load_task(db, task_id)
-    _ensure_manage(db, actor, sd)
+    if not can_move(db, actor, sd):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the person this chapter is with or the stage owner can move it.")
     stage_service.ensure_live(db, sd)
     ser = _serializer(db)
     custody.check_expected(sd, expected, ser)
@@ -655,6 +667,8 @@ def bulk(db: Session, actor: User, *, action: str, task_ids: list[int], assignee
                 allowed, msg = can_handback(db, actor, sd), "Only the assigned person or the stage owner can hand this back."
             elif action in ("approve", "rework"):
                 allowed, msg = can_review(db, actor, sd), "Only the chapter's QA person or the stage owner can review it."
+            elif action == "move_next":
+                allowed, msg = can_move(db, actor, sd), "Only the person this chapter is with or the stage owner can move it."
             else:
                 allowed, msg = access.can_manage_row(db, actor, sd.stage_name, sd.project), f"You don't manage {sd.stage_name}."
             if not allowed:
@@ -753,6 +767,11 @@ def send_group_move_email(db: Session, actor: User, moved: list[tuple[StageDetai
         subject, body = _format_multi_chapter_email(subject, body, moved[0][0].chapters, rows)
     plain, html = _prepare_transition_email_content(body_template=body, chapter_rows=rows, shipment_notes=notes,
                                                     next_stage=rows[0]["to_stage"] if rows else None)
+    # When someone other than the stage owner moved them (e.g. the employee in a direct-move stage), copy the owner.
+    for sd, _from, _to in moved:
+        owner = stage_service.resolve_stage_owner_by_designation(db, sd.stage_name, project_code=sd.project, client_identifier=sd.client)
+        if owner and owner.email and owner.username != actor.username and owner.email not in to + cc:
+            cc.append(owner.email)
     _send_later(background, to, subject or f"{len(rows)} chapter(s) moved to the next stage", plain, cc=cc, html=html)
 
 
@@ -910,7 +929,11 @@ def project_tasks(db: Session, actor: User, project_id: int) -> dict:
             logger.exception("Stage owner lookup failed for %s / %s", code, stage)
             owner = None
         owners[stage] = _name(owner) if owner else None
-    return {"project_id": project.id, "tasks": out_items, "people": people, "owners": owners}
+    # Chapters whose files this viewer may change (Bulk Upload lists only these; the upload endpoint enforces it too).
+    writable = [c.id for c in db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
+                if access.can_write_chapter(db, actor, c)]
+    return {"project_id": project.id, "tasks": out_items, "people": people, "owners": owners,
+            "writable_chapter_ids": writable}
 
 
 def chapter_task(db: Session, actor: User, chapter_id: int) -> dict:

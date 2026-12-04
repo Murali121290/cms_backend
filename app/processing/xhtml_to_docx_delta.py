@@ -23,6 +23,7 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml import etree
 
+from app.processing import word_notes  # registers footnotes/endnotes as live XML parts
 from app.processing.word_image_utils import (
     append_image_to_xml_parent,
     decode_image_data_uri as _decode_image_data_uri,
@@ -543,6 +544,72 @@ def _is_paragraph_text_match(t1: str, t2: str) -> bool:
     return False
 
 
+# ─── Footnotes / endnotes ────────────────────────────────────────────────────
+
+_NOTE_CONTAINER_CLASSES = {"notes", "note", "NotesContainer", "FootnoteContent", "EndnoteContent"}
+_BLOCK_TAGS = ("p", "h1", "h2", "h3", "h4", "h5", "h6", "li")
+
+
+def _classes(el) -> set:
+    return set((el.get("class") or "").split()) if isinstance(el.tag, str) else set()
+
+
+def _is_note_content(el) -> bool:
+    """True for an HTML block that belongs to a footnote/endnote, not to the body."""
+    if el.get("data-note-para") is not None:
+        return True
+    bm = el.get("data-bookmark") or ""
+    if bm.startswith(("fnpara_bm_", "enpara_bm_")):
+        return True
+    for anc in el.iterancestors():
+        if anc.tag in ("section", "div") and _classes(anc) & _NOTE_CONTAINER_CLASSES:
+            return True
+    return False
+
+
+def _is_trailing_blank_after_notes(el) -> bool:
+    """The empty paragraph the editor keeps after the last block (here: the notes
+    sections) is not a new body paragraph."""
+    if el.tag != "p" or (el.text_content() or "").strip() or len(el.xpath(".//img|.//*[@data-omml]")):
+        return False
+    return any(sib.tag == "section" and "notes" in _classes(sib) for sib in el.itersiblings(preceding=True))
+
+
+def _note_ref_key(el):
+    """(kind, id) for a note reference element (new note-ref or the old FootnoteRef span)."""
+    cls = _classes(el)
+    if "note-ref" in cls:
+        kind, nid = el.get("data-note"), el.get("data-note-id")
+    elif "FootnoteRef" in cls or "EndnoteRef" in cls:
+        kind, nid = ("footnote" if "FootnoteRef" in cls else "endnote"), el.get("data-id")
+    else:
+        return None
+    if kind not in word_notes.KINDS or not nid:
+        return None
+    return kind, nid
+
+
+def _refs_in_tracked_deletions(doc) -> dict:
+    """Note ids whose reference sits inside a tracked deletion (w:del) in the body."""
+    out = {k: set() for k in word_notes.KINDS}
+    body = doc.element.body
+    for d in body.iter(qn("w:del")):
+        for el in d.iter(qn("w:footnoteReference"), qn("w:endnoteReference")):
+            kind = word_notes.kind_of_ref(el)
+            if kind:
+                out[kind].add(el.get(qn("w:id")))
+    return out
+
+
+def _note_block_children(div) -> list:
+    out = []
+    for el in div.iter(*_BLOCK_TAGS):
+        if el.tag == "li" and any(c.tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6") for c in el.iterdescendants()):
+            continue
+        out.append(el)
+    return out
+
+
 # ─── Core Delta Saving Engine ────────────────────────────────────────────────
 
 class XhtmlToDocxDeltaEngine:
@@ -608,6 +675,11 @@ class XhtmlToDocxDeltaEngine:
         }
         self.comment_assignments = self._comment_state["assigned"]
 
+        # Footnotes / endnotes: note-refs and notes in the HTML; notes added in the
+        # editor ("new-…") get their Word id before any paragraph is written.
+        self.note_events = []
+        self._notes = self._prepare_notes(root, doc)
+
         # Build bookmark paragraph index for O(1) lookups
         para_index = _build_bookmark_para_index(doc)
 
@@ -646,6 +718,11 @@ class XhtmlToDocxDeltaEngine:
         html_blocks = []
         for el in all_elements:
             if any(parent.tag == "table" for parent in el.iterancestors()):
+                continue
+            # Note text is written into footnotes.xml / endnotes.xml (_patch_notes), never
+            # matched to or inserted into the body. Old pages: NotesContainer divs and
+            # note paragraphs that lost their container (fnpara_bm_ / enpara_bm_).
+            if _is_note_content(el) or _is_trailing_blank_after_notes(el):
                 continue
             if el.tag == "li":
                 has_nested_block = any(child.tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6") for child in el.iterdescendants())
@@ -830,6 +907,15 @@ class XhtmlToDocxDeltaEngine:
             except Exception as exc:
                 logger.warning(f"Failed to patch runs for paragraph bookmark {bm_name}: {exc}", exc_info=True)
 
+        try:
+            patched += self._patch_notes(doc, username)
+        except Exception as note_err:
+            logger.warning(f"Footnote/endnote patch failed: {note_err}", exc_info=True)
+        try:
+            self._finalize_notes(doc)
+        except Exception as note_err:
+            logger.warning(f"Footnote/endnote clean-up failed: {note_err}", exc_info=True)
+
         logger.info(f"Lossless Bookmark Delta patch: {patched} paragraph(s) updated in-place.")
 
         # Insert unanchored top-level images pasted into the editor (if any fell
@@ -909,6 +995,215 @@ class XhtmlToDocxDeltaEngine:
         os.replace(tmp_path, out_docx_path)
         logger.info(f"Lossless Delta-patched DOCX saved: {out_docx_path}")
         return out_docx_path
+
+    # ── Footnotes / endnotes ────────────────────────────────────────────────
+
+    def _prepare_notes(self, root, doc) -> dict:
+        refs = [el for el in root.iter() if isinstance(el.tag, str) and _note_ref_key(el)]
+        note_divs = [el for el in root.iter("div")
+                     if "note" in _classes(el) and el.get("data-note") in word_notes.KINDS and el.get("data-note-id")]
+        sections = [el for el in root.iter("section") if "notes" in _classes(el)]
+        # "Aware" HTML comes from this importer: a reference missing from it was deleted in
+        # the editor. Older pages showed references as plain digits, so there a missing
+        # reference is put back instead.
+        aware = bool(note_divs or sections or any("note-ref" in _classes(el) for el in refs))
+        new_ids: dict = {}
+        for el in [*refs, *note_divs]:
+            key = _note_ref_key(el) if el.tag != "div" else (el.get("data-note"), el.get("data-note-id"))
+            if not key or not key[1].startswith("new") or key in new_ids:
+                continue
+            real = word_notes.next_note_id(doc, key[0])
+            word_notes.new_note(doc, key[0], real)
+            new_ids[key] = str(real)
+
+        def mapped(key):
+            return (key[0], new_ids.get(key, key[1]))
+
+        settings = {}
+        for sec in sections:
+            kind = sec.get("data-note")
+            if kind in word_notes.KINDS:
+                settings[kind] = {
+                    "pos": sec.get("data-pos"), "num_fmt": sec.get("data-num-fmt"),
+                    "num_start": sec.get("data-num-start"), "num_restart": sec.get("data-num-restart"),
+                }
+        return {
+            "aware": aware,
+            "new_ids": new_ids,
+            "html_refs": {mapped(_note_ref_key(el)) for el in refs},
+            "listed": {mapped((d.get("data-note"), d.get("data-note-id"))) for d in note_divs},
+            "note_divs": note_divs,
+            "settings": settings,
+            "orig_refs": word_notes.reference_ids_in_body(doc),
+            "orig_deleted_refs": _refs_in_tracked_deletions(doc),
+            "orig_labels": word_notes.note_labels(doc),
+            "orig_settings": word_notes.read_note_settings(doc),
+            "emitted": set(),
+            "created": {(k[0], v) for k, v in new_ids.items()},
+        }
+
+    def _patch_notes(self, doc, username: str) -> int:
+        st = getattr(self, "_notes", None)
+        if not st:
+            return 0
+        patched = 0
+        for div in st["note_divs"]:
+            kind = div.get("data-note")
+            nid = st["new_ids"].get((kind, div.get("data-note-id")), div.get("data-note-id"))
+            note = word_notes.find_note(doc, kind, nid)
+            part = word_notes.notes_part(doc, kind)
+            if note is None or part is None:
+                logger.info(f"{kind} {nid} is not in the file; skipped")
+                continue
+            blocks = _note_block_children(div)
+            if not blocks:
+                continue  # an empty note in the HTML never wipes the note in the file
+            info_style = "FootnoteText" if kind == "footnote" else "EndnoteText"
+            docx_paras = note.findall(qn("w:p"))
+            used: set = set()
+            last = None
+            for hp in blocks:
+                target = None
+                try:
+                    i = int(hp.get("data-note-para"))
+                    if 0 <= i < len(docx_paras) and i not in used:
+                        target = docx_paras[i]
+                        used.add(i)
+                except (TypeError, ValueError):
+                    pass
+                if target is None:
+                    target = OxmlElement("w:p")
+                    ppr = OxmlElement("w:pPr")
+                    ps = OxmlElement("w:pStyle")
+                    ps.set(qn("w:val"), info_style)
+                    ppr.append(ps)
+                    target.append(ppr)
+                    if last is not None:
+                        last.addnext(target)
+                    elif docx_paras:
+                        docx_paras[0].addprevious(target)
+                    else:
+                        note.append(target)
+                last = target
+                para = word_notes.note_paragraph(target, part)
+                label = (hp.get("data-style-label") or "").strip()
+                if label and label != word_notes.note_paragraph_style(para, info_style):
+                    try:
+                        sid = doc.styles[label].style_id
+                    except Exception:
+                        sid = label.replace(" ", "")
+                    ppr = target.find(qn("w:pPr"))
+                    if ppr is None:
+                        ppr = OxmlElement("w:pPr")
+                        target.insert(0, ppr)
+                    for old in ppr.findall(qn("w:pStyle")):
+                        ppr.remove(old)
+                    ps = OxmlElement("w:pStyle")
+                    ps.set(qn("w:val"), sid)
+                    ppr.insert(0, ps)
+                try:
+                    self._patch_paragraph_runs(para, hp, doc, username)
+                    patched += 1
+                except Exception as exc:
+                    logger.warning(f"Failed to patch {kind} {nid}: {exc}", exc_info=True)
+            # Paragraphs removed from the note in the editor
+            for i, p in enumerate(docx_paras):
+                if i not in used:
+                    note.remove(p)
+            # The note's own number (w:footnoteRef) starts its first paragraph
+            if not any(word_notes.is_mark_run(r, kind) for r in note.iter(qn("w:r"))):
+                first = note.find(qn("w:p"))
+                if first is not None:
+                    ppr = first.find(qn("w:pPr"))
+                    mark = word_notes.make_mark_run(kind)
+                    if ppr is not None:
+                        ppr.addnext(mark)
+                    else:
+                        first.insert(0, mark)
+        return patched
+
+    def _finalize_notes(self, doc) -> None:
+        st = getattr(self, "_notes", None)
+        if not st:
+            return
+        body_refs = word_notes.reference_ids_in_body(doc)
+        removed: list = []
+        if st["aware"]:
+            for kind in word_notes.KINDS:
+                for note in list(word_notes.iter_notes(doc, kind)):
+                    nid = note.get(qn("w:id"))
+                    if nid in body_refs[kind]:
+                        continue
+                    was_referenced = nid in st["orig_refs"][kind]
+                    # Deleted in the editor with Track Changes off: reference and note gone.
+                    # A note added this round whose reference never arrived is dropped too.
+                    if (was_referenced and (kind, nid) not in st["listed"]) or (kind, nid) in st["created"]:
+                        note.getparent().remove(note)
+                        logger.info(f"Removed {kind} {nid}: its reference was deleted")
+                        if was_referenced:
+                            removed.append((kind, nid))
+            # Footnote & Endnote settings, written only when they changed
+            for kind, values in (st.get("settings") or {}).items():
+                try:
+                    if word_notes.set_note_properties(doc, kind, **values):
+                        logger.info(f"Updated {kind} numbering: {values}")
+                except Exception as e:
+                    logger.warning(f"Could not write {kind} settings: {e}")
+        try:
+            self.note_events = self._note_events(doc, st, body_refs, removed)
+        except Exception as e:
+            logger.warning(f"Could not summarise note changes: {e}")
+
+    @staticmethod
+    def _note_events(doc, st, body_refs, removed) -> list:
+        """What this save did to notes, for the stage audit trail."""
+        events: list = []
+        labels = word_notes.note_labels(doc)
+        title = {"footnote": "Footnote", "endnote": "Endnote"}
+        for kind, nid in sorted(st["created"]):
+            if nid in body_refs[kind]:
+                events.append({"action": "add_note",
+                               "detail": f"{title[kind]} {labels.get((kind, nid)) or nid} added"})
+        tracked = _refs_in_tracked_deletions(doc)
+        for kind in word_notes.KINDS:
+            for nid in sorted(tracked[kind] - st["orig_deleted_refs"][kind]):
+                lab = st["orig_labels"].get((kind, nid)) or nid
+                events.append({"action": "delete_note", "detail": f"{title[kind]} {lab} deleted (tracked)"})
+        for kind, nid in removed:
+            lab = st["orig_labels"].get((kind, nid)) or nid
+            events.append({"action": "delete_note", "detail": f"{title[kind]} {lab} deleted"})
+        after = word_notes.read_note_settings(doc)
+        for kind in word_notes.KINDS:
+            old, new = st["orig_settings"].get(kind) or {}, after.get(kind) or {}
+            if old == new:
+                continue
+            parts = []
+            if old.get("num_fmt") != new.get("num_fmt") or old.get("num_start") != new.get("num_start"):
+                start = int(new.get("num_start") or 1)
+                parts.append(", ".join(word_notes.format_number(i, new.get("num_fmt") or "decimal")
+                                       for i in range(start, start + 3)))
+            if old.get("num_restart") != new.get("num_restart"):
+                parts.append({"continuous": "continuous numbering", "eachSect": "restart each section",
+                              "eachPage": "restart each page"}.get(new.get("num_restart"), str(new.get("num_restart"))))
+            if old.get("pos") != new.get("pos"):
+                parts.append({"pageBottom": "bottom of page", "beneathText": "below text",
+                              "docEnd": "end of document", "sectEnd": "end of section"}.get(new.get("pos"), str(new.get("pos"))))
+            events.append({"action": "note_format",
+                           "detail": f"{title[kind]}s: " + "; ".join(parts or ["numbering changed"])})
+        return events
+
+    @staticmethod
+    def _restore_reference(p_elem, ref_run, key) -> None:
+        """Put an original reference run back (old pages showed it as a plain superscript id)."""
+        kind, nid = key
+        for r in p_elem.iter(qn("w:r")):
+            text = "".join(t.text or "" for t in r.iter(qn("w:t"))).strip()
+            va = r.find(f"{qn('w:rPr')}/{qn('w:vertAlign')}")
+            if text == nid and va is not None and va.get(qn("w:val")) == "superscript":
+                r.addprevious(ref_run)
+                r.getparent().remove(r)
+                return
+        p_elem.append(ref_run)
 
     def _finalize_comment_markers(self, doc) -> None:
         from docx.oxml import OxmlElement
@@ -1193,6 +1488,21 @@ class XhtmlToDocxDeltaEngine:
         # Snapshot existing Word drawings/pict/object elements BEFORE clearing runs
         # so unchanged or resized images restore their exact original OOXML & media.
         para_drawings = snapshot_paragraph_drawings(p_elem)
+
+        # Footnote / endnote references and a note's own number (w:footnoteRef) are rebuilt
+        # from the original runs, so their style, id and custom mark survive the rebuild.
+        from copy import deepcopy as _deepcopy
+        saved_refs: dict = {}
+        mark_runs: list = []
+        for r in p_elem.iter(qn("w:r")):
+            for tag in (qn("w:footnoteReference"), qn("w:endnoteReference")):
+                ref = r.find(tag)
+                if ref is not None and ref.get(qn("w:id")) is not None:
+                    saved_refs.setdefault((word_notes.kind_of_ref(ref), ref.get(qn("w:id"))), _deepcopy(r))
+            if word_notes.is_mark_run(r) and r.getparent() is p_elem:
+                mark_runs.append(r)
+        emitted_refs: set = set()
+        notes_state = getattr(self, "_notes", None)
 
         # 1. Clear existing runs, ins, del, hyperlinks, math, direct drawings, and run-level
         # bookmarks (r_bm_*). Also clear user-visible bookmarks (bib_*, ref_*,
@@ -1919,6 +2229,33 @@ class XhtmlToDocxDeltaEngine:
             if tail:
                 add_rich_run(parent_xml, tail, **{k: kw[k] for k in _run_keys if k in kw})
 
+        # Footnote / endnote reference (<sup class="note-ref"> or the old FootnoteRef span):
+        # the original reference run, or a new one for a note added in the editor. Inside a
+        # tracked deletion it stays a reference (Word removes the note on accept).
+        _traverse_note_inner = traverse
+
+        def traverse(el, parent_xml, **kw):  # noqa: F811 - wraps the traverse defined above
+            key = _note_ref_key(el) if isinstance(el.tag, str) else None
+            if key is None:
+                return _traverse_note_inner(el, parent_xml, **kw)
+            kind, nid = key
+            if notes_state:
+                nid = notes_state["new_ids"].get(key, nid)
+            run = saved_refs.get((kind, nid))
+            if run is not None:
+                run = _deepcopy(run)
+            else:
+                run = word_notes.make_reference_run(kind, nid, custom_mark=el.get("data-custom-mark") or None)
+            if kw.get("is_del"):
+                for t in list(run.iter(qn("w:t"))):
+                    t.tag = qn("w:delText")
+            parent_xml.append(run)
+            emitted_refs.add((kind, nid))
+            if notes_state:
+                notes_state["emitted"].add((kind, nid))
+            if el.tail:
+                add_rich_run(parent_xml, el.tail, **{k: kw[k] for k in _run_keys if k in kw})
+
         # Parse root element's initial styles (if any)
         root_style = html_el.get("style", "")
         root_styles = parse_style(root_style)
@@ -1953,6 +2290,24 @@ class XhtmlToDocxDeltaEngine:
 
         for child in html_el:
             traverse(child, p_elem, color=root_color, bg_color=root_bg, font_size=root_font_size, font_name=root_font_name)
+
+        # The note's own number goes back at the start of the note paragraph
+        if mark_runs:
+            ppr = p_elem.find(qn("w:pPr"))
+            anchor = ppr
+            for r in mark_runs:
+                if anchor is not None:
+                    anchor.addnext(r)
+                else:
+                    p_elem.insert(0, r)
+                anchor = r
+        # References the HTML no longer carries. Pages from this importer: deleted in the
+        # editor (or moved to another paragraph). Older pages showed a reference as a
+        # plain superscript id, so it is put back where that id stands.
+        if not (notes_state and notes_state["aware"]):
+            for key, ref_run in saved_refs.items():
+                if key not in emitted_refs:
+                    self._restore_reference(p_elem, ref_run, key)
 
 
 def _determine_list_style(li_el) -> str:

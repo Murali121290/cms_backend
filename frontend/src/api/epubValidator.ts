@@ -237,6 +237,7 @@ export interface EvProject {
   status: string;
   validation_status: string | null;
   assignee: string | null;
+  isbn?: string | null;
   eisbn?: string | null;
   copyright_year?: string | null;
   language?: string | null;
@@ -270,7 +271,7 @@ export async function createProject(formData: FormData): Promise<{ message: stri
 
 export async function updateProject(
   projectId: number,
-  payload: { assignee?: string; eisbn?: string; copyright_year?: string },
+  payload: { assignee?: string; isbn?: string; eisbn?: string; copyright_year?: string },
 ): Promise<EvProject> {
   try {
     const { data } = await api.put<EvProject>(`/post-prod/epub-validator/projects/${projectId}`, payload);

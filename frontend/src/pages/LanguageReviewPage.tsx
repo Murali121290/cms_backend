@@ -1,3 +1,4 @@
+import { paraLabel, paraPhrase } from '@/features/editor/noteNumbering'
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
@@ -1958,7 +1959,7 @@ export function LanguageReviewPage() {
               Term
             </span>
             <span className="text-[11px] text-slate-400">
-              Para {f.para_index + 1}
+              {paraLabel(f.para_index)}
             </span>
           </div>
 
@@ -2079,7 +2080,7 @@ export function LanguageReviewPage() {
               </span>
             )}
             <span className="text-[11px] text-slate-400">
-              Para {f.para_index + 1}
+              {paraLabel(f.para_index)}
             </span>
           </div>
         </div>
@@ -2140,14 +2141,14 @@ export function LanguageReviewPage() {
               }}
               role="button"
               tabIndex={0}
-              title={`Jump to the first occurrence in paragraph ${ref.para_index + 1}`}
+              title={`Jump to the first occurrence in ${paraPhrase(ref.para_index)}`}
             >
               <div className="flex items-center gap-2 mb-1">
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200">
                   ★ First Occurrence · Reference
                 </span>
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700/80">
-                  Para {ref.para_index + 1}
+                  {paraLabel(ref.para_index)}
                 </span>
                 <span className="ml-auto px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-500 border border-slate-200">
                   View only
@@ -2184,8 +2185,8 @@ export function LanguageReviewPage() {
             ? '★ First Use · Before Definition'
             : '★ Later Definition · Reference'
           const titleHelp = isFirstUse
-            ? `Jump to the premature first use in paragraph ${ref.para_index + 1}`
-            : `Jump to the later definition in paragraph ${ref.para_index + 1}`
+            ? `Jump to the premature first use in ${paraPhrase(ref.para_index)}`
+            : `Jump to the later definition in ${paraPhrase(ref.para_index)}`
           return (
             <div
               className="mt-2 px-3 py-2 rounded-lg bg-amber-50/60 border border-amber-100 text-xs cursor-pointer"
@@ -2204,7 +2205,7 @@ export function LanguageReviewPage() {
                   {label}
                 </span>
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-700/80">
-                  Para {ref.para_index + 1}
+                  {paraLabel(ref.para_index)}
                 </span>
                 <span className="ml-auto px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-500 border border-slate-200">
                   View only
@@ -2350,7 +2351,7 @@ export function LanguageReviewPage() {
                               className="text-slate-500 hover:text-indigo-700 underline decoration-dotted"
                               title="Jump to this occurrence in the editor"
                             >
-                              Para {hit.para_index + 1}
+                              {paraLabel(hit.para_index)}
                             </button>
                             {hit.conflicting_expansion && (
                               <span className="italic text-rose-600">

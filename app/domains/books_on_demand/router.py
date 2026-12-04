@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks, Form
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks, Form, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -42,21 +42,37 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _resolve_job_eisbn(job: BodJob) -> str:
-    """Resolve the canonical eISBN string for a BOD job."""
-    eisbn = (getattr(job, "eisbn", None) or "").strip()
-    if eisbn:
-        return eisbn
+def _extract_isbn_digits_from_text(candidate: str | None) -> str:
+    """Extract 10- or 13-digit ISBN (preferring prefix before '_') from a filename or project name."""
+    text_val = (candidate or "").strip()
+    if not text_val:
+        return ""
+    stem = os.path.basename(text_val).rsplit(".", 1)[0]
+    if "_" in stem:
+        prefix = stem.split("_", 1)[0].strip()
+        if prefix.isdigit() and len(prefix) in (10, 13):
+            return prefix
+    m_isbn = re.search(r"(\d{10,13})", text_val)
+    return m_isbn.group(1) if m_isbn else ""
+
+
+def _resolve_job_isbn(job: BodJob) -> str:
+    """Resolve the canonical 10/13-digit ISBN string for a BOD job (DB isbn > PDF filename/project name > stem)."""
+    isbn = (getattr(job, "isbn", None) or "").strip()
+    if isbn:
+        return isbn
     for candidate in (job.pdf_filename, job.project_name):
-        if candidate:
-            m_isbn = re.search(r'(\d{10,13})', str(candidate))
-            if m_isbn:
-                return m_isbn.group(1)
+        extracted = _extract_isbn_digits_from_text(candidate)
+        if extracted:
+            return extracted
     if job.pdf_filename:
         return job.pdf_filename.rsplit('.', 1)[0].strip()
     if job.project_name:
         return str(job.project_name).strip()
     return ""
+
+
+_resolve_job_eisbn = _resolve_job_isbn
 
 
 def _mark_production_work_started(job: BodJob, db: Session, force: bool = False) -> None:
@@ -94,6 +110,8 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
         has_epub = bool(job.epub_filepath and os.path.exists(job.epub_filepath))
         has_ace = bool(job.ace_report_filepath and os.path.exists(job.ace_report_filepath))
         has_epubcheck = bool(job.epubcheck_report_filepath and os.path.exists(job.epubcheck_report_filepath))
+        resolved_css_path = _resolve_bod_css_report_path(job, None, settings, sync_to_bod=False)
+        has_css_report = bool(resolved_css_path)
 
         bod_proj_dir = os.path.join(upload_dir, "bod", "BOD", job.project_name) if job.project_name else None
         history_csv_path = os.path.join(bod_proj_dir, "history.csv") if bod_proj_dir else None
@@ -111,6 +129,7 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "project_name": job.project_name,
             "pdf_filename": job.pdf_filename,
             "pdf_filepath": job.pdf_filepath,
+            "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
             "cover_filename": getattr(job, "cover_filename", None),
             "cover_filepath": getattr(job, "cover_filepath", None),
@@ -122,6 +141,7 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "has_epub": has_epub,
             "has_ace": has_ace,
             "has_epubcheck": has_epubcheck,
+            "has_css_report": has_css_report,
             "has_history_csv": has_history_csv,
             "is_dispatchable": is_dispatchable,
             "current_stage_index": job.current_stage_index,
@@ -149,7 +169,13 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "file_history": job.file_history or [],
             "hold_support_history": job.hold_support_history or [],
             "epubcheck_report_filepath": job.epubcheck_report_filepath,
-            "epubcheck_report_filename": os.path.basename(job.epubcheck_report_filepath) if job.epubcheck_report_filepath else None
+            "epubcheck_report_filename": os.path.basename(job.epubcheck_report_filepath) if job.epubcheck_report_filepath else None,
+            "css_report_filepath": resolved_css_path,
+            "css_report_filename": (
+                f"{job.project_name}_css_report.html"
+                if resolved_css_path and os.path.basename(resolved_css_path) == "report.html" and job.project_name
+                else (os.path.basename(resolved_css_path) if resolved_css_path else None)
+            ),
         }
         result.append(job_dict)
     return result
@@ -164,6 +190,7 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         
     prod_info = (job.stage_history or {}).get("Production", {})
     pdf_downloaded = bool(prod_info.get("pdf_downloaded") or prod_info.get("pdf_downloaded_at"))
+    resolved_css_path = _resolve_bod_css_report_path(job, None, get_settings(), sync_to_bod=False)
 
     settings = get_settings()
     upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
@@ -176,6 +203,7 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "project_name": job.project_name,
         "pdf_filename": job.pdf_filename,
         "pdf_filepath": job.pdf_filepath,
+        "isbn": getattr(job, "isbn", None),
         "eisbn": getattr(job, "eisbn", None),
         "cover_filename": getattr(job, "cover_filename", None),
         "cover_filepath": getattr(job, "cover_filepath", None),
@@ -210,6 +238,13 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "hold_support_history": job.hold_support_history or [],
         "epubcheck_report_filepath": job.epubcheck_report_filepath,
         "epubcheck_report_filename": os.path.basename(job.epubcheck_report_filepath) if job.epubcheck_report_filepath else None,
+        "css_report_filepath": (resolved_css := _resolve_bod_css_report_path(job, None, settings, sync_to_bod=False)),
+        "css_report_filename": (
+            f"{job.project_name}_css_report.html"
+            if resolved_css and os.path.basename(resolved_css) == "report.html" and job.project_name
+            else (os.path.basename(resolved_css) if resolved_css else None)
+        ),
+        "has_css_report": bool(resolved_css),
         "has_history_csv": has_history_csv,
         "history_csv_filename": "history.csv" if has_history_csv else None
     }
@@ -253,8 +288,8 @@ def download_source_zip(
     if not has_pdf and not has_cover:
         raise HTTPException(status_code=404, detail="Source PDF and cover image not found on disk")
 
-    eisbn = _resolve_job_eisbn(job) or f"job_{job.id}"
-    zip_filename = f"{eisbn}.zip"
+    isbn_val = _resolve_job_isbn(job) or f"job_{job.id}"
+    zip_filename = f"{isbn_val}.zip"
 
     tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
     tmp_path = tmp_file.name
@@ -312,13 +347,154 @@ def download_ace(job_id: int, db: Session = Depends(get_db)):
     return FileResponse(path=job.ace_report_filepath, filename=os.path.basename(job.ace_report_filepath), media_type='application/zip')
 
 
+def _serve_bod_file(path: str, media_type: str, inline: bool = False) -> FileResponse:
+    """Serve a BOD report file either inline (for browser tab viewing) or as an attachment."""
+    filename = os.path.basename(path)
+    disposition = "inline" if inline else "attachment"
+    return FileResponse(
+        path=path,
+        media_type=media_type,
+        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+    )
+
+
 @router.get("/jobs/{job_id}/download-epubcheck")
-def download_epubcheck(job_id: int, db: Session = Depends(get_db)):
-    """Download Epubcheck report for a job."""
+def download_epubcheck(job_id: int, inline: bool = False, db: Session = Depends(get_db)):
+    """Download or view Epubcheck report for a job."""
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job or not job.epubcheck_report_filepath or not os.path.exists(job.epubcheck_report_filepath):
         raise HTTPException(status_code=404, detail="Epubcheck report not found")
-    return FileResponse(path=job.epubcheck_report_filepath, filename=os.path.basename(job.epubcheck_report_filepath), media_type='text/plain')
+    return _serve_bod_file(job.epubcheck_report_filepath, "text/plain; charset=utf-8", inline=inline)
+
+
+@router.get("/jobs/{job_id}/download-css-report")
+def download_css_report(job_id: int, inline: bool = False, db: Session = Depends(get_db)):
+    """Download or view CSS Matcher HTML report for a job."""
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    css_path = _resolve_bod_css_report_path(job, None, get_settings(), db=db, sync_to_bod=True)
+    if not css_path or not os.path.exists(css_path):
+        raise HTTPException(status_code=404, detail="CSS report not found")
+    return _serve_bod_file(css_path, "text/html; charset=utf-8", inline=inline)
+
+
+def _resolve_bod_css_report_path(
+    job: BodJob,
+    local_dir: Optional[str],
+    settings,
+    db: Optional[Session] = None,
+    sync_to_bod: bool = True,
+) -> Optional[str]:
+    """Locate the CSS HTML report for a BOD job, falling back to BOD dir or EPUB Validator."""
+    css_path = getattr(job, "css_report_filepath", None)
+    if css_path and os.path.isfile(css_path):
+        return css_path
+
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    bod_project_dir = os.path.join(upload_dir, "bod", "BOD", job.project_name or "")
+    for candidate_dir in (local_dir, bod_project_dir):
+        if not candidate_dir or not os.path.isdir(candidate_dir):
+            continue
+        for name in (
+            f"{job.project_name}_css_report.html" if job.project_name else "",
+            "CSS_report.html",
+            "report.html",
+        ):
+            if name:
+                p = os.path.join(candidate_dir, name)
+                if os.path.isfile(p):
+                    if sync_to_bod and db is not None and not getattr(job, "css_report_filepath", None):
+                        job.css_report_filepath = p
+                        db.commit()
+                    return p
+
+    # Fallback: check EPUB Validator's {folder_name}/css/report.html for jobs synced earlier
+    try:
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+        raw_folder = job.project_name or (job.pdf_filename.rsplit('.', 1)[0] if job.pdf_filename else f"bod_job_{job.id}")
+        folder_name = re.sub(r'[^a-zA-Z0-9_\-]', '_', raw_folder)
+        ev_css_report = os.path.join(EV_UPLOAD_DIR, folder_name, "css", "report.html")
+        if os.path.isfile(ev_css_report):
+            if not sync_to_bod:
+                return ev_css_report
+            target_dir = bod_project_dir if (job.project_name or not local_dir) else local_dir
+            os.makedirs(target_dir, exist_ok=True)
+            dest_name = f"{job.project_name or folder_name}_css_report.html"
+            dest_path = os.path.join(target_dir, dest_name)
+            shutil.copy2(ev_css_report, dest_path)
+            job.css_report_filepath = dest_path
+            if db is not None:
+                db.commit()
+            return dest_path
+    except Exception as e:
+        logger.warning(f"Fallback CSS report lookup failed for job {getattr(job, 'id', None)}: {e}")
+    return None
+
+
+def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> tuple[str, str]:
+    """
+    Validate required delivery files and build the dispatch package ZIP archive.
+    Includes CSS_report.html whenever a CSS HTML report exists for the job.
+    Raises ValueError on missing required files. Returns (zip_filepath, zip_filename).
+    """
+    has_epub = bool(job.epub_filepath and os.path.exists(job.epub_filepath))
+    has_pdf = bool(job.pdf_filepath and os.path.exists(job.pdf_filepath))
+    if not (has_epub or has_pdf):
+        raise ValueError("ePub file or ePDF is missing.")
+
+    if not (job.ace_report_filepath and os.path.exists(job.ace_report_filepath)):
+        raise ValueError("ACE report is missing.")
+
+    if not (job.epubcheck_report_filepath and os.path.exists(job.epubcheck_report_filepath)):
+        raise ValueError("EPUBCheck log is missing.")
+
+    if job.pdf_filename:
+        zip_filename = job.pdf_filename.replace('.pdf', '.zip')
+    else:
+        zip_filename = (job.epub_filename or f"deliverable_{job.id}").replace('.epub', '.zip')
+
+    if has_epub:
+        local_dir = os.path.dirname(job.epub_filepath)
+    elif has_pdf:
+        local_dir = os.path.dirname(job.pdf_filepath)
+    else:
+        upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+        local_dir = os.path.join(upload_dir, "bod")
+    os.makedirs(local_dir, exist_ok=True)
+    zip_filepath = os.path.join(local_dir, zip_filename)
+
+    isbn_val = _resolve_job_isbn(job)
+    if not isbn_val and job.epub_filename:
+        isbn_val = _extract_isbn_digits_from_text(job.epub_filename) or job.epub_filename.rsplit('.', 1)[0].strip()
+
+    target_epub_entry_name = f"{isbn_val}_1_ePub_all.epub" if isbn_val else (
+        os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath)
+    )
+
+    history_csv_filepath = os.path.join(local_dir, "history.csv")
+    if not os.path.exists(history_csv_filepath):
+        upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+        alt_path = os.path.join(upload_dir, "bod", "BOD", job.project_name or "", "history.csv")
+        if os.path.exists(alt_path):
+            history_csv_filepath = alt_path
+        else:
+            raise ValueError("history.csv not found. Please complete QC to generate history.csv first.")
+
+    css_report_path = _resolve_bod_css_report_path(job, local_dir, settings, db=db, sync_to_bod=True)
+
+    with zipfile.ZipFile(zip_filepath, 'w', zipfile.ZIP_DEFLATED) as zipf:
+        if has_epub:
+            zipf.write(job.epub_filepath, target_epub_entry_name)
+        elif has_pdf:
+            zipf.write(job.pdf_filepath, target_epub_entry_name)
+        zipf.write(job.ace_report_filepath, "ACE_report.zip")
+        zipf.write(job.epubcheck_report_filepath, "EPUB-checker_log.txt")
+        if css_report_path:
+            zipf.write(css_report_path, "CSS_report.html")
+        zipf.write(history_csv_filepath, "history.csv")
+
+    return zip_filepath, zip_filename
 
 
 @router.get("/jobs/{job_id}/download-history-csv")
@@ -350,84 +526,17 @@ def download_dispatch_package(job_id: int, db: Session = Depends(get_db)):
       2. history.csv (with WCAG Conformance level)
       3. ACE_report.zip
       4. EPUB-checker_log.txt
+      5. CSS_report.html (when present)
     Allows the user to inspect the exact archive that will be sent to the FTP server.
     """
     job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    settings = get_settings()
-
-    has_epub = bool(job.epub_filepath and os.path.exists(job.epub_filepath))
-    has_pdf = bool(job.pdf_filepath and os.path.exists(job.pdf_filepath))
-    if not (has_epub or has_pdf):
-        raise HTTPException(status_code=400, detail="Cannot build package: ePub file or ePDF is missing.")
-
-    if not (job.ace_report_filepath and os.path.exists(job.ace_report_filepath)):
-        raise HTTPException(status_code=400, detail="Cannot build package: ACE report is missing.")
-
-    if not (job.epubcheck_report_filepath and os.path.exists(job.epubcheck_report_filepath)):
-        raise HTTPException(status_code=400, detail="Cannot build package: EPUBCheck log is missing.")
-
-    if job.pdf_filename:
-        zip_filename = job.pdf_filename.replace('.pdf', '.zip')
-    else:
-        zip_filename = (job.epub_filename or f"deliverable_{job.id}").replace('.epub', '.zip')
-
-    if job.epub_filepath and os.path.exists(job.epub_filepath):
-        local_dir = os.path.dirname(job.epub_filepath)
-    elif job.pdf_filepath and os.path.exists(job.pdf_filepath):
-        local_dir = os.path.dirname(job.pdf_filepath)
-    else:
-        upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
-        local_dir = os.path.join(upload_dir, "bod")
-    os.makedirs(local_dir, exist_ok=True)
-    zip_filepath = os.path.join(local_dir, zip_filename)
-
-    # Determine eisbn
-    eisbn = getattr(job, "eisbn", None) or ""
-    if not eisbn:
-        for candidate in (job.pdf_filename, job.epub_filename, job.project_name):
-            if candidate:
-                m_isbn = re.search(r'(\d{10,13})', candidate)
-                if m_isbn:
-                    eisbn = m_isbn.group(1)
-                    break
-
-    if not eisbn:
-        if job.pdf_filename:
-            eisbn = job.pdf_filename.rsplit('.', 1)[0].strip()
-        elif job.project_name:
-            eisbn = str(job.project_name).strip()
-        elif job.epub_filename:
-            eisbn = job.epub_filename.rsplit('.', 1)[0].strip()
-
-    target_epub_entry_name = f"{eisbn}_1_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
-    target_ace_entry_name = "ACE_report.zip"
-    target_epubcheck_entry_name = "EPUB-checker_log.txt"
-
-    # Verify history.csv generated during QC completion exists
-    history_csv_filepath = os.path.join(local_dir, "history.csv")
-    if not os.path.exists(history_csv_filepath):
-        upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
-        alt_path = os.path.join(upload_dir, "bod", "BOD", job.project_name or "", "history.csv")
-        if os.path.exists(alt_path):
-            history_csv_filepath = alt_path
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="history.csv not found. Please complete QC to generate history.csv before downloading the dispatch package."
-            )
-
-    import zipfile
-    with zipfile.ZipFile(zip_filepath, 'w', zipfile.ZIP_DEFLATED) as zipf:
-        if has_epub:
-            zipf.write(job.epub_filepath, target_epub_entry_name)
-        elif has_pdf:
-            zipf.write(job.pdf_filepath, target_epub_entry_name)
-        zipf.write(job.ace_report_filepath, target_ace_entry_name)
-        zipf.write(job.epubcheck_report_filepath, target_epubcheck_entry_name)
-        zipf.write(history_csv_filepath, "history.csv")
+    try:
+        zip_filepath, zip_filename = _build_dispatch_zip(job, get_settings(), db=db)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Cannot build package: {e}")
 
     return FileResponse(path=zip_filepath, filename=zip_filename, media_type="application/zip")
 
@@ -499,6 +608,7 @@ def get_customer_report(
             "client_name": "BOD",
             "project_name": job.project_name,
             "pdf_filename": job.pdf_filename,
+            "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
             "cover_filename": getattr(job, "cover_filename", None),
             "cover_filepath": getattr(job, "cover_filepath", None),
@@ -1314,6 +1424,7 @@ class BodAnalysisUpdateRequest(BaseModel):
     pdf_page_count: Optional[int] = None
     pdf_type: Optional[str] = None
     pdf_language: Optional[str] = None
+    isbn: Optional[str] = None
     eisbn: Optional[str] = None
     due_date: Optional[str] = None
     due_date_reason: Optional[str] = None
@@ -1373,7 +1484,18 @@ def update_job_analysis(
             })
             job.pdf_language = new_lang or None
 
-    # 4. eISBN
+    # 4. ISBN & eISBN
+    if payload.isbn is not None:
+        new_isbn = payload.isbn.strip() if payload.isbn else ""
+        old_isbn = (getattr(job, "isbn", None) or "").strip()
+        if new_isbn != old_isbn:
+            changes.append({
+                "field": "ISBN",
+                "old": old_isbn if old_isbn else None,
+                "new": new_isbn if new_isbn else None
+            })
+            job.isbn = new_isbn or None
+
     if payload.eisbn is not None:
         new_eisbn = payload.eisbn.strip() if payload.eisbn else ""
         old_eisbn = (getattr(job, "eisbn", None) or "").strip()
@@ -1457,6 +1579,7 @@ def update_job_analysis(
 
     prod_info = (job.stage_history or {}).get("Production", {})
     pdf_downloaded = bool(prod_info.get("pdf_downloaded") or prod_info.get("pdf_downloaded_at"))
+    resolved_css_path = _resolve_bod_css_report_path(job, None, get_settings(), sync_to_bod=False)
 
     return {
         "message": "Job analysis updated successfully",
@@ -1464,6 +1587,7 @@ def update_job_analysis(
             "id": job.id,
             "pdf_filename": job.pdf_filename,
             "pdf_filepath": job.pdf_filepath,
+            "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
             "pdf_page_count": job.pdf_page_count,
             "pdf_type": job.pdf_type,
@@ -1486,7 +1610,13 @@ def update_job_analysis(
             "ace_report_filepath": job.ace_report_filepath,
             "ace_report_filename": os.path.basename(job.ace_report_filepath) if job.ace_report_filepath else None,
             "epubcheck_report_filepath": job.epubcheck_report_filepath,
-            "epubcheck_report_filename": os.path.basename(job.epubcheck_report_filepath) if job.epubcheck_report_filepath else None
+            "epubcheck_report_filename": os.path.basename(job.epubcheck_report_filepath) if job.epubcheck_report_filepath else None,
+            "css_report_filepath": resolved_css_path,
+            "css_report_filename": (
+                f"{job.project_name}_css_report.html"
+                if resolved_css_path and os.path.basename(resolved_css_path) == "report.html" and job.project_name
+                else (os.path.basename(resolved_css_path) if resolved_css_path else None)
+            ),
         }
     }
 
@@ -1700,29 +1830,11 @@ import zipfile
 
 def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_by: str = "System") -> tuple[bool, str | None]:
     """
-    Validates all 4 required delivery files:
-      1. ePub file OR ePDF (job.epub_filepath or job.pdf_filepath)
-      2. history.csv (without line breaks in data row)
-      3. ACE report (job.ace_report_filepath)
-      4. Epub Checker Log (job.epubcheck_report_filepath)
-    Packages them into a ZIP, uploads to FTP, and ONLY transitions
-    the job to Archive / Completed status after the FTP upload succeeds.
+    Validates required delivery files (EPUB/ePDF, history.csv, ACE report, EPUBCheck log,
+    and optional CSS_report.html), packages them into a ZIP, uploads to FTP, and ONLY
+    transitions the job to Archive / Completed status after the FTP upload succeeds.
     Returns (success: bool, error_message: str | None).
     """
-    # 1. Check ePub file OR ePDF
-    has_epub = bool(job.epub_filepath and os.path.exists(job.epub_filepath))
-    has_pdf = bool(job.pdf_filepath and os.path.exists(job.pdf_filepath))
-    if not (has_epub or has_pdf):
-        return False, "Cannot dispatch: ePub file or ePDF is missing."
-
-    # 2. Check ACE report
-    if not (job.ace_report_filepath and os.path.exists(job.ace_report_filepath)):
-        return False, "Cannot dispatch: ACE report is missing. Please upload the ACE report before dispatching."
-
-    # 3. Check Epub Checker Log
-    if not (job.epubcheck_report_filepath and os.path.exists(job.epubcheck_report_filepath)):
-        return False, "Cannot dispatch: Epub Checker Log is missing. Please upload the Epubcheck log before dispatching."
-
     if not settings.BOD_FTP_HOST:
         return False, "BOD FTP host is not configured in settings."
 
@@ -1731,77 +1843,11 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
         return False, "BOD_FTP_DELIVERY_PATH is missing from environment configuration."
 
     try:
-        # Create a combined zip file named after the PDF or EPUB
-        if job.pdf_filename:
-            zip_filename = job.pdf_filename.replace('.pdf', '.zip')
-        else:
-            zip_filename = (job.epub_filename or f"deliverable_{job.id}").replace('.epub', '.zip')
-            
-        if job.epub_filepath and os.path.exists(job.epub_filepath):
-            local_dir = os.path.dirname(job.epub_filepath)
-        elif job.pdf_filepath and os.path.exists(job.pdf_filepath):
-            local_dir = os.path.dirname(job.pdf_filepath)
-        else:
-            upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
-            local_dir = os.path.join(upload_dir, "bod")
-        os.makedirs(local_dir, exist_ok=True)
-        zip_filepath = os.path.join(local_dir, zip_filename)
+        zip_filepath, zip_filename = _build_dispatch_zip(job, settings, db=db)
+    except ValueError as e:
+        return False, f"Cannot dispatch: {e}/Users/hemamalinik/Desktop/Screenshot 2026-12-02 at 10.20.12 AM.png"
 
-        # Determine eisbn base:
-        # First priority: job.eisbn if set, else find 10 to 13 digits (ISBN) in pdf_filename, epub_filename, or project_name
-        eisbn = getattr(job, "eisbn", None) or ""
-        if not eisbn:
-            for candidate in (job.pdf_filename, job.epub_filename, job.project_name):
-                if candidate:
-                    m_isbn = re.search(r'(\d{10,13})', candidate)
-                    if m_isbn:
-                        eisbn = m_isbn.group(1)
-                        break
-
-        # Fallback if no numeric ISBN found (e.g. non-standard or test names)
-        if not eisbn:
-            if job.pdf_filename:
-                eisbn = job.pdf_filename.rsplit('.', 1)[0].strip()
-            elif job.project_name:
-                eisbn = str(job.project_name).strip()
-            elif job.epub_filename:
-                eisbn = job.epub_filename.rsplit('.', 1)[0].strip()
-
-        # Target entry names inside the deliverable ZIP:
-        # 1. {eisbn}_1_ePub_all.epub (or ePDF if only PDF exists)
-        # 2. history.csv (single-line comma-separated record without line breaks)
-        # 3. ACE_report.zip
-        # 4. EPUB-checker_log.txt
-        target_epub_entry_name = f"{eisbn}_1_ePub_all.epub" if eisbn else (os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath))
-        target_ace_entry_name = "ACE_report.zip"
-        target_epubcheck_entry_name = "EPUB-checker_log.txt"
-
-        # Verify history.csv generated during QC completion exists
-        history_csv_filepath = os.path.join(local_dir, "history.csv")
-        if not os.path.exists(history_csv_filepath):
-            upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
-            alt_path = os.path.join(upload_dir, "bod", "BOD", job.project_name or "", "history.csv")
-            if os.path.exists(alt_path):
-                history_csv_filepath = alt_path
-            else:
-                return False, "Cannot dispatch: history.csv not found. Please complete QC to generate history.csv first."
-
-        with zipfile.ZipFile(zip_filepath, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            # 1. ePub file OR ePDF
-            if has_epub:
-                zipf.write(job.epub_filepath, target_epub_entry_name)
-            elif has_pdf:
-                zipf.write(job.pdf_filepath, target_epub_entry_name)
-
-            # 2. ACE report
-            zipf.write(job.ace_report_filepath, target_ace_entry_name)
-
-            # 3. Epub Checker Log
-            zipf.write(job.epubcheck_report_filepath, target_epubcheck_entry_name)
-
-            # 4. history.csv (without line breaks in data row)
-            zipf.write(history_csv_filepath, "history.csv")
-
+    try:
         # Upload to FTP server
         with BodFtpService(
             settings.BOD_FTP_HOST,
@@ -2013,9 +2059,9 @@ def upload_epub(
     if not upload_filename.endswith('.epub'):
         raise HTTPException(status_code=400, detail="File name incorrect. File must be an EPUB (.epub)")
 
-    expected_eisbn = _resolve_job_eisbn(job)
-    expected_filename = f"{expected_eisbn}_1_ePub_all.epub"
-    if not expected_eisbn or upload_filename != expected_filename:
+    expected_isbn = _resolve_job_isbn(job)
+    expected_filename = f"{expected_isbn}_1_ePub_all.epub"
+    if not expected_isbn or upload_filename != expected_filename:
         raise HTTPException(
             status_code=400,
             detail=f"File name incorrect. Expected '{expected_filename}'"
@@ -2316,20 +2362,19 @@ def create_job(
             with open(cover_filepath, "wb") as c_buf:
                 shutil.copyfileobj(cover_file.file, c_buf)
 
-    # Automatically extract eISBN if present in filename or project_name
-    extracted_eisbn = None
+    # Automatically extract 10/13-digit ISBN if present in filename or project_name
+    extracted_isbn = None
     for cand in (file.filename, project_name):
-        if cand:
-            m_isbn = re.search(r'(\d{10,13})', cand)
-            if m_isbn:
-                extracted_eisbn = m_isbn.group(1)
-                break
+        extracted = _extract_isbn_digits_from_text(cand)
+        if extracted:
+            extracted_isbn = extracted
+            break
 
     new_job = BodJob(
         project_name=project_name,
         pdf_filename=file.filename,
         pdf_filepath=local_path,
-        eisbn=extracted_eisbn,
+        isbn=extracted_isbn,
         cover_filename=cover_filename,
         cover_filepath=cover_filepath,
         pdf_page_count=page_count,
@@ -2426,12 +2471,11 @@ def sync_job_to_validator(
 
     total_files = sum(len(files) for _, _, files in os.walk(epub_extract_path))
 
-    # Priority source: eisbn from bod_jobs table (always synced to EPUB Validator)
+    # Priority source: isbn / eisbn from bod_jobs table (always synced to EPUB Validator)
+    job_isbn = (getattr(job, "isbn", None) or "").strip() or None
+    if not job_isbn:
+        job_isbn = _extract_isbn_digits_from_text(job.pdf_filename) or _extract_isbn_digits_from_text(job.project_name) or None
     job_eisbn = (getattr(job, "eisbn", None) or "").strip() or None
-    if not job_eisbn:
-        m = re.search(r'(\d{10,13})', job.epub_filename or "")
-        if m:
-            job_eisbn = m.group(1)
 
     user_id = current_user.get("id") if isinstance(current_user, dict) else getattr(current_user, "id", None)
     username = current_user.get("username") if isinstance(current_user, dict) else getattr(current_user, "username", None)
@@ -2445,7 +2489,8 @@ def sync_job_to_validator(
         existing_proj.updated_at = datetime.now(timezone.utc)
         if assignee_to_set:
             existing_proj.assignee = assignee_to_set
-        # Every time EPUB validator is opened/synced, update eisbn from BoD
+        # Every time EPUB validator is opened/synced, update isbn and eisbn from BoD
+        existing_proj.isbn = job_isbn
         existing_proj.eisbn = job_eisbn
         db.commit()
         db.refresh(existing_proj)
@@ -2461,6 +2506,7 @@ def sync_job_to_validator(
             total_files=total_files,
             user_id=user_id,
             assignee=assignee_to_set,
+            isbn=job_isbn,
             eisbn=job_eisbn,
         )
 
@@ -2477,12 +2523,14 @@ def sync_job_to_validator(
 def sync_qc_reports_and_complete(
     job_id: int,
     background_tasks: BackgroundTasks,
+    advance: bool = Query(True, description="Advance job to the next stage after syncing reports"),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_from_cookie)
 ):
     """
-    Syncs the latest validated EPUB, ACE report, and EPUBCheck report from EPUB Validator
-    into the BOD project folder, backs up existing files to _before, and advances QC stage.
+    Syncs the latest validated EPUB, ACE report, EPUBCheck report, and CSS HTML report
+    from EPUB Validator into the BOD project folder, backs up existing files to _before,
+    and optionally advances the stage (only allowed for Production and QC when advance=True).
     """
     import zipfile
     import io
@@ -2493,6 +2541,16 @@ def sync_qc_reports_and_complete(
     job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    if advance and job.current_stage_name not in ("Production", "QC"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot complete stage from EPUB Validator when job is in '{job.current_stage_name}'. Dispatch must be performed from the BOD page.",
+        )
+    if not advance and job.current_stage_name not in ("Production", "QC", "Ready to Dispatch"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot sync reports from EPUB Validator when job is in '{job.current_stage_name}'.",
+        )
 
     folder_name = job.project_name or (job.pdf_filename.rsplit('.', 1)[0] if job.pdf_filename else f"bod_job_{job.id}")
     folder_name = re.sub(r'[^a-zA-Z0-9_\-]', '_', folder_name)
@@ -2514,32 +2572,20 @@ def sync_qc_reports_and_complete(
 
     timestamp_suffix = get_local_now().strftime("%Y%m%d_%H%M%S")
 
-    # Move current EPUB to _before if exists
-    if job.epub_filepath and os.path.exists(job.epub_filepath):
-        old_epub_name = os.path.basename(job.epub_filepath)
-        dest_before_epub = os.path.join(before_dir, f"{old_epub_name}.{timestamp_suffix}")
-        try:
-            shutil.copy2(job.epub_filepath, dest_before_epub)
-        except Exception as e:
-            logger.warning(f"Could not backup existing EPUB: {e}")
-
-    # Move current ACE report to _before if exists
-    if job.ace_report_filepath and os.path.exists(job.ace_report_filepath):
-        old_ace_name = os.path.basename(job.ace_report_filepath)
-        dest_before_ace = os.path.join(before_dir, f"{old_ace_name}.{timestamp_suffix}")
-        try:
-            shutil.copy2(job.ace_report_filepath, dest_before_ace)
-        except Exception as e:
-            logger.warning(f"Could not backup existing ACE report: {e}")
-
-    # Move current Epubcheck report to _before if exists
-    if job.epubcheck_report_filepath and os.path.exists(job.epubcheck_report_filepath):
-        old_check_name = os.path.basename(job.epubcheck_report_filepath)
-        dest_before_check = os.path.join(before_dir, f"{old_check_name}.{timestamp_suffix}")
-        try:
-            shutil.copy2(job.epubcheck_report_filepath, dest_before_check)
-        except Exception as e:
-            logger.warning(f"Could not backup existing Epubcheck report: {e}")
+    # Archive existing EPUB, ACE, EPUBCheck, and CSS HTML reports into _before
+    for existing_path, label in (
+        (job.epub_filepath, "EPUB"),
+        (job.ace_report_filepath, "ACE report"),
+        (job.epubcheck_report_filepath, "Epubcheck report"),
+        (getattr(job, "css_report_filepath", None), "CSS report"),
+    ):
+        if existing_path and os.path.exists(existing_path):
+            old_name = os.path.basename(existing_path)
+            dest_before = os.path.join(before_dir, f"{old_name}.{timestamp_suffix}")
+            try:
+                shutil.copy2(existing_path, dest_before)
+            except Exception as e:
+                logger.warning(f"Could not backup existing {label}: {e}")
 
     # 2. Package the latest EPUB from validator into bod_project_dir
     target_epub_filename = job.epub_filename or f"{folder_name}.epub"
@@ -2589,6 +2635,17 @@ def sync_qc_reports_and_complete(
     except Exception as e:
         logger.warning(f"EPUBCheck report sync skipped: {e}")
 
+    # 4.5 Locate and copy CSS Matcher HTML Report
+    try:
+        css_report_source = os.path.join(validator_project_dir, "css", "report.html")
+        if os.path.isfile(css_report_source):
+            css_filename = f"{job.project_name or folder_name}_css_report.html"
+            css_dest_path = os.path.join(bod_project_dir, css_filename)
+            shutil.copy2(css_report_source, css_dest_path)
+            job.css_report_filepath = css_dest_path
+    except Exception as e:
+        logger.warning(f"CSS report sync skipped: {e}")
+
     # 5. Generate history.csv for the job (especially important for QC and dispatch)
     try:
         generate_bod_history_csv(job, bod_project_dir)
@@ -2599,53 +2656,46 @@ def sync_qc_reports_and_complete(
     db.commit()
     db.refresh(job)
 
-    # 6. Advance stage according to current stage
-    # If in Production: Advance to QC (unassigning production user so QC can pick up)
-    # If in QC: Advance to Ready to Dispatch (auto-assigning to BOD Manager)
+    # 6. Advance stage only when advance=True (Production -> QC, QC -> Ready to Dispatch)
     current_stage = job.current_stage_name
-    _advance_job_logic(job, background_tasks, db)
+    if advance:
+        _advance_job_logic(job, background_tasks, db)
 
-    # Also unassign the EPUB Validator project record
-    from app.domains.post_prod.epub_validator.models import EvProject
-    ev_proj = db.query(EvProject).filter(
-        EvProject.folder_name == folder_name,
-        EvProject.is_deleted == False
-    ).first()
-    if ev_proj:
-        ev_proj.assignee = None
-        # When Production completes, reset the validator status and clear cached reports in DB
-        # so that when the QC specialist opens the EPUB Validator, they generate fresh reports
-        # rather than reusing the old Production report.
-        # NOTE: file_mappings, language, and project history are PRESERVED!
+        # Also unassign the EPUB Validator project record
+        from app.domains.post_prod.epub_validator.models import EvProject
+        ev_proj = db.query(EvProject).filter(
+            EvProject.folder_name == folder_name,
+            EvProject.is_deleted == False
+        ).first()
+        if ev_proj:
+            ev_proj.assignee = None
+            if current_stage == "Production":
+                ev_proj.status = "uploaded"
+                ev_proj.validation_status = None
+                ev_proj.latest_validation_file = None
+            db.commit()
+
         if current_stage == "Production":
-            ev_proj.status = "uploaded"
-            ev_proj.validation_status = None
-            ev_proj.latest_validation_file = None
-        db.commit()
+            try:
+                for sub in ["ace", "epubcheck", "css", "validations", "output"]:
+                    p = os.path.join(validator_project_dir, sub)
+                    if os.path.exists(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                summary_json = os.path.join(validator_project_dir, "summary_cache.json")
+                if os.path.exists(summary_json):
+                    os.remove(summary_json)
+                logger.info(f"Cleared Production validation caches for '{folder_name}' to ensure fresh QC run")
+            except Exception as e:
+                logger.warning(f"Could not clear validator report subfolders for '{folder_name}': {e}")
 
-    # When moving from Production to QC, clean out the validator's report/cache subfolders
-    # (ace, epubcheck, validations, output, summary_cache.json) on disk so QC runs afresh.
-    # The extracted EPUB files and the DB record (including file_mappings) are completely preserved,
-    # so QC will NOT be prompted for file mapping again!
-    if current_stage == "Production":
-        try:
-            for sub in ["ace", "epubcheck", "validations", "output"]:
-                p = os.path.join(validator_project_dir, sub)
-                if os.path.exists(p):
-                    shutil.rmtree(p, ignore_errors=True)
-            summary_json = os.path.join(validator_project_dir, "summary_cache.json")
-            if os.path.exists(summary_json):
-                os.remove(summary_json)
-            logger.info(f"Cleared Production validation caches for '{folder_name}' to ensure fresh QC run")
-        except Exception as e:
-            logger.warning(f"Could not clear validator report subfolders for '{folder_name}': {e}")
-
-    if current_stage == "Production":
-        msg = "Production completed! Verified EPUB and reports stored in BOD folder, backup created, and job moved to QC."
-    elif current_stage == "QC":
-        msg = "QC completed! Verified EPUB and reports stored in BOD folder, backup created, and job moved to Ready to Dispatch."
+        if current_stage == "Production":
+            msg = "Production completed! Verified EPUB and reports stored in BOD folder, backup created, and job moved to QC."
+        elif current_stage == "QC":
+            msg = "QC completed! Verified EPUB and reports stored in BOD folder, backup created, and job moved to Ready to Dispatch."
+        else:
+            msg = f"Stage '{current_stage}' completed and advanced to '{job.current_stage_name}'."
     else:
-        msg = f"Stage '{current_stage}' completed and advanced to '{job.current_stage_name}'."
+        msg = f"QC stages verified and reports synced to BOD folder. Job remains in '{current_stage}'."
 
     return {
         "status": True,

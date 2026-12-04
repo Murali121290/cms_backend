@@ -8,6 +8,7 @@ class BodJob(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     project_name = Column(String(255), nullable=True)
+    isbn = Column(String(100), nullable=True)
     eisbn = Column(String(100), nullable=True)
     pdf_filename = Column(String(255), nullable=False)
     pdf_filepath = Column(String(1024), nullable=True)
@@ -20,6 +21,7 @@ class BodJob(Base):
     epub_filepath = Column(String(1024), nullable=True)
     ace_report_filepath = Column(String(1024), nullable=True)
     epubcheck_report_filepath = Column(String(1024), nullable=True)
+    css_report_filepath = Column(String(1024), nullable=True)
     current_stage_index = Column(Integer, default=0, nullable=False)
     current_stage_name = Column(String(255), nullable=False)
     current_assignee = Column(String(255), nullable=True)
@@ -59,6 +61,7 @@ class BodCsvEntry(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     isbn = Column(String(100), nullable=True, index=True)
+    eisbn = Column(String(100), nullable=True, index=True)
     raw_filename = Column(String(255), nullable=True) # File Name in CSV if present (e.g. Demo_Book_1.pdf)
     source_csv_filename = Column(String(255), nullable=True)
     pages = Column(Integer, nullable=True)

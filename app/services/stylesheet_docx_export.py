@@ -49,6 +49,15 @@ REFERENCE_ROWS = (
     ("Then first authors + et al", "et_al_after_first"),
     ("Reference list order", "order"),
 )
+# Units-table row read back on import into style_profile.note_numbering
+NOTE_NUMBERING_LABEL = "Footnote / endnote numbering"
+
+
+def _note_numbering_text(nn) -> str:
+    from app.processing.word_notes import describe_note_numbering
+    return describe_note_numbering(nn if isinstance(nn, dict) else None) or "—"
+
+
 TERM_SEPARATOR = "; "  # approved terms may contain commas ("Silver Spring, MD")
 LOGO_PATH = Path(__file__).resolve().parents[1] / "static" / "logo.png"
 
@@ -522,6 +531,7 @@ def build_style_sheet_docx(data: dict, project: Any) -> bytes:
          (f"-ic form ({len(ic)} terms, e.g. " + ", ".join(list(ic.values())[:4]) + ")") if ic else "—"),
         ("Book type", str(profile.get("book_type") or "—").replace("_", " ").title()),
         ("List style", str(profile.get("list_style") or "—").title()),
+        (NOTE_NUMBERING_LABEL, _note_numbering_text(profile.get("note_numbering"))),
     ]
     preferred = units.get("preferred") or {}
     if preferred:
