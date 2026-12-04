@@ -1013,10 +1013,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           preReviewHtmlRef.current || editor.getHTML(),
           { emitUpdate: false },
         );
-        editor.setEditable(true);
-      }
-      setReviewMode((on) => !on);
-    }, [editor, reviewMode, loadContentWithoutTracking]);
         // Back to editing, unless the file is locked by someone else (view only)
         editor.setEditable(!readOnly);
       }
