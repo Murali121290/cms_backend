@@ -486,6 +486,29 @@ def analyze_lww_ne(
             else:
                 primary_suggestion = _match_case_preserve(found_text, primary_suggestion_raw)
 
+            # Idempotence guard: a workbook row whose suggestion simply
+            # appends a suffix to the matched text (``U.S`` → ``U.S.``,
+            # ``et al`` → ``et al.``, ``vs`` → ``vs.``, …) would fire
+            # on a text that ALREADY has that suffix in place
+            # (``U.S.`` has the trailing ``.`` already — the ``U.S``
+            # whole-word match consumes the first three characters but
+            # the real document already shows the fully-formed version).
+            # Applying the replacement in that case produces a
+            # duplicate — ``U.S.`` becomes ``U.S..``. Skip whenever
+            # the full cased suggestion is already present verbatim at
+            # the match's start position; the target state is already
+            # satisfied so there's no editorial action to take. Purely
+            # syntactic — generalises across every workbook row that
+            # happens to suggest an additive replacement.
+            sug_len = len(primary_suggestion)
+            if (
+                primary_suggestion
+                and primary_suggestion != found_text
+                and sug_len >= len(found_text)
+                and text[m.start():m.start() + sug_len] == primary_suggestion
+            ):
+                continue
+
             alt_cased = (
                 [_match_case_preserve(found_text, a) for a in alt_suggestions_raw]
                 if not match_case

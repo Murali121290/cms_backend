@@ -1,6 +1,6 @@
 import { paraLabel, paraPhrase } from '@/features/editor/noteNumbering'
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react'
-import { useParams, useNavigate, Link } from 'react-router-dom'
+import { useParams, useNavigate } from 'react-router-dom'
 import {
   Languages,
   CheckCircle2,
@@ -59,6 +59,7 @@ import { AbbreviationGroupCard } from '@/features/language_edit/AbbreviationGrou
 import { computeCategoryWorkflow, isInclusiveFinding, type UnlockCategory } from '@/features/language_edit/categoryWorkflow'
 import { IgnoredTermsPanel } from '@/features/language_edit/IgnoredTermsPanel'
 import { scanForChosenExpansion, extractParagraphsFromEditor } from '@/features/language_edit/ambiguousScan'
+import { computeReplacementDisplay } from '@/features/language_edit/replacementLabel'
 
 interface Finding {
   id: number
@@ -104,6 +105,17 @@ interface Finding {
   // workbook findings; the card then falls back to the existing
   // displayCategory derivation.
   subcategory?: string | null
+  // Workbook `rule_subcategory` column (Word/Phrase Choice fine-grain:
+  // 'wordiness' / 'informal expression' / 'intensifier or filler' /
+  // 'vague word' / 'redundancy' / 'collocation' / 'inclusive wording'
+  // / 'jargon' / 'nominalization'). Shown as a secondary chip and
+  // used by the no-suggestion WC flow to tell the reviewer why the
+  // rule fired when the workbook has no concrete replacement. Null
+  // for non-workbook findings.
+  rule_subcategory?: string | null
+  // Short editorial hint pulled from the workbook `explanation`
+  // column. Null when the rule has no explanation.
+  editorial_hint?: string | null
   // Phase-2 Abbreviations workbook metadata. Backend GET /findings
   // enriches every row with these keys (nulls for non-Abbreviations
   // rules) so the card renderer can key off them unconditionally.
@@ -2103,9 +2115,21 @@ export function LanguageReviewPage() {
             this card itself IS the first-use position. */}
         {(f.rule_id === 'AB02' || f.rule_id === 'AB04') && f.first_definition && (() => {
           const ref = f.first_definition
+          // IMPORTANT: pass endOffset so scrollEditorToParaIndex paints
+          // the amber reference-highlight decoration over the exact
+          // phrase. Without endOffset the plugin treats the click as
+          // "clear" (dispatches null) and the user sees scroll-only,
+          // no highlight. Backend ``first_definition`` always carries
+          // ``end_offset``, but fall back to ``start + text.length``
+          // for forward compatibility if an older cached job is served
+          // whose payload predates the end_offset field.
+          const refEndOffset =
+            ref.end_offset != null && ref.end_offset > ref.start_offset
+              ? ref.end_offset
+              : ref.start_offset + (ref.text?.length ?? 0)
           const jumpToReference = (e: React.MouseEvent | React.KeyboardEvent) => {
             e.stopPropagation()
-            scrollEditorToParaIndex(ref.para_index, ref.start_offset)
+            scrollEditorToParaIndex(ref.para_index, ref.start_offset, refEndOffset)
           }
           return (
             <div
@@ -2147,9 +2171,14 @@ export function LanguageReviewPage() {
             the grouped-card renderer surfaces the same payload. */}
         {f.rule_id === 'AB03' && f.related_occurrence && (() => {
           const ref = f.related_occurrence
+          // Same endOffset requirement as the AB02/AB04 branch above.
+          const refEndOffset =
+            ref.end_offset != null && ref.end_offset > ref.start_offset
+              ? ref.end_offset
+              : ref.start_offset + (ref.text?.length ?? 0)
           const jumpToRelated = (e: React.MouseEvent | React.KeyboardEvent) => {
             e.stopPropagation()
-            scrollEditorToParaIndex(ref.para_index, ref.start_offset)
+            scrollEditorToParaIndex(ref.para_index, ref.start_offset, refEndOffset)
           }
           const isFirstUse = ref.role === 'first_use'
           const label = isFirstUse
@@ -2351,15 +2380,126 @@ export function LanguageReviewPage() {
             </span>
           </div>
         ) : (
-          <div className="mt-3 flex items-center gap-2 text-sm font-medium flex-wrap">
-            <span data-testid="diff-old" className="diff-old px-2 py-1 rounded-lg">
-              {f.original_text}
-            </span>
-            <ArrowRight size={14} className="text-slate-300 flex-shrink-0" data-testid="diff-arrow" />
-            <span data-testid="diff-new" className="diff-new px-2 py-1 rounded-lg">
-              {f.edited_text || f.suggestion}
-            </span>
-          </div>
+          (() => {
+            // Workbook rows that mark the match for the reviewer's
+            // judgement (WC-* intensifiers / vague words / informal
+            // expressions / …) carry a ``rule_subcategory`` and
+            // ``editorial_hint`` from the imported workbook. When
+            // there's NO concrete replacement to offer, show a
+            // subcategory chip + the hint + "Does this need to be
+            // revised?" Yes/No prompt — matching the editorial
+            // workflow (the reviewer decides, the tool doesn't
+            // invent). Yes opens the existing Edit field with an
+            // empty default; Save applies via the standard Track
+            // Changes workflow (replaceOccurrence already handles the
+            // empty → deletion case). No marks the finding Ignored.
+            const suggestionText = (f.edited_text || f.suggestion || '').trim()
+            const needsReviewerPick =
+              f.status === 'pending'
+              && !suggestionText
+              && !!(f.rule_subcategory || f.editorial_hint)
+            if (needsReviewerPick) {
+              const isEditing = editingFindingId === f.id
+              return (
+                <div
+                  data-testid="needs-revision-card"
+                  className="mt-3 flex flex-col gap-2"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center gap-2 flex-wrap text-sm">
+                    <span
+                      data-testid="wc-subcategory-chip"
+                      className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-700 border border-slate-300"
+                    >
+                      {f.rule_subcategory || 'Style'}
+                    </span>
+                    <span className="diff-old px-2 py-0.5 rounded-lg text-sm font-medium">
+                      {f.original_text}
+                    </span>
+                  </div>
+                  {f.editorial_hint && (
+                    <div
+                      data-testid="wc-editorial-hint"
+                      className="text-[12px] text-slate-600 italic leading-snug"
+                    >
+                      {f.editorial_hint}
+                    </div>
+                  )}
+                  {isEditing ? (
+                    <div
+                      data-testid="wc-edit-row"
+                      className="flex items-center gap-2 pt-1"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editedInputs[f.id] ?? ''}
+                        onChange={(e) => setEditedInputs({ ...editedInputs, [f.id]: e.target.value })}
+                        placeholder={`Replacement for "${(f.original_text || '').trim()}" — leave empty to remove`}
+                        className="flex-1 text-sm border border-violet-200 rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-200 bg-slate-50"
+                      />
+                      <button
+                        data-testid="wc-save-edit"
+                        onClick={() => handleDecide(f.id, 'edited')}
+                        className="px-3.5 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition-colors"
+                      >
+                        Apply
+                      </button>
+                      <button
+                        data-testid="wc-cancel-edit"
+                        onClick={() => setEditingFindingId(null)}
+                        className="px-3 py-1.5 rounded-full border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <span className="text-[12px] text-slate-600 font-medium">
+                        Does this need to be revised?
+                      </span>
+                      <button
+                        data-testid="wc-needs-revision-yes"
+                        onClick={() => {
+                          setEditingFindingId(f.id)
+                          setEditedInputs((prev) => ({ ...prev, [f.id]: prev[f.id] ?? '' }))
+                        }}
+                        className="px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                      >
+                        Yes, revise
+                      </button>
+                      <button
+                        data-testid="wc-needs-revision-no"
+                        onClick={() => handleDecide(f.id, 'rejected')}
+                        className="px-3 py-1 rounded-full border border-slate-300 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors"
+                      >
+                        No, keep as is
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
+            }
+            const disp = computeReplacementDisplay(
+              f.original_text,
+              f.edited_text || f.suggestion,
+            )
+            return (
+              <div className="mt-3 flex items-center gap-2 text-sm font-medium flex-wrap">
+                <span data-testid="diff-old" className="diff-old px-2 py-1 rounded-lg">
+                  {f.original_text}
+                </span>
+                <ArrowRight size={14} className="text-slate-300 flex-shrink-0" data-testid="diff-arrow" />
+                <span
+                  data-testid="diff-new"
+                  data-deletion={disp.isDeletion || undefined}
+                  className={`diff-new px-2 py-1 rounded-lg${disp.isDeletion ? ' diff-new-deletion italic' : ''}`}
+                >
+                  {disp.label}
+                </span>
+              </div>
+            )
+          })()
         )}
 
         {/* Phase-3 — workbook note + Merriam-Webster
@@ -2507,8 +2647,15 @@ export function LanguageReviewPage() {
 
         {/* Inline Custom Edit Row — Case 2 findings
             never open the Edit input (Edit button is
-            hidden above). */}
-        {!isAdvisoryIdentity(f) && editingFindingId === f.id && (
+            hidden above). Skipped for WC "needs
+            revision?" cards which render their OWN edit
+            row inside the question block above so we
+            don't duplicate inputs. */}
+        {!isAdvisoryIdentity(f) && editingFindingId === f.id && !(
+          f.status === 'pending'
+          && !((f.edited_text || f.suggestion || '').trim())
+          && !!(f.rule_subcategory || f.editorial_hint)
+        ) && (
           <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
             <input
               type="text"
@@ -2627,6 +2774,36 @@ export function LanguageReviewPage() {
           border-radius: 4px !important;
           animation: none !important;
         }
+        /* First Occurrence Reference highlight — the data-reference-
+           highlight attribute is painted when the reviewer clicks the
+           reference row on an AB02 / AB04 / AB03 group card. Uses an
+           amber palette distinct from the green finding-selected
+           highlight so both can coexist on the page without reading
+           as the same thing. A one-shot pulse grabs the reviewer eye
+           at paint time; the background stays after the pulse so the
+           span remains obviously the referenced text until a new
+           reference is clicked (or the user clicks a finding row,
+           which clears it via focusOccurrenceInEditor). Highest
+           specificity + !important so this rule wins against both
+           base .occurrence-* colours and the generic -selected block
+           above when both class patterns are present. */
+        .ProseMirror [data-reference-highlight="true"],
+        .ProseMirror .occurrence-reference-active {
+          background-color: rgba(251, 191, 36, 0.28) !important;
+          color: inherit !important;
+          font-weight: 600 !important;
+          text-decoration: none !important;
+          outline: 2px solid #d97706 !important;
+          outline-offset: 1px !important;
+          border-radius: 4px !important;
+          box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.18) !important;
+          animation: reference-pulse 1.2s ease-out 1 !important;
+        }
+        @keyframes reference-pulse {
+          0%   { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.55); background-color: rgba(251, 191, 36, 0.55); }
+          40%  { box-shadow: 0 0 0 8px rgba(217, 119, 6, 0.12); background-color: rgba(251, 191, 36, 0.38); }
+          100% { box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.18); background-color: rgba(251, 191, 36, 0.28); }
+        }
         /* Keep DOCX-origin yellow highlights (TipTap <mark>) distinguishable
            from the finding overlays: use a warmer saturated yellow with a
            subtle shadow outline, so <mark> reads as "manually highlighted
@@ -2646,24 +2823,14 @@ export function LanguageReviewPage() {
             <ArrowLeft size={18} />
           </button>
           <div>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              {journal ? (
-                <Link to={journal.backHref} className="hover:text-slate-600">Journal article #{journal.articleId}</Link>
-              ) : (
-                <>
-                  <Link to={uiPaths.projectDetail(parsedProjectId)} className="hover:text-slate-600">
-                    Project #{parsedProjectId}
-                  </Link>
-                  <span>/</span>
-                  <Link to={uiPaths.chapterDetail(parsedProjectId, parsedChapterId)} className="hover:text-slate-600">
-                    Chapter #{parsedChapterId}
-                  </Link>
-                </>
-              )}
-            </div>
+            {/* Breadcrumb row (``Project #N / Chapter #M`` / ``Journal
+                article #N``) removed per UX request — the review
+                header now shows only the document filename. The Back
+                button to the left still navigates to the right parent
+                context. */}
             <div className="flex items-center gap-2">
               <span
-                className="font-semibold text-slate-800 text-xs"
+                className="font-semibold text-slate-800 text-sm"
                 title={fileName || undefined}
               >
                 {fileName || (parsedFileId ? `File #${parsedFileId}` : 'Loading…')}
@@ -2748,11 +2915,60 @@ export function LanguageReviewPage() {
                     <div className="text-xs text-slate-400">Preparing interactive document layout</div>
                   </div>
                 ) : xhtmlQuery.isError ? (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center p-10 text-center space-y-3 bg-white">
-                    <AlertTriangle className="w-8 h-8 text-rose-500" />
-                    <div className="text-sm font-bold text-slate-800">Manuscript View Unavailable</div>
-                    <div className="text-xs text-slate-400 max-w-sm">Failed to fetch XHTML document. Verify file status.</div>
-                  </div>
+                  (() => {
+                    // Surface the actual backend error to the reviewer
+                    // so a missing / unreadable DOCX reads as an
+                    // actionable problem rather than a blank page.
+                    // Axios error payload shape mirrors the backend's
+                    // ``_error_response`` (``code`` + ``message``);
+                    // non-axios errors (network / timeout) fall
+                    // through to the generic label.
+                    const err = xhtmlQuery.error as any
+                    const status = err?.response?.status
+                    const body = err?.response?.data ?? {}
+                    const code: string = body?.code || ''
+                    const backendMessage: string = body?.message || body?.detail || ''
+                    let title = 'Manuscript View Unavailable'
+                    let hint = 'Failed to fetch XHTML document. Verify file status.'
+                    if (code === 'PHYSICAL_FILE_MISSING' || /physical file missing/i.test(backendMessage)) {
+                      title = 'Source DOCX Missing'
+                      hint = 'The uploaded document is no longer on the server. Please re-upload the file from the chapter screen to restore the manuscript view.'
+                    } else if (code === 'FILE_NOT_FOUND' || status === 404) {
+                      title = 'File Not Found'
+                      hint = 'This file ID no longer exists. Go back to the chapter and reopen the manuscript.'
+                    } else if (code === 'XHTML_GENERATION_FAILED' || code === 'XHTML_READ_FAILED') {
+                      title = 'Conversion Failed'
+                      hint = backendMessage || 'The server could not convert the DOCX to the editor format. Try re-uploading or contact support.'
+                    } else if (status === 401 || code === 'AUTH_REQUIRED') {
+                      title = 'Session Expired'
+                      hint = 'Please sign in again and reload this page.'
+                    } else if (backendMessage) {
+                      hint = backendMessage
+                    }
+                    return (
+                      <div
+                        data-testid="xhtml-error"
+                        data-error-code={code || undefined}
+                        className="absolute inset-0 flex flex-col items-center justify-center p-10 text-center space-y-3 bg-white"
+                      >
+                        <AlertTriangle className="w-8 h-8 text-rose-500" />
+                        <div className="text-sm font-bold text-slate-800">{title}</div>
+                        <div className="text-xs text-slate-500 max-w-md leading-relaxed">{hint}</div>
+                        {status != null && (
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {code ? `${code} · ` : ''}HTTP {status}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => xhtmlQuery.refetch()}
+                          className="mt-2 px-3 py-1 rounded-full border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )
+                  })()
                 ) : (
                   <div className="h-full flex flex-col min-h-0">
                   <LockBanner lock={editLock} fileId={normalizedFileId} filename={fileName} />

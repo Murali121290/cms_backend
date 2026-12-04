@@ -54,11 +54,12 @@
       "id": "GP004",
       "category": "grammar",
       "type": "regex",
-      "pattern": "([.!?])([A-Z])",
+      "pattern": "(?<![A-Z])(?<![A-Z][a-z])([.!?])([A-Z])",
       "replacement": "\\1 \\2",
       "message": "Add a space after sentence punctuation.",
       "severity": "error",
-      "enabled": true
+      "enabled": true,
+      "note": "Two negative lookbehinds suppress the dotted-initialism FP class globally. (?<![A-Z]) rejects when the dot's preceding char is a lone capital (U., S., A., B., C., ... every chain position of U.S., A.B.C., U.S.A.X). (?<![A-Z][a-z]) rejects when the dot is preceded by a title-case 2-char token that's typically an abbreviation (Dr., Mr., Ms., St., Mt., Ph.D). Normal 2+ letter English words that end a sentence (What., This., end.) still match because their 2 chars just before the dot are lowercase-only or start-of-string. Tradeoff: genuinely missing space after a 2-char TC abbreviation typed without the space (Dr.Smith) is not flagged by this rule — that's a rare typo compared with the systemic FPs this guard eliminates on every dotted initialism in every document."
     },
     {
       "id": "GP005",

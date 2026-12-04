@@ -39,7 +39,7 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from .rules import Finding
 
@@ -801,26 +801,48 @@ class _AbbrState:
 
 
 def _find_abbreviation_occurrences(
-    text: str, abbrs: Iterable[str],
+    text: str,
+    abbrs: Iterable[str],
+    variant_to_canonical: Optional[Mapping[str, str]] = None,
 ) -> list[tuple[int, int, str]]:
-    """Return (start, end, abbreviation) for each abbreviation whole-word
+    """Return (start, end, canonical_abbr) for each abbreviation whole-word
     hit in ``text``. Case-sensitive — canonical case is how abbreviations
-    are written in medical copy."""
+    are written in medical copy.
+
+    ``variant_to_canonical`` lets the caller attach extra surface
+    variants (e.g. the workbook ``plural_abbreviation``: ``RBCs`` → the
+    canonical ``RBC``) that must count as the SAME abbreviation. Hits on
+    a variant surface are emitted under their canonical key so
+    downstream code (definition detection, AB01 first-use suppression,
+    AB02 repeated-expansion matching, …) treats ``red blood cells
+    (RBCs)`` as a valid definition of the workbook's ``RBC`` entry
+    without having to register ``RBCs`` as a separate abbreviation.
+
+    Fully generic: any workbook entry with a ``plural_abbreviation``
+    field benefits automatically. No per-abbr code path."""
     out: list[tuple[int, int, str]] = []
+    # Dedupe surfaces so a term that is both its own canonical AND a
+    # variant in the mapping is scanned once.
+    surfaces: dict[str, str] = {}
     for abbr in abbrs:
-        if not abbr:
-            continue
+        if abbr:
+            surfaces[abbr] = abbr
+    if variant_to_canonical:
+        for variant, canonical in variant_to_canonical.items():
+            if variant and canonical and variant not in surfaces:
+                surfaces[variant] = canonical
+    for surface, canonical in surfaces.items():
         # \b handles alphanumeric boundaries; for abbreviations starting
         # with a non-letter (rare), fall back to simple non-letter asserts.
-        esc = re.escape(abbr)
-        left = r"(?<![A-Za-z0-9])" if not abbr[:1].isalpha() else r"\b"
-        right = r"(?![A-Za-z0-9])" if not abbr[-1:].isalpha() else r"\b"
+        esc = re.escape(surface)
+        left = r"(?<![A-Za-z0-9])" if not surface[:1].isalpha() else r"\b"
+        right = r"(?![A-Za-z0-9])" if not surface[-1:].isalpha() else r"\b"
         try:
             rx = re.compile(f"{left}{esc}{right}")
         except re.error:
             continue
         for m in rx.finditer(text):
-            out.append((m.start(), m.end(), abbr))
+            out.append((m.start(), m.end(), canonical))
     return out
 
 
@@ -1341,33 +1363,60 @@ def _detect_definitions(
         if not candidates:
             continue
 
-        # Pattern 1: ``expansion (ABBR[, citation…])`` or
-        # ``expansion [ABBR[, citation…]]`` — abbr preceded by an
-        # opener (``(`` or ``[``) and followed by the matching closer
-        # OR by ``,``/``;`` (the APA citation form ``(WHO, 2022)``).
+        # Pattern 1: ``expansion (ABBR[<sep> extra text])`` or
+        # ``expansion [ABBR[<sep> extra text]]`` — abbr preceded by an
+        # opener (``(`` or ``[``) and followed by the matching closer,
+        # OR an in-paren separator from the extended set (``,`` ``;``
+        # ``:`` ``—`` ``–`` ``-``) with optional whitespace on either
+        # side. The extended-separator support covers real editorial
+        # conventions that previously broke the detector:
+        #   * publisher-style clarifications
+        #       ``inflammatory bowel disease (IBD; either ulcerative
+        #        colitis or Crohn disease)``
+        #   * clarifying comma
+        #       ``inflammatory bowel disease (IBD, either …)``
+        #   * em-dash or en-dash subclause
+        #       ``inflammatory bowel disease (IBD — either …)``
+        #   * colon introducing a definition gloss
+        #       ``inflammatory bowel disease (IBD: either …)``
+        #   * any of the above with whitespace between the abbr and
+        #     the separator (``(IBD ; …)`` / ``(IBD , …)``)
+        #   * APA citation form ``(WHO, 2022)`` — still correctly
+        #     recognised as a CITATION (not a definition) by the
+        #     year/n.d. suffix guard below.
         # Square brackets are the convention in some medical / scientific
         # styles (``B-type natriuretic peptide [BNP]``); both delimiters
         # must count as a valid first-use definition so the engine
         # doesn't re-emit AB01. Detection is syntactic — the original
         # delimiter is preserved in the stored span and never rewritten.
-        # When a separator follows the abbr, we walk forward to the
-        # MATCHING closer so the span covers the whole parenthetical
-        # / bracketed citation.
         _MATCHING_CLOSER = {"(": ")", "[": "]"}
+        _IN_PAREN_SEPARATORS = (",", ";", ":", "—", "–", "-")
         opener = text[abbr_s - 1] if abbr_s >= 1 else ""
         closer = _MATCHING_CLOSER.get(opener)
         matched_pattern_1 = False
-        if (
-            closer
-            and abbr_s >= 2
-            and abbr_e < len(text)
-            and text[abbr_e] in (closer, ",", ";")
-        ):
-            close_pos = abbr_e
-            if text[abbr_e] != closer:
-                # Scan forward for the matching closer without crossing
-                # a nested opener of the same kind.
-                j = abbr_e
+        if closer and abbr_s >= 2 and abbr_e < len(text):
+            # Walk past optional whitespace after the abbr. The next
+            # non-whitespace character decides what we do:
+            #   * the matching closer           → ``(ABBR)`` or ``(ABBR  )``
+            #   * one of the separator chars    → ``(ABBR; …)``, ``(ABBR ,…)``,
+            #                                     ``(ABBR — …)``, ``(ABBR: …)``
+            #   * anything else                 → not a definition paren
+            nonws = abbr_e
+            while nonws < len(text) and text[nonws] in " \t ":
+                nonws += 1
+            after_ok = (
+                nonws < len(text)
+                and (text[nonws] == closer or text[nonws] in _IN_PAREN_SEPARATORS)
+            )
+        else:
+            after_ok = False
+            nonws = -1
+        if after_ok:
+            close_pos = nonws
+            if text[nonws] != closer:
+                # Separator — walk forward for the matching closer
+                # without crossing a nested opener of the same kind.
+                j = nonws
                 depth = 0
                 close_pos = -1
                 while j < len(text):
@@ -1637,6 +1686,23 @@ def build_document_state(
             if pl:
                 plural_variant_to_abbr.setdefault(pl.lower(), abbr)
 
+    # Plural-abbreviation → canonical-abbr map for the surface-level
+    # occurrence scanner. The workbook stores the plural abbreviation
+    # explicitly (``RBC`` → ``RBCs``, ``ICU`` → ``ICUs``, …); feeding
+    # these into ``_find_abbreviation_occurrences`` makes ``(RBCs)`` or
+    # bare ``ICUs`` count as the SAME canonical abbreviation. Without
+    # this, ``red blood cells (RBCs)`` is not recognised as a valid
+    # ``RBC`` definition (the ``\bRBC\b`` regex doesn't match inside
+    # ``RBCs``) and AB01 misfires, suggesting to insert ``(RBCs)``
+    # into text that already has it. Purely data-driven — every
+    # workbook row with a non-empty ``plural_abbreviation`` benefits.
+    plural_abbr_to_canonical: dict[str, str] = {}
+    for abbr, entries in entries_by_abbr.items():
+        for entry in entries:
+            pl_abbr = _plural_abbr_for(entry)
+            if pl_abbr and pl_abbr != abbr:
+                plural_abbr_to_canonical.setdefault(pl_abbr, abbr)
+
     # Build the (canonical, variant, is_plural) iterable for the expansion
     # matcher — one entry per variant per eligible meaning per abbreviation.
     expansion_variants: list[tuple[str, str, bool]] = []
@@ -1669,7 +1735,11 @@ def build_document_state(
         # at the top of a chapter, legend box in a sidebar, etc.).
         if _is_glossary_paragraph(text):
             continue
-        abbr_hits = _find_abbreviation_occurrences(text, chosen_by_abbr.keys())
+        abbr_hits = _find_abbreviation_occurrences(
+            text,
+            chosen_by_abbr.keys(),
+            variant_to_canonical=plural_abbr_to_canonical,
+        )
         exp_hits = _find_expansion_occurrences(text, expansion_variants)
         definitions = _detect_definitions(
             text, abbr_hits, exp_hits, chosen_by_abbr,
@@ -1745,13 +1815,25 @@ def build_document_state(
 
         for def_s, def_e, surface, kind in definitions:
             # Find which abbreviation this definition belongs to by
-            # scanning its surface for a known abbr.
+            # scanning its surface for a known abbr OR one of its
+            # pluralised surface variants (``(RBCs)``, ``[ICUs]``, …).
+            # Without the variant lookup, ``red blood cells (RBCs)`` was
+            # detected as a definition but then DROPPED here because
+            # ``\bRBC\b`` doesn't match inside ``RBCs`` — the engine then
+            # saw no definition for RBC and re-emitted AB01 suggesting
+            # the user insert ``(RBCs)`` into text that already has it.
             matched_abbr = None
             for abbr in chosen_by_abbr:
                 esc = re.escape(abbr)
                 if re.search(rf"\b{esc}\b", surface):
                     matched_abbr = abbr
                     break
+            if matched_abbr is None:
+                for variant, canonical in plural_abbr_to_canonical.items():
+                    esc = re.escape(variant)
+                    if re.search(rf"\b{esc}\b", surface):
+                        matched_abbr = canonical
+                        break
             if matched_abbr:
                 state[matched_abbr].definitions.append(
                     (para_idx, def_s, def_e, surface, kind)
@@ -2324,11 +2406,26 @@ def _emit_doc_scope_findings(
                             out=out,
                         )
 
-        # ─── AB05: single use → spell out / drop parens ─────────────
-        # Two variants, both captured by "the term is used only once":
-        #   (a) sole occurrence is an abbreviation → spell it out.
-        #   (b) sole occurrence is a definition pair ``expansion (ABBR)``
-        #       → drop the parenthetical, keep just the expansion.
+        # ─── AB05: single use — spell out ───────────────────────────
+        # The rule fires on a LONE BARE abbreviation — the author
+        # typed ``GU`` once, never defined it, never used ``GU`` or
+        # ``genitourinary`` again. In that case the abbreviation
+        # paid no readability dividend and should be spelled out
+        # ("genitourinary"). This is the only shape the workbook's
+        # single-use guidance covers.
+        #
+        # The former "``expansion (ABBR)`` used only once → drop the
+        # parenthetical" branch has been removed. The workbook carries
+        # no field that asks the engine to delete a correctly-formed
+        # first-use introduction just because the abbreviation is not
+        # re-used later — ``genitourinary (GU)`` IS a complete,
+        # editorially valid construction whether or not ``GU`` recurs.
+        # Firing a "drop (GU)" suggestion in that case was an engine-
+        # internal interpretation that produced false positives across
+        # every single-mention term (GU, MRI, CT, ECG, EEG, EMG, …).
+        # No workbook mapping / subject area / first_use_rule is
+        # hardcoded here — the removal applies uniformly to every
+        # correctly-introduced abbreviation.
         #
         # Threshold check uses ``abbr_usage_count`` (abbreviation
         # occurrences only), not ``total_uses`` which mixes abbr +
@@ -2343,10 +2440,6 @@ def _emit_doc_scope_findings(
                 total_uses == 1 and len(s.abbr_occurrences) == 1
                 and not s.exp_occurrences and not s.definitions
             )
-            lone_def = (
-                total_uses == 0 and len(s.definitions) == 1
-                and not s.abbr_occurrences and not s.exp_occurrences
-            )
             if lone_abbr and abbr_count < min_uses:
                 abbr_para, abbr_s, abbr_e = s.abbr_occurrences[0]
                 if abbr_para == para_idx:
@@ -2359,29 +2452,6 @@ def _emit_doc_scope_findings(
                         category="abbreviations",
                         start=abbr_s, end=abbr_e,
                         original=surface,
-                        suggestion=suggestion,
-                        message=_rule_label("AB05"),
-                        severity=severity,
-                        autofixable=True,
-                    ))
-            elif lone_def:
-                def_para, def_s, def_e, def_surface, _kind = s.definitions[0]
-                if def_para == para_idx:
-                    # Keep just the expansion with the author's original
-                    # case — stripping the ``(ABBR)`` tail.
-                    # The expansion is the part BEFORE the ' (' in the surface.
-                    paren_idx = def_surface.find(" (")
-                    if paren_idx > 0:
-                        suggestion = def_surface[:paren_idx]
-                    else:
-                        suggestion = entry.expansion
-                    eff_tb = _effective_tool_behaviour("AB05", "flag", rule_overrides)
-                    severity = "suggestion" if eff_tb == "auto_replace" else "warning"
-                    out.append(Finding(
-                        rule_id="AB05",
-                        category="abbreviations",
-                        start=def_s, end=def_e,
-                        original=def_surface,
                         suggestion=suggestion,
                         message=_rule_label("AB05"),
                         severity=severity,

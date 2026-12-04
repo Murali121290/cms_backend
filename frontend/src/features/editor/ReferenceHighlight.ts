@@ -1,15 +1,31 @@
-// ReferenceHighlight — paints a single "selected"-style decoration over
-// the First Occurrence · Reference range when the user clicks the
-// reference row in an abbreviation group. Uses the exact same CSS
-// classes as a selected abbreviation finding (``occurrence-highlight
-// occurrence-highlight-selected occurrence-abbreviations
-// occurrence-abbreviations-selected``) so the green outline + fill is
-// visually identical to the Repeated Definition / Repeated Expansion
-// row's highlight.
+// ReferenceHighlight — paints an inline decoration over the First
+// Occurrence · Reference range when the reviewer clicks the reference
+// row on an AB02 / AB04 / AB03 group card.
 //
 // A reference target is identified by (paraIdx, startOffset, endOffset)
 // against the editor's DOCX paragraph indexing. Set via a transaction
 // meta on ``referenceHighlightKey``; set to ``null`` to clear.
+//
+// Historical bug (fixed here): the span was previously decorated with
+// ``occurrence-highlight`` + ``occurrence-abbreviations`` classes so it
+// could inherit layout from the generic .occurrence-* rules. But
+// WysiwygEditor's own ``.occurrence-highlight`` rule (an !important
+// orange background) sits in a later-mounted <style> block and, with
+// equal CSS specificity against the page's amber rule, blocked the
+// amber outline from showing. QA reported this as "scroll works, no
+// highlight". The fix:
+//
+//   1. Drop every generic ``occurrence-*`` class — the reference
+//      decoration owns its own CSS surface via the dedicated
+//      ``occurrence-reference-active`` class AND the
+//      ``data-reference-highlight="true"`` attribute, both of which
+//      are unique to this extension.
+//   2. Set the visual styles INLINE on the decoration. Inline style
+//      beats any external CSS regardless of specificity or !important
+//      ordering, so no cascade collision can hide the highlight.
+//   3. Keep the dedicated classes so the page-level CSS still gets
+//      a shot at applying the pulse animation (which can't be done
+//      inline).
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
@@ -56,18 +72,39 @@ function buildDecorations(
     return false;
   });
   if (fromPos === null || toPos === null) return DecorationSet.empty;
-  // Mirror the finding-selected class set so .occurrence-highlight-selected
-  // CSS (green fill + outline) applies with identical visual weight.
-  const classes = [
-    "occurrence-highlight",
-    "occurrence-highlight-selected",
-    "occurrence-abbreviations",
-    "occurrence-abbreviations-selected",
-    "occurrence-reference",
-  ].join(" ");
+  // Dedicated classes ONLY — no ``occurrence-highlight`` /
+  // ``occurrence-abbreviations`` so the generic .occurrence-* rules
+  // defined elsewhere (WysiwygEditor's orange background, the page's
+  // indigo abbreviation palette, selected-item green, …) cannot ever
+  // claim the span and hide the amber outline.
+  //
+  // Inline ``style`` is authoritative — browsers apply inline style
+  // above any external CSS rule regardless of specificity or
+  // !important ordering, so the amber outline is guaranteed visible
+  // even if a future stylesheet introduces a conflicting
+  // ``.occurrence-*`` rule. The CSS also adds a pulse animation (which
+  // must live in a stylesheet because keyframes can't be inlined).
+  const classes = ["occurrence-reference", "occurrence-reference-active"].join(
+    " ",
+  );
+  const inlineStyle = [
+    "background-color: rgba(251, 191, 36, 0.35)",
+    "color: inherit",
+    "font-weight: 600",
+    "text-decoration: none",
+    "outline: 2px solid #d97706",
+    "outline-offset: 1px",
+    "border-radius: 4px",
+    "box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.22)",
+    // border-bottom: none overrides WysiwygEditor's ``.occurrence-highlight``
+    // orange border (which the span no longer has, but belt-and-braces).
+    "border-bottom: 0",
+    "padding: 1px 2px",
+  ].join("; ");
   const dec = Decoration.inline(fromPos, toPos, {
     class: classes,
     "data-reference-highlight": "true",
+    style: inlineStyle,
   });
   return DecorationSet.create(doc, [dec]);
 }

@@ -70,10 +70,32 @@ def compile_term_list(list_id: int, list_name: str, terms: Iterable[tuple[int, s
     # that are word characters; terms like "et al." or "'90s" that begin/end
     # with non-word characters use look-around assertions against alphanumerics
     # instead, otherwise \b wouldn't fire at those non-word→non-word transitions.
+    #
+    # Dotted-initialism guard (QA fix, generic): when the term contains an
+    # interior ``.`` (``U.S``, ``i.e``, ``e.g``, ``D.C``, ``Ph.D``, …), the
+    # standard ``\b`` right-edge allows the term to match as a strict PREFIX
+    # of the user's more-complete token (``U.S`` ⊂ ``U.S.`` / ``U.S.A.``) —
+    # emitting a view-only highlight on the shorter form even though the user
+    # wrote the fully-punctuated abbreviation correctly. To handle this
+    # generically — for every dotted term in every workbook / project list —
+    # the dotted-term right-edge also rejects a trailing ``.``, and the
+    # left-edge symmetrically rejects a leading ``.`` so the term doesn't
+    # match the tail of a longer dotted token.
+    #
+    # Regular terms (no interior ``.``) keep the original ``\b`` /
+    # ``(?![A-Za-z0-9])`` guards so ordinary words at sentence end
+    # (``color.``, ``patient.``) still match correctly.
     def _anchor(term: str) -> str:
         escaped = re.escape(term)
-        left = r"\b" if term[:1].isalnum() else r"(?<![A-Za-z0-9])"
-        right = r"\b" if term[-1:].isalnum() else r"(?![A-Za-z0-9])"
+        has_interior_dot = "." in term
+        if term[:1].isalnum():
+            left = r"(?<![.A-Za-z0-9])" if has_interior_dot else r"\b"
+        else:
+            left = r"(?<![A-Za-z0-9])"
+        if term[-1:].isalnum():
+            right = r"(?![.A-Za-z0-9])" if has_interior_dot else r"\b"
+        else:
+            right = r"(?![A-Za-z0-9])"
         return f"{left}(?:{escaped}){right}"
 
     pattern = "|".join(_anchor(text) for _, text in unique)

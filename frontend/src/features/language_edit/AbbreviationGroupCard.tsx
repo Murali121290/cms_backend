@@ -3,6 +3,7 @@ import React from 'react'
 import { ChevronRight } from 'lucide-react'
 
 import type { AbbreviationGroup, GroupableFinding } from './abbreviationGroups'
+import { computeReplacementDisplay } from './replacementLabel'
 
 /**
  * Minimal shape the group card needs from a Finding. The parent
@@ -465,11 +466,21 @@ export function AbbreviationGroupCard(props: AbbreviationGroupCardProps): React.
                     </span>
                   ) : null}
                 </div>
-                <div className="text-sm leading-snug mb-2" data-testid="abbr-diff">
-                  <span className="diff-old">{f.original_text}</span>
-                  {' → '}
-                  <span className="diff-new">{displayText}</span>
-                </div>
+                {(() => {
+                  const disp = computeReplacementDisplay(f.original_text, displayText)
+                  return (
+                    <div className="text-sm leading-snug mb-2" data-testid="abbr-diff">
+                      <span className="diff-old">{f.original_text}</span>
+                      {' → '}
+                      <span
+                        className={`diff-new${disp.isDeletion ? ' diff-new-deletion' : ''}`}
+                        data-deletion={disp.isDeletion || undefined}
+                      >
+                        {disp.label}
+                      </span>
+                    </div>
+                  )
+                })()}
                 {isEditingThis ? (
                   <div className="flex items-center gap-2 mb-2">
                     <input
