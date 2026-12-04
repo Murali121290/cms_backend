@@ -39,7 +39,7 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from .rules import Finding
 
@@ -801,26 +801,48 @@ class _AbbrState:
 
 
 def _find_abbreviation_occurrences(
-    text: str, abbrs: Iterable[str],
+    text: str,
+    abbrs: Iterable[str],
+    variant_to_canonical: Optional[Mapping[str, str]] = None,
 ) -> list[tuple[int, int, str]]:
-    """Return (start, end, abbreviation) for each abbreviation whole-word
+    """Return (start, end, canonical_abbr) for each abbreviation whole-word
     hit in ``text``. Case-sensitive — canonical case is how abbreviations
-    are written in medical copy."""
+    are written in medical copy.
+
+    ``variant_to_canonical`` lets the caller attach extra surface
+    variants (e.g. the workbook ``plural_abbreviation``: ``RBCs`` → the
+    canonical ``RBC``) that must count as the SAME abbreviation. Hits on
+    a variant surface are emitted under their canonical key so
+    downstream code (definition detection, AB01 first-use suppression,
+    AB02 repeated-expansion matching, …) treats ``red blood cells
+    (RBCs)`` as a valid definition of the workbook's ``RBC`` entry
+    without having to register ``RBCs`` as a separate abbreviation.
+
+    Fully generic: any workbook entry with a ``plural_abbreviation``
+    field benefits automatically. No per-abbr code path."""
     out: list[tuple[int, int, str]] = []
+    # Dedupe surfaces so a term that is both its own canonical AND a
+    # variant in the mapping is scanned once.
+    surfaces: dict[str, str] = {}
     for abbr in abbrs:
-        if not abbr:
-            continue
+        if abbr:
+            surfaces[abbr] = abbr
+    if variant_to_canonical:
+        for variant, canonical in variant_to_canonical.items():
+            if variant and canonical and variant not in surfaces:
+                surfaces[variant] = canonical
+    for surface, canonical in surfaces.items():
         # \b handles alphanumeric boundaries; for abbreviations starting
         # with a non-letter (rare), fall back to simple non-letter asserts.
-        esc = re.escape(abbr)
-        left = r"(?<![A-Za-z0-9])" if not abbr[:1].isalpha() else r"\b"
-        right = r"(?![A-Za-z0-9])" if not abbr[-1:].isalpha() else r"\b"
+        esc = re.escape(surface)
+        left = r"(?<![A-Za-z0-9])" if not surface[:1].isalpha() else r"\b"
+        right = r"(?![A-Za-z0-9])" if not surface[-1:].isalpha() else r"\b"
         try:
             rx = re.compile(f"{left}{esc}{right}")
         except re.error:
             continue
         for m in rx.finditer(text):
-            out.append((m.start(), m.end(), abbr))
+            out.append((m.start(), m.end(), canonical))
     return out
 
 
@@ -1664,6 +1686,23 @@ def build_document_state(
             if pl:
                 plural_variant_to_abbr.setdefault(pl.lower(), abbr)
 
+    # Plural-abbreviation → canonical-abbr map for the surface-level
+    # occurrence scanner. The workbook stores the plural abbreviation
+    # explicitly (``RBC`` → ``RBCs``, ``ICU`` → ``ICUs``, …); feeding
+    # these into ``_find_abbreviation_occurrences`` makes ``(RBCs)`` or
+    # bare ``ICUs`` count as the SAME canonical abbreviation. Without
+    # this, ``red blood cells (RBCs)`` is not recognised as a valid
+    # ``RBC`` definition (the ``\bRBC\b`` regex doesn't match inside
+    # ``RBCs``) and AB01 misfires, suggesting to insert ``(RBCs)``
+    # into text that already has it. Purely data-driven — every
+    # workbook row with a non-empty ``plural_abbreviation`` benefits.
+    plural_abbr_to_canonical: dict[str, str] = {}
+    for abbr, entries in entries_by_abbr.items():
+        for entry in entries:
+            pl_abbr = _plural_abbr_for(entry)
+            if pl_abbr and pl_abbr != abbr:
+                plural_abbr_to_canonical.setdefault(pl_abbr, abbr)
+
     # Build the (canonical, variant, is_plural) iterable for the expansion
     # matcher — one entry per variant per eligible meaning per abbreviation.
     expansion_variants: list[tuple[str, str, bool]] = []
@@ -1696,7 +1735,11 @@ def build_document_state(
         # at the top of a chapter, legend box in a sidebar, etc.).
         if _is_glossary_paragraph(text):
             continue
-        abbr_hits = _find_abbreviation_occurrences(text, chosen_by_abbr.keys())
+        abbr_hits = _find_abbreviation_occurrences(
+            text,
+            chosen_by_abbr.keys(),
+            variant_to_canonical=plural_abbr_to_canonical,
+        )
         exp_hits = _find_expansion_occurrences(text, expansion_variants)
         definitions = _detect_definitions(
             text, abbr_hits, exp_hits, chosen_by_abbr,
@@ -1772,13 +1815,25 @@ def build_document_state(
 
         for def_s, def_e, surface, kind in definitions:
             # Find which abbreviation this definition belongs to by
-            # scanning its surface for a known abbr.
+            # scanning its surface for a known abbr OR one of its
+            # pluralised surface variants (``(RBCs)``, ``[ICUs]``, …).
+            # Without the variant lookup, ``red blood cells (RBCs)`` was
+            # detected as a definition but then DROPPED here because
+            # ``\bRBC\b`` doesn't match inside ``RBCs`` — the engine then
+            # saw no definition for RBC and re-emitted AB01 suggesting
+            # the user insert ``(RBCs)`` into text that already has it.
             matched_abbr = None
             for abbr in chosen_by_abbr:
                 esc = re.escape(abbr)
                 if re.search(rf"\b{esc}\b", surface):
                     matched_abbr = abbr
                     break
+            if matched_abbr is None:
+                for variant, canonical in plural_abbr_to_canonical.items():
+                    esc = re.escape(variant)
+                    if re.search(rf"\b{esc}\b", surface):
+                        matched_abbr = canonical
+                        break
             if matched_abbr:
                 state[matched_abbr].definitions.append(
                     (para_idx, def_s, def_e, surface, kind)

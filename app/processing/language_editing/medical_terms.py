@@ -139,17 +139,36 @@ def preferred_terms() -> frozenset[str]:
 # ---------------------------------------------------------------------------
 
 def _detect_regex(source_term: str, match_type: str, match_case: bool) -> re.Pattern:
-    """Compile a Detect_List source term according to its Match type / case.
+    """Compile a Detect_List source term with word-boundary guards at
+    BOTH ends, regardless of Match type.
 
-    * Whole word → ``\\b<escaped>\\b``
-    * Phrase     → literal escaped substring (no boundaries)
+    * Whole word → anchored by ``(?<![A-Za-z0-9_])`` + ``(?![A-Za-z0-9_])``
+    * Phrase     → same guards — a phrase match must still begin on a
+      word boundary and end on a word boundary.
+
+    The guards are a boundary-robust equivalent of ``\\b<escaped>\\b``:
+    they assert the character immediately OUTSIDE the match is not a
+    word character, so a term like ``e coli`` can NEVER match inside
+    ``ulcerative colitis`` by stitching together the trailing ``e`` of
+    ``ulcerative`` and the leading ``coli`` of ``colitis``. QA
+    reported this as a generic class of false positives — before this
+    fix every phrase-type Detect_List row (420 entries at import time)
+    was vulnerable to mid-word substring matches.
+
+    Lookaround (rather than ``\\b``) is used because ``\\b`` is ambiguous
+    when the matched surface starts or ends with a non-word character
+    (``.coli``, ``-ectomy``); the lookaround phrases the rule as "the
+    OUTSIDE char can't be a word char" which handles both word- and
+    punctuation-edged source terms correctly.
 
     Case folding is driven by Match case (True → literal case; False →
     IGNORECASE). The compiled pattern is cached as part of the big
     ``_compiled_detect_rules`` dict so the per-paragraph scan is cheap.
     """
     escaped = re.escape(source_term)
-    pattern = fr"\b{escaped}\b" if match_type == "whole_word" else escaped
+    left_guard = r"(?<![A-Za-z0-9_])"
+    right_guard = r"(?![A-Za-z0-9_])"
+    pattern = f"{left_guard}{escaped}{right_guard}"
     flags = 0 if match_case else re.IGNORECASE
     return re.compile(pattern, flags)
 
