@@ -890,7 +890,7 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
                     widthCls="w-36"
                     users={users}
                     onChange={handleAssignee}
-                    disabled={updating || selected === undefined}
+                    disabled={updating || !task.can_manage}
                     updating={updating}
                     stageName={chapter.stage_name}
                     stageRolesMap={stageRolesMap}

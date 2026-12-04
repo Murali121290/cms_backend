@@ -21,13 +21,19 @@ export interface ActionContext {
 
 export type CardAction = "assign" | "reassign" | "handback" | "review" | "move_next" | "change_qa";
 
+/** Direct-move stage: the stage owner, or the person the chapter is assigned to, moves it on (mirrors can_move). */
+export function canMoveDirect(item: WorkspaceItem, ctx: ActionContext): boolean {
+  if (!item.direct_move || item.custody_status === "transitioned") return false;
+  return ctx.canManage || (Boolean(item.assignee_name) && item.assignee_name === ctx.viewer);
+}
+
 /** The chapter's QA person reviews it (the stage owner can too). */
 export const isQaOf = (item: WorkspaceItem, viewer: string) => Boolean(item.qa_assignee) && item.qa_assignee === viewer;
 
 /** Buttons a card/row shows for the current viewer. Mirrors the backend permission rules. */
 export function availableActions(item: WorkspaceItem, ctx: ActionContext): CardAction[] {
-  // Direct-move (single-person) stage: the stage owner just moves it on — no assign / hand back / QA.
-  if (item.direct_move) return ctx.canManage && item.custody_status !== "transitioned" ? ["move_next"] : [];
+  // Direct-move (single-person) stage: no assign / hand back / QA — the stage owner or the person it's with moves it on.
+  if (item.direct_move) return canMoveDirect(item, ctx) ? ["move_next"] : [];
   const out: CardAction[] = [];
   switch (item.custody_status) {
     case "unassigned":
@@ -60,7 +66,7 @@ export const GROUP_ACTIONS: BulkAction[] = ["assign", "handback", "approve", "re
  */
 export function bulkActionsFor(item: WorkspaceItem, ctx: ActionContext): BulkAction[] {
   if (item.live === false) return [];
-  if (item.direct_move) return ctx.canManage && item.custody_status !== "transitioned" ? ["move_next"] : [];
+  if (item.direct_move) return canMoveDirect(item, ctx) ? ["move_next"] : [];
   const mine = Boolean(item.assignee_name) && item.assignee_name === ctx.viewer;
   switch (item.custody_status) {
     case "unassigned":

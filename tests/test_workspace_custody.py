@@ -554,6 +554,34 @@ def test_direct_stage_group_move_mixed_statuses(world, as_user, mails):
     assert r.json()["results"][0]["status"] == "skipped"
 
 
+def test_direct_stage_assignee_moves_own_chapters(world, as_user, mails):
+    _make_direct(world)
+    db = world["db"]
+    mine = [StageDetail(client="CUP", project="P1", chapters=f"2{i}", stage_name="Copyediting", workflow="WF",
+                        stage_status="In-progress", custody_status="in_progress", assignee_name="ce_priya") for i in range(3)]
+    db.add_all(mine)
+    for r in mine:
+        db.add(ChapterInfo(client="CUP", project="P1", chapters=r.chapters, workflow="WF", stage_name="Copyediting", status="In-progress"))
+    db.commit()
+    emp, other = as_user(world["emp"]), as_user(world["emp2"])
+    # someone else can't move Priya's chapters
+    assert other.post(f"/api/v2/workspace/tasks/{mine[0].id}/move-next", json={}).status_code == 403
+    # Priya moves one, then the rest as a group with an edited email (stage owner copied)
+    assert emp.post(f"/api/v2/workspace/tasks/{mine[0].id}/move-next", json={"notify": False}).status_code == 200
+    mails.clear()
+    r = emp.post("/api/v2/workspace/tasks/bulk", json={"action": "move_next", "task_ids": [mine[1].id, mine[2].id, world["task"].id],
+                                                       "email": {"to": ["ts@example.com"], "subject": "MA done", "body": "{chapter_table}"}})
+    res = {x["task_id"]: x["status"] for x in r.json()["results"]}
+    assert res[mine[1].id] == "ok" and res[mine[2].id] == "ok"
+    assert res[world["task"].id] == "forbidden"                      # not hers (unassigned)
+    assert len(mails) == 1 and "ce_lead@example.com" in (mails[0]["cc_emails"] or [])
+
+
+def test_employee_cannot_move_in_worker_qa_stage(world, as_user):
+    ids = _rows(world, 1, "in_progress", "ce_priya")
+    assert as_user(world["emp"]).post(f"/api/v2/workspace/tasks/{ids[0]}/move-next", json={}).status_code == 403
+
+
 def test_non_direct_stage_still_needs_ready_to_move(world, as_user):
     t = world["task"].id
     r = as_user(world["lead"]).post(f"/api/v2/workspace/tasks/{t}/move-next", json={})
