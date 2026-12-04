@@ -84,7 +84,7 @@ import { Button } from "@/components/ui/Button";
 import { useSidebarStore } from "@/store/useSidebarStore";
 import Paragraph from "@tiptap/extension-paragraph";
 import Heading from "@tiptap/extension-heading";
-import { TrackChanges } from "./TrackChanges";
+import { TrackChanges, collectChanges } from "./TrackChanges";
 import { OccurrenceHighlight, type Occurrence } from "./OccurrenceHighlight";
 import { ReferenceHighlight } from "./ReferenceHighlight";
 import { RunAnchor } from "./RunAnchor";
@@ -1722,6 +1722,146 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
     const handleToggleTrackChanges = () => setTcEnabled(!tcEnabled);
 
+    // ─── Track Changes navigation (Word-style Previous / Next) ───────────
+    // Keep an ordered snapshot of every tracked change in the document.
+    // ``collectChanges`` walks the live ProseMirror doc, so saved-and-
+    // reopened DOCX changes (which round-trip through the Ins / Del marks)
+    // are included without any separate tracking mechanism. The snapshot
+    // refreshes on every editor update so Accept / Reject / inline edits
+    // keep the Prev / Next buttons honest.
+    const [trackedChanges, setTrackedChanges] = useState<ReturnType<typeof collectChanges>>([]);
+    // Selection snapshot (from / to). Refreshed on every selectionUpdate
+    // so Prev / Next, the counter, and the disabled states all stay in
+    // sync with where the reviewer's cursor actually is. Previous
+    // implementation stored only a "last-navigated-to" change id and
+    // walked relative to that — meaning Next after clicking in the
+    // middle of a paragraph jumped relative to the last click, not the
+    // cursor. Word navigates from the cursor; so do we now.
+    const [selSnap, setSelSnap] = useState<{ from: number; to: number }>({ from: 0, to: 0 });
+
+    useEffect(() => {
+      if (!editor || editor.isDestroyed) return;
+      const refreshChanges = () => {
+        try {
+          setTrackedChanges(collectChanges(editor.state.doc));
+        } catch {
+          setTrackedChanges([]);
+        }
+      };
+      const refreshSel = () => {
+        const s = editor.state.selection;
+        setSelSnap({ from: s.from, to: s.to });
+      };
+      refreshChanges();
+      refreshSel();
+      editor.on("update", refreshChanges);
+      editor.on("update", refreshSel);
+      editor.on("selectionUpdate", refreshSel);
+      return () => {
+        editor.off("update", refreshChanges);
+        editor.off("update", refreshSel);
+        editor.off("selectionUpdate", refreshSel);
+      };
+    }, [editor]);
+
+    // ───────── Cursor-relative navigation (Word parity) ─────────
+    //
+    // The semantics: ask "what's the change I'm currently sitting on /
+    // in?" and navigate relative to THAT.
+    //
+    //   - Current  = the change whose range covers the cursor, OR the
+    //                last change ending at-or-before the cursor.
+    //   - Next     = the first change whose START is strictly after the
+    //                selection's END (so clicking Next while already
+    //                selected on change #3 advances to #4, and clicking
+    //                Next from a free-floating cursor between #3 and #4
+    //                advances to #4).
+    //   - Previous = the last change whose END is strictly before the
+    //                selection's START.
+    //
+    // This matches how Word's Review ribbon arrows behave: they always
+    // step relative to the cursor, not to a hidden "last visited" state.
+    const containingChangeIdx = useMemo(() => {
+      if (trackedChanges.length === 0) return -1;
+      // Prefer a change whose full range contains the selection.
+      for (let i = 0; i < trackedChanges.length; i++) {
+        const c = trackedChanges[i];
+        if (c.from <= selSnap.from && selSnap.to <= c.to) return i;
+      }
+      return -1;
+    }, [trackedChanges, selSnap.from, selSnap.to]);
+
+    const nextChangeIdx = useMemo(() => {
+      if (trackedChanges.length === 0) return -1;
+      for (let i = 0; i < trackedChanges.length; i++) {
+        if (trackedChanges[i].from >= selSnap.to) {
+          // Avoid returning the same change we're already sitting on
+          // (when selection sits right at a change's start, from>=to).
+          if (containingChangeIdx === i) continue;
+          return i;
+        }
+      }
+      return -1;
+    }, [trackedChanges, selSnap.to, containingChangeIdx]);
+
+    const prevChangeIdx = useMemo(() => {
+      if (trackedChanges.length === 0) return -1;
+      let found = -1;
+      for (let i = 0; i < trackedChanges.length; i++) {
+        const c = trackedChanges[i];
+        if (c.to <= selSnap.from) {
+          // Same-span guard: don't return the change we're already on.
+          if (containingChangeIdx === i) break;
+          found = i;
+        } else {
+          break;
+        }
+      }
+      return found;
+    }, [trackedChanges, selSnap.from, containingChangeIdx]);
+
+    // The counter label — prefer "the change we're currently on",
+    // otherwise show the bullet to signal "no active change at cursor".
+    const displayedIdx = containingChangeIdx;
+
+    // Focus a change: scroll its first DOM element into view and select
+    // its range so the browser's selection paint highlights the surface.
+    // Reuses the ``handleJumpTo`` pattern from ChangesReviewPanel so
+    // both navigators are byte-identical in behaviour.
+    const focusChange = useCallback(
+      (change: { from: number; to: number; changeId: string }) => {
+        if (!editor || editor.isDestroyed) return;
+        try {
+          editor.commands.focus();
+          editor.commands.setTextSelection({ from: change.from, to: change.to });
+          const domInfo = editor.view.domAtPos(change.from);
+          const el =
+            domInfo?.node?.nodeType === Node.TEXT_NODE
+              ? (domInfo.node as Text).parentElement
+              : (domInfo?.node as Element | null);
+          el?.scrollIntoView({ behavior: "smooth", block: "center" });
+        } catch {
+          // Positions can briefly fall outside the mapped doc during a
+          // decoration recompute; swallow — the next click retries.
+        }
+      },
+      [editor],
+    );
+
+    const goToNextChange = useCallback(() => {
+      if (nextChangeIdx >= 0) focusChange(trackedChanges[nextChangeIdx]);
+    }, [nextChangeIdx, trackedChanges, focusChange]);
+
+    const goToPrevChange = useCallback(() => {
+      if (prevChangeIdx >= 0) focusChange(trackedChanges[prevChangeIdx]);
+    }, [prevChangeIdx, trackedChanges, focusChange]);
+
+    // Button disabled rules — strict cursor-relative semantics, no
+    // wrap-around. Both buttons disable at the document boundaries so
+    // the reviewer gets clear feedback that there is nothing beyond.
+    const prevDisabled = trackedChanges.length === 0 || prevChangeIdx < 0;
+    const nextDisabled = trackedChanges.length === 0 || nextChangeIdx < 0;
+
     const handleSave = async () => {
       if (!editor || readOnly) return;
       let html = "";
@@ -2280,6 +2420,73 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                   title="Reject All Changes"
                 >
                   <X className="w-3.5 h-3.5" /> All
+                </button>
+              </div>
+            )}
+
+            {/* Track Changes navigation (Word-style Previous / Next).
+                Always visible when the document carries ANY tracked
+                changes — INDEPENDENT of the TC toggle state — so a
+                reviewer can walk through legacy changes restored from
+                a saved DOCX even with TC OFF. Hidden entirely when the
+                doc is clean to keep the toolbar quiet. */}
+            {trackedChanges.length > 0 && (
+              <div
+                className="flex items-center gap-0.5 bg-slate-900 border border-amber-900/50 rounded-md p-0.5 shrink-0"
+                title={`${trackedChanges.length} tracked change${
+                  trackedChanges.length === 1 ? "" : "s"
+                } in this document — click ↑ / ↓ to walk through them`}
+                data-testid="tc-nav"
+              >
+                {/* Left identifier — makes it unmistakable that this
+                    group navigates Track Changes (vs. being a generic
+                    scroll / page control). A history icon + "Changes"
+                    label mirrors how Word labels its Review ribbon's
+                    Previous / Next change buttons. */}
+                <span
+                  className="flex items-center gap-1 pl-1.5 pr-1 text-[10px] font-bold uppercase tracking-wider text-amber-400 select-none border-r border-amber-900/50"
+                  aria-hidden="true"
+                >
+                  <HistoryIcon className="w-3.5 h-3.5" />
+                  Changes
+                </span>
+                <button
+                  type="button"
+                  onClick={goToPrevChange}
+                  disabled={prevDisabled}
+                  className={`p-1 rounded text-[10px] font-bold flex items-center gap-0.5 border-none bg-transparent transition-colors ${
+                    prevDisabled
+                      ? "text-slate-600 cursor-not-allowed"
+                      : "text-amber-300 hover:bg-slate-800 hover:text-amber-100 cursor-pointer"
+                  }`}
+                  title="Previous Change"
+                  aria-label="Previous tracked change"
+                  data-testid="tc-nav-prev"
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+                <span
+                  className="px-1.5 text-[10px] font-mono font-semibold text-slate-300 select-none min-w-[4.5rem] text-center"
+                  data-testid="tc-nav-counter"
+                >
+                  {displayedIdx >= 0
+                    ? `${displayedIdx + 1} of ${trackedChanges.length}`
+                    : `— of ${trackedChanges.length}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={goToNextChange}
+                  disabled={nextDisabled}
+                  className={`p-1 rounded text-[10px] font-bold flex items-center gap-0.5 border-none bg-transparent transition-colors ${
+                    nextDisabled
+                      ? "text-slate-600 cursor-not-allowed"
+                      : "text-amber-300 hover:bg-slate-800 hover:text-amber-100 cursor-pointer"
+                  }`}
+                  title="Next Change"
+                  aria-label="Next tracked change"
+                  data-testid="tc-nav-next"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
