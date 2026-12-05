@@ -810,6 +810,9 @@ export function BodInternalPage() {
     }
   }
 
+  // BOD assignees: only users with BOD customer access
+  const hasBodCustomerAccess = (u: any) => Array.isArray(u?.customer_access) && u.customer_access.includes('BOD')
+
   const getUserDisplayName = (username: string | null | undefined) => {
     if (!username) return ''
     if (!users || users.length === 0) return username
@@ -2642,7 +2645,7 @@ export function BodInternalPage() {
 
                       const assigneeOptions = [
                         { value: '', label: '— Unassigned —' },
-                        ...users.filter(u => u.active_status).map(u => ({
+                        ...users.filter(u => u.active_status && hasBodCustomerAccess(u)).map(u => ({
                           value: u.user_name,
                           label: formatUserDisplayName(u)
                         }))
@@ -3023,7 +3026,7 @@ export function BodInternalPage() {
 
               const assigneeOptions = [
                 { value: '', label: '— Unassigned —' },
-                ...users.filter(u => u.active_status).map(u => ({
+                ...users.filter(u => u.active_status && hasBodCustomerAccess(u)).map(u => ({
                   value: u.user_name,
                   label: formatUserDisplayName(u)
                 }))
