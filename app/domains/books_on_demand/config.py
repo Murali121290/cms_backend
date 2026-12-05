@@ -87,9 +87,16 @@ BOD_CSV_STRING_FIELDS: tuple[str, ...] = (
 # Receipt & acknowledgement email labels
 BOD_STATUS_RECEIVED = "Received"
 BOD_STATUS_NOT_RECEIVED = "Not Received"
-BOD_REMARK_COVER_MISSING = "Cover Image Missing"
-BOD_REMARK_PDF_NOT_RECEIVED = "PDF Not Received"
-BOD_REMARK_PDF_NOT_IN_CSV = "PDF Not Listed in CSV"
+# Book (PDF) column labels in the receipt summary
+BOD_BOOK_STATUS_RECEIVED = "PDF Received"
+BOD_BOOK_STATUS_NOT_RECEIVED = "PDF Not Received"
+# 0 KB PDF handling
+BOD_EMPTY_PDF_MIN_BYTES = 512  # the UI shows files under 512 bytes as 0 KB
+BOD_EMPTY_PDF_QUERY = "PDF is 0 KB. Please re-upload the PDF to the BOD FTP folder."
+BOD_REMARK_PDF_ZERO_KB = "PDF is 0 KB"  # acknowledgement remark for an unusable (0 KB) PDF
+BOD_REMARK_COVER_MISSING = "-"
+BOD_REMARK_PDF_NOT_RECEIVED = "-"
+BOD_REMARK_PDF_NOT_IN_CSV = "-"
 
 BOD_LANGUAGE_CODE_MAP: dict[str, str] = {
     "ger": "German",

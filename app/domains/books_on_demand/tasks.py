@@ -43,6 +43,11 @@ from app.domains.books_on_demand.config import (
     BOD_REMARK_COVER_MISSING,
     BOD_REMARK_PDF_NOT_IN_CSV,
     BOD_REMARK_PDF_NOT_RECEIVED,
+    BOD_BOOK_STATUS_NOT_RECEIVED,
+    BOD_BOOK_STATUS_RECEIVED,
+    BOD_EMPTY_PDF_MIN_BYTES,
+    BOD_EMPTY_PDF_QUERY,
+    BOD_REMARK_PDF_ZERO_KB,
     BOD_REPORT_DATE_FORMAT,
     BOD_STATUS_NOT_RECEIVED,
     BOD_STATUS_RECEIVED,
@@ -421,7 +426,7 @@ def _sync_csv_metadata_to_job(
                         {"field": "Fastrack Date", "old": None, "new": job.fastrack_requested_date.strftime("%d %b %Y")},
                     ],
                     "date": job.fastrack_requested_date.strftime("%Y-%m-%d"),
-                    "reason": f"System update based on CSV priority ({csv_entry.priority})",
+                    "reason": f"System update priority based on CSV priority ({csv_entry.priority})",
                     "changed_by": "System",
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 })
@@ -577,6 +582,138 @@ def _is_ftp_file_newer_than_last_fetch(
     if file_ts == cutoff_ts and filename not in seen_at_last_ts:
         return True
     return False
+
+
+
+
+def _is_pdf_empty(path: str | None) -> bool:
+    """True when the PDF is missing or shows as 0 KB."""
+    if not path or not os.path.exists(path):
+        return True
+    return os.path.getsize(path) < BOD_EMPTY_PDF_MIN_BYTES
+
+
+def _open_zero_kb_hold(job: BodJob, now_iso: str) -> None:
+    """Put a job on Hold with the default query because its PDF is 0 KB. Caller commits."""
+    from sqlalchemy.orm.attributes import flag_modified
+    history = list(job.hold_support_history) if job.hold_support_history else []
+    history.append({
+        "id": f"HS-{job.id or 'new'}-{len(history) + 1}",
+        "type": "Hold",
+        "status": "Open",
+        "query_reason": BOD_EMPTY_PDF_QUERY,
+        "created_by": "System",
+        "created_at": now_iso,
+        "stage_at_hold": job.current_stage_name,
+    })
+    job.hold_support_history = history
+    job.status = "Hold"
+    flag_modified(job, "hold_support_history")
+
+
+def _replace_zero_kb_pdf(ftp, db, job: BodJob, pdf_name: str) -> bool:
+    """
+    Download the re-uploaded PDF over the 0 KB file, resolve the default hold and
+    move the job from Add job to Job Analysis. Returns False if the new file is also empty.
+    """
+    from sqlalchemy.orm.attributes import flag_modified
+    import fitz
+
+    if not job.pdf_filepath:
+        return False
+    local_path = job.pdf_filepath
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+    if ftp is not None:
+        # FTP path: fetch the re-uploaded file. With ftp=None the caller has already saved it.
+        ftp.download_file(pdf_name, local_path)
+    if _is_pdf_empty(local_path):
+        logger.warning(f"Re-uploaded PDF {pdf_name} is still 0 KB; job {job.id} stays on hold")
+        return False
+
+    page_count = None
+    pdf_type = None
+    try:
+        doc = fitz.open(local_path)
+        page_count = doc.page_count
+        pdf_type = BOD_PDF_TYPE_IMAGE
+        for i in range(min(BOD_PDF_SAMPLE_PAGES, doc.page_count)):
+            if doc[i].get_text().strip():
+                pdf_type = BOD_PDF_TYPE_TEXT
+                break
+        doc.close()
+    except Exception as e:
+        logger.error(f"Could not read re-uploaded PDF {pdf_name}: {e}")
+
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    job.pdf_filepath = local_path
+    job.pdf_filename = pdf_name
+    job.pdf_page_count = page_count
+    job.pdf_type = pdf_type
+
+    # Resolve the default hold(s)
+    history = list(job.hold_support_history) if job.hold_support_history else []
+    for record in history:
+        if record.get("status") == "Open":
+            record["status"] = "Resolved"
+            record["resolution_notes"] = "PDF re-uploaded to FTP. Hold resolved automatically."
+            record["resolved_by"] = "System"
+            record["resolved_at"] = now_iso
+    job.hold_support_history = history
+    flag_modified(job, "hold_support_history")
+    job.status = "Active"
+
+    # Move Add job -> Job Analysis
+    if job.current_stage_name == "Add job":
+        settings = get_settings()
+        stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else BOD_DEFAULT_STAGES_CSV
+        stages = [s.strip() for s in stages_str.split(",")]
+        analysis_idx = stages.index(BOD_DEFAULT_ANALYSIS_STAGE) if BOD_DEFAULT_ANALYSIS_STAGE in stages else 1
+        stage_history = dict(job.stage_history) if job.stage_history else {}
+        add_data = dict(stage_history.get("Add job", {}) or {})
+        add_data["end_time"] = now_iso
+        stage_history["Add job"] = add_data
+        analysis_data = dict(stage_history.get(BOD_DEFAULT_ANALYSIS_STAGE, {}) or {})
+        analysis_data["start_time"] = now_iso
+        stage_history[BOD_DEFAULT_ANALYSIS_STAGE] = analysis_data
+        job.stage_history = stage_history
+        flag_modified(job, "stage_history")
+        job.current_stage_index = analysis_idx
+        job.current_stage_name = BOD_DEFAULT_ANALYSIS_STAGE
+        job.due_date = calculate_bod_due_date(pdf_type, page_count, now)
+
+    db.commit()
+    db.refresh(job)
+    logger.info(f"Job {job.id}: re-uploaded PDF {pdf_name} replaced the 0 KB file and moved to {BOD_DEFAULT_ANALYSIS_STAGE}")
+    return True
+
+
+def _find_active_job_by_isbn(db, isbns: list):
+    """An active (not deleted) BOD job with one of these ISBNs. ISBN is unique per active job."""
+    wanted = [str(i).strip() for i in isbns if i]
+    if not wanted:
+        return None
+    return db.query(BodJob).filter(
+        BodJob.is_deleted == False,
+        BodJob.isbn.in_(wanted),
+    ).first()
+
+
+def _find_zero_kb_job(db, pdf_name: str, isbns: list):
+    """
+    An active Add job whose PDF is 0 KB and whose ISBN matches.
+    The 10/13-digit number in the file name is the ISBN (not the eISBN).
+    """
+    wanted = {str(i).strip() for i in isbns if i}
+    if not wanted:
+        return None
+    candidates = db.query(BodJob).filter(BodJob.is_deleted == False).all()
+    for job in candidates:
+        if not _is_pdf_empty(job.pdf_filepath):
+            continue
+        if job.isbn and str(job.isbn).strip() in wanted:
+            return job
+    return None
 
 
 @celery_app.task(acks_late=True)
@@ -765,6 +902,11 @@ def watch_ftp_for_new_pdfs():
                     job_eisbn = csv_entry.eisbn if (csv_entry and csv_entry.eisbn) else None
 
                     if active_job:
+                        # A job on hold because its PDF was 0 KB: replace it once a non-empty PDF arrives
+                        if _is_pdf_empty(active_job.pdf_filepath):
+                            if _replace_zero_kb_pdf(ftp, db, active_job, pdf_name):
+                                processed_file_mtimes.append((pdf_name, all_ftp_mtimes.get(pdf_name)))
+                                continue
                         if _sync_csv_metadata_to_job(
                             active_job,
                             csv_entry,
@@ -778,13 +920,36 @@ def watch_ftp_for_new_pdfs():
 
                     # If no active job exists (or previous was soft-deleted), ingest as a new row
                     logger.info(f"Found new PDF for BOD folder: {pdf_name}")
-                    project_name = pdf_name.rsplit('.', 1)[0]
-                    
+                    # Folder is named by ISBN (CSV ISBN, else the ISBN in the file name); fall back to the file stem
+                    project_name = (
+                        (csv_entry.isbn if csv_entry and csv_entry.isbn else None)
+                        or _extract_isbn_from_filename(pdf_name)
+                        or pdf_name.rsplit('.', 1)[0]
+                    )
+
                     project_dir = os.path.join(bod_upload_dir, BOD_PROJECT_ROOT_DIR, project_name)
                     os.makedirs(project_dir, exist_ok=True)
                     
                     local_path = os.path.join(project_dir, pdf_name)
                     ftp.download_file(pdf_name, local_path)
+
+                    # A PDF that is 0 KB (less than 512 bytes, which the UI shows as 0 KB) is not usable.
+                    # Such jobs stay in Add job and are not moved to Job Analysis.
+                    pdf_is_empty = (not os.path.exists(local_path)) or os.path.getsize(local_path) < 512
+                    if pdf_is_empty:
+                        logger.warning(f"BOD PDF {pdf_name} is 0 KB; holding job in Add job")
+                    else:
+                        # A good PDF for a job already held as 0 KB (same ISBN, possibly a different file name):
+                        # replace that job's PDF instead of creating a duplicate job.
+                        zero_job = _find_zero_kb_job(db, pdf_name, [pdf_isbn, job_isbn])
+                        if zero_job:
+                            logger.info(f"Re-uploaded PDF {pdf_name} matches 0 KB job {zero_job.id}; replacing it")
+                            zero_job.pdf_filename = pdf_name
+                            zero_job.pdf_filepath = local_path
+                            db.commit()
+                            if _replace_zero_kb_pdf(ftp, db, zero_job, pdf_name):
+                                processed_file_mtimes.append((pdf_name, all_ftp_mtimes.get(pdf_name)))
+                                continue
 
                     # Look for matching image/cover file (.jpg/.jpeg only, by exact stem or 10/13-digit ISBN prefix)
                     cover_filename = None
@@ -842,7 +1007,7 @@ def watch_ftp_for_new_pdfs():
                     # If matching ISBN is found in stored CSV, move directly to 'Job Analysis', and calculate due date from now_utc.
                     # If matching CSV/ISBN is not present, stay in 'Add job' with no due date set yet.
                     src_csv = csv_entry.source_csv_filename if csv_entry else BOD_DEFAULT_STORED_CSV_SOURCE
-                    if matched_isbn:
+                    if matched_isbn and not pdf_is_empty:
                         initial_stage_name = job_analysis_stage
                         initial_stage_index = stages.index(job_analysis_stage) if job_analysis_stage in stages else 1
                         calculated_due_date = calculate_bod_due_date(pdf_type, page_count, now_utc)
@@ -867,6 +1032,26 @@ def watch_ftp_for_new_pdfs():
                             }
                         }
                 
+                    if pdf_is_empty:
+                        initial_stage_name = add_job_stage
+                        initial_stage_index = 0
+                        calculated_due_date = None
+                        initial_history = {
+                            add_job_stage: {
+                                "start_time": now_iso,
+                                "remark": "PDF is 0 KB - held in Add job, not moved to Job Analysis",
+                            }
+                        }
+
+                    # One active job per ISBN: never add a duplicate
+                    existing_isbn_job = _find_active_job_by_isbn(db, [pdf_isbn, job_isbn])
+                    if existing_isbn_job is not None:
+                        logger.warning(
+                            f"Skipped {pdf_name}: active job {existing_isbn_job.id} already has ISBN {existing_isbn_job.isbn}"
+                        )
+                        processed_file_mtimes.append((pdf_name, all_ftp_mtimes.get(pdf_name)))
+                        continue
+
                     new_job = BodJob(
                         project_name=project_name,
                         pdf_filename=pdf_name,
@@ -892,6 +1077,8 @@ def watch_ftp_for_new_pdfs():
                         matched_isbn=matched_isbn,
                         override_language=False,
                     )
+                    if pdf_is_empty:
+                        _open_zero_kb_hold(new_job, now_iso)
                     db.add(new_job)
                     db.commit()
                     db.refresh(new_job)
@@ -906,7 +1093,17 @@ def watch_ftp_for_new_pdfs():
                             settings.BOD_MANAGER_EMAIL,
                             new_job.project_name,
                             pdf_name,
-                            cover_filename=cover_filename
+                            cover_filename=cover_filename,
+                            is_fastrack=bool(new_job.is_fastrack),
+                            fastrack_date=(
+                                new_job.fastrack_requested_date.strftime("%d %b %Y")
+                                if new_job.fastrack_requested_date else None
+                            ),
+                            fastrack_note=next(
+                                (h.get("reason") for h in reversed(new_job.due_date_history or []) if h.get("reason")),
+                                None,
+                            ) if new_job.is_fastrack else None,
+                            pdf_zero_kb=bool(pdf_is_empty),
                         )
 
                     # Move the processed file(s) from input folder to dedicated project folder under BOD_FTP_PRODUCTION_PATH on FTP
@@ -1062,12 +1259,17 @@ def _build_csv_entry_summary_row(
 
     if matched_job:
         has_cover = bool(matched_job.cover_filename and matched_job.cover_filepath and os.path.exists(matched_job.cover_filepath))
-        book_display = BOD_STATUS_RECEIVED
+        book_display = BOD_BOOK_STATUS_RECEIVED
         cover_display = BOD_STATUS_RECEIVED if has_cover else BOD_STATUS_NOT_RECEIVED
         file_size_display = _get_file_size_kb(matched_job.pdf_filepath)
-        remarks = "" if has_cover else BOD_REMARK_COVER_MISSING
+        remark_parts = []
+        if _is_pdf_empty(matched_job.pdf_filepath):
+            remark_parts.append(BOD_REMARK_PDF_ZERO_KB)
+        if not has_cover:
+            remark_parts.append(BOD_REMARK_COVER_MISSING)
+        remarks = "; ".join(remark_parts)
     else:
-        book_display = BOD_STATUS_NOT_RECEIVED
+        book_display = BOD_BOOK_STATUS_NOT_RECEIVED
         cover_display = BOD_STATUS_NOT_RECEIVED
         file_size_display = "-"
         remarks = BOD_REMARK_PDF_NOT_RECEIVED
@@ -1311,10 +1513,13 @@ def send_bod_daily_receipt_summary(target_date_str: str | None = None):
                     if job.pdf_language and job.pdf_language != BOD_EMPTY_LANGUAGE_SENTINEL
                     else "-"
                 ),
-                "book": BOD_STATUS_RECEIVED,
+                "book": BOD_BOOK_STATUS_RECEIVED,
                 "cover": cover_display,
                 "alt_text": BOD_STATUS_NOT_RECEIVED,
-                "remarks": BOD_REMARK_PDF_NOT_IN_CSV
+                "remarks": "; ".join(
+                    [BOD_REMARK_PDF_NOT_IN_CSV]
+                    + ([BOD_REMARK_PDF_ZERO_KB] if _is_pdf_empty(job.pdf_filepath) else [])
+                ),
             })
 
         logger.info(f"Sending BOD daily receipt summary to {manager_email} with {len(summary_rows)} rows...")

@@ -144,8 +144,46 @@ def send_email(
         print(f"FAILED to send email to {to_email}. Error: {str(e)}")
 
 
-def send_bod_new_job_email(manager_email: str, project_name: str, pdf_filename: str, cover_filename: str = None):
+def send_bod_new_job_email(
+    manager_email: str,
+    project_name: str,
+    pdf_filename: str,
+    cover_filename: str = None,
+    is_fastrack: bool = False,
+    fastrack_date: str = None,
+    fastrack_note: str = None,
+    pdf_zero_kb: bool = False,
+):
     subject = f"Books on Demand - Action Required: New Project Ingested [{project_name}]"
+
+    # The PDF is 0 KB: the job is put on Hold in Add job until a corrected PDF is uploaded
+    zero_kb_line_txt = ""
+    zero_kb_html = ""
+    if pdf_zero_kb:
+        zero_kb_line_txt = "\n- PDF Status: 0 KB (PDF is empty). Job is on Hold in Add job until the corrected PDF is uploaded."
+        zero_kb_html = (
+            '<p style="margin: 5px 0 0 0;"><strong style="color: #b91c1c;">PDF Status:</strong> '
+            '<span style="color: #b91c1c; font-weight: bold;">0 KB (PDF is empty)</span> '
+            '&mdash; the job is on <strong>Hold</strong> in Add job until the corrected PDF is uploaded.</p>'
+        )
+
+    # Fastrack is set when the CSV priority is Y (or the job was created as Fastrack)
+    fastrack_line_txt = ""
+    fastrack_html = ""
+    if is_fastrack:
+        fastrack_date_txt = f" (expected by {fastrack_date})" if fastrack_date else ""
+        note_txt = f"\n- Note: {fastrack_note}" if fastrack_note else ""
+        fastrack_line_txt = f"\n- Priority: FASTRACK{fastrack_date_txt}{note_txt}"
+        note_html = (
+            f'<p style="margin: 3px 0 0 0; font-size: 12px; color: #555;"><em>Note: {fastrack_note}</em></p>'
+            if fastrack_note else ""
+        )
+        fastrack_html = (
+            f'<p style="margin: 5px 0 0 0;"><strong style="color: #b45309;">Priority:</strong> '
+            f'<span style="color: #b45309; font-weight: bold;">FASTRACK</span>'
+            f'{" — expected by " + fastrack_date if fastrack_date else ""}</p>'
+            f'{note_html}'
+        )
     
     cover_line_txt = f"\n- Cover Image: {cover_filename}" if cover_filename else ""
     cover_line_html = f'<p style="margin: 5px 0 0 0;"><strong>Cover Image:</strong> {cover_filename}</p>' if cover_filename else ''
@@ -156,7 +194,7 @@ A new Books on Demand project has been successfully ingested into the system and
 
 Project Details:
 - Project Name: {project_name}
-- Source File: {pdf_filename}{cover_line_txt}
+- Source File: {pdf_filename}{cover_line_txt}{fastrack_line_txt}{zero_kb_line_txt}
 
 Please log in to Inkflow to assign this project to a team member to begin the Production stage.
 
@@ -175,6 +213,8 @@ S4Carlisle Inkflow Automated System
             <p style="margin: 0 0 8px 0;"><strong>Project Name:</strong> {project_name}</p>
             <p style="margin: 0 0 8px 0;"><strong>Source File:</strong> {pdf_filename}</p>
             {cover_line_html}
+            {fastrack_html}
+            {zero_kb_html}
         </div>
         
         <p>Please log in to Inkflow to assign this project to a team member so they can begin the Production stage.</p>
@@ -395,13 +435,13 @@ def _send_bod_receipt_table_email(
     all_cols = [
         ("s_no", "S. No.", "S. No.", "center"),
         ("rec_date", "Rec. Date", "Rec. Date", "center"),
-        ("eisbn", "EISBN", "EISBN", "left"),
-        ("isbn", "ISBN", "ISBN", "left"),
-        ("title", "Title Name", "Title Name", "left"),
-        ("pages", "Pages", "Pages", "center"),
+        ("eisbn", "ISBN-eBook", "ISBN-eBook", "left"),
+        ("isbn", "ISBN Print", "ISBN Print", "left"),
+        ("title", "Titel", "Titel", "left"),
+        ("language", "Sprache", "Sprache", "left"),
         ("version", "Version", "Version", "center"),
+        ("pages", "Pages", "Pages", "center"),
         ("file_size_kb", "File Size (KB)", "File Size (KB)", "right"),
-        ("language", "Language", "Language", "left"),
         ("book", "Book", "Book", "center"),
         ("cover", "Cover", "Cover", "center"),
         ("alt_text", "Alt Text", "Alt Text", "center"),
