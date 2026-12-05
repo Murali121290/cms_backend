@@ -2241,7 +2241,7 @@ export function BodInternalPage() {
 
       {/* Grid listing of all active jobs */}
       {
-        jobs.length === 0 ? (
+        jobs.length === 0 && csvPendingItems.length === 0 ? (
           <div className="text-center py-16 text-muted border border-dashed border-border rounded-xl bg-card/10">
             <p className="text-xs font-medium">No jobs added yet</p>
             <button
