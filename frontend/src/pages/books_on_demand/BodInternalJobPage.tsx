@@ -313,10 +313,11 @@ export function BodInternalJobPage() {
     if (!e.target.files || e.target.files.length === 0) return
     const file = e.target.files[0]
 
-    const expectedEisbn = resolveBodJobEisbn(job)
-    const expectedFilename = `${expectedEisbn}_1_ePub_all.epub`
+    const expectedIsbn = resolveBodJobEisbn(job)
+    const expectedVersion = job.epub_version || '1'
+    const expectedFilename = `${expectedIsbn}_${expectedVersion}_ePub_all.epub`
 
-    if (!expectedEisbn || file.name !== expectedFilename) {
+    if (!expectedIsbn || file.name !== expectedFilename) {
       toast.error(`File name incorrect. Expected "${expectedFilename}"`)
       if (e.target) e.target.value = ''
       return
