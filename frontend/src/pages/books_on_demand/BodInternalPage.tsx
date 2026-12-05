@@ -141,9 +141,10 @@ export function BodInternalPage() {
     }
     try {
       const { data } = await api.get('/bod/csv-pending')
+      console.log('[BOD test] csv-pending response', { count: data?.count, items: data?.items?.length, raw: data })
       setCsvPendingItems(data?.items ?? [])
     } catch (err) {
-      console.error('Failed to fetch CSV pending entries', err)
+      console.error('[BOD test] csv-pending FAILED', err)
     }
   }
 
@@ -1265,6 +1266,21 @@ export function BodInternalPage() {
   const totalTableRows = filteredJobs.length + csvTableRows.length
   const visibleJobRows = filteredJobs.slice(0, tableVisibleCount)
   const visibleCsvRows = csvTableRows.slice(0, Math.max(0, tableVisibleCount - filteredJobs.length))
+
+  // Test logging: what the table is working with on each render
+  useEffect(() => {
+    console.log('[BOD test] table state', {
+      viewMode,
+      cardFilter,
+      jobs: jobs.length,
+      csvPendingItems: csvPendingItems.length,
+      filteredJobs: filteredJobs.length,
+      csvTableRows: csvTableRows.length,
+      visibleJobRows: visibleJobRows.length,
+      visibleCsvRows: visibleCsvRows.length,
+      tableVisibleCount,
+    })
+  }, [viewMode, cardFilter, jobs.length, csvPendingItems.length, filteredJobs.length, csvTableRows.length, tableVisibleCount])
 
   // Start again from the first page whenever the filters change
   useEffect(() => {
