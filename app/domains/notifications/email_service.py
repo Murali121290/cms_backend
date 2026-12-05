@@ -354,6 +354,27 @@ S4Carlisle Inkflow Automated System
     send_email(manager_email, subject, text_body, html_body)
 
 
+def _build_bod_email_row_values(idx: int, r: dict, report_date_str: str) -> dict:
+    """Normalize one BOD receipt/acknowledgement row for plain text, HTML, and Excel."""
+    from app.domains.books_on_demand.config import to_bod_language_code
+
+    return {
+        "s_no": idx,
+        "rec_date": r.get("rec_date") or r.get("date") or report_date_str,
+        "eisbn": r.get("eisbn") or "-",
+        "isbn": r.get("isbn") or r.get("pisbn") or "-",
+        "title": r.get("title") or "-",
+        "pages": r.get("pages") or "-",
+        "version": r.get("version") or "-",
+        "file_size_kb": r.get("file_size_kb") or "-",
+        "language": to_bod_language_code(r.get("language")) or "-",
+        "book": r.get("book") or "Not Received",
+        "cover": r.get("cover") or "Not Received",
+        "alt_text": r.get("alt_text") or "Not Received",
+        "remarks": r.get("remarks") or "-",
+    }
+
+
 def _send_bod_receipt_table_email(
     *,
     manager_email: str,
@@ -364,6 +385,7 @@ def _send_bod_receipt_table_email(
     header_subtitle: str,
     sheet_title: str,
     excel_filename: str,
+    excel_banner_title: str | None = None,
     empty_message: str = "No files or CSV entries to report.",
     include_date_col: bool = True,
 ):
@@ -372,59 +394,52 @@ def _send_bod_receipt_table_email(
     """
     all_cols = [
         ("s_no", "S. No.", "S. No.", "center"),
-        ("date", "Date", "Date", "center"),
+        ("rec_date", "Rec. Date", "Rec. Date", "center"),
+        ("eisbn", "EISBN", "EISBN", "left"),
         ("isbn", "ISBN", "ISBN", "left"),
         ("title", "Title Name", "Title Name", "left"),
         ("pages", "Pages", "Pages", "center"),
-        ("input_type", "Input Type", "Input Type", "left"),
-        ("cover", "Cover", "Cover", "center"),
-        ("language", "Language", "Language", "left"),
+        ("version", "Version", "Version", "center"),
         ("file_size_kb", "File Size (KB)", "File Size (KB)", "right"),
-        ("alt_text", "Alt Text?", "Alt Text Available?", "center"),
+        ("language", "Language", "Language", "left"),
+        ("book", "Book", "Book", "center"),
+        ("cover", "Cover", "Cover", "center"),
+        ("alt_text", "Alt Text", "Alt Text", "center"),
         ("remarks", "Remarks", "Remarks", "left"),
     ]
-    cols = [c for c in all_cols if include_date_col or c[0] != "date"]
+    cols = [c for c in all_cols if include_date_col or c[0] != "rec_date"]
+    normalized_rows = [
+        _build_bod_email_row_values(idx, r, report_date_str)
+        for idx, r in enumerate(summary_rows, start=1)
+    ]
 
     text_rows = []
     text_rows.append(f"{header_title} - Report Generated: {report_date_str}\n")
     text_rows.append(" | ".join(c[2] for c in cols))
-    text_rows.append("-" * (135 if include_date_col else 120))
+    text_rows.append("-" * (160 if include_date_col else 145))
 
     html_thead_cells = "".join(
-        f'<th style="text-align: {align};">{html_label}</th>' if align != "left" else f"<th>{html_label}</th>"
+        f'<th class="sticky-th" bgcolor="#f8fafc" style="position: sticky; top: 0; z-index: 2; background-color: #f8fafc; color: #475569; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; padding: 12px; border-bottom: 2px solid #e2e8f0; text-align: {align}; white-space: nowrap;">{html_label}</th>'
         for _, html_label, _, align in cols
     )
 
     html_table_rows = ""
-    for idx, r in enumerate(summary_rows, start=1):
-        row_values = {
-            "s_no": str(idx),
-            "date": r.get("date") or report_date_str,
-            "isbn": r.get("isbn") or r.get("pisbn") or "-",
-            "title": r.get("title") or "-",
-            "pages": r.get("pages") or "-",
-            "input_type": r.get("input_type") or "-",
-            "cover": r.get("cover") or "Not Received",
-            "language": r.get("language") or "-",
-            "file_size_kb": r.get("file_size_kb") or "-",
-            "alt_text": r.get("alt_text") or "Not Received",
-            "remarks": r.get("remarks") or "-",
-        }
-
-        remarks = row_values["remarks"]
+    for row_values in normalized_rows:
+        idx = row_values["s_no"]
+        remarks = str(row_values["remarks"])
         remarks_lower = remarks.lower()
         if "duplicate" in remarks_lower:
-            badge_style = "background-color: #ffedd5; color: #9a3412; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
+            badge_style = "display: inline-block; background-color: #ffedd5; color: #9a3412; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
         elif "not received" in remarks_lower:
-            badge_style = "background-color: #fee2e2; color: #991b1b; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
-        elif "cover missing" in remarks_lower:
-            badge_style = "background-color: #fef3c7; color: #92400e; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
+            badge_style = "display: inline-block; background-color: #fee2e2; color: #991b1b; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
+        elif "cover" in remarks_lower and "missing" in remarks_lower:
+            badge_style = "display: inline-block; background-color: #fef3c7; color: #92400e; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
         elif "and cover received" in remarks_lower:
-            badge_style = "background-color: #d1fae5; color: #065f46; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
-        elif "not in csv" in remarks_lower:
-            badge_style = "background-color: #e0e7ff; color: #3730a3; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
+            badge_style = "display: inline-block; background-color: #d1fae5; color: #065f46; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
+        elif "not listed in csv" in remarks_lower or "not in csv" in remarks_lower:
+            badge_style = "display: inline-block; background-color: #e0e7ff; color: #3730a3; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;"
         else:
-            badge_style = "background-color: #f3f4f6; color: #374151; padding: 3px 8px; border-radius: 4px; font-size: 11px;"
+            badge_style = "display: inline-block; background-color: #f3f4f6; color: #3730a3; padding: 3px 8px; border-radius: 4px; font-size: 11px;" if remarks != "-" else "display: inline-block; background-color: #f3f4f6; color: #374151; padding: 3px 8px; border-radius: 4px; font-size: 11px;"
 
         row_bg = "#ffffff" if idx % 2 != 0 else "#f9fafb"
         text_rows.append(" | ".join(str(row_values[key]) for key, _, _, _ in cols))
@@ -433,10 +448,10 @@ def _send_bod_receipt_table_email(
         for key, _, _, align in cols:
             val = row_values[key]
             align_css = f" text-align: {align};" if align != "left" else ""
-            if key == "date":
+            if key == "rec_date":
                 td_cells.append(f'<td style="padding: 10px 12px;{align_css} font-size: 12px; color: #4b5563; white-space: nowrap;">{val}</td>')
-            elif key == "isbn":
-                td_cells.append(f'<td style="padding: 10px 12px; font-size: 12px; font-weight: 600; color: #111827;">{val}</td>')
+            elif key in ("eisbn", "isbn"):
+                td_cells.append(f'<td style="padding: 10px 12px; font-size: 12px; font-weight: 600; color: #111827; white-space: nowrap;">{val}</td>')
             elif key == "title":
                 td_cells.append(f'<td style="padding: 10px 12px; font-size: 12px; color: #1f2937;">{val}</td>')
             elif key == "remarks":
@@ -465,49 +480,68 @@ def _send_bod_receipt_table_email(
     <html>
       <head>
         <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
         <style>
-          body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; margin: 0; padding: 24px; background-color: #f3f4f6; }}
-          .container {{ max-width: 1100px; margin: 0 auto; background: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); border: 1px solid #e5e7eb; }}
-          .header {{ background: #1e3a8a; color: #ffffff; padding: 20px 28px; }}
-          .header h1 {{ margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.5px; }}
-          .header p {{ margin: 4px 0 0 0; font-size: 13px; color: #bfdbfe; }}
-          .table-wrapper {{ overflow-x: auto; padding: 20px 24px; }}
-          table {{ width: 100%; border-collapse: collapse; text-align: left; }}
-          th {{ background-color: #f8fafc; color: #475569; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; padding: 12px; border-bottom: 2px solid #e2e8f0; }}
-          .footer {{ padding: 16px 28px; background: #f8fafc; border-top: 1px solid #e5e7eb; font-size: 12px; color: #64748b; text-align: right; }}
+          body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; margin: 0; padding: 24px; background-color: #f3f4f6; -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+          .table-wrapper {{ width: 100%; max-width: 100%; max-height: 520px; overflow: auto; -webkit-overflow-scrolling: touch; }}
+          .sticky-th {{ position: -webkit-sticky; position: sticky; top: 0; z-index: 2; background-color: #f8fafc; }}
+          @media only screen and (max-width: 640px) {{
+            .email-body {{ padding: 8px !important; }}
+            .header-pad {{ padding: 14px 16px !important; }}
+            .header-stack {{ display: block !important; width: 100% !important; text-align: left !important; padding: 0 !important; }}
+            .header-date-cell {{ display: block !important; width: 100% !important; text-align: left !important; padding: 10px 0 0 0 !important; }}
+            .header-title {{ font-size: 17px !important; }}
+            .content-pad {{ padding: 12px !important; }}
+            .footer-pad {{ padding: 12px 16px !important; text-align: left !important; }}
+          }}
         </style>
       </head>
-      <body>
-        <div class="container">
-          <div class="header">
-            <table style="width: 100%; border: none;">
-              <tr>
-                <td style="border: none; padding: 0;">
-                  <h1 style="color: #ffffff;">{header_title}</h1>
-                  <p>{header_subtitle}</p>
-                </td>
-                <td style="border: none; padding: 0; text-align: right; vertical-align: middle;">
-                  <span style="background: rgba(255,255,255,0.2); padding: 6px 12px; border-radius: 4px; font-size: 13px; font-weight: 600;">Date: {report_date_str}</span>
-                </td>
-              </tr>
-            </table>
-          </div>
-          <div class="table-wrapper">
-            <table>
-              <thead>
+      <body class="email-body" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; margin: 0; padding: 24px; background-color: #f3f4f6; -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%;">
+        <!--[if mso]><table role="presentation" width="1100" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width: 100%; max-width: 1100px; table-layout: fixed; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; border-collapse: collapse;">
+          <tr>
+            <td class="header-pad" bgcolor="#1e3a8a" style="background-color: #1e3a8a; color: #ffffff; padding: 20px 28px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; border: none;">
                 <tr>
-                  {html_thead_cells}
+                  <td class="header-stack" bgcolor="#1e3a8a" style="background-color: #1e3a8a; border: none; padding: 0; vertical-align: middle;">
+                    <h1 class="header-title" style="margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.5px; color: #ffffff; line-height: 1.3;">{header_title}</h1>
+                    <p style="margin: 4px 0 0 0; font-size: 13px; color: #bfdbfe; line-height: 1.4;">{header_subtitle}</p>
+                  </td>
+                  <td class="header-date-cell" bgcolor="#1e3a8a" style="background-color: #1e3a8a; border: none; padding: 0 0 0 16px; text-align: right; vertical-align: middle; white-space: nowrap;">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; display: inline-table;">
+                      <tr>
+                        <td bgcolor="#33509d" style="background-color: #33509d; color: #ffffff; padding: 6px 12px; border-radius: 4px; font-size: 13px; font-weight: 600; white-space: nowrap;">Date: {report_date_str}</td>
+                      </tr>
+                    </table>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {html_table_rows}
-              </tbody>
-            </table>
-          </div>
-          <div class="footer">
-            Generated automatically by <strong>S4Carlisle Inkflow Automated System</strong>
-          </div>
-        </div>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td class="content-pad" style="padding: 20px 24px; background-color: #ffffff;">
+              <div class="table-wrapper" style="width: 100%; max-width: 100%; max-height: 520px; overflow: auto; -webkit-overflow-scrolling: touch;">
+                <table width="100%" cellpadding="0" cellspacing="0" style="width: 100%; min-width: 720px; border-collapse: collapse; text-align: left;">
+                  <thead>
+                    <tr>
+                      {html_thead_cells}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {html_table_rows}
+                  </tbody>
+                </table>
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td class="footer-pad" bgcolor="#f8fafc" style="padding: 16px 28px; background-color: #f8fafc; border-top: 1px solid #e5e7eb; font-size: 12px; color: #64748b; text-align: right;">
+              Generated automatically by <strong>S4Carlisle Inkflow Automated System</strong>
+            </td>
+          </tr>
+        </table>
+        <!--[if mso]></td></tr></table><![endif]-->
       </body>
     </html>
     """
@@ -522,52 +556,90 @@ def _send_bod_receipt_table_email(
         ws = wb.active
         ws.title = sheet_title[:31]
 
+        num_cols = len(cols)
+        last_col_letter = openpyxl.utils.get_column_letter(num_cols)
+        banner_text = excel_banner_title or header_title
+
+        thin_black = Side(style="thin", color="000000")
+        med_black = Side(style="medium", color="000000")
+        thin_white = Side(style="thin", color="FFFFFF")
+
+        banner_fill = PatternFill(start_color="D8E4BC", end_color="D8E4BC", fill_type="solid")
+        banner_font = Font(name="Calibri", size=14, bold=True, color="000000")
+        header_fill = PatternFill(start_color="1F3864", end_color="1F3864", fill_type="solid")
+        header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        data_font = Font(name="Calibri", size=10, color="000000")
+
+        # Row 1: Merged sage-green title banner across all table columns
+        ws.append([banner_text] + [""] * (num_cols - 1))
+        ws.merge_cells(f"A1:{last_col_letter}1")
+        ws.row_dimensions[1].height = 28
+        for col_num in range(1, num_cols + 1):
+            cell = ws.cell(row=1, column=col_num)
+            cell.fill = banner_fill
+            cell.font = banner_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = Border(
+                left=med_black if col_num == 1 else None,
+                right=med_black if col_num == num_cols else None,
+                top=med_black,
+                bottom=med_black,
+            )
+
+        # Row 2: Navy-blue column header row
         headers = [excel_label for _, _, excel_label, _ in cols]
         ws.append(headers)
-
-        header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
-        header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-        thin_border = Border(
-            left=Side(style='thin', color='E5E7EB'),
-            right=Side(style='thin', color='E5E7EB'),
-            top=Side(style='thin', color='E5E7EB'),
-            bottom=Side(style='thin', color='E5E7EB')
-        )
-
-        for col_num in range(1, len(headers) + 1):
-            cell = ws.cell(row=1, column=col_num)
+        ws.row_dimensions[2].height = 22
+        for col_num in range(1, num_cols + 1):
+            cell = ws.cell(row=2, column=col_num)
             cell.fill = header_fill
             cell.font = header_font
             cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = Border(
+                left=med_black if col_num == 1 else thin_white,
+                right=med_black if col_num == num_cols else thin_white,
+                top=med_black,
+                bottom=med_black if not normalized_rows else thin_black,
+            )
 
-        for idx, r in enumerate(summary_rows, start=1):
-            row_values = {
-                "s_no": idx,
-                "date": r.get("date") or report_date_str,
-                "isbn": r.get("isbn") or r.get("pisbn") or "-",
-                "title": r.get("title") or "-",
-                "pages": r.get("pages") or "-",
-                "input_type": r.get("input_type") or "-",
-                "cover": r.get("cover") or "Not Received",
-                "language": r.get("language") or "-",
-                "file_size_kb": r.get("file_size_kb") or "-",
-                "alt_text": r.get("alt_text") or "Not Received",
-                "remarks": r.get("remarks") or "-",
-            }
-            row_data = [row_values[key] for key, _, _, _ in cols]
+        # Rows 3..N: Data rows directly beneath headers
+        last_data_row = 2 + len(normalized_rows)
+        for idx, row_values in enumerate(normalized_rows, start=1):
+            current_row = 2 + idx
+            row_data = []
+            for key, _, _, _ in cols:
+                val = row_values[key]
+                if key in ("pages", "version", "file_size_kb") and isinstance(val, str) and val.isdigit():
+                    row_data.append(int(val))
+                else:
+                    row_data.append(val)
             ws.append(row_data)
 
-            current_row = idx + 1
-            for col_num, (_, _, _, align) in enumerate(cols, start=1):
+            for col_num, (key, _, _, _) in enumerate(cols, start=1):
                 cell = ws.cell(row=current_row, column=col_num)
-                cell.border = thin_border
-                cell.font = Font(name="Calibri", size=10)
-                cell.alignment = Alignment(horizontal=align, vertical="center")
+                cell.font = data_font
+                if key in ("eisbn", "isbn"):
+                    cell.number_format = "@"
+                cell_align = (
+                    "center" if key in ("rec_date", "pages", "version", "file_size_kb")
+                    else ("right" if key in ("s_no", "eisbn", "isbn") else "left")
+                )
+                cell.alignment = Alignment(horizontal=cell_align, vertical="center")
+                cell.border = Border(
+                    left=med_black if col_num == 1 else thin_black,
+                    right=med_black if col_num == num_cols else thin_black,
+                    top=thin_black,
+                    bottom=med_black if current_row == last_data_row else thin_black,
+                )
 
-        for col in ws.columns:
-            max_len = max(len(str(cell.value or '')) for cell in col)
-            col_letter = openpyxl.utils.get_column_letter(col[0].column)
-            ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
+        # Auto-fit column widths based on header + data rows (excluding merged banner row 1)
+        for col_num in range(1, num_cols + 1):
+            col_letter = openpyxl.utils.get_column_letter(col_num)
+            max_len = max(
+                len(str(ws.cell(row=r_idx, column=col_num).value or ""))
+                for r_idx in range(2, last_data_row + 1)
+            )
+            ws.column_dimensions[col_letter].width = max(max_len + 4, 10)
 
         excel_buffer = io.BytesIO()
         wb.save(excel_buffer)
@@ -591,19 +663,30 @@ def send_bod_daily_receipt_summary_email(
     summary_rows: list[dict]
 ):
     """
-    Sends the daily BOD Job Receipt Summary email (e.g. at 6:30 PM).
+    Sends the daily Books on Demand Job Receipt Summary email (e.g. at 6:30 PM).
     """
+    from datetime import datetime
+
     clean_date = report_date_str.replace('/', '-')
+    try:
+        parsed_dt = datetime.strptime(report_date_str, "%m/%d/%Y")
+        banner_date = parsed_dt.strftime("%d-%m-%Y")
+        iso_date_label = parsed_dt.strftime("%Y-%m-%d")
+    except Exception:
+        banner_date = clean_date
+        iso_date_label = clean_date
+
     _send_bod_receipt_table_email(
         manager_email=manager_email,
         report_date_str=report_date_str,
         summary_rows=summary_rows,
-        subject=f"BOD JOB RECEIPT SUMMARY - {report_date_str}",
-        header_title="BOD JOB RECEIPT SUMMARY",
-        header_subtitle="Daily report of received files, covers, and CSV manifest reconciliation",
-        sheet_title="BOD Job Receipt Summary",
-        excel_filename=f"BOD_Job_Receipt_Summary_{clean_date}.xlsx",
-        empty_message="No files or CSV entries to report.",
+        subject=f"Books on Demand \u2013 Job Receipt Summary ({iso_date_label})",
+        header_title="Books on Demand \u2013 Job Receipt Summary",
+        header_subtitle=f"Daily job receipt summary ({iso_date_label}) matched with received book and cover files",
+        sheet_title="Job Receipt Summary",
+        excel_filename=f"Books_on_Demand_Job_Receipt_Summary_{iso_date_label}.xlsx",
+        excel_banner_title=f"BOD JOB RECEIPT SUMMARY - {banner_date}",
+        empty_message="No jobs to report.",
         include_date_col=True,
     )
 
@@ -615,22 +698,33 @@ def send_bod_csv_fetch_acknowledgement_email(
     summary_rows: list[dict]
 ):
     """
-    Sends an immediate acknowledgement email when a BOD CSV manifest is fetched,
-    listing ONLY that CSV's entries matched against received PDF and cover files.
+    Sends an immediate Job Receipt Acknowledgement Summary email when a manifest batch
+    is fetched, matching entries against received book and cover files.
     """
     import re
-    clean_date = report_date_str.replace('/', '-')
-    safe_csv_stem = re.sub(r'[^A-Za-z0-9_.-]', '_', csv_filename.rsplit('.', 1)[0])
+    from datetime import datetime
+
+    date_match = re.search(r"(\d{4})[_-](\d{2})[_-](\d{2})", csv_filename or "")
+    if date_match:
+        ack_date_label = f"{date_match.group(1)}-{date_match.group(2)}-{date_match.group(3)}"
+    else:
+        try:
+            ack_date_label = datetime.strptime(report_date_str, "%m/%d/%Y").strftime("%Y-%m-%d")
+        except Exception:
+            ack_date_label = report_date_str.replace("/", "-")
+
+    title_text = f"Books on Demand \u2013 Job Receipt Acknowledgement Summary ({ack_date_label})"
     _send_bod_receipt_table_email(
         manager_email=manager_email,
         report_date_str=report_date_str,
         summary_rows=summary_rows,
-        subject=f"BOD CSV ACKNOWLEDGEMENT - {csv_filename} ({report_date_str})",
-        header_title="BOD CSV FETCH ACKNOWLEDGEMENT",
-        header_subtitle=f"Manifest CSV ({csv_filename}) entries matched with received PDF and cover files",
-        sheet_title="BOD CSV Acknowledgement",
-        excel_filename=f"BOD_CSV_Acknowledgement_{safe_csv_stem}_{clean_date}.xlsx",
-        empty_message=f"No entries found in CSV file {csv_filename}.",
+        subject=title_text,
+        header_title="Books on Demand \u2013 Job Receipt Acknowledgement Summary",
+        header_subtitle=f"Job receipt acknowledgement summary ({csv_filename}) matched with received book and cover files",
+        sheet_title="Job Receipt Acknowledgement",
+        excel_filename=f"Books_on_Demand_Job_Receipt_Acknowledgement_Summary_{ack_date_label}.xlsx",
+        excel_banner_title=title_text,
+        empty_message="No jobs to report.",
         include_date_col=False,
     )
 

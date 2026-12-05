@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks, Form, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File, BackgroundTasks, Form, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -26,7 +26,11 @@ def get_local_iso() -> str:
 from app.database import get_db, SessionLocal
 from app.domains.books_on_demand.models import BodJob
 from app.domains.books_on_demand.services.ftp_service import BodFtpService
-from app.domains.books_on_demand.utils import calculate_bod_due_date, generate_bod_history_csv
+from app.domains.books_on_demand.utils import (
+    calculate_bod_due_date,
+    calculate_bod_fastrack_date,
+    generate_bod_history_csv,
+)
 from app.domains.notifications.email_service import (
     send_bod_qc_ready_email,
     send_bod_new_job_email,
@@ -75,6 +79,11 @@ def _resolve_job_isbn(job: BodJob) -> str:
 _resolve_job_eisbn = _resolve_job_isbn
 
 
+def _resolve_job_epub_version(job: BodJob) -> str:
+    """EPUB version used in the file name ({ISBN}_{version}_ePub_all.epub). Taken from bod_jobs.version, defaults to '1'."""
+    return (getattr(job, "version", None) or "").strip() or "1"
+
+
 def _mark_production_work_started(job: BodJob, db: Session, force: bool = False) -> None:
     """Mark Production stage as In Progress (pdf_downloaded=True) if the job is in Production."""
     if job.current_stage_name != "Production":
@@ -88,6 +97,91 @@ def _mark_production_work_started(job: BodJob, db: Session, force: bool = False)
         job.stage_history = history
         flag_modified(job, "stage_history")
         db.commit()
+
+
+@router.get("/csv-pending")
+def list_csv_pending(db: Session = Depends(get_db)):
+    """CSV manifest entries whose PDF has not been received yet (no active job matched)."""
+    from app.domains.books_on_demand.models import BodCsvEntry
+    from app.domains.books_on_demand.tasks import _resolve_matched_job_for_csv_entry
+
+    items = []
+    for entry in db.query(BodCsvEntry).order_by(BodCsvEntry.id.asc()).all():
+        if _resolve_matched_job_for_csv_entry(db, entry) is not None:
+            continue
+        items.append({
+            "id": entry.id,
+            "isbn": entry.isbn,
+            "eisbn": entry.eisbn,
+            "title": entry.title,
+            "author": entry.author,
+            "language": entry.language,
+            "raw_filename": entry.raw_filename,
+            "source_csv_filename": entry.source_csv_filename,
+            "publisher": entry.publisher,
+            "bod_country": entry.bod_country,
+            "type": entry.type,
+            "client": entry.client,
+            "version": entry.version,
+            "doi": entry.doi,
+            "priority": entry.priority,
+            "created_at": entry.created_at.isoformat() if entry.created_at else None,
+        })
+    return {"count": len(items), "items": items}
+
+
+@router.delete("/csv-pending/{entry_id}")
+def delete_csv_pending(
+    entry_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Delete a CSV row that is still waiting for its PDF."""
+    from app.domains.books_on_demand.models import BodCsvEntry
+    from app.domains.books_on_demand.tasks import _resolve_matched_job_for_csv_entry
+
+    entry = db.query(BodCsvEntry).filter(BodCsvEntry.id == entry_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="CSV entry not found")
+    if _resolve_matched_job_for_csv_entry(db, entry) is not None:
+        raise HTTPException(status_code=400, detail="CSV entry is already matched to a PDF job")
+    db.delete(entry)
+    db.commit()
+    return {"message": "CSV entry deleted"}
+
+
+@router.post("/csv-pending/{entry_id}/match")
+def match_csv_pending(
+    entry_id: int,
+    background_tasks: BackgroundTasks,
+    job_id: int = Body(..., embed=True),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Attach a waiting CSV row to a PDF job that is still in 'Add job' (no CSV yet), then move it to Job Analysis."""
+    from app.domains.books_on_demand.models import BodCsvEntry
+    from app.domains.books_on_demand.tasks import (
+        _resolve_matched_job_for_csv_entry,
+        _sync_csv_metadata_to_job,
+    )
+
+    entry = db.query(BodCsvEntry).filter(BodCsvEntry.id == entry_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="CSV entry not found")
+    if _resolve_matched_job_for_csv_entry(db, entry) is not None:
+        raise HTTPException(status_code=400, detail="CSV entry is already matched to a PDF job")
+
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.current_stage_name != "Add job":
+        raise HTTPException(status_code=400, detail="Job is not waiting for a CSV")
+
+    entry.matched_job_id = job.id
+    _sync_csv_metadata_to_job(job, entry, override_language=False)
+    db.commit()
+    db.refresh(job)
+    return _advance_job_logic(job, background_tasks, db)
 
 
 @router.get("/jobs")
@@ -131,6 +225,10 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "pdf_filepath": job.pdf_filepath,
             "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
+            "title": getattr(job, "title", None),
+            "author": getattr(job, "author", None),
+            "publisher": getattr(job, "publisher", None),
+            "bod_country": getattr(job, "bod_country", None),
             "cover_filename": getattr(job, "cover_filename", None),
             "cover_filepath": getattr(job, "cover_filepath", None),
             "pdf_page_count": job.pdf_page_count,
@@ -164,7 +262,8 @@ def list_jobs(status: str = None, db: Session = Depends(get_db)):
             "is_fastrack": bool(job.is_fastrack),
             "fastrack_requested_date": job.fastrack_requested_date,
             "revision": job.revision,
-            "version": job.revision,
+            "version": getattr(job, "version", None) or job.revision,
+            "epub_version": _resolve_job_epub_version(job),
             "reopen_history": job.reopen_history or [],
             "file_history": job.file_history or [],
             "hold_support_history": job.hold_support_history or [],
@@ -205,6 +304,10 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "pdf_filepath": job.pdf_filepath,
         "isbn": getattr(job, "isbn", None),
         "eisbn": getattr(job, "eisbn", None),
+        "title": getattr(job, "title", None),
+        "author": getattr(job, "author", None),
+        "publisher": getattr(job, "publisher", None),
+        "bod_country": getattr(job, "bod_country", None),
         "cover_filename": getattr(job, "cover_filename", None),
         "cover_filepath": getattr(job, "cover_filepath", None),
         "pdf_page_count": job.pdf_page_count,
@@ -232,7 +335,8 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "is_fastrack": bool(job.is_fastrack),
         "fastrack_requested_date": job.fastrack_requested_date,
         "revision": job.revision,
-        "version": job.revision,
+        "version": getattr(job, "version", None) or job.revision,
+        "epub_version": _resolve_job_epub_version(job),
         "reopen_history": job.reopen_history or [],
         "file_history": job.file_history or [],
         "hold_support_history": job.hold_support_history or [],
@@ -468,7 +572,7 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     if not isbn_val and job.epub_filename:
         isbn_val = _extract_isbn_digits_from_text(job.epub_filename) or job.epub_filename.rsplit('.', 1)[0].strip()
 
-    target_epub_entry_name = f"{isbn_val}_1_ePub_all.epub" if isbn_val else (
+    target_epub_entry_name = f"{isbn_val}_{_resolve_job_epub_version(job)}_ePub_all.epub" if isbn_val else (
         os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath)
     )
 
@@ -522,7 +626,7 @@ def download_history_csv(job_id: int, db: Session = Depends(get_db)):
 def download_dispatch_package(job_id: int, db: Session = Depends(get_db)):
     """
     Builds and downloads the full dispatch package ZIP containing:
-      1. ePub file OR ePDF ({eisbn}_1_ePub_all.epub)
+      1. ePub file OR ePDF ({ISBN}_{version}_ePub_all.epub)
       2. history.csv (with WCAG Conformance level)
       3. ACE_report.zip
       4. EPUB-checker_log.txt
@@ -610,6 +714,10 @@ def get_customer_report(
             "pdf_filename": job.pdf_filename,
             "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
+            "title": getattr(job, "title", None),
+            "author": getattr(job, "author", None),
+            "publisher": getattr(job, "publisher", None),
+            "bod_country": getattr(job, "bod_country", None),
             "cover_filename": getattr(job, "cover_filename", None),
             "cover_filepath": getattr(job, "cover_filepath", None),
             "pdf_type": job.pdf_type,
@@ -627,7 +735,7 @@ def get_customer_report(
             "is_fastrack": bool(job.is_fastrack),
             "fastrack_requested_date": job.fastrack_requested_date,
             "revision": job.revision,
-            "version": job.revision,
+            "version": getattr(job, "version", None) or job.revision,
             "reopen_history": job.reopen_history or [],
             "due_date_history": job.due_date_history,
             "hold_support_history": job.hold_support_history or []
@@ -1293,12 +1401,12 @@ def reopen_job(
         "status": "success",
         "message": f"Job reopened successfully as revision {new_version}",
         "revision": job.revision,
-        "version": job.revision,
+        "version": getattr(job, "version", None) or job.revision,
         "reopen_history": job.reopen_history,
         "job": {
             "id": job.id,
             "revision": job.revision,
-            "version": job.revision,
+            "version": getattr(job, "version", None) or job.revision,
             "status": job.status,
             "current_stage_name": job.current_stage_name,
             "current_assignee": job.current_assignee,
@@ -1589,6 +1697,10 @@ def update_job_analysis(
             "pdf_filepath": job.pdf_filepath,
             "isbn": getattr(job, "isbn", None),
             "eisbn": getattr(job, "eisbn", None),
+            "title": getattr(job, "title", None),
+            "author": getattr(job, "author", None),
+            "publisher": getattr(job, "publisher", None),
+            "bod_country": getattr(job, "bod_country", None),
             "pdf_page_count": job.pdf_page_count,
             "pdf_type": job.pdf_type,
             "pdf_language": job.pdf_language,
@@ -2060,7 +2172,7 @@ def upload_epub(
         raise HTTPException(status_code=400, detail="File name incorrect. File must be an EPUB (.epub)")
 
     expected_isbn = _resolve_job_isbn(job)
-    expected_filename = f"{expected_isbn}_1_ePub_all.epub"
+    expected_filename = f"{expected_isbn}_{_resolve_job_epub_version(job)}_ePub_all.epub"
     if not expected_isbn or upload_filename != expected_filename:
         raise HTTPException(
             status_code=400,
@@ -2370,6 +2482,12 @@ def create_job(
             extracted_isbn = extracted
             break
 
+    from app.domains.books_on_demand.tasks import (
+        _find_matching_isbn_for_pdf,
+        _sync_csv_metadata_to_job,
+    )
+    matched_isbn, matched_csv_entry = _find_matching_isbn_for_pdf(db, file.filename)
+
     new_job = BodJob(
         project_name=project_name,
         pdf_filename=file.filename,
@@ -2386,11 +2504,23 @@ def create_job(
         status="Active",
         created_at=now_utc,
         due_date=calculate_bod_due_date(pdf_type, page_count, now_utc),
-        is_fastrack=is_fastrack
+        is_fastrack=is_fastrack,
+        fastrack_requested_date=calculate_bod_fastrack_date(now_utc) if is_fastrack else None,
+    )
+    _sync_csv_metadata_to_job(
+        new_job,
+        matched_csv_entry,
+        pdf_isbn=extracted_isbn,
+        matched_isbn=matched_isbn,
+        override_language=False,
     )
     db.add(new_job)
     db.commit()
     db.refresh(new_job)
+
+    if matched_csv_entry and not matched_csv_entry.matched_job_id:
+        matched_csv_entry.matched_job_id = new_job.id
+        db.commit()
     
     # Send email
     if settings.BOD_MANAGER_EMAIL:
