@@ -164,7 +164,7 @@ def send_bod_new_job_email(
         zero_kb_html = (
             '<p style="margin: 5px 0 0 0;"><strong style="color: #b91c1c;">PDF Status:</strong> '
             '<span style="color: #b91c1c; font-weight: bold;">0 KB (PDF is empty)</span> '
-            '&mdash; the job is on <strong>Hold</strong> in Add job until the corrected PDF is uploaded.</p>'
+            '&mdash; job is on <strong>Hold</strong> in Add job until the corrected PDF is uploaded.</p>'
         )
 
     # Fastrack is set when the CSV priority is Y (or the job was created as Fastrack)
