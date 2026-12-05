@@ -43,6 +43,8 @@ from app.domains.books_on_demand.config import (
     BOD_REMARK_COVER_MISSING,
     BOD_REMARK_PDF_NOT_IN_CSV,
     BOD_REMARK_PDF_NOT_RECEIVED,
+    BOD_BOOK_STATUS_NOT_RECEIVED,
+    BOD_BOOK_STATUS_RECEIVED,
     BOD_REPORT_DATE_FORMAT,
     BOD_STATUS_NOT_RECEIVED,
     BOD_STATUS_RECEIVED,
@@ -1062,12 +1064,12 @@ def _build_csv_entry_summary_row(
 
     if matched_job:
         has_cover = bool(matched_job.cover_filename and matched_job.cover_filepath and os.path.exists(matched_job.cover_filepath))
-        book_display = BOD_STATUS_RECEIVED
+        book_display = BOD_BOOK_STATUS_RECEIVED
         cover_display = BOD_STATUS_RECEIVED if has_cover else BOD_STATUS_NOT_RECEIVED
         file_size_display = _get_file_size_kb(matched_job.pdf_filepath)
         remarks = "" if has_cover else BOD_REMARK_COVER_MISSING
     else:
-        book_display = BOD_STATUS_NOT_RECEIVED
+        book_display = BOD_BOOK_STATUS_NOT_RECEIVED
         cover_display = BOD_STATUS_NOT_RECEIVED
         file_size_display = "-"
         remarks = BOD_REMARK_PDF_NOT_RECEIVED
@@ -1311,7 +1313,7 @@ def send_bod_daily_receipt_summary(target_date_str: str | None = None):
                     if job.pdf_language and job.pdf_language != BOD_EMPTY_LANGUAGE_SENTINEL
                     else "-"
                 ),
-                "book": BOD_STATUS_RECEIVED,
+                "book": BOD_BOOK_STATUS_RECEIVED,
                 "cover": cover_display,
                 "alt_text": BOD_STATUS_NOT_RECEIVED,
                 "remarks": BOD_REMARK_PDF_NOT_IN_CSV

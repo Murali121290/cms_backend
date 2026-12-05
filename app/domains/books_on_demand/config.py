@@ -87,9 +87,12 @@ BOD_CSV_STRING_FIELDS: tuple[str, ...] = (
 # Receipt & acknowledgement email labels
 BOD_STATUS_RECEIVED = "Received"
 BOD_STATUS_NOT_RECEIVED = "Not Received"
-BOD_REMARK_COVER_MISSING = "Cover Image Missing"
-BOD_REMARK_PDF_NOT_RECEIVED = "PDF Not Received"
-BOD_REMARK_PDF_NOT_IN_CSV = "PDF Not Listed in CSV"
+# Book (PDF) column labels in the receipt summary
+BOD_BOOK_STATUS_RECEIVED = "PDF Received"
+BOD_BOOK_STATUS_NOT_RECEIVED = "PDF Not Received"
+BOD_REMARK_COVER_MISSING = "-"
+BOD_REMARK_PDF_NOT_RECEIVED = "-"
+BOD_REMARK_PDF_NOT_IN_CSV = "-"
 
 BOD_LANGUAGE_CODE_MAP: dict[str, str] = {
     "ger": "German",
