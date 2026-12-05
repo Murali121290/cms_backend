@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { Fragment, useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Plus, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, XCircle, Upload, CheckCircle2, CheckCircle, Layers, AlertCircle, User, Search, Filter, FolderOpen, ArrowRight, Trash2, LayoutGrid, List, Clock, Download, Sparkles, Calendar, Edit3, ArrowUp, ArrowDown, ArrowUpDown, X, Send, Loader2, Zap, History, FileText, PauseCircle, HelpCircle, RotateCcw, Paperclip, FileSpreadsheet, Image as ImageIcon } from 'lucide-react'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
@@ -26,6 +26,13 @@ export function BodInternalPage() {
 
   const [jobs, setJobs] = useState<any[]>([])
   const [users, setUsers] = useState<any[]>([])
+  const [csvPendingItems, setCsvPendingItems] = useState<any[]>([])
+  const [csvExpandedId, setCsvExpandedId] = useState<number | null>(null)
+  // Table rows are rendered in pages; more rows load as the user scrolls to the bottom
+  const TABLE_PAGE_SIZE = 50
+  const [tableVisibleCount, setTableVisibleCount] = useState(TABLE_PAGE_SIZE)
+  const tableScrollRef = useRef<HTMLDivElement>(null)
+  const tableSentinelRef = useRef<HTMLTableRowElement>(null)
 
   // Selection states for bulk dispatch
   const [selectedJobIds, setSelectedJobIds] = useState<number[]>([])
@@ -41,7 +48,7 @@ export function BodInternalPage() {
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('')
-  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
+  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
   const [assigneeFilter, setAssigneeFilter] = useState('all')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list')
@@ -132,6 +139,12 @@ export function BodInternalPage() {
     } catch (err) {
       console.error('Failed to fetch jobs', err)
     }
+    try {
+      const { data } = await api.get('/bod/csv-pending')
+      setCsvPendingItems(data?.items ?? [])
+    } catch (err) {
+      console.error('Failed to fetch CSV pending entries', err)
+    }
   }
 
   const fetchUsers = async () => {
@@ -166,6 +179,16 @@ export function BodInternalPage() {
     }
 
     navigate(`/bod/internal/${job.id}`)
+  }
+
+  const handleDeleteCsvPending = async (entryId: number) => {
+    if (!window.confirm('Delete this CSV row? It is only removed from the awaiting queue.')) return
+    try {
+      await api.delete(`/bod/csv-pending/${entryId}`)
+      fetchJobs()
+    } catch (err: any) {
+      alert(err?.response?.data?.detail || 'Failed to delete CSV row')
+    }
   }
 
   const handleAddJob = async (e: React.FormEvent) => {
@@ -622,7 +645,9 @@ export function BodInternalPage() {
 
   // Add job stage (FTP fetched, awaiting CSV match)
   const addJobStageJobs = activeJobs.filter(j => j.current_stage_name === 'Add job')
-  const addJobTotal = addJobStageJobs.length
+  const addJobPdfOnlyCount = addJobStageJobs.length          // PDF received, no CSV row matched
+  const addJobCsvOnlyCount = csvPendingItems.length          // CSV row received, no PDF yet
+  const addJobTotal = addJobPdfOnlyCount + addJobCsvOnlyCount
 
   // Job Analysis stage (CSV matched or manually advanced)
   const analysisAllJobs = activeJobs.filter(j => j.current_stage_name === 'Job Analysis')
@@ -958,6 +983,12 @@ export function BodInternalPage() {
       matchesFilter = !isDateInPreset(j.created_at, datePreset === 'all' ? 'today' : datePreset)
     } else if (cardFilter === 'add_job_all') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Add job'
+    } else if (cardFilter === 'add_job_awaiting_csv') {
+      // PDF received, no CSV yet: only the Add job PDFs
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Add job'
+    } else if (cardFilter === 'add_job_awaiting_pdf') {
+      // CSV received, no PDF yet: the table shows only the CSV-only rows
+      matchesFilter = false
     } else if (cardFilter === 'analysis_all' || cardFilter === 'fresh_all' || (cardFilter as any) === 'fresh') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis'
     } else if (cardFilter === 'analysis_today' || cardFilter === 'fresh_today') {
@@ -1208,6 +1239,55 @@ export function BodInternalPage() {
     setSortField(null)
     setSortDirection('asc')
   }
+
+  // CSV rows still awaiting their PDF, shown in the table under the Add Job / All views.
+  // Only the ISBN, eISBN and language column filters narrow them; job-only filters hide them.
+  const csvTableRows = (() => {
+    const csvViews = ['all', 'total_all', 'add_job_all', 'add_job_awaiting_pdf']
+    if (!csvViews.includes(cardFilter)) return []
+    if (colFilters.status !== 'all' || colFilters.assignee !== 'all' || colFilters.stage !== 'all' ||
+        colFilters.type !== 'all' || colFilters.revision !== 'all' || colFilters.fastrack !== 'all' ||
+        colFilters.pages || colFilters.created || colFilters.dueDate || colFilters.dispatchedDate) {
+      return []
+    }
+    const isbnQ = colFilters.name.toLowerCase().trim()
+    const eisbnQ = colFilters.eisbn.toLowerCase().trim()
+    const langQ = colFilters.language !== 'all' ? colFilters.language.toLowerCase() : ''
+    return csvPendingItems.filter(item => {
+      if (isbnQ && !(item.isbn || '').toLowerCase().includes(isbnQ)) return false
+      if (eisbnQ && !(item.eisbn || '').toLowerCase().includes(eisbnQ)) return false
+      if (langQ && (item.language || '').toLowerCase() !== langQ) return false
+      return true
+    })
+  })()
+
+  // Lazy rendering: jobs first, then CSV-only rows, sliced to the visible count
+  const totalTableRows = filteredJobs.length + csvTableRows.length
+  const visibleJobRows = filteredJobs.slice(0, tableVisibleCount)
+  const visibleCsvRows = csvTableRows.slice(0, Math.max(0, tableVisibleCount - filteredJobs.length))
+
+  // Start again from the first page whenever the filters change
+  useEffect(() => {
+    setTableVisibleCount(TABLE_PAGE_SIZE)
+    if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0
+  }, [cardFilter, datePreset, assigneeFilter, searchQuery, JSON.stringify(colFilters)])
+
+  // Load the next page when the sentinel row at the bottom scrolls into view
+  useEffect(() => {
+    const root = tableScrollRef.current
+    const sentinel = tableSentinelRef.current
+    if (!root || !sentinel || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some(e => e.isIntersecting)) {
+          setTableVisibleCount(c => c + TABLE_PAGE_SIZE)
+        }
+      },
+      { root, rootMargin: '200px' }
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [tableVisibleCount, totalTableRows])
 
   // Jobs eligible for dispatch in the currently filtered list (must be in Ready to Dispatch, not completed, and have completed QC deliverables)
   const dispatchableJobs = filteredJobs.filter(j => j.current_stage_name === 'Ready to Dispatch' && !isJobCompleted(j) && (j.is_dispatchable !== false))
@@ -1743,7 +1823,7 @@ export function BodInternalPage() {
             <div
               onClick={() => setCardFilter(cardFilter === 'add_job_all' ? 'all' : 'add_job_all')}
               className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'add_job_all' ? 'border-blue-400 ring-2 ring-blue-300/40 dark:bg-blue-950/40' : 'border-border/80 hover:border-blue-500/40'}`}
-              title="Jobs fetched from FTP awaiting CSV match"
+              title="Awaiting queue: PDFs received without a CSV match, and CSV rows without a PDF yet"
             >
               <div className="flex items-center justify-between pb-1 border-b border-border/50">
                 <div className="flex items-center gap-1">
@@ -1752,10 +1832,25 @@ export function BodInternalPage() {
                   </div>
                   <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider truncate">Add Job</span>
                 </div>
+                <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-blue-500/10 text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                  Total {addJobTotal}
+                </span>
               </div>
-              <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                <span className="text-lg font-bold text-text leading-none">{addJobTotal}</span>
-                <span className="text-[8px] text-blue-600/80 dark:text-blue-400/80 truncate">Awaiting CSV</span>
+              <div className="grid grid-cols-2 gap-1 pt-1">
+                <div
+                  onClick={(e) => { e.stopPropagation(); setCardFilter(cardFilter === 'add_job_awaiting_csv' ? 'add_job_all' : 'add_job_awaiting_csv') }}
+                  className={`flex items-center justify-between px-1 py-0.5 rounded bg-blue-500/5 cursor-pointer hover:bg-blue-500/15 ${cardFilter === 'add_job_awaiting_csv' ? 'ring-1 ring-blue-400' : ''}`}
+                  title="PDF received, not in any CSV. Click to show only these">
+                  <span className="text-[8px] font-semibold text-blue-600 dark:text-blue-400 truncate">Awaiting CSV</span>
+                  <span className="text-[10px] font-bold text-text">{addJobPdfOnlyCount}</span>
+                </div>
+                <div
+                  onClick={(e) => { e.stopPropagation(); setCardFilter(cardFilter === 'add_job_awaiting_pdf' ? 'add_job_all' : 'add_job_awaiting_pdf') }}
+                  className={`flex items-center justify-between px-1 py-0.5 rounded bg-blue-500/5 cursor-pointer hover:bg-blue-500/15 ${cardFilter === 'add_job_awaiting_pdf' ? 'ring-1 ring-blue-400' : ''}`}
+                  title="CSV row received, PDF not yet received. Click to show only these">
+                  <span className="text-[8px] font-semibold text-blue-600 dark:text-blue-400 truncate">Awaiting Book</span>
+                  <span className="text-[10px] font-bold text-text">{addJobCsvOnlyCount}</span>
+                </div>
               </div>
             </div>
 
@@ -2158,9 +2253,10 @@ export function BodInternalPage() {
           </div>
         ) : viewMode === 'list' ? (
           <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-            <div className="overflow-x-auto">
+            {/* Scrolls inside the card so the header stays visible */}
+            <div ref={tableScrollRef} className="overflow-auto max-h-[calc(100vh-240px)] min-h-[240px]">
               <table className="w-full text-left text-xs text-text table-fixed">
-                <thead className="bg-accent/50 border-b border-border text-[11px] font-bold text-muted uppercase tracking-wider">
+                <thead className="sticky top-0 z-10 bg-card [&_th]:bg-accent/50 border-b border-border text-[11px] font-bold text-muted uppercase tracking-wider shadow-[0_1px_0_0_var(--border)]">
                   <tr className="select-none">
                     <th className="px-1 py-2 text-center w-[2.5%] overflow-hidden">
                       <input
@@ -2515,7 +2611,7 @@ export function BodInternalPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {filteredJobs.length === 0 ? (
+                  {filteredJobs.length === 0 && csvTableRows.length === 0 ? (
                     <tr>
                       <td colSpan={15} className="text-center py-16 text-muted">
                         <p className="text-xs font-medium">No jobs match the current filters</p>
@@ -2528,7 +2624,7 @@ export function BodInternalPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredJobs.map((job) => {
+                    visibleJobRows.map((job) => {
                       const percent = getStagePercent(job)
                       const currentAssignee = job.current_assignee || null
 
@@ -2797,6 +2893,102 @@ export function BodInternalPage() {
                         </tr>
                       )
                     }))}
+                  {visibleCsvRows.map((item) => {
+                    const expanded = csvExpandedId === item.id
+                    return (
+                      <Fragment key={`csv-${item.id}`}>
+                        <tr className="bg-blue-500/[0.03] text-muted">
+                          <td className="px-1 py-2 text-center">
+                            <input type="checkbox" disabled className="w-3.5 h-3.5 rounded border-border opacity-20 cursor-not-allowed" />
+                          </td>
+                          <td className="px-2 py-2 overflow-hidden">
+                            <h3 className="font-semibold font-mono text-xs truncate m-0 text-text">{item.isbn || '-'}</h3>
+                          </td>
+                          <td className="px-2 py-2 overflow-hidden">
+                            <span className="font-mono text-xs truncate block">{item.eisbn || '-'}</span>
+                          </td>
+                          {/* REVISION, FASTRACK, PAGES, TYPE */}
+                          <td className="px-2 py-2 text-xs">-</td>
+                          <td className="px-2 py-2 text-xs">-</td>
+                          <td className="px-2 py-2 text-xs">-</td>
+                          <td className="px-2 py-2 text-xs">-</td>
+                          {/* LANGUAGE */}
+                          <td className="px-2 py-2 text-xs truncate">{item.language || '-'}</td>
+                          {/* RECEIVED, DUE DATE, DISPATCHED, ASSIGNEE */}
+                          <td className="px-2 py-2 text-xs">-</td>
+                          <td className="px-2 py-2 text-xs">-</td>
+                          <td className="px-2 py-2 text-xs">-</td>
+                          <td className="px-2 py-2 text-xs">-</td>
+                          {/* PROGRESS: same as job rows (Add job stage = 10%) */}
+                          <td className="px-1 py-2 overflow-hidden">
+                            <div className="flex items-center justify-between text-[8.5px] text-muted font-bold mb-0.5">
+                              <span className="truncate">Add job</span>
+                              <span className="shrink-0 ml-0.5">10%</span>
+                            </div>
+                            <div className="h-1 w-full bg-border rounded-full overflow-hidden">
+                              <div className="h-full bg-primary transition-all duration-500 rounded-full" style={{ width: '10%' }} />
+                            </div>
+                          </td>
+                          {/* STATUS: same badge style as "Awaiting CSV" on PDF jobs */}
+                          <td className="px-1.5 py-2 overflow-hidden">
+                            <span className="capitalize font-bold px-1.5 py-0.5 rounded text-[9px] border truncate inline-block max-w-full bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400">
+                              Awaiting PDF
+                            </span>
+                          </td>
+                          {/* ACTIONS: history + delete (same icons as job rows) */}
+                          <td className="px-1 py-2 text-center overflow-hidden" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setCsvExpandedId(expanded ? null : item.id)}
+                                className={`p-1 rounded transition-colors ${expanded ? 'text-blue-600 bg-blue-500/10' : 'text-muted hover:text-text hover:bg-accent/30'}`}
+                                title="CSV row details"
+                              >
+                                <History size={15} />
+                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCsvPending(item.id)}
+                                  className="p-1 text-muted hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded transition-colors"
+                                  title="Delete CSV row"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr className="bg-blue-500/[0.03]">
+                            <td colSpan={15} className="px-4 py-2 text-[11px] text-muted">
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-1">
+                                <div><span className="font-semibold text-text">Title:</span> {item.title || '-'}</div>
+                                <div><span className="font-semibold text-text">Author:</span> {item.author || '-'}</div>
+                                <div><span className="font-semibold text-text">Publisher:</span> {item.publisher || '-'}</div>
+                                <div><span className="font-semibold text-text">Language:</span> {item.language || '-'}</div>
+                                <div><span className="font-semibold text-text">Country:</span> {item.bod_country || '-'}</div>
+                                <div><span className="font-semibold text-text">Type:</span> {item.type || '-'}</div>
+                                <div><span className="font-semibold text-text">Client:</span> {item.client || '-'}</div>
+                                <div><span className="font-semibold text-text">Version:</span> {item.version || '-'}</div>
+                                <div><span className="font-semibold text-text">DOI:</span> {item.doi || '-'}</div>
+                                <div><span className="font-semibold text-text">Priority:</span> {item.priority || '-'}</div>
+                                <div><span className="font-semibold text-text">CSV file:</span> {item.source_csv_filename || '-'}</div>
+                                <div><span className="font-semibold text-text">Received:</span> {item.created_at ? new Date(item.created_at).toLocaleString() : '-'}</div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    )
+                  })}
+                  {tableVisibleCount < totalTableRows && (
+                    <tr ref={tableSentinelRef}>
+                      <td colSpan={15} className="text-center py-2 text-[11px] text-muted">
+                        Showing {Math.min(tableVisibleCount, totalTableRows)} of {totalTableRows} — scroll for more
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

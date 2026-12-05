@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks, Form, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File, BackgroundTasks, Form, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -92,6 +92,91 @@ def _mark_production_work_started(job: BodJob, db: Session, force: bool = False)
         job.stage_history = history
         flag_modified(job, "stage_history")
         db.commit()
+
+
+@router.get("/csv-pending")
+def list_csv_pending(db: Session = Depends(get_db)):
+    """CSV manifest entries whose PDF has not been received yet (no active job matched)."""
+    from app.domains.books_on_demand.models import BodCsvEntry
+    from app.domains.books_on_demand.tasks import _resolve_matched_job_for_csv_entry
+
+    items = []
+    for entry in db.query(BodCsvEntry).order_by(BodCsvEntry.id.asc()).all():
+        if _resolve_matched_job_for_csv_entry(db, entry) is not None:
+            continue
+        items.append({
+            "id": entry.id,
+            "isbn": entry.isbn,
+            "eisbn": entry.eisbn,
+            "title": entry.title,
+            "author": entry.author,
+            "language": entry.language,
+            "raw_filename": entry.raw_filename,
+            "source_csv_filename": entry.source_csv_filename,
+            "publisher": entry.publisher,
+            "bod_country": entry.bod_country,
+            "type": entry.type,
+            "client": entry.client,
+            "version": entry.version,
+            "doi": entry.doi,
+            "priority": entry.priority,
+            "created_at": entry.created_at.isoformat() if entry.created_at else None,
+        })
+    return {"count": len(items), "items": items}
+
+
+@router.delete("/csv-pending/{entry_id}")
+def delete_csv_pending(
+    entry_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Delete a CSV row that is still waiting for its PDF."""
+    from app.domains.books_on_demand.models import BodCsvEntry
+    from app.domains.books_on_demand.tasks import _resolve_matched_job_for_csv_entry
+
+    entry = db.query(BodCsvEntry).filter(BodCsvEntry.id == entry_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="CSV entry not found")
+    if _resolve_matched_job_for_csv_entry(db, entry) is not None:
+        raise HTTPException(status_code=400, detail="CSV entry is already matched to a PDF job")
+    db.delete(entry)
+    db.commit()
+    return {"message": "CSV entry deleted"}
+
+
+@router.post("/csv-pending/{entry_id}/match")
+def match_csv_pending(
+    entry_id: int,
+    background_tasks: BackgroundTasks,
+    job_id: int = Body(..., embed=True),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Attach a waiting CSV row to a PDF job that is still in 'Add job' (no CSV yet), then move it to Job Analysis."""
+    from app.domains.books_on_demand.models import BodCsvEntry
+    from app.domains.books_on_demand.tasks import (
+        _resolve_matched_job_for_csv_entry,
+        _sync_csv_metadata_to_job,
+    )
+
+    entry = db.query(BodCsvEntry).filter(BodCsvEntry.id == entry_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="CSV entry not found")
+    if _resolve_matched_job_for_csv_entry(db, entry) is not None:
+        raise HTTPException(status_code=400, detail="CSV entry is already matched to a PDF job")
+
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.current_stage_name != "Add job":
+        raise HTTPException(status_code=400, detail="Job is not waiting for a CSV")
+
+    entry.matched_job_id = job.id
+    _sync_csv_metadata_to_job(job, entry, override_language=False)
+    db.commit()
+    db.refresh(job)
+    return _advance_job_logic(job, background_tasks, db)
 
 
 @router.get("/jobs")
