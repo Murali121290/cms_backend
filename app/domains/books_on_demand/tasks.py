@@ -908,7 +908,16 @@ def watch_ftp_for_new_pdfs():
                             settings.BOD_MANAGER_EMAIL,
                             new_job.project_name,
                             pdf_name,
-                            cover_filename=cover_filename
+                            cover_filename=cover_filename,
+                            is_fastrack=bool(new_job.is_fastrack),
+                            fastrack_date=(
+                                new_job.fastrack_requested_date.strftime("%d %b %Y")
+                                if new_job.fastrack_requested_date else None
+                            ),
+                            fastrack_note=next(
+                                (h.get("reason") for h in reversed(new_job.due_date_history or []) if h.get("reason")),
+                                None,
+                            ) if new_job.is_fastrack else None,
                         )
 
                     # Move the processed file(s) from input folder to dedicated project folder under BOD_FTP_PRODUCTION_PATH on FTP
