@@ -98,8 +98,8 @@ def create_predefined_project_folders(base_path: str):
                 if not item.endswith("_scan.json"):
                     shutil.copy2(item_path, os.path.join(dest_dir, item))
 
-def create_project(db: Session, project: ProjectCreate):
-    db_project = Project(**project.dict(), status="Planning")
+def create_project(db: Session, project: ProjectCreate, *, status: str = "Planning"):
+    db_project = Project(**project.dict(), status=status)
     db.add(db_project)
     db.commit()
     db.refresh(db_project)
@@ -117,10 +117,13 @@ def create_project_with_initial_files(
     files: list[UploadFile] | None = None,
     upload_dir: str,
     uploaded_by_id: int | None = None,
+    skip_planning: bool = False,
 ):
     valid_uploads = [upload for upload in files or [] if upload.filename]
     if chapter_count is None or chapter_count <= 0:
         chapter_count = len(valid_uploads)
+
+    initial_status = "Active" if skip_planning else "Planning"
 
     if not valid_uploads:
         new_project = ProjectCreate(
@@ -128,7 +131,7 @@ def create_project_with_initial_files(
             code=code,
             xml_standard=xml_standard,
         )
-        db_project = create_project(db, new_project)
+        db_project = create_project(db, new_project, status=initial_status)
         db_project.chapter_count = chapter_count
 
         if client_name:
@@ -158,31 +161,32 @@ def create_project_with_initial_files(
             for category in _CHAPTER_CATEGORIES:
                 os.makedirs(f"{chapter_base_path}/{category}", exist_ok=True)
 
-        from app.domains.workflow.models import WorkflowMaster as _WorkflowMaster
-        from sqlalchemy import or_ as _or
-        first_stage = None
-        if db_project.workflow_name:
-            first_stage_row = db.query(_WorkflowMaster).filter(
-                _WorkflowMaster.workflow_name == db_project.workflow_name,
-                _or(_WorkflowMaster.previous_stage.is_(None), _WorkflowMaster.previous_stage == "")
-            ).first()
-            if first_stage_row:
-                first_stage = first_stage_row.stage_name
+        if not skip_planning:
+            from app.domains.workflow.models import WorkflowMaster as _WorkflowMaster
+            from sqlalchemy import or_ as _or
+            first_stage = None
+            if db_project.workflow_name:
+                first_stage_row = db.query(_WorkflowMaster).filter(
+                    _WorkflowMaster.workflow_name == db_project.workflow_name,
+                    _or(_WorkflowMaster.previous_stage.is_(None), _WorkflowMaster.previous_stage == "")
+                ).first()
+                if first_stage_row:
+                    first_stage = first_stage_row.stage_name
 
-        for virt_num, virt_title in [("Design", "Design")]:
-            chapter = models.ChapterInfo(
-                client=db_project.division_code or "",
-                project=db_project.project_code or "",
-                chapters=virt_num,
-                chapter_title=virt_title,
-                status="In-progress",
-                workflow=db_project.workflow_name or "",
-                stage_level=1,
-                stage_name=first_stage,
-            )
-            db.add(chapter)
-            db.commit()
-            db.refresh(chapter)
+            for virt_num, virt_title in [("Design", "Design")]:
+                chapter = models.ChapterInfo(
+                    client=db_project.division_code or "",
+                    project=db_project.project_code or "",
+                    chapters=virt_num,
+                    chapter_title=virt_title,
+                    status="In-progress",
+                    workflow=db_project.workflow_name or "",
+                    stage_level=1,
+                    stage_name=first_stage,
+                )
+                db.add(chapter)
+                db.commit()
+                db.refresh(chapter)
 
         return db_project
 

@@ -167,7 +167,26 @@ export function ChapterDetailPage() {
       }
     }
 
-    if (!nextStage) { toast.error('Already on the last stage'); return }
+    if (!nextStage) {
+      if (orderedStages.length === 1 && currentStage === orderedStages[0].stage_name) {
+        setProceedLoading(true)
+        try {
+          await chaptersApi.update(chapter.id, {
+            current_assignee_name: null,
+            status: 'complete',
+          })
+          toast.success(`${currentStage} completed`)
+          navigate(-1)
+        } catch {
+          toast.error('Failed to complete stage')
+        } finally {
+          setProceedLoading(false)
+        }
+        return
+      }
+      toast.error('Already on the last stage')
+      return
+    }
 
     setProceedLoading(true)
     try {
