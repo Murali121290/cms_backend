@@ -426,7 +426,7 @@ def _sync_csv_metadata_to_job(
                         {"field": "Fastrack Date", "old": None, "new": job.fastrack_requested_date.strftime("%d %b %Y")},
                     ],
                     "date": job.fastrack_requested_date.strftime("%Y-%m-%d"),
-                    "reason": f"System update based on CSV priority ({csv_entry.priority})",
+                    "reason": f"System update priority based on CSV priority ({csv_entry.priority})",
                     "changed_by": "System",
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 })
@@ -1103,6 +1103,7 @@ def watch_ftp_for_new_pdfs():
                                 (h.get("reason") for h in reversed(new_job.due_date_history or []) if h.get("reason")),
                                 None,
                             ) if new_job.is_fastrack else None,
+                            pdf_zero_kb=bool(pdf_is_empty),
                         )
 
                     # Move the processed file(s) from input folder to dedicated project folder under BOD_FTP_PRODUCTION_PATH on FTP

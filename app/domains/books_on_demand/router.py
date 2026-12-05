@@ -2613,6 +2613,7 @@ def create_job(
                 (h.get("reason") for h in reversed(new_job.due_date_history or []) if h.get("reason")),
                 None,
             ) if new_job.is_fastrack else None,
+            pdf_zero_kb=_job_pdf_is_zero_kb(new_job),
         )
     
     return {"message": "Job created successfully", "job": new_job}

@@ -152,8 +152,20 @@ def send_bod_new_job_email(
     is_fastrack: bool = False,
     fastrack_date: str = None,
     fastrack_note: str = None,
+    pdf_zero_kb: bool = False,
 ):
     subject = f"Books on Demand - Action Required: New Project Ingested [{project_name}]"
+
+    # The PDF is 0 KB: the job is put on Hold in Add job until a corrected PDF is uploaded
+    zero_kb_line_txt = ""
+    zero_kb_html = ""
+    if pdf_zero_kb:
+        zero_kb_line_txt = "\n- PDF Status: 0 KB (PDF is empty). Job is on Hold in Add job until the corrected PDF is uploaded."
+        zero_kb_html = (
+            '<p style="margin: 5px 0 0 0;"><strong style="color: #b91c1c;">PDF Status:</strong> '
+            '<span style="color: #b91c1c; font-weight: bold;">0 KB (PDF is empty)</span> '
+            '&mdash; the job is on <strong>Hold</strong> in Add job until the corrected PDF is uploaded.</p>'
+        )
 
     # Fastrack is set when the CSV priority is Y (or the job was created as Fastrack)
     fastrack_line_txt = ""
@@ -182,7 +194,7 @@ A new Books on Demand project has been successfully ingested into the system and
 
 Project Details:
 - Project Name: {project_name}
-- Source File: {pdf_filename}{cover_line_txt}{fastrack_line_txt}
+- Source File: {pdf_filename}{cover_line_txt}{fastrack_line_txt}{zero_kb_line_txt}
 
 Please log in to Inkflow to assign this project to a team member to begin the Production stage.
 
@@ -202,6 +214,7 @@ S4Carlisle Inkflow Automated System
             <p style="margin: 0 0 8px 0;"><strong>Source File:</strong> {pdf_filename}</p>
             {cover_line_html}
             {fastrack_html}
+            {zero_kb_html}
         </div>
         
         <p>Please log in to Inkflow to assign this project to a team member so they can begin the Production stage.</p>
