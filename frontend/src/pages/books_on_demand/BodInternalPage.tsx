@@ -1247,8 +1247,8 @@ export function BodInternalPage() {
     const csvViews = ['all', 'total_all', 'add_job_all', 'add_job_awaiting_pdf']
     if (!csvViews.includes(cardFilter)) return []
     if (colFilters.status !== 'all' || colFilters.assignee !== 'all' || colFilters.stage !== 'all' ||
-        colFilters.type !== 'all' || colFilters.revision !== 'all' || colFilters.fastrack !== 'all' ||
-        colFilters.pages || colFilters.created || colFilters.dueDate || colFilters.dispatchedDate) {
+      colFilters.type !== 'all' || colFilters.revision !== 'all' || colFilters.fastrack !== 'all' ||
+      colFilters.pages || colFilters.created || colFilters.dueDate || colFilters.dispatchedDate) {
       return []
     }
     const isbnQ = colFilters.name.toLowerCase().trim()
@@ -1624,11 +1624,10 @@ export function BodInternalPage() {
                           <button
                             type="button"
                             onClick={() => setMonthMenuOpen((o) => !o)}
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-semibold transition-all border cursor-pointer ${
-                              isMonthActive
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-semibold transition-all border cursor-pointer ${isMonthActive
                                 ? 'bg-primary text-primary-foreground border-primary shadow-xs'
                                 : 'bg-background/60 border-border/60 text-muted hover:text-text hover:bg-accent/50'
-                            }`}
+                              }`}
                             title="Filter by month & year (current month counts from day 1 up to today)"
                           >
                             <span>
@@ -1735,26 +1734,23 @@ export function BodInternalPage() {
                                         setDatePreset('month')
                                         setMonthMenuOpen(false)
                                       }}
-                                      className={`flex flex-col items-start px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
-                                        isSelected
+                                      className={`flex flex-col items-start px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${isSelected
                                           ? 'bg-primary text-primary-foreground border-primary shadow-xs'
                                           : 'bg-background/60 border-border/50 text-text hover:bg-accent/60 hover:border-primary/40'
-                                      }`}
+                                        }`}
                                     >
                                       <div className="flex items-center justify-between w-full">
                                         <span className="text-[10px] font-bold leading-none">{mName}</span>
                                         {isCurrentCalMonth && (
                                           <span
-                                            className={`w-1.5 h-1.5 rounded-full ${
-                                              isSelected ? 'bg-primary-foreground' : 'bg-primary'
-                                            }`}
+                                            className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-primary-foreground' : 'bg-primary'
+                                              }`}
                                           />
                                         )}
                                       </div>
                                       <span
-                                        className={`text-[8px] mt-0.5 leading-none ${
-                                          isSelected ? 'text-primary-foreground/85' : 'text-muted'
-                                        }`}
+                                        className={`text-[8px] mt-0.5 leading-none ${isSelected ? 'text-primary-foreground/85' : 'text-muted'
+                                          }`}
                                       >
                                         1–{endDay}
                                       </span>
