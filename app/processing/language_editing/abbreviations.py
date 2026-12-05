@@ -832,18 +832,132 @@ def _find_abbreviation_occurrences(
             if variant and canonical and variant not in surfaces:
                 surfaces[variant] = canonical
     for surface, canonical in surfaces.items():
-        # \b handles alphanumeric boundaries; for abbreviations starting
-        # with a non-letter (rare), fall back to simple non-letter asserts.
-        esc = re.escape(surface)
-        left = r"(?<![A-Za-z0-9])" if not surface[:1].isalpha() else r"\b"
-        right = r"(?![A-Za-z0-9])" if not surface[-1:].isalpha() else r"\b"
-        try:
-            rx = re.compile(f"{left}{esc}{right}")
-        except re.error:
+        # Case-sensitive literal match: no substring ⇒ no regex hit.
+        if surface not in text:
+            continue
+        rx = _abbr_occurrence_rx(surface)
+        if rx is None:
             continue
         for m in rx.finditer(text):
             out.append((m.start(), m.end(), canonical))
     return out
+
+
+# ── Compiled-pattern caches ──────────────────────────────────────────
+# The helpers below were previously compiled inline once per workbook
+# entry *per paragraph*. With ~3k entries that overflowed ``re``'s
+# 512-pattern internal cache, so nearly every call recompiled from
+# scratch (the dominant cost of ``build_document_state``). Patterns are
+# identical; only compilation is memoised. ``None`` = invalid pattern.
+
+
+@lru_cache(maxsize=None)
+def _abbr_occurrence_rx(surface: str) -> Optional["re.Pattern[str]"]:
+    # \b handles alphanumeric boundaries; for abbreviations starting
+    # with a non-letter (rare), fall back to simple non-letter asserts.
+    esc = re.escape(surface)
+    left = r"(?<![A-Za-z0-9])" if not surface[:1].isalpha() else r"\b"
+    right = r"(?![A-Za-z0-9])" if not surface[-1:].isalpha() else r"\b"
+    try:
+        return re.compile(f"{left}{esc}{right}")
+    except re.error:
+        return None
+
+
+# Characters that ``re.IGNORECASE`` treats as equal to an ASCII letter but
+# whose ``str.lower()`` is not that letter (dotless ı, long ſ; İ lowers to
+# "i" + combining dot). Mapping them first makes ``_ci_fold`` a superset
+# view: any IGNORECASE match of an ASCII literal implies the literal's
+# lowercase form occurs in the folded text.
+_CI_FOLD_MAP = str.maketrans({"ı": "i", "ſ": "s", "İ": "i", "K": "k"})
+
+
+@lru_cache(maxsize=4096)
+def _ci_fold(text: str) -> str:
+    # Memoised: the in-document-definition resolver folds the same
+    # paragraphs once per candidate entry.
+    return text.translate(_CI_FOLD_MAP).lower()
+
+
+def _ascii_probe(literal: str) -> Optional[str]:
+    """Lower-cased ``literal`` to use as a cheap substring pre-check, or
+    ``None`` when it is not plain ASCII (no pre-check then)."""
+    return literal.lower() if literal and literal.isascii() else None
+
+
+@lru_cache(maxsize=None)
+def _expansion_probe(variant: str) -> Optional[str]:
+    """Longest token of ``variant`` (each token is matched literally,
+    case-insensitively, by ``_expansion_rx``)."""
+    tokens = [t for t in re.split(r"[\s\-]+", variant.strip()) if t]
+    if not tokens:
+        return None
+    return _ascii_probe(max(tokens, key=len))
+
+
+@lru_cache(maxsize=None)
+def _expansion_rx(variant: str) -> Optional["re.Pattern[str]"]:
+    # Hyphen ↔ space interchangeability (README §10 "Hyphens"):
+    # ``blood pressure`` must match ``blood-pressure`` and vice
+    # versa. Replace every whitespace or hyphen run inside the
+    # expansion with ``[\s\-]+`` so the compiled regex matches
+    # either form. ``re.escape`` quotes the individual tokens; we
+    # join them with the alternation-friendly separator.
+    tokens = re.split(r"[\s\-]+", variant.strip())
+    if not tokens:
+        return None
+    inner = r"[\s\-]+".join(re.escape(tok) for tok in tokens if tok)
+    if not inner:
+        return None
+    try:
+        return re.compile(r"\b" + inner + r"\b", re.IGNORECASE)
+    except re.error:
+        return None
+
+
+@lru_cache(maxsize=None)
+def _definition_patterns(
+    expansion: str, abbr: str,
+) -> Optional[tuple["re.Pattern[str]", "re.Pattern[str]", "re.Pattern[str]", "re.Pattern[str]"]]:
+    # Split-on-whitespace + re.escape so a workbook entry like
+    # "acute coronary syndrome" matches even when the author used a
+    # non-breaking space between tokens. Boundaries use
+    # ``(?<![A-Za-z0-9])`` / ``(?![A-Za-z0-9])`` to tolerate adjoining
+    # punctuation while blocking mid-word splices.
+    tokens = [t for t in re.split(r"\s+", expansion.strip()) if t]
+    if not tokens:
+        return None
+    body = r"\s+".join(re.escape(t) for t in tokens)
+    esc_abbr = re.escape(abbr)
+    pat_paren = re.compile(
+        rf"(?<![A-Za-z0-9]){body}\s*\(\s*{esc_abbr}\s*\)",
+        re.IGNORECASE,
+    )
+    pat_square = re.compile(
+        rf"(?<![A-Za-z0-9]){body}\s*\[\s*{esc_abbr}\s*\]",
+        re.IGNORECASE,
+    )
+    # F3: reversed-direction patterns for ``abbr (expansion)`` /
+    # ``abbr [expansion]``. The abbr side gets its own left-boundary
+    # look-behind so we don't match the abbr as a substring of a
+    # larger word (``SED`` would otherwise swallow ``ED``).
+    pat_abbr_paren = re.compile(
+        rf"(?<![A-Za-z0-9]){esc_abbr}\s*\(\s*{body}\s*\)",
+        re.IGNORECASE,
+    )
+    pat_abbr_square = re.compile(
+        rf"(?<![A-Za-z0-9]){esc_abbr}\s*\[\s*{body}\s*\]",
+        re.IGNORECASE,
+    )
+    return pat_paren, pat_square, pat_abbr_paren, pat_abbr_square
+
+
+@lru_cache(maxsize=None)
+def _case_sensitive_word_rx(phrase: str) -> Optional["re.Pattern[str]"]:
+    try:
+        return re.compile(r"\b" + re.escape(phrase) + r"\b")
+    except re.error:
+        return None
 
 
 def _plural_expansion_for(entry: _AbbrEntry) -> Optional[str]:
@@ -886,6 +1000,7 @@ def _find_expansion_occurrences(
     """
     raw: list[tuple[int, int, str, str, bool]] = []
     seen: set[tuple[str, bool]] = set()
+    folded = _ci_fold(text)
     for canonical, variant, is_plural in expansions:
         if not variant:
             continue
@@ -893,21 +1008,11 @@ def _find_expansion_occurrences(
         if key in seen:
             continue
         seen.add(key)
-        # Hyphen ↔ space interchangeability (README §10 "Hyphens"):
-        # ``blood pressure`` must match ``blood-pressure`` and vice
-        # versa. Replace every whitespace or hyphen run inside the
-        # expansion with ``[\s\-]+`` so the compiled regex matches
-        # either form. ``re.escape`` quotes the individual tokens; we
-        # join them with the alternation-friendly separator.
-        tokens = re.split(r"[\s\-]+", variant.strip())
-        if not tokens:
+        probe = _expansion_probe(variant)
+        if probe is not None and probe not in folded:
             continue
-        inner = r"[\s\-]+".join(re.escape(tok) for tok in tokens if tok)
-        if not inner:
-            continue
-        try:
-            rx = re.compile(r"\b" + inner + r"\b", re.IGNORECASE)
-        except re.error:
+        rx = _expansion_rx(variant)
+        if rx is None:
             continue
         for m in rx.finditer(text):
             raw.append((m.start(), m.end(), m.group(0), canonical, is_plural))
@@ -1570,36 +1675,14 @@ def _find_definition_patterns_in_text(
     """
     if not text or not expansion or not abbr:
         return []
-    # Split-on-whitespace + re.escape so a workbook entry like
-    # "acute coronary syndrome" matches even when the author used a
-    # non-breaking space between tokens. Boundaries use
-    # ``(?<![A-Za-z0-9])`` / ``(?![A-Za-z0-9])`` to tolerate adjoining
-    # punctuation while blocking mid-word splices.
-    tokens = [t for t in re.split(r"\s+", expansion.strip()) if t]
-    if not tokens:
+    # Every pattern contains ``abbr`` as a case-insensitive literal.
+    probe = _ascii_probe(abbr)
+    if probe is not None and probe not in _ci_fold(text):
         return []
-    body = r"\s+".join(re.escape(t) for t in tokens)
-    esc_abbr = re.escape(abbr)
-    pat_paren = re.compile(
-        rf"(?<![A-Za-z0-9]){body}\s*\(\s*{esc_abbr}\s*\)",
-        re.IGNORECASE,
-    )
-    pat_square = re.compile(
-        rf"(?<![A-Za-z0-9]){body}\s*\[\s*{esc_abbr}\s*\]",
-        re.IGNORECASE,
-    )
-    # F3: reversed-direction patterns for ``abbr (expansion)`` /
-    # ``abbr [expansion]``. The abbr side gets its own left-boundary
-    # look-behind so we don't match the abbr as a substring of a
-    # larger word (``SED`` would otherwise swallow ``ED``).
-    pat_abbr_paren = re.compile(
-        rf"(?<![A-Za-z0-9]){esc_abbr}\s*\(\s*{body}\s*\)",
-        re.IGNORECASE,
-    )
-    pat_abbr_square = re.compile(
-        rf"(?<![A-Za-z0-9]){esc_abbr}\s*\[\s*{body}\s*\]",
-        re.IGNORECASE,
-    )
+    pats = _definition_patterns(expansion, abbr)
+    if pats is None:
+        return []
+    pat_paren, pat_square, pat_abbr_paren, pat_abbr_square = pats
     out: list[tuple[int, int, int, str, str]] = []
     for pat, kind in (
         (pat_paren, "exp_paren_abbr"),
@@ -2988,10 +3071,10 @@ def _analyze_case_of_expansion(
             candidates = exp_to_abbrs.get(lower_form.lower()) or frozenset()
             if not (candidates & used_abbrs):
                 continue
-        esc = re.escape(title_form)
-        try:
-            rx = re.compile(r"\b" + esc + r"\b")
-        except re.error:
+        if title_form not in text:
+            continue
+        rx = _case_sensitive_word_rx(title_form)
+        if rx is None:
             continue
         for m in rx.finditer(text):
             s, e = m.start(), m.end()

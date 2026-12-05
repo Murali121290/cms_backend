@@ -5,6 +5,7 @@ The engine NEVER mutates the source text during analysis.
 """
 import logging
 import re
+from functools import lru_cache
 from typing import Any, Optional
 from .rules import Finding, Rule
 from .sentence_checks import FUNCTIONS
@@ -157,6 +158,14 @@ def filter_markup_tag_findings(text: str, findings: list[Finding]) -> list[Findi
     return clean_findings
 
 
+@lru_cache(maxsize=None)
+def _ci_word_rx(pat_str: str) -> "re.Pattern[str]":
+    """``\\b<pat_str>\\b`` compiled case-insensitively, once per process.
+    Called per paragraph for ~190 bias/compound patterns; compiling inline
+    kept evicting ``re``'s small internal cache."""
+    return re.compile(r"\b" + pat_str + r"\b", re.IGNORECASE)
+
+
 def run_manuscript_core_rules(
     text: str,
     *,
@@ -196,7 +205,7 @@ def run_manuscript_core_rules(
         try:
             from app.processing.manuscript_core.rules.bias_and_articles import BIAS_TERMS
             for pat_str, label, suggestion in BIAS_TERMS:
-                pat = re.compile(r"\b" + pat_str + r"\b", re.IGNORECASE)
+                pat = _ci_word_rx(pat_str)
                 for m in pat.finditer(text):
                     out.append(Finding(
                         rule_id=f"bias_{label}",
@@ -232,7 +241,7 @@ def run_manuscript_core_rules(
                     base_lc = base.lower()
                     if base_lc in covered or hyphenated.lower() in covered:
                         continue
-                    pat_hyp = re.compile(r"\b" + re.escape(hyphenated) + r"\b", re.IGNORECASE)
+                    pat_hyp = _ci_word_rx(re.escape(hyphenated))
                     for m in pat_hyp.finditer(text):
                         out.append(Finding(
                             # rule_id prefix (``compound_``) still identifies the
@@ -563,7 +572,8 @@ def analyze(
 # output. Not bumping means stale results linger until the file bytes
 # or user-visible configuration happens to change.
 CACHE_VERSION: str = "v17"  # bumped for Medical Terms word-boundary fix. Every Detect_List regex (phrase AND whole_word types) now compiles with lookaround guards ``(?<![A-Za-z0-9_])<escaped>(?![A-Za-z0-9_])`` so a phrase-type term like ``e coli`` cannot match mid-word by stitching the trailing ``e`` of ``ulcerative`` and the leading ``coli`` of ``colitis``. QA reported this as a generic class affecting every one of the 420 phrase-type workbook rows. The lookaround form (rather than ``\b``) correctly handles source terms that start or end with non-word characters. Fully generic — no per-term code. Also bumped for AB01 plural-abbreviation definition recognition (v16): ``_find_abbreviation_occurrences`` and the definition-attribution loop now accept the workbook's ``plural_abbreviation`` surfaces and map them to the canonical abbr, so ``red blood cells (RBCs)`` / ``intensive care units (ICUs)`` are recognised as valid definitions. (Previous v15: AB05 Single-use fix; v14: WC rule_subcategory + editorial_hint; v13: SL002 URL / markup / labeled-note guards; v12: definition-detector Pattern-1 widening + LWW-NE idempotence; v11: AB14 expansion gate + AB03 glossary suppression; v10: SL003 shape guards + List-Paragraph role flag; v9: SL002 publisher heading suffixes + segmenter list-prefix guard + AB03 related_occurrence.)
-CACHE_VERSION: str = "v12"  # v12: footnote/endnote paragraphs are checked. v11 bumped for AB-rule semantic fixes: (1) AB14 ``case_of_expansion`` now gates on the corresponding abbreviation actually appearing in the document state — common nouns (Identification, History, Diagnosis, Hemoglobin, …) are no longer flagged when the author never uses the short form; (2) ``_is_sentence_initial`` widened to recognise bullet / enumerated / markup-tag scaffolding so AB14 skips sentence-start tokens in list items; (3) AB03 glossary suppression — ``_is_glossary_paragraph`` detects ``<TFN>CT, computed tomography; MRI, magnetic resonance imaging.`` legend / abbreviation-key paragraphs and skips them in ``build_document_state`` so a TFN appearing earlier in document order no longer makes AB03 flag the real main-text definition. (Previous v10: SL003 shape guards + List-Paragraph role flag; v9: SL002 publisher heading suffixes + segmenter list-prefix guard + AB03 related_occurrence.)
+# History (this line used to re-assign CACHE_VERSION and silently undo the
+# v13–v17 bumps above): v12: footnote/endnote paragraphs are checked. v11 bumped for AB-rule semantic fixes: (1) AB14 ``case_of_expansion`` now gates on the corresponding abbreviation actually appearing in the document state — common nouns (Identification, History, Diagnosis, Hemoglobin, …) are no longer flagged when the author never uses the short form; (2) ``_is_sentence_initial`` widened to recognise bullet / enumerated / markup-tag scaffolding so AB14 skips sentence-start tokens in list items; (3) AB03 glossary suppression — ``_is_glossary_paragraph`` detects ``<TFN>CT, computed tomography; MRI, magnetic resonance imaging.`` legend / abbreviation-key paragraphs and skips them in ``build_document_state`` so a TFN appearing earlier in document order no longer makes AB03 flag the real main-text definition. (Previous v10: SL003 shape guards + List-Paragraph role flag; v9: SL002 publisher heading suffixes + segmenter list-prefix guard + AB03 related_occurrence.)
 
 
 # Rule IDs that emit findings with ``original == suggestion`` on

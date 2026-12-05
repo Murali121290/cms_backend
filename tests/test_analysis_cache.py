@@ -201,7 +201,7 @@ def test_cached_job_response_shape(monkeypatch):
         job=_FakeJob(),
         file_record=_FakeFile("manuscript.docx"),
         compiled_term_lists=[_FakeTermList(7, "Project terms")],
-        spell_checker=object(),
+        spell_check_available=True,
     )
     assert out["ok"] is True
     assert out["cached"] is True
@@ -212,7 +212,7 @@ def test_cached_job_response_shape(monkeypatch):
     assert out["file_name"] == "manuscript.docx"
 
 
-def test_cached_job_response_marks_spell_check_unavailable_when_none():
+def test_cached_job_response_marks_spell_check_unavailable():
     class _FakeQuery:
         def filter(self, *a, **kw): return self
         def group_by(self, *a, **kw): return self
@@ -230,7 +230,7 @@ def test_cached_job_response_marks_spell_check_unavailable_when_none():
         job=_FakeJob(),
         file_record=_FakeFile("x.docx"),
         compiled_term_lists=[],
-        spell_checker=None,
+        spell_check_available=False,
     )
     assert out["spell_check_available"] is False
     assert out["term_lists_applied"] == []

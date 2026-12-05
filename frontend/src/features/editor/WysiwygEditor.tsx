@@ -258,6 +258,27 @@ const escapeHtml = (s: string) =>
  * blocks are dropped so a stray trailing `<p></p>` introduced by TipTap can't
  * misalign the diff.
  */
+/** Field-wise equality for collectChanges() results (avoids no-op re-renders). */
+function sameTrackedChanges(
+  a: ReturnType<typeof collectChanges>,
+  b: ReturnType<typeof collectChanges>,
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.from !== y.from || x.to !== y.to || x.type !== y.type || x.text !== y.text ||
+      x.author !== y.author || x.date !== y.date || x.changeId !== y.changeId ||
+      (x.move ?? null) !== (y.move ?? null) || (x.where ?? null) !== (y.where ?? null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function extractParagraphs(html: string): string[] {
   if (!html) return [];
   const doc = new DOMParser().parseFromString(html, "text/html");
@@ -746,14 +767,17 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
     const numericFileId = fileId ? Number(fileId) : null;
     const commentsQuery = useCommentsQuery(Number.isFinite(numericFileId) ? numericFileId : null);
     const commentMutations = useCommentMutations(Number.isFinite(numericFileId) ? numericFileId : null);
-    const comments: Record<string, any> = (commentsQuery.data ?? []).reduce(
-      (acc, c) => {
-        acc[c.comment_uuid] = c;
-        return acc;
-      },
-      {} as Record<string, any>,
+    const comments: Record<string, any> = useMemo(
+      () =>
+        (commentsQuery.data ?? []).reduce(
+          (acc, c) => {
+            acc[c.comment_uuid] = c;
+            return acc;
+          },
+          {} as Record<string, any>,
+        ),
+      [commentsQuery.data],
     );
-    const [commentPositions, setCommentPositions] = useState<Record<string, number>>({});
     const [commentDialog, setCommentDialog] = useState<
       | { mode: "create"; commentUuid: string; quotedText: string }
       | { mode: "edit"; commentUuid: string; initialText: string; quotedText: string }
@@ -1273,46 +1297,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       return () => window.removeEventListener("keydown", handleKeyDown, true);
     }, [showFindReplace, editor]);
 
-    // Update comment positions next to their document location
-    const updateCommentPositions = useCallback(() => {
-      if (!editor || editor.isDestroyed) return;
-      const newPositions: Record<string, number> = {};
-      const { doc } = editor.state;
-      const pageElement = editor.view.dom;
-      const pageRect = pageElement.getBoundingClientRect();
-
-      doc.descendants((node, pos) => {
-        const commentMark = node.marks.find(m => m.type.name === "comment");
-        if (commentMark) {
-          const commentId = commentMark.attrs.commentId;
-          if (commentId && newPositions[commentId] === undefined) {
-            try {
-              const coords = editor.view.coordsAtPos(pos);
-              const topOffset = coords.top - pageRect.top;
-              newPositions[commentId] = topOffset;
-            } catch (e) {
-              // ignore coordinate errors
-            }
-          }
-        }
-      });
-      setCommentPositions(newPositions);
-    }, [editor]);
-
-    useEffect(() => {
-      if (!editor) return;
-      editor.on("selectionUpdate", updateCommentPositions);
-      editor.on("update", updateCommentPositions);
-      window.addEventListener("resize", updateCommentPositions);
-      const timer = setTimeout(updateCommentPositions, 100);
-
-      return () => {
-        editor.off("selectionUpdate", updateCommentPositions);
-        editor.off("update", updateCommentPositions);
-        window.removeEventListener("resize", updateCommentPositions);
-        clearTimeout(timer);
-      };
-    }, [editor, updateCommentPositions]);
+    // (Removed: a per-keystroke pass that measured every comment mark with
+    // coordsAtPos and stored the result in state that nothing ever read.
+    // It forced a layout and a full re-render of this component on every
+    // update and selection change.)
 
     // Click on an inline comment highlight → open the edit dialog. Attached to
     // the ProseMirror DOM so it works regardless of which paragraph the mark
@@ -1751,23 +1739,35 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
     useEffect(() => {
       if (!editor || editor.isDestroyed) return;
-      const refreshChanges = () => {
+      // collectChanges walks the whole document, so coalesce bursts of
+      // keystrokes into one walk per animation frame, and only re-render
+      // when the list of changes actually differs.
+      let changesFrame: number | null = null;
+      const computeChanges = () => {
+        changesFrame = null;
+        if (editor.isDestroyed) return;
+        let next: ReturnType<typeof collectChanges>;
         try {
-          setTrackedChanges(collectChanges(editor.state.doc));
+          next = collectChanges(editor.state.doc);
         } catch {
-          setTrackedChanges([]);
+          next = [];
         }
+        setTrackedChanges((prev) => (sameTrackedChanges(prev, next) ? prev : next));
+      };
+      const refreshChanges = () => {
+        if (changesFrame === null) changesFrame = requestAnimationFrame(computeChanges);
       };
       const refreshSel = () => {
         const s = editor.state.selection;
-        setSelSnap({ from: s.from, to: s.to });
+        setSelSnap((prev) => (prev.from === s.from && prev.to === s.to ? prev : { from: s.from, to: s.to }));
       };
-      refreshChanges();
+      computeChanges();
       refreshSel();
       editor.on("update", refreshChanges);
       editor.on("update", refreshSel);
       editor.on("selectionUpdate", refreshSel);
       return () => {
+        if (changesFrame !== null) cancelAnimationFrame(changesFrame);
         editor.off("update", refreshChanges);
         editor.off("update", refreshSel);
         editor.off("selectionUpdate", refreshSel);
@@ -2463,7 +2463,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                 <button
                   onClick={() => {
                     editor?.commands.acceptAllChanges();
-                    setTimeout(updateCommentPositions, 50);
                   }}
                   className="p-1 hover:bg-slate-800 text-[10px] font-bold text-emerald-400 rounded flex items-center gap-0.5 cursor-pointer border-none bg-transparent"
                   title="Accept All Changes"
@@ -2474,7 +2473,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                 <button
                   onClick={() => {
                     editor?.commands.rejectAllChanges();
-                    setTimeout(updateCommentPositions, 50);
                   }}
                   className="p-1 hover:bg-slate-800 text-[10px] font-bold text-rose-400 rounded flex items-center gap-0.5 cursor-pointer border-none bg-transparent"
                   title="Reject All Changes"

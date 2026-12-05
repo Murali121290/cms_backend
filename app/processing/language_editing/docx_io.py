@@ -173,11 +173,37 @@ def is_reference_style(style_name: str, text: str) -> bool:
     return False
 
 
+def _style_name_resolver():
+    """Return ``f(p) -> p.style.name if p.style else ""`` memoised per
+    paragraph style id.
+
+    python-docx resolves ``p.style`` by searching the styles part, and an
+    unstyled paragraph falls back to the *default* style, found by
+    scanning every style in the document. On real manuscripts this cost
+    seconds per read. The resolved name depends only on the paragraph's
+    ``w:pStyle`` id, so one lookup per distinct id gives the same result.
+    """
+    cache: dict = {}
+
+    def resolve(p):
+        try:
+            sid = p._p.style
+        except AttributeError:
+            return p.style.name if p.style else ""
+        if sid not in cache:
+            style = p.style
+            cache[sid] = style.name if style else ""
+        return cache[sid]
+
+    return resolve
+
+
 def read_paragraphs(path: str) -> tuple[Document, list[tuple[int, str]]]:
     """Return python-docx Document object and filtered list of (paragraph_index, paragraph_text)."""
     doc = Document(path)
     paras = []
-    
+    style_name_of = _style_name_resolver()
+
     in_front_matter = False
     in_ref_block = False
     
@@ -212,8 +238,8 @@ def read_paragraphs(path: str) -> tuple[Document, list[tuple[int, str]]]:
         if is_markup_tag_paragraph(text):
             continue
             
-        style_name = p.style.name if p.style else ""
-        
+        style_name = style_name_of(p)
+
         # Skip headings
         if is_heading_style(style_name, text):
             continue
@@ -393,9 +419,10 @@ def classify_paragraphs(doc) -> dict[int, dict]:
     # explicitly by their matching close tag and MUST NOT be affected by
     # a subsequent chapter-boundary heading inside the section.
     in_references_opened_by_heading = False
+    style_name_of = _style_name_resolver()
     for i, p in enumerate(doc.paragraphs):
         text = (p.text or "").strip()
-        style = (p.style.name if p.style else "") or ""
+        style = style_name_of(p) or ""
         tl = text.lower()
         style_lc_boundary = style.strip().lower()
 

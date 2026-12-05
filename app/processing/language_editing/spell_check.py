@@ -25,7 +25,8 @@ The checker NEVER mutates the source text — it just emits Finding rows.
 from __future__ import annotations
 
 import re
-from typing import Iterable, Optional
+import threading
+from typing import Any, Iterable, Optional
 
 from .rules import Finding
 
@@ -191,11 +192,37 @@ def _sentence_start_positions(text: str) -> set[int]:
     return starts
 
 
+_SPELL_CHECKER_CACHE: dict[tuple, Any] = {}
+_SPELL_CHECKER_CACHE_MAX = 4
+_SPELL_CHECKER_LOCK = threading.Lock()
+
+
 def get_spell_checker(custom_words: Optional[Iterable[str]] = None):
-    """Build (and prime) a SpellChecker instance. Returns None if the library
-    isn't importable (graceful degradation for callers)."""
+    """Return a primed SpellChecker for ``custom_words``, or None if the
+    library isn't importable (graceful degradation for callers).
+
+    Building one loads the base dictionary plus ~100k custom words, which
+    took a noticeable share of every analyze request. Callers only read
+    from it (``candidates`` / ``word_frequency``), so one instance per
+    distinct word set is cached per process."""
     if SpellChecker is None:
         return None
+    # Exact sequence (order + duplicates) as the key: load_words() counts
+    # every repeat, so a deduplicated key could share an instance whose
+    # word frequencies (and therefore suggestion ranking) differ.
+    key = tuple(custom_words) if custom_words else ()
+    with _SPELL_CHECKER_LOCK:
+        cached = _SPELL_CHECKER_CACHE.get(key)
+        if cached is not None:
+            return cached
+        sc = _build_spell_checker(key)
+        if len(_SPELL_CHECKER_CACHE) >= _SPELL_CHECKER_CACHE_MAX:
+            _SPELL_CHECKER_CACHE.pop(next(iter(_SPELL_CHECKER_CACHE)))
+        _SPELL_CHECKER_CACHE[key] = sc
+        return sc
+
+
+def _build_spell_checker(custom_words: Iterable[str]):
     sc = SpellChecker(language="en", distance=2)
     # Always load the vetted extras — these are valid English words the base
     # dict misses and would otherwise produce obvious false positives.
@@ -515,7 +542,11 @@ def spell_check_paragraph(
                             return sc.word_frequency[c] if c in sc.word_frequency else 0
                         except Exception:
                             return 0
-                    scored = sorted(cands, key=lambda c: -_freq(c))
+                    # Alphabetical tie-break: ``cands`` is a set, so equal-
+                    # frequency candidates (``nmol`` → mmol / pmol) used to
+                    # come out in hash-randomised order, changing the
+                    # suggestion from one worker process to the next.
+                    scored = sorted(cands, key=lambda c: (-_freq(c), c))
                     sugg_cache[wl] = scored[:max_suggestions]
         suggestions = sugg_cache[wl]
         if not suggestions:
