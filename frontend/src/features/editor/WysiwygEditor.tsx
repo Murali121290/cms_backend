@@ -1337,6 +1337,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
     const regexMode = (editor?.storage as any)?.searchReplace?.regexMode ?? false;
     const caseSensitive = (editor?.storage as any)?.searchReplace?.caseSensitive ?? false;
     const searchError: string | null = (editor?.storage as any)?.searchReplace?.error ?? null;
+    const searchScope: "document" | "selection" =
+      (editor?.storage as any)?.searchReplace?.scope ?? "document";
+    const searchDirection: "forward" | "backward" =
+      (editor?.storage as any)?.searchReplace?.direction ?? "forward";
 
     // Open the comment-creation dialog from whatever is selected in the
     // editor. Used by both the in-toolbar button and the page-level
@@ -2889,8 +2893,15 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             e.preventDefault();
-                            if (e.shiftKey) editor?.commands.findPrev();
-                            else editor?.commands.findNext();
+                            // Enter follows the direction toggle: forward
+                            // → findNext, backward → findPrev. Shift always
+                            // flips, matching Word's Shift+F3 convention,
+                            // so users can still step the other way without
+                            // reaching for the direction chip.
+                            const forward =
+                              searchDirection === "backward" ? e.shiftKey : !e.shiftKey;
+                            if (forward) editor?.commands.findNext();
+                            else editor?.commands.findPrev();
                           }
                         }}
                         placeholder={regexMode ? "\\b(ICU|ER)\\b" : "Search"}
@@ -2997,6 +3008,113 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                           .*
                         </button>
                       </div>
+
+                      {/* Scope + direction — paired label/chips rows so
+                          the panel stays compact and scannable. */}
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                        <span className="min-w-[48px] shrink-0">Scope</span>
+                        <div className="inline-flex rounded border border-slate-300 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => editor?.commands.setSearchScope("document")}
+                            aria-pressed={searchScope === "document"}
+                            title="Search the entire chapter in the editor"
+                            className={`px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer border-none ${
+                              searchScope === "document"
+                                ? "bg-blue-600 text-white"
+                                : "bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            Document
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => editor?.commands.setSearchScope("selection")}
+                            aria-pressed={searchScope === "selection"}
+                            title="Search only inside the current selection (select text first)"
+                            className={`px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer border-l border-slate-300 ${
+                              searchScope === "selection"
+                                ? "bg-blue-600 text-white border-blue-500"
+                                : "bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            In Selection
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                        <span className="min-w-[48px] shrink-0">Direction</span>
+                        <div className="inline-flex rounded border border-slate-300 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => editor?.commands.setSearchDirection("forward")}
+                            aria-pressed={searchDirection === "forward"}
+                            aria-label="Search forward"
+                            title="Enter goes forward (top → bottom)"
+                            className={`px-2 py-0.5 flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer border-none ${
+                              searchDirection === "forward"
+                                ? "bg-blue-600 text-white"
+                                : "bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            <ChevronDown className="w-3 h-3" /> Forward
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => editor?.commands.setSearchDirection("backward")}
+                            aria-pressed={searchDirection === "backward"}
+                            aria-label="Search backward"
+                            title="Enter goes backward (bottom → top)"
+                            className={`px-2 py-0.5 flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer border-l border-slate-300 ${
+                              searchDirection === "backward"
+                                ? "bg-blue-600 text-white border-blue-500"
+                                : "bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            <ChevronUp className="w-3 h-3" /> Backward
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Quick-pattern chips. Each click fills the search
+                          box with a preset regex (or runs an empty-paragraph
+                          scan) — helps editors who know what structural
+                          issue they want to find but don't want to type the
+                          regex each time. */}
+                      <div className="flex items-start gap-2 text-[11px] text-slate-500">
+                        <span className="min-w-[48px] shrink-0 pt-0.5">Patterns</span>
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            { key: "multiple-spaces", label: "Multiple spaces" },
+                            { key: "repeated-words", label: "Repeated words" },
+                            { key: "tab-characters", label: "Tabs" },
+                            { key: "empty-paragraphs", label: "Empty ¶" },
+                            { key: "repeated-punctuation", label: "Repeated punct." },
+                          ].map((p) => (
+                            <button
+                              key={p.key}
+                              type="button"
+                              onClick={() => {
+                                editor?.commands.applySearchPattern(p.key as any);
+                                // Keep the input in sync so users can see
+                                // (and refine) the regex that the preset
+                                // populated. Empty-paragraph mode leaves
+                                // the input blank — that's intentional
+                                // since it isn't a text pattern.
+                                const nextTerm =
+                                  (editor?.storage as any)?.searchReplace?.searchTerm ?? "";
+                                setFindTerm(nextTerm);
+                              }}
+                              title={`Insert the ${p.label.toLowerCase()} preset`}
+                              className="px-1.5 py-0.5 text-[10.5px] font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
                       <div className="flex items-center gap-1">
                         <input
                           type="text"
@@ -4098,6 +4216,21 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         .ProseMirror span.search-result-active {
           background-color: #f97316 !important;
           color: white !important;
+        }
+        /* Empty-paragraph finder: node-level decoration — the paragraph
+           itself gets an outlined background so the "match" is visible
+           even though the block contains no text. */
+        .ProseMirror .search-result-empty {
+          outline: 1px dashed rgba(234, 179, 8, 0.9);
+          outline-offset: 2px;
+          background-color: rgba(254, 240, 138, 0.35);
+          min-height: 1em;
+        }
+        .ProseMirror .search-result-empty-active {
+          outline: 2px solid #f97316;
+          outline-offset: 2px;
+          background-color: rgba(249, 115, 22, 0.25);
+          min-height: 1em;
         }
 
         /* ── Structured Bullet List Styles (Word-like lists converted to flat <p> elements) ── */

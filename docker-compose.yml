@@ -119,6 +119,11 @@ services:
       - ./data:/app/data
       - ./temp_reports:/app/temp_reports
       - ref_cache:/opt/cms_runtime
+      # Legacy host-absolute upload paths resolve through this mount —
+      # same shape as the backend service so Celery tasks that invoke
+      # the analyze pipeline (``run_language_edit_analysis_bg``) can
+      # read manuscript DOCX files via ``_resolve_file_path``.
+      - ./runtime:/opt/legacy_uploads
       - ./app:/app/app
       - ./alembic:/app/alembic
       - ./frontend/src/config/rbac_config.json:/app/app/domains/auth/rbac_config.json

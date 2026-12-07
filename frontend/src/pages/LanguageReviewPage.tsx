@@ -55,6 +55,7 @@ import { isAdvisoryIdentity, isSentenceAdvisory } from '@/features/language_edit
 import { displayCategoryFor } from '@/features/language_edit/findingLabel'
 import { mwDictionaryUrl, mwSearchUrl } from '@/features/language_edit/mwUrl'
 import { SaveRegexAsRuleDialog, type RegexDraft } from '@/features/language_edit/SaveRegexAsRuleDialog'
+import { useBackgroundSpellCheckStore } from '@/features/language_edit/useBackgroundSpellCheckStore'
 import { buildAbbreviationGroups, isDisplayableGroup, type AbbreviationGroup } from '@/features/language_edit/abbreviationGroups'
 import { referenceHighlightKey } from '@/features/editor/ReferenceHighlight'
 import { AbbreviationGroupCard } from '@/features/language_edit/AbbreviationGroupCard'
@@ -333,6 +334,31 @@ export function LanguageReviewPage() {
   const [ignoredSearchQuery, setIgnoredSearchQuery] = useState<string>('')
   const [ignoredCategoryFilter, setIgnoredCategoryFilter] = useState<string>('all')
   const [restoringFindingIds, setRestoringFindingIds] = useState<Set<number>>(new Set())
+  // Auto-spell-check-on-close flow state. ``idle`` → nothing happening;
+  // ``saving`` → persisting dirty editor content before analyze;
+  // ``analyzing`` → analyze request in flight; ``results`` → modal is
+  // showing match counts + Review / Close-Without-Reviewing;
+  // ``error`` → analyze failed, the user is told they can still close.
+  // The flow never auto-corrects, never navigates away on its own, and
+  // never drops unsaved content (dirty editor is saved first).
+  // ``saving`` → persisting dirty editor content. ``enqueuing`` →
+  // posting the bg analyze request (<500ms). ``error`` → save or
+  // enqueue surfaced an error we can recover from (user stays on
+  // the editor). The old ``analyzing`` / ``results`` states were
+  // removed when the close flow was changed to enqueue + navigate
+  // — the overlay now shows the real-time analysis status
+  // independently of this page.
+  const [closeFlow, setCloseFlow] = useState<'idle' | 'saving' | 'enqueuing' | 'error'>('idle')
+  const [closeFlowError, setCloseFlowError] = useState<string | null>(null)
+  // Prevents a double-click on the Close button from firing two save /
+  // analyze round-trips. Mirrors the ``initJobInFlightFor`` sentinel
+  // used by the mount-time analyze.
+  const closeFlowInFlight = useRef(false)
+  // Elapsed-time ticker for the modal's progress copy. Counts up from
+  // zero every second while the close flow is actively saving or
+  // analyzing; reset to null between runs so the modal reads "0s" on
+  // the next click, not a stale reading.
+  const [closeFlowElapsedMs, setCloseFlowElapsedMs] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   // Three-phase loading message driven by the analyze endpoint's
   // behaviour: the POST both checks the cache and (on miss) runs the
@@ -559,6 +585,177 @@ export function LanguageReviewPage() {
       initJobInFlightFor.current = null
     }
   }, [parsedFileId])
+
+  // Auto-spell-check on Close ---------------------------------------
+  //
+  // Clicking the header's Back / Close button no longer just navigates
+  // away. It first routes through this handler, which — depending on
+  // state — either reuses the existing results pool or runs a fresh
+  // save + analyze, then opens a compact modal letting the reviewer
+  // choose Review Findings or Close Without Reviewing. The modal also
+  // exposes Cancel / Return to Editor so the reviewer never feels
+  // trapped.
+  //
+  // The handler intentionally does NOT auto-correct anything: it only
+  // routes the reviewer to the existing Spell Check tab where the
+  // normal Accept / Reject controls live. Track Changes is preserved
+  // because this flow never touches the editor beyond saving its
+  // current content.
+  const runAnalyzeForCloseFlow = useCallback(async () => {
+    if (!parsedFileId) return
+    // Backend returns ``total_findings`` + ``spell_check_available``
+    // on the analyze response, but the per-category breakdown lives on
+    // the findings endpoint. Load both the same way ``initJob`` does
+    // so the counts match what the Spell Check tab will show once the
+    // reviewer clicks Review Findings.
+    const res = await apiClient.post(`/files/${parsedFileId}/language-edit/analyze`)
+    const jobId = res.data.job_id
+    if (res.data.file_name) setFileName(res.data.file_name)
+    const findingsRes = await apiClient.get(`/language-edit/jobs/${jobId}/findings`)
+    setJob(findingsRes.data.job)
+    const fetched: Finding[] = findingsRes.data.findings || []
+    setFindings(fetched)
+    return fetched
+  }, [parsedFileId])
+
+  const summariseTypoFindings = useCallback((list: Finding[]) => {
+    // Pending (undecided) typos only — matches the Spell Check tab's
+    // visible-count chip so the modal number equals what the reviewer
+    // will land on after clicking Review Findings. Suggestion count
+    // counts typos that carry at least one suggestion (primary OR an
+    // entry in alt_suggestions) so the reviewer can tell at a glance
+    // how many are actionable vs flagged-only.
+    const pending = list.filter(
+      f => f.category === 'typo'
+        && f.status !== 'accepted'
+        && f.status !== 'edited'
+        && f.status !== 'rejected',
+    )
+    const withSuggestion = pending.filter(
+      f => (f.suggestion && f.suggestion.length > 0)
+        || (f.alt_suggestions && f.alt_suggestions.length > 0),
+    )
+    return { total: pending.length, withSuggestion: withSuggestion.length }
+  }, [])
+
+  const navigateAwayFromEditor = useCallback(() => {
+    navigate(journal ? journal.backHref : uiPaths.chapterDetail(parsedProjectId, parsedChapterId))
+  }, [navigate, journal, parsedProjectId, parsedChapterId])
+
+  const addBackgroundJob = useBackgroundSpellCheckStore((s) => s.addJob)
+
+  // New close flow — save locally, enqueue the spell check as a
+  // Celery background job, and navigate away immediately. The
+  // reviewer sees a floating notification card (from
+  // ``BackgroundSpellCheckOverlay`` mounted at the app root) that
+  // transitions through queued → running → completed with a
+  // Review Findings action.
+  //
+  // Guarantees preserved from the earlier blocking flow:
+  //   * Dirty editor content is persisted BEFORE enqueue so the
+  //     worker analyses the latest bytes (the backend cache keys on
+  //     the DOCX bytes on disk).
+  //   * Save failure blocks the close so unsaved work is never lost.
+  //   * Analyze enqueue failure does NOT block the close (the user
+  //     can finish their session even if the broker is down); a
+  //     toast tells them the background check didn't start.
+  //   * Duplicate clicks are swallowed via ``closeFlowInFlight``.
+  const handleCloseRequest = useCallback(async () => {
+    if (closeFlowInFlight.current) return
+    closeFlowInFlight.current = true
+
+    const phaseTimings: Record<string, number> = {}
+    const t0 = performance.now()
+    try {
+      const dirty = !!editorRef.current?.getDirty?.()
+      if (dirty) {
+        setCloseFlow('saving')
+        const tSave = performance.now()
+        try {
+          await editorRef.current!.save()
+        } catch (saveErr: any) {
+          console.error('Save failed on close:', saveErr)
+          setCloseFlowError(
+            saveErr?.response?.data?.detail
+              || saveErr?.message
+              || 'Could not save your changes. Your edits are still in the editor.',
+          )
+          setCloseFlow('error')
+          return
+        }
+        phaseTimings.save_ms = Math.round(performance.now() - tSave)
+      }
+
+      // Enqueue the background spell check. Returns in a few hundred
+      // milliseconds regardless of document size — the long work
+      // happens in the Celery worker, and the overlay polls the
+      // status endpoint while the reviewer continues their session.
+      if (parsedFileId) {
+        setCloseFlow('enqueuing')
+        const tEnq = performance.now()
+        try {
+          const res = await apiClient.post(
+            `/files/${parsedFileId}/language-edit/enqueue-analyze`,
+          )
+          phaseTimings.enqueue_ms = Math.round(performance.now() - tEnq)
+          const data = res.data || {}
+          if (data.bg_token) {
+            addBackgroundJob({
+              bgToken: data.bg_token,
+              fileId: data.file_id,
+              projectId: data.project_id ?? null,
+              chapterId: data.chapter_id ?? null,
+              fileName: data.file_name,
+              status: data.status ?? 'queued',
+              queuedAt: data.queued_at ?? new Date().toISOString(),
+            })
+          }
+        } catch (enqErr: any) {
+          // Enqueue failed (broker down, 503, etc.) — not fatal for
+          // the close flow per requirement "Do not block file
+          // closing because the spelling API is unavailable".
+          console.error('Enqueue background spell check failed:', enqErr)
+          toast.warning(
+            'Spell check could not be queued — your file has been closed. You can re-open it to run a manual analysis.',
+          )
+        }
+      }
+
+      setCloseFlow('idle')
+      navigateAwayFromEditor()
+    } finally {
+      closeFlowInFlight.current = false
+      phaseTimings.total_ms = Math.round(performance.now() - t0)
+      // One line per close attempt. ``save_ms`` and ``enqueue_ms``
+      // are the two possible attribution candidates. Total should
+      // now be a few seconds on a dirty Jensen chapter (save is the
+      // dominant cost), down from "several minutes" under the
+      // blocking flow.
+      console.info('[close-flow] timings', phaseTimings)
+    }
+  }, [parsedFileId, addBackgroundJob, navigateAwayFromEditor])
+
+  const returnToEditorFromCloseFlow = useCallback(() => {
+    setCloseFlow('idle')
+    setCloseFlowError(null)
+    setCloseFlowElapsedMs(null)
+  }, [])
+
+  // Drive the elapsed-time copy on the loading modal. Mounts a 1-Hz
+  // interval only while the save is actively running. Enqueue is
+  // typically <500 ms so it doesn't need a ticker.
+  useEffect(() => {
+    if (closeFlow !== 'saving') {
+      setCloseFlowElapsedMs(null)
+      return
+    }
+    const start = performance.now()
+    setCloseFlowElapsedMs(0)
+    const handle = window.setInterval(() => {
+      setCloseFlowElapsedMs(Math.round(performance.now() - start))
+    }, 1000)
+    return () => window.clearInterval(handle)
+  }, [closeFlow])
 
   // Load Rule Profiles for CE Support
   const loadRulesConfig = useCallback(async () => {
@@ -2924,8 +3121,10 @@ export function LanguageReviewPage() {
       <header className="bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between flex-shrink-0 shadow-sm z-20">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => navigate(journal ? journal.backHref : uiPaths.chapterDetail(parsedProjectId, parsedChapterId))}
-            className="p-2 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+            onClick={handleCloseRequest}
+            data-testid="language-review-close-button"
+            disabled={closeFlow === 'saving' || closeFlow === 'enqueuing'}
+            className="p-2 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
             title={journal ? journal.backLabel : 'Back to Chapter'}
           >
             <ArrowLeft size={18} />
@@ -3140,6 +3339,106 @@ export function LanguageReviewPage() {
                 )
               }}
             />
+          )}
+
+          {/* Auto-spell-check-on-close modal. Rendered when the Back
+              button kicks off ``handleCloseRequest`` and transitions
+              through saving → analyzing → results (or → error). The
+              editor keeps its content throughout: dirty content is
+              saved before analyze runs, and the user can Cancel at
+              any state to return to the editor without losing work. */}
+          {closeFlow !== 'idle' && (
+            <div
+              className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm"
+              onClick={(e) => {
+                // Only an in-flight save blocks cancel-via-backdrop —
+                // the user may lose nothing visible by returning
+                // during analyze / results / error, so the backdrop
+                // acts as "Return to editor" there.
+                if (e.target === e.currentTarget && closeFlow !== 'saving') {
+                  returnToEditorFromCloseFlow()
+                }
+              }}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Spell Check on close"
+              data-testid="close-flow-modal"
+            >
+              <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col">
+                {/* Header strip — colour follows the current state. The
+                    normal close path is saving → enqueuing (<1s) →
+                    navigate-away, so this modal is only visible for a
+                    few seconds (save phase) or on save/enqueue errors.
+                    Longer-running analysis is now tracked by the
+                    background notification overlay instead. */}
+                <div
+                  className={`px-5 py-3.5 border-b flex items-center gap-2 ${
+                    closeFlow === 'error'
+                      ? 'bg-gradient-to-r from-rose-50 to-amber-50 border-rose-200'
+                      : 'bg-gradient-to-r from-slate-50 to-sky-50 border-slate-200'
+                  }`}
+                >
+                  {closeFlow === 'error' ? (
+                    <AlertTriangle className="w-4 h-4 text-rose-600" />
+                  ) : (
+                    <Loader2 className="w-4 h-4 text-sky-600 animate-spin" />
+                  )}
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {closeFlow === 'saving' && 'Saving your changes…'}
+                    {closeFlow === 'enqueuing' && 'Queuing Spell Check…'}
+                    {closeFlow === 'error' && 'Could not save your changes'}
+                  </h2>
+                </div>
+
+                <div className="px-5 py-4 text-sm text-slate-700">
+                  {closeFlow === 'saving' && (
+                    <>
+                      <p>
+                        Persisting your latest edits before closing so the background Spell Check analyses the saved content.
+                      </p>
+                      {closeFlowElapsedMs !== null && (
+                        <p
+                          data-testid="close-flow-elapsed"
+                          className="mt-2 text-[11px] font-mono text-slate-500"
+                        >
+                          Elapsed: {(closeFlowElapsedMs / 1000).toFixed(0)}s
+                        </p>
+                      )}
+                    </>
+                  )}
+                  {closeFlow === 'enqueuing' && (
+                    <p>
+                      Queuing the background Spell Check — you'll be closing in a moment.
+                    </p>
+                  )}
+                  {closeFlow === 'error' && (
+                    <div className="space-y-2">
+                      <p className="text-sm">
+                        Your edits are still in the editor. Try Save from the toolbar, then close again.
+                      </p>
+                      {closeFlowError && (
+                        <p className="text-xs font-mono text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-1">
+                          {closeFlowError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+                  {closeFlow === 'error' && (
+                    <button
+                      type="button"
+                      onClick={returnToEditorFromCloseFlow}
+                      data-testid="close-flow-cancel"
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 rounded border border-slate-300 bg-white hover:bg-slate-100 transition-colors cursor-pointer"
+                    >
+                      Return to Editor
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           )}
 
 
