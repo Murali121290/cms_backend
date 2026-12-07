@@ -120,6 +120,20 @@ export interface ProjectSummary {
   created_at?: string | null;
   updated_at?: string | null;
   is_delayed?: boolean;
+  // Additive projects-list fields (B5/B6) — only filled by the list endpoints.
+  chapter_status_counts?: ChapterStatusCounts | null;
+  current_stages?: { stage: string; count: number }[] | null;
+  ms_pages?: number | null;
+  proof_pages?: number | null;
+  wms_chapter_total?: number | null;
+}
+
+export interface ChapterStatusCounts {
+  not_started: number;
+  in_progress: number;
+  with_qa: number;
+  ready_to_move: number;
+  completed: number;
 }
 
 export interface ChapterSummary {
@@ -314,6 +328,8 @@ export interface FileRecord {
   color_profile?: string | null;
   source_file_id?: number | null;
   is_original?: boolean;
+  /** Sub-folder inside the category (chapter_folders.id); null = category top level. */
+  folder_id?: number | null;
 }
 
 export interface FileDeleteInfo {

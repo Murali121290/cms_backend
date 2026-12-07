@@ -63,17 +63,18 @@ class InDesignToXMLEngine:
                 indd_filename = os.path.basename(file_path)
                 zf.write(file_path, indd_filename)
                 
-                # Check for adjacent artfile or Links folder next to the INDD file
+                # Art comes from the Art folder (chapter Art or project-level art) under artfile/.
+                # Old chapters that only have adjacent artfile/Links next to the INDD use those.
+                from app.services.file_service import pack_chapter_art
                 indd_dir = os.path.dirname(file_path)
-                for subfolder in ["artfile", "Links"]:
-                    sub_path = os.path.join(indd_dir, subfolder)
-                    if os.path.exists(sub_path) and os.path.isdir(sub_path):
-                        logger.info(f"Packaging adjacent folder {subfolder} from: {sub_path}")
-                        for root, _, files in os.walk(sub_path):
-                            for file in files:
-                                full_file_path = os.path.join(root, file)
-                                rel_path = os.path.relpath(full_file_path, indd_dir)
-                                zf.write(full_file_path, rel_path)
+                project_dir = os.path.abspath(os.path.join(str(target_upload_dir), project.client_name or "unknown", project.code))
+                chapter_dir = os.path.join(project_dir, chapter.number)
+                pack_chapter_art(
+                    zf, project_dir, chapter_dir, chapter.number, db, project.id,
+                    prefix="artfile", written={indd_filename},
+                    fallback_dirs=[os.path.join(indd_dir, "artfile"), os.path.join(indd_dir, "Links")],
+                    logger=logger,
+                )
 
             # 2. Call InDesign Server using Redis Lock (prioritized locker loop)
             if not settings.INDESIGN_SERVER_URL:

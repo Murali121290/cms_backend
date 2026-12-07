@@ -156,6 +156,12 @@ class ProjectSummary(BaseModel):
     created_at: str | None = None
     updated_at: str | None = None
     is_delayed: bool = False
+    # Additive projects-list fields (B5/B6); only filled by the list endpoints.
+    chapter_status_counts: dict[str, int] | None = None
+    current_stages: list[dict] | None = None
+    ms_pages: int | None = None
+    proof_pages: int | None = None
+    wms_chapter_total: int | None = None
 
 
 class POExtractionResponse(BaseModel):
@@ -212,6 +218,8 @@ class FileRecord(BaseModel):
     # converted image files (e.g. PNG from EPS) to a dedicated "Converted"
     # folder instead of the source's category folder.
     is_original: bool = True
+    # Virtual sub-folder inside the category (chapter_folders.id); None = category top level.
+    folder_id: int | None = None
 
 
 class DashboardResponse(BaseModel):
@@ -1443,6 +1451,8 @@ class WorkspaceItem(BaseModel):
     project_manager_name: str | None = "-"
     chapter_label: str | None = None            # "Chapter 01" for numbered chapters, otherwise the stored name
     client_name: str | None = None              # client company name (client holds the code, e.g. KLUPA02)
+    project_title: str | None = None            # book title of the project
+    chapter_title: str | None = None            # chapter title (chapter_details.chapter_title)
     project_manager_display: str | None = None  # PM first name (falls back to username)
     # Added for the workspace redesign (all optional so older clients keep working)
     assignee_name: str | None = None

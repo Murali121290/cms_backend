@@ -186,9 +186,17 @@ class ViewProofEngine:
                 if xml_path and os.path.exists(xml_path):
                     zf.write(xml_path, f"{indd_stem}.xml")
 
-                # Collect Art / Links files into artfile/
+                # Collect art into artfile/ from the Art folder (chapter Art or project-level art)
                 seen_art_files = set()
-                for root, dirs, _ in os.walk(chapter_dir):
+                from app.services.file_service import pack_chapter_art
+                packed_art = pack_chapter_art(
+                    zf, project_dir, chapter_dir, chapter.chapters, db, project.id,
+                    prefix="artfile", include_common_art=False,
+                    written={f"{indd_stem}.indd", f"{indd_stem}.xhtml", f"{indd_stem}.xml"},
+                    logger=logger,
+                )
+                # Fallback (old chapters): Art / Links folders found inside the chapter
+                for root, dirs, _ in (os.walk(chapter_dir) if not packed_art else []):
                     dirs[:] = [d for d in dirs if d.lower() != "archive"]
                     for dname in dirs:
                         if dname.lower() in ("artfile", "links", "art"):

@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Search,
   CalendarDays,
@@ -21,6 +21,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import api from "@/api/client";
+import { uiPaths } from "@/utils/appPaths";
 import { rolesApi, type RolesMaster } from "@/api/workflow";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -52,6 +53,10 @@ export interface StageDetailRecord {
   delayed: boolean;
   delay_days: number | null;
   remarks: string | null;
+  /** Link ids (GET /api/v1/stage-details); chapter_id = ChapterInfo id. */
+  project_id?: number | null;
+  client_id?: number | null;
+  chapter_id?: number | null;
 }
 
 export interface StageMasterRecord {
@@ -85,6 +90,9 @@ export interface OperationalRow {
   delayDays: number;
   isCompleted: boolean;
   roles: string[];
+  projectId?: number | null;
+  clientId?: number | null;
+  chapterId?: number | null;
 }
 
 const getTodayDateString = () => {
@@ -490,6 +498,9 @@ const TodaySchedule = () => {
           projectCode: item.project || "—",
           projectTitle: projectTitleMap.get(item.project) || item.project_title || "—",
           chapterNumber: item.chapters || "—",
+          projectId: item.project_id ?? null,
+          clientId: item.client_id ?? null,
+          chapterId: item.chapter_id ?? null,
           stageName: item.stage_name || "—",
           currentStage,
           workflow: item.workflow || "—",
@@ -1276,22 +1287,31 @@ const TodaySchedule = () => {
                       {/* Project Code */}
                       <td className="px-3.5 py-3 font-bold text-text whitespace-nowrap">
                         <span className="font-mono text-primary bg-primary/10 px-2 py-0.5 rounded-md border border-primary/20">
-                          {row.projectCode}
+                          {row.projectId
+                            ? <Link to={uiPaths.clientProject(row.clientId, row.projectId)} className="hover:underline">{row.projectCode}</Link>
+                            : row.projectCode}
                         </span>
                       </td>
 
                       {/* Project Title */}
                       <td className="px-3.5 py-3 text-text font-medium max-w-[260px] truncate" title={row.projectTitle}>
-                        {row.projectTitle}
+                        {row.projectId && row.projectTitle !== "—"
+                          ? <Link to={uiPaths.clientProject(row.clientId, row.projectId)} className="hover:underline">{row.projectTitle}</Link>
+                          : row.projectTitle}
                       </td>
 
                       {/* Chapter */}
                       <td className="px-3.5 py-3 font-semibold text-text whitespace-nowrap">
-                        {row.chapterNumber.startsWith("Ch ") ||
-                          row.chapterNumber.toLowerCase().includes("design") ||
-                          row.chapterNumber.toLowerCase().includes("ce support")
-                          ? row.chapterNumber
-                          : `Chapter ${row.chapterNumber}`}
+                        {(() => {
+                          const label = row.chapterNumber.startsWith("Ch ") ||
+                            row.chapterNumber.toLowerCase().includes("design") ||
+                            row.chapterNumber.toLowerCase().includes("ce support")
+                            ? row.chapterNumber
+                            : `Chapter ${row.chapterNumber}`;
+                          return row.projectId && row.chapterId
+                            ? <Link to={uiPaths.clientChapter(row.clientId, row.projectId, row.chapterId)} className="hover:underline">{label}</Link>
+                            : label;
+                        })()}
                       </td>
 
                       {/* Workflow */}

@@ -1,5 +1,8 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties, type MouseEvent } from "react";
+import { Link } from "react-router-dom";
 import { Search } from "lucide-react";
+
+import { uiPaths } from "@/utils/appPaths";
 
 import { Button } from "@/components/ui/Button";
 import { getApiErrorMessage } from "@/api/client";
@@ -19,6 +22,8 @@ type Group = "chapter" | "person";
 /** Planned row for a stage the chapter hasn't reached: shown for planning, never workable. */
 const isUpcoming = (i: WorkspaceItem) => i.live === false;
 const isActive = (i: WorkspaceItem) => isOpen(i) && !isUpcoming(i);
+/** Name links sit inside the clickable row: follow the link only, don't also open the activity drawer. */
+const stopRowClick = (e: MouseEvent) => e.stopPropagation();
 
 function barTone(item: WorkspaceItem): Tone {
   if (!isOpen(item)) return (item.completion_delay_days ?? 0) > 0 ? "bad" : "ok";
@@ -103,13 +108,33 @@ export function ScheduleView({ stage, people }: { stage: string; people: string[
   const renderRow = (item: WorkspaceItem) => (
     <div key={item.id} className={cn("relative grid min-h-[50px] grid-cols-[var(--lab)_1fr] border-b border-border", isUpcoming(item) && "opacity-60")}>
       <div className="sticky left-0 z-[3] flex min-w-0 items-center gap-2 border-r border-border bg-card px-3 py-1.5">
-        <button type="button" onClick={() => ui.open.activity(item)} title="Open activity" className="flex min-w-0 flex-1 flex-col text-left focus-visible:outline-2 focus-visible:outline-primary">
-          <b className={cn("truncate font-semibold", isActive(item) ? "text-text" : "text-muted")}>{chapterOf(item)}</b>
+        {/* A div (not <button>) so the chapter / project names can be real links inside the row. */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => ui.open.activity(item)}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              ui.open.activity(item);
+            }
+          }}
+          title="Open activity"
+          className="flex min-w-0 flex-1 cursor-pointer flex-col text-left focus-visible:outline-2 focus-visible:outline-primary"
+        >
+          <b className={cn("truncate font-semibold", isActive(item) ? "text-text" : "text-muted")}>
+            {item.project_id && item.chapter_id
+              ? <Link to={uiPaths.chapterDetail(item.project_id, item.chapter_id)} onClick={stopRowClick} className="hover:underline">{chapterOf(item)}</Link>
+              : chapterOf(item)}
+          </b>
           <span className="text-xs text-muted">
-            {item.project} · {pagesOf(item)} pp{isUpcoming(item) ? "" : isOpen(item) ? "" : " · completed"}
+            {item.project_id
+              ? <Link to={uiPaths.projectDetail(item.project_id)} onClick={stopRowClick} className="hover:underline">{item.project}</Link>
+              : item.project} · {pagesOf(item)} pp{isUpcoming(item) ? "" : isOpen(item) ? "" : " · completed"}
           </span>
           {isUpcoming(item) && <span className="text-xs font-medium text-muted">Upcoming · still in {item.upcoming_from ?? "an earlier stage"}</span>}
-        </button>
+        </div>
         {isUpcoming(item) ? null : item.custody_status === "unassigned" && ui.canManage(item.stage_name, item) ? (
           <Button size="sm" onClick={() => ui.open.assign(item)}>Assign</Button>
         ) : group === "chapter" ? (

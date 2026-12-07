@@ -24,7 +24,7 @@ import { bulkActionsFor } from "./utils/moves";
 import { itemsOf } from "./utils/cache";
 import { isOpen, toDayKey } from "./utils/dates";
 import { exportQueueToExcel } from "./utils/exportQueue";
-import { chapterOf, workloadOf } from "./utils/items";
+import { chapterOf, workloadOf, type QueueFilters } from "./utils/items";
 import { EmployeeView } from "./views/EmployeeView";
 import { LeadView } from "./views/LeadView";
 import { WorkspaceUiContext, type WorkspaceUi } from "./WorkspaceContext";
@@ -203,8 +203,8 @@ export function WorkspacePage() {
     else setDialog({ kind: "bulkConfirm", action, ids, assignee: assignee ?? null });
   };
 
-  const onJump = (status: StatusFilter, stage: string) =>
-    url.update({ tab: "queue", filters: { status, stage: "current", q: "" } });
+  const onJump = (status: StatusFilter, _stage: string, patch?: Partial<QueueFilters>) =>
+    url.update({ tab: "queue", filters: { status, stage: "current", q: "", ...patch } });
 
   const renderDialog = () => {
     if (!dialog || !ui) return null;

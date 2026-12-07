@@ -137,7 +137,16 @@ export function QueueTable({ items, stageOptions, currentStage, filters, onFilte
     }),
     col.accessor("chapters", {
       header: () => sortHeader("chapter", "Chapter", "chapter"),
-      cell: ({ row }) => <span className="font-semibold text-text">{chapterOf(row.original)}</span>,
+      cell: ({ row }) => {
+        const it = row.original;
+        return (
+          <span className="font-semibold text-text">
+            {it.project_id && it.chapter_id
+              ? <Link to={uiPaths.chapterDetail(it.project_id, it.chapter_id)} className="hover:underline">{chapterOf(it)}</Link>
+              : chapterOf(it)}
+          </span>
+        );
+      },
     }),
     col.accessor("stage_name", { header: () => sortHeader("stage", "Stage", "stage"), cell: (c) => <span className="text-muted">{c.getValue()}</span> }),
     col.accessor("planned_end_date", {

@@ -8,7 +8,8 @@ import { useWorkspaceUi } from "../WorkspaceContext";
 import type { BulkAction, CustodyStatus, WorkspaceItem } from "../types";
 import { isOpen } from "../utils/dates";
 import { byUrgency } from "../utils/items";
-import { boardMove, bulkActionsFor } from "../utils/moves";
+import { boardMove, bulkActionsFor, canMoveDirect } from "../utils/moves";
+import { DirectStageTable } from "./DirectStageTable";
 import { EmptyBox } from "./Primitives";
 import { TaskCard } from "./TaskCard";
 
@@ -24,14 +25,18 @@ interface Props {
   /** Direct-move (single-person) stage: one "In stage" column, the owner just moves chapters on. */
   direct?: boolean;
   nextStage?: string | null;
+  /** Direct-move table: export the rows shown. */
+  onExport?: (rows: WorkspaceItem[], filtered: boolean) => void;
 }
+
+const NO_SELECTION: ReadonlySet<number> = new Set();
 
 const EMPTY_TEXT: Partial<Record<CustodyStatus, string>> = {
   returned_for_review: "Nothing with QA",
   qa_approved: "Nothing approved yet",
 };
 
-export function PipelineBoard({ items, filtered, readOnly, selected, onSelected, onGroupAction, direct, nextStage }: Props) {
+export function PipelineBoard({ items, filtered, readOnly, selected, onSelected, onGroupAction, direct, nextStage, onExport }: Props) {
   const ui = useWorkspaceUi();
   const [drag, setDrag] = useState<WorkspaceItem | null>(null);
   const [over, setOver] = useState<CustodyStatus | null>(null);
@@ -106,42 +111,20 @@ export function PipelineBoard({ items, filtered, readOnly, selected, onSelected,
   };
 
   if (direct) {
-    const open = items.filter(isOpen).sort(byUrgency);
-    const pickable = selectable ? open.filter((i) => groupActions(i).length > 0) : [];
-    const allOn = pickable.length > 0 && pickable.every((i) => selected?.has(i.id));
     return (
       <>
         <p className="mb-2 rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-200">
           <b>Direct-move stage</b> — one person does the work, no assign / hand back / QA.
           {readOnly ? " Read only — you don't manage this stage." : ` Tick chapters and move them to ${nextStage ?? "the next stage"}.`}
         </p>
-        <section aria-label={`In stage, ${open.length} items`} className="rounded-2xl border border-border bg-background/60 p-2.5">
-          <header className="flex items-center gap-2 px-1 font-semibold text-text">
-            <span className="size-2.5 rounded-full bg-slate-400" aria-hidden="true" />
-            In stage
-            <span className="rounded-full bg-slate-200 px-2 text-[11px] font-semibold text-muted tabular-nums dark:bg-slate-700">{open.length}</span>
-            {pickable.length > 0 && (
-              <button type="button" onClick={() => toggle(pickable.map((i) => i.id), !allOn)} className="ml-auto text-xs font-semibold text-primary hover:underline">
-                {allOn ? "Clear" : `Select all (${pickable.length})`}
-              </button>
-            )}
-          </header>
-          <p className="mx-1 mt-0.5 mb-2.5 text-xs text-muted">Ready to move whenever the work is done.</p>
-          {open.length ? (
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-              {open.map((i) => (
-                <TaskCard
-                  key={i.id}
-                  item={i}
-                  selected={selectable && groupActions(i).length > 0 ? Boolean(selected?.has(i.id)) : undefined}
-                  onToggle={(on) => toggle([i.id], on)}
-                />
-              ))}
-            </div>
-          ) : (
-            <EmptyBox>{filtered ? "Nothing matches your filters" : "No chapters in this stage"}</EmptyBox>
-          )}
-        </section>
+        <DirectStageTable
+          items={items}
+          canMove={(i) => selectable && canMoveDirect(i, { viewer: ui.viewer, canManage: ui.canManage(i.stage_name, i) })}
+          selected={selected ?? NO_SELECTION}
+          onSelected={(next) => onSelected?.(next)}
+          onExport={onExport}
+          emptyText={filtered ? "Nothing matches your filters" : undefined}
+        />
       </>
     );
   }

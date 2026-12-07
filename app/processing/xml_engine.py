@@ -278,11 +278,25 @@ class XMLEngine:
             
             # Scan potential art/links directories for the chapter
             art_files = {}
+            from app.services.file_service import resolve_chapter_art_folder
+            ch_root = os.path.join(UPLOAD_DIR, project.client_name or "unknown", project.code, chapter.chapters)
+            art_dirs: list[str] = []
+            try:
+                resolved_art = resolve_chapter_art_folder(os.path.dirname(ch_root), ch_root, chapter.chapters)
+            except Exception:
+                resolved_art = None
+            # Only an Art folder inside the chapter can be addressed by the chapter URL below.
+            if resolved_art and os.path.abspath(resolved_art).startswith(os.path.abspath(ch_root) + os.sep):
+                art_dirs.append(resolved_art)
             for sub_dir in ["Art", "Links"]:
-                art_dir = os.path.join(UPLOAD_DIR, project.client_name or "unknown", project.code, chapter.chapters, sub_dir)
+                legacy = os.path.join(ch_root, sub_dir)
+                if legacy not in art_dirs:
+                    art_dirs.append(legacy)
+            for art_dir in art_dirs:
                 if os.path.exists(art_dir):
+                    rel_dir = os.path.relpath(art_dir, ch_root)
                     for f_name in os.listdir(art_dir):
-                        art_files[f_name.lower()] = os.path.join(sub_dir, f_name)
+                        art_files.setdefault(f_name.lower(), os.path.join(rel_dir, f_name).replace("\\", "/"))
             
             for img in soup.find_all("img"):
                 src = img.get("src", "")

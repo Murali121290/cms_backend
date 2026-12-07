@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Search,
   Filter,
@@ -31,6 +31,10 @@ import { Badge, statusToBadge } from "@/components/ui/Badge";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
+import { uiPaths } from "@/utils/appPaths";
+
+/** Name links sit inside the clickable (drill-down) row: follow the link only. */
+const stopRowClick = (e: React.MouseEvent) => e.stopPropagation();
 
 type ProjectRow = {
   clientName: string;
@@ -50,8 +54,12 @@ type ProjectRow = {
   startDate: string;
   dueDate: string;
   remarks: string;
+  /** Link ids (project page / chapter folder page). */
+  projectId?: number | null;
+  clientId?: number | null;
   chapters?: {
     chapterNumber: string;
+    chapterId?: number | null;
     stages: Record<string, string>;
     assigneeName?: string;
     currentStage?: string;
@@ -304,6 +312,7 @@ const ProjectSchedule = () => {
             const idx = updatedChs.findIndex((c) => c.chapterNumber === chNum);
             const entry = {
               chapterNumber: chNum,
+              chapterId: ch.id ?? (idx >= 0 ? updatedChs[idx].chapterId : null),
               stages: idx >= 0 ? updatedChs[idx].stages : {},
               assigneeName: ch.current_assignee_name ? getUserDisplayName(ch.current_assignee_name) : (idx >= 0 ? updatedChs[idx].assigneeName : ""),
               currentStage: ch.stage_name || (idx >= 0 ? updatedChs[idx].currentStage : ""),
@@ -408,6 +417,7 @@ const ProjectSchedule = () => {
 
             return {
               chapterNumber,
+              chapterId: chRecord?.id ?? chapterStageRows.find((d) => d.chapter_id)?.chapter_id ?? null,
               stages,
               assigneeName: formatUser(rawAssignedName),
               currentStage: chRecord?.stage_name || activeStageRow?.stage_name || "",
@@ -436,6 +446,8 @@ const ProjectSchedule = () => {
             startDate: p.created_at ? p.created_at.split("T")[0] : "",
             dueDate: p.due_date || "",
             remarks: p.status || "Pending",
+            projectId: p.id ?? null,
+            clientId: p.client_id ?? null,
             chaptersStatus: `${chapters.filter((ch) => ch.status.toLowerCase() === "complete" || ch.status.toLowerCase() === "completed")
                 .length
               }/${chapters.length}`,
@@ -765,7 +777,9 @@ const ProjectSchedule = () => {
       if (col.id === "project_code") {
         return (
           <span className="font-mono text-xs font-bold text-primary bg-primary/10 px-2 py-1 rounded-md inline-block">
-            {row.projectCode}
+            {row.projectId
+              ? <Link to={uiPaths.clientProject(row.clientId, row.projectId)} onClick={stopRowClick} className="hover:underline">{row.projectCode}</Link>
+              : row.projectCode}
           </span>
         );
       }
@@ -774,7 +788,9 @@ const ProjectSchedule = () => {
         return (
           <div className="max-w-[240px]">
             <p className="text-xs font-semibold text-text truncate" title={row.projectTitle}>
-              {row.projectTitle || "—"}
+              {row.projectId && row.projectTitle
+                ? <Link to={uiPaths.clientProject(row.clientId, row.projectId)} onClick={stopRowClick} className="hover:underline">{row.projectTitle}</Link>
+                : row.projectTitle || "—"}
             </p>
           </div>
         );
@@ -1383,9 +1399,17 @@ const ProjectSchedule = () => {
               <div>
                 <h3 className="text-sm font-bold text-text">
                   Chapter Milestones &amp; Progress:{" "}
-                  <span className="text-primary">{selectedProject.projectCode}</span>
+                  <span className="text-primary">
+                    {selectedProject.projectId
+                      ? <Link to={uiPaths.clientProject(selectedProject.clientId, selectedProject.projectId)} className="hover:underline">{selectedProject.projectCode}</Link>
+                      : selectedProject.projectCode}
+                  </span>
                 </h3>
-                <p className="text-xs text-muted">{selectedProject.projectTitle}</p>
+                <p className="text-xs text-muted">
+                  {selectedProject.projectId && selectedProject.projectTitle
+                    ? <Link to={uiPaths.clientProject(selectedProject.clientId, selectedProject.projectId)} className="hover:underline">{selectedProject.projectTitle}</Link>
+                    : selectedProject.projectTitle}
+                </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -1422,9 +1446,14 @@ const ProjectSchedule = () => {
                     return (
                       <tr key={ch.chapterNumber} className="hover:bg-surface/50 transition-colors">
                         <td className="px-3.5 py-2.5 font-bold text-text">
-                          {ch.chapterNumber.startsWith("Ch ") || ch.chapterNumber.toLowerCase().includes("design") || ch.chapterNumber.toLowerCase().includes("ce support")
-                            ? ch.chapterNumber
-                            : `Chapter ${ch.chapterNumber}`}
+                          {(() => {
+                            const label = ch.chapterNumber.startsWith("Ch ") || ch.chapterNumber.toLowerCase().includes("design") || ch.chapterNumber.toLowerCase().includes("ce support")
+                              ? ch.chapterNumber
+                              : `Chapter ${ch.chapterNumber}`;
+                            return selectedProject.projectId && ch.chapterId
+                              ? <Link to={uiPaths.clientChapter(selectedProject.clientId, selectedProject.projectId, ch.chapterId)} className="hover:underline">{label}</Link>
+                              : label;
+                          })()}
                         </td>
                         <td className="px-3.5 py-2.5 text-text">{ch.assigneeName || <span className="text-muted">—</span>}</td>
                         <td className="px-3.5 py-2.5 text-muted">{ch.startDate || "—"}</td>

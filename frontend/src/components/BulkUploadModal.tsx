@@ -31,6 +31,10 @@ export interface BulkUploadModalProps {
   stageName?:        string
   existingFileNames: string[]
   onComplete:        () => void
+  /** Upload into this chapter sub-folder (chapter_folders.id); null/undefined = category top level. */
+  folderId?:         number | null
+  /** Shown as "Uploading to {folderLabel}", e.g. "Manuscript › Figures". */
+  folderLabel?:      string
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -52,6 +56,7 @@ function FileStatusIcon({ status }: { status: FileStatus }) {
 
 export function BulkUploadModal({
   open, onClose, projectId, chapterId, chapterName, subfolder, stageName = '', existingFileNames, onComplete,
+  folderId, folderLabel,
 }: BulkUploadModalProps) {
   const [files,      setFiles]      = useState<UploadFile[]>([])
   const [step,       setStep]       = useState<Step>('select')
@@ -125,6 +130,7 @@ export function BulkUploadModal({
       const fd = new FormData()
       fd.append('category', subfolder)
       fd.append('files', uf.file)
+      if (folderId != null) fd.append('folder_id', String(folderId))
 
       const url = `/projects/${projectId}/chapters/${chapterId}/files/upload`
 
@@ -201,7 +207,9 @@ export function BulkUploadModal({
           <div>
             <h2 className="text-sm font-bold text-text">Bulk Upload</h2>
             <p className="text-[11px] text-muted mt-0.5">
-              {subfolder} folder · {chapterName}
+              {folderId != null && folderLabel
+                ? <>Uploading to {folderLabel} · {chapterName}</>
+                : <>{subfolder} folder · {chapterName}</>}
             </p>
           </div>
           <button
@@ -225,6 +233,11 @@ export function BulkUploadModal({
                 <p className="text-[11px] text-amber-700 mt-1">
                   Do you want to replace them?
                 </p>
+                {folderId != null && folderLabel && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    File names are unique per chapter: the existing file gets a new version and is moved to {folderLabel}.
+                  </p>
+                )}
               </div>
             </div>
 

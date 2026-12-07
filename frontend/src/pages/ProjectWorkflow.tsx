@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useParams, useNavigate, useLocation } from 'react-router-dom'
+import { Link, useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
   ArrowLeft, ChevronRight,
   Calendar, Clock, Zap, BookOpen, AlertCircle, CheckCircle2, AlertTriangle,
@@ -23,6 +23,7 @@ import type { Stage } from '@/api/stages'
 import { toast } from '@/store/useToastStore'
 import { FullPageSpinner, Spinner } from '@/components/ui/Spinner'
 import { uiPaths } from '@/utils/appPaths'
+import { RowLink } from '@/components/projects/ProjectListExtras'
 import { useStylesheetsQuery } from '@/features/stylesheets/useStylesheetsQuery'
 import { ProjectInfoModal } from './ProjectInfoModal'
 import { ProjectBookMapModal } from './ProjectBookMapModal'
@@ -1856,6 +1857,21 @@ export function ProjectWorkflow() {
     navigate(`${clientId ? `/clients/${clientId}/projects/${projectId}` : `/projects/${projectId}`}/chapters/${cmsId}`)
   }
 
+  /** Link target for a chapter name (same target as openChapter); null when the chapter can't be opened. */
+  function chapterHref(ch: Chapter): string | null {
+    if (ch.status === 'Received' || !projectId) return null
+    const num = ch.chapters
+    const cmsId = cmsChapterIdMap.get(num)
+      ?? (/^\d+$/.test(num) ? (cmsChapterIdMap.get(parseInt(num, 10).toString()) ?? cmsChapterIdMap.get(num.padStart(2, '0'))) : null)
+      ?? null
+    return cmsId ? uiPaths.clientChapter(clientId, projectId, cmsId) : null
+  }
+
+  const chapterName = (ch: Chapter) => {
+    const href = chapterHref(ch)
+    return href ? <RowLink to={href} title={ch.chapter_title || ch.chapters}>{ch.chapters}</RowLink> : ch.chapters
+  }
+
   async function handleDeleteChapter() {
     if (!chapterToDelete || !id) return
     const targetCmsId = cmsChapterIdMap.get(chapterToDelete.chapters) ??
@@ -2022,7 +2038,13 @@ export function ProjectWorkflow() {
               </div>
             </div>
             <div className="flex items-center gap-2 sm:gap-3 mt-0.5 truncate text-xs text-muted">
-              {(project.code || project.project_code) && <span className="font-medium shrink-0">{project.code || project.project_code}</span>}
+              {(clientId ?? project.client_id) && project.client_name && (
+                <span className="inline-flex items-center gap-1 shrink-0">
+                  <Link to={uiPaths.clientProjects((clientId ?? project.client_id)!)} className="hover:underline" title={project.client_name}>{project.client_name}</Link>
+                  <ChevronRight size={10} className="opacity-50" />
+                </span>
+              )}
+              {(project.code || project.project_code) && <span className="font-medium shrink-0"><Link to={uiPaths.clientProject(clientId, project.id)} className="hover:underline" title={project.project_title || project.title || undefined}>{project.code || project.project_code}</Link></span>}
               {project.workflow_name && (
                 <span className="inline-flex items-center gap-1 truncate shrink-0">
                   <Layers size={11} /> {project.workflow_name}
@@ -2496,7 +2518,7 @@ export function ProjectWorkflow() {
                   return (
                     <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch, plannedDueDates)}`}>
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-bold text-primary uppercase">{ch.chapters}</span>
+                        <span className="text-xs font-bold text-primary uppercase">{chapterName(ch)}</span>
                         <div className="flex items-center gap-1">
                           <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${sm.cls}`}>{sm.label}</span>
                           {canAccess(['admin']) && (
@@ -2554,7 +2576,7 @@ export function ProjectWorkflow() {
                     <div key={ch.id} onClick={() => openChapter(ch)}
                       className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch, plannedDueDates).replace('border-l-4', 'border-l-[3px]')}`}>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <span className="text-xs font-bold text-primary uppercase min-w-[4.5rem]">{ch.chapters}</span>
+                        <span className="text-xs font-bold text-primary uppercase min-w-[4.5rem]">{chapterName(ch)}</span>
                         {(ch.revision ?? 1) > 1 && (
                           <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 border border-purple-200">
                             Rev {ch.revision}
@@ -2623,7 +2645,7 @@ export function ProjectWorkflow() {
                         <tr key={ch.id} onClick={() => openChapter(ch)} className={`cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''}`}>
                           <td className="px-4 py-3 font-bold text-primary text-xs uppercase">
                             <div className="flex items-center gap-1.5">
-                              <span>{ch.chapters}</span>
+                              <span>{chapterName(ch)}</span>
                               {(ch.revision ?? 1) > 1 && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 border border-purple-200">
                                   Rev {ch.revision}

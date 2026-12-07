@@ -238,6 +238,10 @@ class StageDetailResponse(StageDetailBase):
     total_time_taken: Optional[float] = None
     created_at: datetime
     updated_at: datetime
+    # Link ids for report rows (set by GET /stage-details; None elsewhere). chapter_id = ChapterInfo.id.
+    project_id: Optional[int] = None
+    client_id: Optional[int] = None
+    chapter_id: Optional[int] = None
 
     model_config = {"from_attributes": True}
 

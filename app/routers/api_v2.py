@@ -24,6 +24,7 @@ from app.domains.workflow.models import StageMaster, WorkflowMaster
 from app.domains.projects.po_intake import service as po_intake_service
 from app.domains.auth.security import get_current_user_from_cookie, get_user_full_name
 from app.domains.files import image_preview_service
+from app.domains.files import page_count as _proof_page_count  # noqa: F401  (registers Proof PDF page_count listener)
 from app.core.config import get_settings
 from app.core.paths import UPLOADS_DIR
 from app.services import (
@@ -46,6 +47,7 @@ from app.services import (
 )
 from app.utils.timezone import now_ist_naive
 from app.utils.inject_styles import inject_publisher_styles
+from app.utils.downloads import bulk_zip_name, content_disposition
 from app.processing.ppd_engine import PPDEngine
 from app.processing.permissions_engine import PermissionsEngine
 from app.processing.technical_engine import TechnicalEngine
@@ -283,8 +285,16 @@ def _get_filtered_projects_query(db: Session, user: models.User):
     return query.filter(Project.project_code.in_(assigned_codes))
 
 
-def _serialize_project_summary(project: Project):
-    due = project.due_date.isoformat() if getattr(project, "due_date", None) else None
+def _serialize_project_list(db: Session, projects) -> list:
+    """Project summaries for list views, plus the additive B5 fields (chapter status, stages, MS/Proof pages)."""
+    from app.domains.projects.list_stats import compute_project_list_stats
+    projects = list(projects)
+    stats = compute_project_list_stats(db, projects)
+    return [_serialize_project_summary(p, extra=stats.get(p.id)) for p in projects]
+
+
+def _serialize_project_summary(project: Project, extra: dict | None = None):
+    due =project.due_date.isoformat() if getattr(project, "due_date", None) else None
     # Fall back to today for projects created before the created_at column was added
     _cat_raw = getattr(project, "created_at", None)
     cat = _cat_raw.isoformat() if _cat_raw else datetime.now(timezone.utc).date().isoformat()
@@ -349,6 +359,7 @@ def _serialize_project_summary(project: Project):
         created_at=cat,
         updated_at=uat,
         is_delayed=is_delayed,
+        **(extra or {}),
     )
 
 
@@ -554,6 +565,7 @@ def _serialize_file_record(file_record: models.File, *, viewer: models.User, db:
         color_profile=color_profile,
         source_file_id=getattr(file_record, "source_file_id", None),
         is_original=bool(getattr(file_record, "is_original", True)),
+        folder_id=getattr(file_record, "folder_id", None),
     )
 
 
@@ -1110,7 +1122,7 @@ def api_v2_projects(
     total = query.count()
     projects = query.offset(offset).limit(limit).all()
     return schemas_v2.ProjectsListResponse(
-        projects=[_serialize_project_summary(project) for project in projects],
+        projects=_serialize_project_list(db, projects),
         pagination=schemas_v2.ProjectsPagination(offset=offset, limit=limit, total=total),
     )
 
@@ -1153,7 +1165,7 @@ def api_v2_projects_by_client(
             p.client_id = client_id
     db.commit()
 
-    return [_serialize_project_summary(p) for p in projects]
+    return _serialize_project_list(db, projects)
 
 
 @router.get("/projects/{project_id}", response_model=schemas_v2.ProjectDetailResponse)
@@ -1407,11 +1419,11 @@ def api_v2_download_project_document(
 
     import mimetypes
     mime, _ = mimetypes.guess_type(file_path)
+    from app.utils.downloads import content_disposition
     return FileResponse(
         path=file_path,
-        filename=os.path.basename(file_path),
         media_type=mime or "application/octet-stream",
-        content_disposition_type="attachment",
+        headers={"Content-Disposition": content_disposition(os.path.basename(file_path))},
     )
 
 
@@ -1448,11 +1460,11 @@ def api_v2_view_project_document(
 
     import mimetypes
     mime, _ = mimetypes.guess_type(file_path)
+    from app.utils.downloads import content_disposition
     return FileResponse(
         path=file_path,
-        filename=os.path.basename(file_path),
         media_type=mime or "application/octet-stream",
-        content_disposition_type="inline",
+        headers={"Content-Disposition": content_disposition(os.path.basename(file_path), inline=True)},
     )
 
 
@@ -1626,11 +1638,11 @@ def api_v2_download_ce_support_file(
 
     import mimetypes
     mime, _ = mimetypes.guess_type(file_path)
+    from app.utils.downloads import content_disposition
     return FileResponse(
         path=file_path,
-        filename=os.path.basename(file_path),
         media_type=mime or "application/octet-stream",
-        content_disposition_type="inline" if inline else "attachment",
+        headers={"Content-Disposition": content_disposition(os.path.basename(file_path), inline=inline)},
     )
 
 
@@ -3489,10 +3501,16 @@ def _serve_docx_finalized(path: str, filename: str, media_type: str, inline: boo
         from app.services.file_service import UPLOAD_DIR
         path = resolve_physical_file_path(path, UPLOAD_DIR)
 
+    from app.utils.downloads import content_disposition
+
     if not filename.lower().endswith(".docx"):
         disp = "inline" if (inline or filename.lower().endswith((".html", ".htm", ".pdf"))) else "attachment"
-        fn = None if disp == "inline" else filename
-        return FileResponse(path=path, filename=fn, media_type=media_type, content_disposition_type=disp)
+        # Always send the real name (also for inline) so "Save as" never falls back to "download".
+        return FileResponse(
+            path=path,
+            media_type=media_type,
+            headers={"Content-Disposition": content_disposition(filename, inline=disp == "inline")},
+        )
 
     from starlette.background import BackgroundTask
     from app.processing.citation_link_finalizer import finalize_docx_for_export
@@ -3517,9 +3535,51 @@ def _serve_docx_finalized(path: str, filename: str, media_type: str, inline: boo
 
     return FileResponse(
         path=tmp_path,
-        filename=filename,
         media_type=media_type,
         background=BackgroundTask(_cleanup),
+        headers={"Content-Disposition": content_disposition(filename, inline=inline)},
+    )
+
+
+def _serve_indesign_package(db: Session, file_record, physical_path: str):
+    """Zip an INDD as an InDesign package: ``{name}.indd`` + ``Links/`` built on the
+    fly from the chapter's Art folder (+ project common art). Nothing is stored."""
+    from starlette.background import BackgroundTask
+    from app.services.file_service import UPLOAD_DIR, pack_chapter_art
+    from app.utils.downloads import content_disposition
+
+    project = db.query(models.Project).filter(models.Project.id == file_record.project_id).first()
+    chapter = (
+        db.query(models.ChapterInfo).filter(models.ChapterInfo.id == file_record.chapter_id).first()
+        if file_record.chapter_id else None
+    )
+    stem = os.path.splitext(file_record.filename)[0]
+    fd, tmp_zip = tempfile.mkstemp(suffix=".zip", prefix="indd_package_")
+    os.close(fd)
+    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(physical_path, file_record.filename)
+        if project and chapter:
+            project_dir = os.path.join(UPLOAD_DIR, project.client_name or "unknown", project.code)
+            chapter_dir = os.path.join(project_dir, chapter.chapters)
+            indd_dir = os.path.dirname(physical_path)
+            pack_chapter_art(
+                zf, project_dir, chapter_dir, chapter.chapters, db, project.id,
+                prefix="Links", written={file_record.filename},
+                fallback_dirs=[os.path.join(indd_dir, "Links"), os.path.join(indd_dir, "artfile")],
+                logger=logger,
+            )
+
+    def _cleanup():
+        try:
+            os.unlink(tmp_zip)
+        except OSError:
+            pass
+
+    return FileResponse(
+        path=tmp_zip,
+        media_type="application/zip",
+        background=BackgroundTask(_cleanup),
+        headers={"Content-Disposition": content_disposition(f"{stem}_package.zip")},
     )
 
 
@@ -3527,6 +3587,7 @@ def _serve_docx_finalized(path: str, filename: str, media_type: str, inline: boo
 def api_v2_download_file(
     file_id: int,
     inline: bool = Query(False),
+    package: bool = Query(False),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -3553,6 +3614,9 @@ def api_v2_download_file(
         from app.domains.processing.service import resolve_physical_file_path
         from app.services.file_service import UPLOAD_DIR
         physical_path = resolve_physical_file_path(file_record.path, UPLOAD_DIR)
+
+    if package and file_record.filename.lower().endswith(".indd") and physical_path and os.path.exists(physical_path):
+        return _serve_indesign_package(db, file_record, physical_path)
 
     return _serve_docx_finalized(
         path=physical_path,
@@ -4155,12 +4219,17 @@ def api_v2_export_project_images(
 
     buf.seek(0)
     from fastapi.responses import Response
+    from app.utils.downloads import bulk_zip_name, content_disposition
+
+    _img_project = db.query(Project).filter(Project.id == project_id).first()
+    _img_code = getattr(_img_project, "code", None) if _img_project else None
+    zip_name = bulk_zip_name(_img_code or f"project-{project_id}", None, "Images")
 
     return Response(
         content=buf.getvalue(),
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="project-{project_id}-images.zip"',
+            "Content-Disposition": content_disposition(zip_name),
         },
     )
 
@@ -4186,6 +4255,7 @@ def api_v2_delete_file(
             code="FILE_NOT_FOUND",
             message="File not found.",
         )
+    _ensure_chapter_writable(db, viewer, file_id=file_id)
     from app.domains.files import lock_service
     lock_service.assert_can_modify(db, file_record, viewer)
     if file_record.is_checked_out and file_record.checked_out_by_id == viewer.id:
@@ -4287,6 +4357,7 @@ def api_v2_upload_chapter_files(
     background_tasks: BackgroundTasks,
     category: str = Form(...),
     files: list[UploadFile] = FastAPIFile(...),
+    folder_id: int | None = Form(None),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -4298,6 +4369,10 @@ def api_v2_upload_chapter_files(
             message="Authentication required.",
         )
     _ensure_chapter_writable(db, viewer, chapter_id=chapter_id)
+    if folder_id is not None:
+        # Sub-folder must belong to this chapter and to the category being uploaded into.
+        from app.routers.chapter_folders import validate_upload_folder
+        validate_upload_folder(db, project_id=project_id, chapter_id=chapter_id, category=category, folder_id=folder_id)
 
     upload_result = file_service.upload_chapter_files(
         db,
@@ -4307,6 +4382,7 @@ def api_v2_upload_chapter_files(
         files=files,
         actor_user_id=viewer.id,
         upload_dir=file_service.UPLOAD_DIR,
+        folder_id=folder_id,
     )
     if not upload_result["project"] or not upload_result["chapter"]:
         return _error_response(
@@ -5889,7 +5965,9 @@ def api_v2_combine_project_book(
         return StreamingResponse(
             io.BytesIO(response.content),
             media_type="application/x-zip-compressed",
-            headers={"Content-Disposition": "attachment; filename=merged_book_files.zip"}
+            headers={"Content-Disposition": content_disposition(
+                f"{getattr(project, 'code', None) or 'book'}_merged_book_files.zip"
+            )}
         )
 
     except Exception as err:
@@ -6721,7 +6799,7 @@ def api_v2_technical_export_excel(
     return Response(
         content=excel_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(f"{filename}")},
     )
 
 
@@ -6751,7 +6829,7 @@ def api_v2_technical_export_ia_excel(
     return Response(
         content=excel_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(f"{filename}")},
     )
 
 
@@ -6781,7 +6859,7 @@ def api_v2_technical_export_html(
     return Response(
         content=html_content,
         media_type="text/html",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(f"{filename}")},
     )
 
 
@@ -6875,21 +6953,21 @@ def api_v2_bulk_export_analysis(
         return Response(
             content=html_content,
             media_type="text/html",
-            headers={"Content-Disposition": 'attachment; filename="consolidated_dashboard.html"'},
+            headers={"Content-Disposition": content_disposition("consolidated_dashboard.html")},
         )
     elif format == "ia-excel":
         excel_bytes = build_ia_excel(merged, job_id=f"bulk_{project_id}")
         return Response(
             content=excel_bytes,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": 'attachment; filename="consolidated_ia_report.xlsx"'},
+            headers={"Content-Disposition": content_disposition("consolidated_ia_report.xlsx")},
         )
     else:
         excel_bytes = build_combined_excel(merged, job_id=f"bulk_{project_id}")
         return Response(
             content=excel_bytes,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": 'attachment; filename="consolidated_consistency_report.xlsx"'},
+            headers={"Content-Disposition": content_disposition("consolidated_consistency_report.xlsx")},
         )
 
 
@@ -6973,7 +7051,7 @@ def api_v2_download_style_sheet_docx(
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={"Content-Disposition": f'attachment; filename="{code}_Editorial_Style_Sheet.docx"'},
+        headers={"Content-Disposition": content_disposition(f"{code}_Editorial_Style_Sheet.docx")},
     )
 
 
@@ -7180,21 +7258,21 @@ def api_v2_export_stylesheet_report(
         return Response(
             content=html_content,
             media_type="text/html",
-            headers={"Content-Disposition": f'attachment; filename="{stylesheet_name}_dashboard.html"'},
+            headers={"Content-Disposition": content_disposition(f"{stylesheet_name}_dashboard.html")},
         )
     elif format == "ia-excel":
         excel_bytes = build_ia_excel(merged, job_id=str(stylesheet_id))
         return Response(
             content=excel_bytes,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="{stylesheet_name}_ia_report.xlsx"'},
+            headers={"Content-Disposition": content_disposition(f"{stylesheet_name}_ia_report.xlsx")},
         )
     else:
         excel_bytes = build_combined_excel(merged, job_id=str(stylesheet_id))
         return Response(
             content=excel_bytes,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="{stylesheet_name}_consistency_report.xlsx"'},
+            headers={"Content-Disposition": content_disposition(f"{stylesheet_name}_consistency_report.xlsx")},
         )
 
 
@@ -7531,8 +7609,19 @@ def api_v2_get_file_asset(
             raise HTTPException(status_code=404, detail="Project or Chapter not found")
 
         chapter_dir = os.path.join(UPLOAD_DIR, project.client_name or "unknown", project.code, chapter.chapters)
-        
+
+        # The Art track (chapter Art folder or project-level "Book 00 - Art/Art") is
+        # the home for art; legacy adjacent folders stay as fallbacks.
+        from app.services.file_service import resolve_chapter_art_folder
+        try:
+            resolved_art_dir = resolve_chapter_art_folder(
+                os.path.dirname(chapter_dir), chapter_dir, chapter.chapters
+            )
+        except Exception:
+            resolved_art_dir = None
+
         candidate_folders = [
+            *([resolved_art_dir] if resolved_art_dir else []),
             os.path.join(chapter_dir, "artfile"),
             os.path.join(chapter_dir, "Links"),
             os.path.join(chapter_dir, "Art"),
@@ -13501,12 +13590,15 @@ def api_v2_chapter_bulk_download(
 
     zip_buffer = io.BytesIO()
     added_files = 0
+    _written_arcs: set = set()
+    _indd_dirs: dict = {}  # zip folder of an .indd -> its physical folder (Links/ added beside it)
 
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for f_item in payload.files:
             sub = f_item.subfolder or ""
             fname = f_item.file_name
             found_path = None
+            folder_sub = ""  # chapter sub-folder path (chapter_folders), kept inside the zip
 
             # 1. Search FileVersion table if subfolder is Backup
             if sub == "Backup" and chapter:
@@ -13530,6 +13622,9 @@ def api_v2_chapter_bulk_download(
                     cand = file_rec.path if os.path.isabs(file_rec.path) else os.path.join(file_service.UPLOAD_DIR, file_rec.path)
                     if os.path.exists(cand):
                         found_path = cand
+                        if getattr(file_rec, "folder_id", None):
+                            from app.services.chapter_folder_service import folder_path as _folder_path
+                            folder_sub = _folder_path(db, file_rec.folder_id)
 
             # 3. Direct filesystem candidates
             if not found_path:
@@ -13545,9 +13640,24 @@ def api_v2_chapter_bulk_download(
                         break
 
             if found_path and os.path.exists(found_path):
-                arcname = os.path.join(sub, fname) if sub else fname
+                arcname = "/".join(p for p in (sub, folder_sub, fname) if p)
                 zf.write(found_path, arcname)
+                _written_arcs.add(arcname)
                 added_files += 1
+                if fname.lower().endswith(".indd"):
+                    _indd_dirs.setdefault(
+                        arcname.rsplit("/", 1)[0] if "/" in arcname else "",
+                        os.path.dirname(found_path),
+                    )
+
+        # InDesign packages: Links/ beside each .indd folder, built from the chapter's Art folder.
+        if _indd_dirs and chapter:
+            from app.services.file_service import pack_indd_links_into_zip
+            _project_dir = os.path.join(file_service.UPLOAD_DIR, project.client_name or "unknown", project.code)
+            pack_indd_links_into_zip(
+                zf, _project_dir, os.path.join(_project_dir, chapter.chapters), chapter.chapters,
+                _indd_dirs, _written_arcs, db=db, project_id=project.id, logger=logger,
+            )
 
     if added_files == 0:
         return _error_response(
@@ -13557,11 +13667,17 @@ def api_v2_chapter_bulk_download(
         )
 
     zip_buffer.seek(0)
-    safe_filename = clean_chapter_name.replace(" ", "_").replace("/", "_")
+    # {JobCode}_{Ch01}_{Folder}_{YYYYMMDD}.zip (Folder only when every file is from one folder)
+    _subs = {(f_item.subfolder or "").strip() for f_item in payload.files}
+    _one_folder = next(iter(_subs)) if len(_subs) == 1 else None
+    zip_name = bulk_zip_name(project.code, chapter_folder_str, _one_folder)
     return StreamingResponse(
         zip_buffer,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{safe_filename}_bulk.zip"'}
+        headers={
+            "Content-Disposition": content_disposition(zip_name),
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        }
     )
 
 
@@ -13749,6 +13865,10 @@ def api_v2_project_bulk_download(
 
     added_files = 0
     missing_files = []
+    _folder_path_cache: dict = {}
+    _written_arcs: set = set()
+    # chapter_id -> {zip folder of an .indd: physical folder}; Links/ is added beside each.
+    _indd_dirs: dict = {}
 
     try:
         with zipfile.ZipFile(temp_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -13761,15 +13881,36 @@ def api_v2_project_bulk_download(
                     chap_folder = chap_name
 
                 folder_label = CATEGORY_TO_LABEL.get(file_rec.category, file_rec.category)
-                arcname = f"{chap_folder}/{folder_label}/{file_rec.filename}"
+                # Keep the chapter's sub-folders (chapter_folders) in the zip: {chapter}/{Category}/{Folder}/{Sub}/file
+                from app.services.chapter_folder_service import folder_path as _folder_path
+                _sub = _folder_path(db, getattr(file_rec, "folder_id", None), _folder_path_cache)
+                arcname = f"{chap_folder}/{folder_label}/{_sub + '/' if _sub else ''}{file_rec.filename}"
 
                 # Resolve physical path
                 resolved = get_file_for_download(db, file_id=file_rec.id)
                 if resolved and hasattr(resolved, "physical_path") and resolved.physical_path and os.path.exists(resolved.physical_path):
                     zf.write(resolved.physical_path, arcname)
+                    _written_arcs.add(arcname)
                     added_files += 1
+                    if file_rec.category == "InDesign" and file_rec.filename.lower().endswith(".indd"):
+                        _indd_dirs.setdefault(file_rec.chapter_id, {}).setdefault(
+                            arcname.rsplit("/", 1)[0], os.path.dirname(resolved.physical_path)
+                        )
                 else:
                     missing_files.append(arcname)
+
+            # InDesign packages: Links/ beside each chapter's .indd, built from the Art folder.
+            if _indd_dirs:
+                from app.services.file_service import UPLOAD_DIR as _UPLOAD_DIR, pack_indd_links_into_zip
+                _project_dir = os.path.join(_UPLOAD_DIR, project.client_name or "unknown", project.code)
+                for _ch_id, _dirs in _indd_dirs.items():
+                    _ch = chapters_map.get(_ch_id)
+                    if not _ch:
+                        continue
+                    pack_indd_links_into_zip(
+                        zf, _project_dir, os.path.join(_project_dir, _ch.chapters), _ch.chapters,
+                        _dirs, _written_arcs, db=db, project_id=project.id, logger=logger,
+                    )
 
             if missing_files:
                 missing_report = (
@@ -13789,16 +13930,22 @@ def api_v2_project_bulk_download(
             )
 
         cleanup = BackgroundTask(lambda: os.path.exists(temp_zip_path) and os.unlink(temp_zip_path))
-        date_str = datetime.now().strftime("%Y%m%d")
         safe_code = (project.project_code or project.code or f"project_{project.id}").replace(" ", "_")
-        zip_filename = f"{safe_code}_bulk_{date_str}.zip"
+        # {JobCode}_{Ch01}_{Folder}_{YYYYMMDD}.zip: chapter only when one chapter is selected,
+        # folder = the single category, else "bulk".
+        _zip_chapter = chapters[0].chapters if len(chapters) == 1 else None
+        _zip_folder = (
+            CATEGORY_TO_LABEL.get(next(iter(normalized_categories)), next(iter(normalized_categories)))
+            if len(normalized_categories) == 1 else "bulk"
+        )
+        zip_filename = bulk_zip_name(safe_code, _zip_chapter, _zip_folder)
 
         return FileResponse(
             path=temp_zip_path,
-            filename=zip_filename,
             media_type="application/zip",
             background=cleanup,
             headers={
+                "Content-Disposition": content_disposition(zip_filename),
                 "Access-Control-Expose-Headers": "Content-Disposition, X-Missing-Count",
                 "X-Missing-Count": str(len(missing_files)),
             },

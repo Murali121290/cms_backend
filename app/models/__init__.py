@@ -64,6 +64,31 @@ class File(Base):
     uploaded_by = relationship("User", foreign_keys=[uploaded_by_id])
     versions = relationship("FileVersion", back_populates="original_file", cascade="all, delete-orphan")
 
+    # Virtual sub-folder inside the category (alembic 0087). NULL = category top level.
+    # The category itself is unchanged, so processing / combine / has_* logic is unaffected.
+    folder_id = Column(Integer, ForeignKey("chapter_folders.id", ondelete="SET NULL"), nullable=True, index=True)
+    # Number of pages for PDFs (set for Proof PDFs on upload/generation; alembic 0087).
+    page_count = Column(Integer, nullable=True)
+
+
+class ChapterFolder(Base):
+    """User-created folder inside a chapter's category folder (Manuscript, XML, ...).
+
+    Folders are database-only: files stay where they are on disk; ``files.folder_id``
+    says which folder a file is shown in.
+    """
+    __tablename__ = "chapter_folders"
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    # NULL for project-level folders (e.g. Design), set for chapter category folders.
+    chapter_id = Column(BigInteger, ForeignKey("chapter_details.id", ondelete="CASCADE"), nullable=True, index=True)
+    category = Column(String(100), nullable=False)
+    parent_id = Column(Integer, ForeignKey("chapter_folders.id", ondelete="CASCADE"), nullable=True, index=True)
+    name = Column(String(120), nullable=False)
+    created_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
 
 class FileVersion(Base):
     __tablename__ = "file_versions"

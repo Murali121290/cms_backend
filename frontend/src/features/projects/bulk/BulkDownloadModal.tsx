@@ -7,7 +7,7 @@ import { toast } from '@/store/useToastStore'
 import { getApiErrorMessage } from '@/api/client'
 import { bulkDownloadProjectFiles } from '@/api/files'
 import { getBulkFilesSummary } from '@/api/projects'
-import { downloadBlob } from '@/utils/download'
+import { saveBlob } from '@/utils/download'
 import { ChapterChecklist, type ChecklistChapter } from './ChapterChecklist'
 
 const AVAILABLE_FOLDERS = [
@@ -131,7 +131,7 @@ export function BulkDownloadModal({
         categories: Array.from(selectedFolders),
       })
 
-      downloadBlob(result.blob, result.filename)
+      saveBlob(result.blob, result.filename)
 
       if (result.missingCount > 0) {
         toast.warning(

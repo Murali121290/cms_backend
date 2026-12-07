@@ -6,7 +6,7 @@
  * All 17 action buttons are enabled when db_id is populated from the API.
  */
 import { useState, useMemo, useEffect, useRef, cloneElement, type ReactNode } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   createColumnHelper,
   flexRender,
@@ -24,6 +24,7 @@ import {
   FolderOpen, History, Image, Languages, Layers, Loader2, Lock, LogIn, LogOut,
   ScanLine, Search, ShieldCheck, Sparkles, Trash2,
   Upload, Wrench, X, CheckCircle2, Archive, ClipboardCheck, Type, FolderArchive, Layout, Printer, BookOpen, RotateCcw,
+  Package,
 } from 'lucide-react'
 import { FOLDER_CONFIG, COLUMN_DEFINITIONS, fileTypeIcon, isProcessingActionVisibleForStage, getFolderConfigForChapter } from '@/config/fileManagerConfig'
 import type { FolderKey, ColumnKey, ProcessingActionKey } from '@/config/fileManagerConfig'
@@ -46,13 +47,22 @@ import {
   startBiasScan, startWordToXml, startWordToIndesign, getProcessingStatus, startIndesignToXml, startExtractDesignCss, startExtractDesignStyle, startStyleValidation, startStyleMatchDesign, startViewProof, startInddToProof,
   startIndesignToXhtml, startXhtmlToIndesign,
 } from '@/api/processing'
-import { cancelFileLock, deleteFile, downloadFile, downloadWithLock, generateFigureAssessment, generateFigurePdf } from '@/api/files'
+import { cancelFileLock, deleteFile, downloadFile, downloadIndesignPackage, downloadWithLock, generateFigureAssessment, generateFigurePdf } from '@/api/files'
+import { saveBlob } from '@/utils/download'
 import {
   CheckinModal, ChapterTimeReportModal, FileLockHistoryModal, ForceReleaseModal, LockElapsed,
   formatDuration, isEditorLock, lockKindLabel,
 } from '@/features/fileLocks'
 import { getApiErrorMessage } from '@/api/client'
 import { useChapterFilesQuery } from '@/features/projects/useChapterFilesQuery'
+import { useChapterFoldersQuery } from '@/features/projects/chapterFolders/useChapterFoldersQuery'
+import {
+  FolderBreadcrumb, FolderRows, FolderTree, useChapterFolderActions,
+} from '@/features/projects/chapterFolders/ChapterFolders'
+import {
+  FILE_DRAG_TYPE, childrenOf, folderCategoryForKey, folderPathLabel, sameCategory,
+} from '@/features/projects/chapterFolders/folderUtils'
+import { ArrowLeftRight, FolderPlus } from 'lucide-react'
 import { uiPaths } from '@/utils/appPaths'
 import { openInWordWithFallback } from '@/utils/openInWord'
 import apiClient from '@/api/client'
@@ -103,6 +113,10 @@ export interface FileRow {
   packageStatus?: string
   reviewer?: string
   reviewStatus?: string
+  /** Chapter sub-folder the file is shown in (null = category top level). */
+  folder_id?: number | null
+  /** "Figures › Chapter 1" — shown next to search hits from other folders. */
+  folderPath?: string
 }
 
 interface LegacyFileEntry {
@@ -828,6 +842,8 @@ export function ChapterFilePage({
   const resolvedStageName = propStageName ?? ''
   const resolvedIsAssigned = propIsAssigned ?? true
   const resolvedClientName = propClientName || filesQuery.data?.project?.client_name || ''
+  // Breadcrumb client link: route/prop client id, else the project's own client (URLs without /clients/:id).
+  const linkClientId = cliId ?? filesQuery.data?.project?.client_id ?? undefined
   const resolvedProjectName = propProjectName ?? filesQuery.data?.project?.title ?? ''
   const resolvedChapterLabel = filesQuery.data?.chapter?.number ?? String(cid)
 
@@ -867,8 +883,32 @@ export function ChapterFilePage({
   }, [activeFolderParam, activeFolderConfig, FOLDER_KEYS])
 
   const setActiveFolder = (key: FolderKey) => {
-    setSearchParams(prev => { prev.set('folder', key); return prev }, { replace: true })
+    setSearchParams(prev => { prev.set('folder', key); prev.delete('sub'); return prev }, { replace: true })
   }
+
+  // ── Sub-folders inside the active category (virtual, DB only) ────────────
+  const foldersQuery = useChapterFoldersQuery(pid || null, cid || null)
+  const allSubFolders = useMemo(() => foldersQuery.data?.folders ?? [], [foldersQuery.data])
+  // What the page sends as `category` on upload ("Manuscript", "template/Common Art", …); folders use the same.
+  const uploadCategory = activeFolderConfig[activeFolder]?.parent
+    ? `${activeFolderConfig[activeFolder].parent}/${activeFolderConfig[activeFolder].label}`
+    : (activeFolderConfig[activeFolder]?.label || activeFolder)
+  const folderCategory = filesQuery.data
+    ? folderCategoryForKey(activeFolder, uploadCategory, activeFolderConfig[activeFolder]?.allowUpload)
+    : null
+  const categoryLabel = activeFolderConfig[activeFolder]?.label || activeFolder
+  const subParam = Number(searchParams.get('sub')) || null
+  const currentSubFolderId = folderCategory && subParam != null
+    && allSubFolders.some(f => f.id === subParam && sameCategory(f.category, folderCategory)) ? subParam : null
+  const openSubFolder = (folderId: number | null, key: FolderKey = activeFolder) => {
+    setSearchParams(prev => {
+      prev.set('folder', key)
+      if (folderId == null) prev.delete('sub'); else prev.set('sub', String(folderId))
+      return prev
+    }, { replace: true })
+  }
+  const currentSubFolders = folderCategory ? childrenOf(allSubFolders, folderCategory, currentSubFolderId) : []
+  const currentFolderLabel = [categoryLabel, folderPathLabel(allSubFolders, currentSubFolderId)].filter(Boolean).join(' › ')
 
   const [sorting, setSorting] = useState<SortingState>([])
   const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({})
@@ -898,14 +938,19 @@ export function ChapterFilePage({
   const [lockHistoryRow, setLockHistoryRow] = useState<FileRow | null>(null)
   const [timeReportOpen, setTimeReportOpen] = useState(false)
   const [lockBusyId, setLockBusyId] = useState<number | null>(null)
+  const [packageBusyId, setPackageBusyId] = useState<number | null>(null)
 
-  const saveBlob = (blob: Blob, filename: string) => {
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    document.body.appendChild(a); a.click(); document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+  async function handleDownloadWithLinks(r: FileRow) {
+    if (!r.db_id || packageBusyId) return
+    setPackageBusyId(r.db_id)
+    try {
+      const { blob, filename } = await downloadIndesignPackage(r.db_id, r.file_name)
+      saveBlob(blob, filename)
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Could not download the InDesign package'))
+    } finally {
+      setPackageBusyId(null)
+    }
   }
 
   async function handleDownloadWithLock(r: FileRow) {
@@ -948,18 +993,41 @@ export function ChapterFilePage({
 
   const invalidateFiles = () => {
     void queryClient.invalidateQueries({ queryKey: ['chapter-files', pid, cid] })
+    void queryClient.invalidateQueries({ queryKey: ['chapter-folders', pid, cid] })
   }
 
-  useEffect(() => { setRowSelection({}) }, [activeFolder])
+  useEffect(() => { setRowSelection({}) }, [activeFolder, currentSubFolderId])
+
+  const canWriteFolders = resolvedIsAssigned && (foldersQuery.data?.can_write ?? true)
+  const folderActions = useChapterFolderActions({
+    projectId: pid,
+    chapterId: cid,
+    folders: allSubFolders,
+    category: folderCategory,
+    categoryLabel,
+    onOpenFolder: id => openSubFolder(id),
+    onFilesMoved: () => setRowSelection({}),
+  })
+  // Same-name uploads replace the existing file anywhere in the chapter, so warn about every name in it.
+  const chapterFileNames = useMemo(
+    () => (filesQuery.data?.files ?? []).map(f => f.filename),
+    [filesQuery.data],
+  )
 
   // ── Build FileRow[] — prefer API data (has db_id) over legacy prop ───────
   const rows = useMemo<FileRow[]>(() => {
     const sfLabel = activeFolderConfig[activeFolder]?.label || activeFolder
 
     if (filesQuery.data?.files?.length) {
+      // Sub-folders: show the files of the open folder (top level = no folder). A search looks across all
+      // folders of the category and shows each hit's folder path.
+      const knownFolderIds = new Set(allSubFolders.map(sf => sf.id))
+      const fileFolder = (f: FileRecord) => (f.folder_id != null && knownFolderIds.has(f.folder_id) ? f.folder_id : null)
+      const searching = globalFilter.trim() !== ''
       const inFolder = filesQuery.data.files
         .filter(f => !f.filename.toLowerCase().endsWith('_processed.html'))
         .filter(f => fileToFolderKey(f, resolvedChapterName) === activeFolder)
+        .filter(f => !folderCategory || searching || fileFolder(f) === currentSubFolderId)
 
       // Nesting: group derived files under their source. A row whose
       // source_file_id points at another row in the same folder renders as a
@@ -1007,6 +1075,8 @@ export function ChapterFilePage({
         height: f.height ?? undefined,
         dpi: f.dpi ?? undefined,
         colorProfile: f.color_profile ?? undefined,
+        folder_id: fileFolder(f),
+        folderPath: folderCategory ? folderPathLabel(allSubFolders, fileFolder(f)) : undefined,
       })
 
       const out: FileRow[] = []
@@ -1033,7 +1103,8 @@ export function ChapterFilePage({
         uploaded_on: f.uploaded_on,
         path: f.path,
       }))
-  }, [filesQuery.data, chapterFolderData, activeFolder, activeFolderConfig, resolvedChapterName, expandedSources])
+  }, [filesQuery.data, chapterFolderData, activeFolder, activeFolderConfig, resolvedChapterName, expandedSources,
+    allSubFolders, folderCategory, currentSubFolderId, globalFilter])
 
   // ── File counts per folder tab ───────────────────────────────────────────
   const fileCounts = useMemo(() => {
@@ -1278,6 +1349,11 @@ export function ChapterFilePage({
             ) : (
               <span className="font-medium text-text truncate max-w-[2000px]" title={name}>{name}</span>
             )}
+            {globalFilter.trim() !== '' && row.original.folderPath && (
+              <span className="text-[10px] text-muted whitespace-nowrap truncate max-w-[200px]" title={`In ${row.original.folderPath}`}>
+                in {row.original.folderPath}
+              </span>
+            )}
             {childCount > 0 && (
               <span className="text-[10px] text-muted px-1.5 py-0.5 rounded-full bg-accent/60" title={`${childCount} generated file${childCount === 1 ? '' : 's'}`}>
                 +{childCount}
@@ -1403,6 +1479,16 @@ export function ChapterFilePage({
                 </a>
               </IconTooltipButton>
             )}
+            {fid && /\.indd$/i.test(r.file_name) && (
+              <IconTooltipButton
+                title="Download with links — .indd + Links folder from the Art folder (zip)"
+                disabled={packageBusyId === fid}
+                onClick={() => void handleDownloadWithLinks(r)}
+                className="text-muted hover:text-text hover:bg-surface"
+              >
+                {packageBusyId === fid ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}
+              </IconTooltipButton>
+            )}
             {fid && resolvedIsAssigned && !isBackup && !r.isLocked && (
               <IconTooltipButton
                 title="Download with lock — no one else can replace this file until you upload the new version"
@@ -1485,7 +1571,7 @@ export function ChapterFilePage({
         </div>
       ),
     }),
-  ], [dynamicCols, pid, cid, resolvedStageName, resolvedIsAssigned, activeFolder, isAdminUser, lockBusyId]) // eslint-disable-line
+  ], [dynamicCols, pid, cid, resolvedStageName, resolvedIsAssigned, activeFolder, isAdminUser, lockBusyId, packageBusyId, globalFilter]) // eslint-disable-line
 
   const table = useReactTable({
     data: rows,
@@ -1567,12 +1653,7 @@ export function ChapterFilePage({
       void filesQuery.refetch()
       try {
         const { blob, filename } = await downloadFile(res.file.id, res.file.filename)
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = filename
-        document.body.appendChild(a); a.click(); document.body.removeChild(a)
-        URL.revokeObjectURL(url)
+        saveBlob(blob, filename)
       } catch {
         toast.error('Assessment generated but auto-download failed — use the file list to download it.')
       }
@@ -1645,12 +1726,12 @@ export function ChapterFilePage({
         { files: targets.map(r => ({ subfolder: r.subfolder, file_name: r.file_name })) },
         { responseType: 'blob' },
       )
-      const url = URL.createObjectURL(new Blob([res.data as BlobPart], { type: 'application/zip' }))
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `${chapterLabel}_${activeFolderConfig[activeFolder]?.label || activeFolder}.zip`
-      document.body.appendChild(a); a.click(); document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      // Server names it {JobCode}_{Ch01}_{Folder}_{YYYYMMDD}.zip; the fallback is only used without a header.
+      saveBlob(
+        new Blob([res.data as BlobPart], { type: 'application/zip' }),
+        `${chapterLabel}_${activeFolderConfig[activeFolder]?.label || activeFolder}.zip`,
+        (res.headers as Record<string, string | undefined>)?.['content-disposition'],
+      )
     } catch {
       toast.error('Bulk download failed')
     } finally {
@@ -1743,17 +1824,19 @@ export function ChapterFilePage({
         <div className="flex items-center gap-1.5 flex-1 min-w-0">
           {resolvedClientName && (
             <>
-              <span className="text-xs text-muted truncate max-w-[120px]" title={resolvedClientName}>{resolvedClientName}</span>
+              {linkClientId
+                ? <Link to={uiPaths.clientProjects(linkClientId)}className="text-xs text-muted truncate max-w-[120px] hover:underline" title={resolvedClientName}>{resolvedClientName}</Link>
+                : <span className="text-xs text-muted truncate max-w-[120px]" title={resolvedClientName}>{resolvedClientName}</span>}
               <ChevronRight size={11} className="text-muted flex-shrink-0 opacity-50" />
             </>
           )}
           {resolvedProjectName && (
             <>
-              <span className="text-xs text-muted truncate max-w-[140px]" title={resolvedProjectName}>{resolvedProjectName}</span>
+              <Link to={uiPaths.clientProject(linkClientId, pid)} className="text-xs text-muted truncate max-w-[140px] hover:underline" title={resolvedProjectName}>{resolvedProjectName}</Link>
               <ChevronRight size={11} className="text-muted flex-shrink-0 opacity-50" />
             </>
           )}
-          <span className="text-sm font-bold text-text truncate">{resolvedChapterTitle || resolvedChapterName}</span>
+          <Link to={uiPaths.clientChapter(linkClientId, pid, cid)} className="text-sm font-bold text-text truncate hover:underline" title={resolvedChapterTitle || resolvedChapterName}>{resolvedChapterTitle || resolvedChapterName}</Link>
           <span className="text-[10px] text-muted flex-shrink-0">({resolvedChapterName})</span>
           {resolvedStageName && (
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-accent text-primary border border-primary/20 flex-shrink-0">{resolvedStageName}</span>
@@ -2041,6 +2124,25 @@ export function ChapterFilePage({
                         ${active ? 'bg-primary/10 text-primary' : 'bg-border text-muted'}`}>{count}</span>
                     )}
                   </button>
+                  {(() => {
+                    // User-created sub-folders of this category (any depth).
+                    const treeCategory = folderCategoryForKey(
+                      k, cfg.parent ? `${cfg.parent}/${cfg.label}` : cfg.label, cfg.allowUpload)
+                    if (!treeCategory || !filesQuery.data) return null
+                    return (
+                      <FolderTree
+                        folders={allSubFolders}
+                        category={treeCategory}
+                        activeFolderId={active ? currentSubFolderId : undefined}
+                        canWrite={canWriteFolders}
+                        onOpen={id => { openSubFolder(id, k); setSorting([]); setGlobalFilter('') }}
+                        onNewSub={parentId => { openSubFolder(parentId, k); folderActions.openNew(parentId) }}
+                        onRename={f => { if (!active) openSubFolder(f.parent_id, k); folderActions.openRename(f) }}
+                        onDelete={f => { if (!active) openSubFolder(f.parent_id, k); folderActions.openDelete(f) }}
+                        onDropFiles={(ids, folderId) => folderActions.dropFiles(ids, folderId)}
+                      />
+                    )
+                  })()}
                   {hasChildren && isExpanded && (
                     <div className="flex flex-col bg-surface/50 border-b border-border/10">
                       {childrenMap[k].map(childKey => renderItem(childKey, true))}
@@ -2060,10 +2162,45 @@ export function ChapterFilePage({
 
             {/* Folder breadcrumb bar */}
             <div className="flex items-center gap-2 px-4 py-2 border-b border-border bg-card flex-shrink-0">
-              <FolderIcon name={activeFolderConfig[activeFolder]?.icon || 'FolderOpen'} size={13} color="var(--color-muted)" />
-              <span className="text-xs font-semibold text-text">{activeFolderConfig[activeFolder]?.label || activeFolder}</span>
+              {folderCategory ? (
+                <FolderBreadcrumb
+                  folders={allSubFolders}
+                  categoryLabel={categoryLabel}
+                  folderId={currentSubFolderId}
+                  onOpen={id => openSubFolder(id)}
+                  canWrite={canWriteFolders}
+                  onDropFiles={(ids, folderId) => folderActions.dropFiles(ids, folderId)}
+                  icon={<FolderIcon name={activeFolderConfig[activeFolder]?.icon || 'FolderOpen'} size={13} color="var(--color-muted)" />}
+                />
+              ) : (
+                <>
+                  <FolderIcon name={activeFolderConfig[activeFolder]?.icon || 'FolderOpen'} size={13} color="var(--color-muted)" />
+                  <span className="text-xs font-semibold text-text">{activeFolderConfig[activeFolder]?.label || activeFolder}</span>
+                </>
+              )}
               <span className="text-xs text-muted">({table.getFilteredRowModel().rows.length} files)</span>
               {filesQuery.isFetching && <Loader2 size={11} className="animate-spin text-muted ml-1" />}
+              {folderCategory && canWriteFolders && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => folderActions.openNew(currentSubFolderId)}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-border text-muted hover:text-text hover:bg-surface transition-colors"
+                  >
+                    <FolderPlus size={12} /> New folder
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedRows.filter(r => r.db_id).length === 0}
+                    title={selectedCount === 0 ? 'Tick files to move them into a folder' : undefined}
+                    onClick={() => folderActions.openMoveFiles(
+                      selectedRows.filter(r => r.db_id).map(r => r.db_id!), currentSubFolderId)}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-border text-muted hover:text-text hover:bg-surface transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <ArrowLeftRight size={12} /> Move to…
+                  </button>
+                </>
+              )}
               <div className="flex-1" />
               {resolvedIsAssigned && (
                 <ProcessingActionsMenu
@@ -2098,13 +2235,26 @@ export function ChapterFilePage({
 
             {/* Table */}
             <div className="flex-1 overflow-auto">
-              {table.getFilteredRowModel().rows.length === 0 ? (
+              {/* Sub-folders of the current location (hidden while searching: hits show their folder path) */}
+              {folderCategory && !globalFilter.trim() && (
+                <FolderRows
+                  folders={currentSubFolders}
+                  canWrite={canWriteFolders}
+                  onOpen={id => { openSubFolder(id); setSorting([]) }}
+                  onRename={folderActions.openRename}
+                  onMove={folderActions.openMove}
+                  onDelete={folderActions.openDelete}
+                  onDropFiles={(ids, folderId) => folderActions.dropFiles(ids, folderId)}
+                />
+              )}
+              {table.getFilteredRowModel().rows.length === 0 && folderCategory && !globalFilter.trim() && currentSubFolders.length > 0 ? null
+              : table.getFilteredRowModel().rows.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-center p-8">
                   <FolderOpen size={40} className="text-muted opacity-40 mb-3" />
                   <p className="text-sm font-medium text-muted">
                     {globalFilter
                       ? `No files match "${globalFilter}"`
-                      : `No files in ${activeFolderConfig[activeFolder]?.label || activeFolder}`}
+                      : `No files in ${folderCategory ? currentFolderLabel : (activeFolderConfig[activeFolder]?.label || activeFolder)}`}
                   </p>
                   {!globalFilter && activeFolderConfig[activeFolder]?.allowUpload && resolvedIsAssigned && (
                     <button
@@ -2148,9 +2298,19 @@ export function ChapterFilePage({
                       // is_child is false starts a new group; the very first
                       // row obviously doesn't need a top border.
                       const startsNewGroup = idx > 0 && !row.original.is_child
+                      // Drag a file row (or the ticked rows it belongs to) onto a folder to move it.
+                      const canDrag = !!folderCategory && canWriteFolders && row.original.db_id != null
                       return (
                         <tr
                           key={row.id}
+                          draggable={canDrag || undefined}
+                          onDragStart={canDrag ? e => {
+                            const ids = row.getIsSelected()
+                              ? selectedRows.filter(r => r.db_id != null).map(r => r.db_id!)
+                              : [row.original.db_id!]
+                            e.dataTransfer.setData(FILE_DRAG_TYPE, JSON.stringify(ids))
+                            e.dataTransfer.effectAllowed = 'move'
+                          } : undefined}
                           className={`hover:bg-accent/30 transition-colors cursor-default ${startsNewGroup ? 'border-t border-border' : ''
                             }`}
                         >
@@ -2189,9 +2349,16 @@ export function ChapterFilePage({
           ? `${activeFolderConfig[activeFolder].parent}/${activeFolderConfig[activeFolder].label}`
           : (activeFolderConfig[activeFolder]?.label || activeFolder)}
         stageName={resolvedStageName}
-        existingFileNames={rows.map(r => r.file_name)}
-        onComplete={() => { setShowBulkUpload(false); onRefresh?.(); void filesQuery.refetch() }}
+        existingFileNames={folderCategory ? chapterFileNames : rows.map(r => r.file_name)}
+        folderId={folderCategory ? currentSubFolderId : null}
+        folderLabel={folderCategory ? currentFolderLabel : undefined}
+        onComplete={() => {
+          setShowBulkUpload(false); onRefresh?.(); void filesQuery.refetch(); void foldersQuery.refetch()
+        }}
       />
+
+      {/* ── Sub-folder dialogs (new / rename / move / delete / move files) ── */}
+      {folderActions.dialogs}
 
       {/* ── Reference Check Modal ────────────────────────────────────────── */}
       {refCheckFile && (

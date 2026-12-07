@@ -31,7 +31,7 @@ export const BOOK_HUBS: HubData[] = [
     svg: '<path d="M7 3h7l4 4v9a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v4h4"/><circle cx="11" cy="14" r="2.6"/><path d="M15 18l-1.8-1.8"/>'
   },
   {
-    title: 'Tagging', desc: 'Semantic NLM XML tagging for academic journals and structured publishing outputs with AI-assisted classification.',
+    title: 'Tagging', desc: 'Semantic BITS XML tagging for academic journals and structured publishing outputs with AI-assisted classification.',
     svg: '<path d="M11.6 3.4l7 7a2 2 0 0 1 0 2.8l-5.4 5.4a2 2 0 0 1-2.8 0l-7-7A2 2 0 0 1 3 10.2V5a2 2 0 0 1 2-2h5.2a2 2 0 0 1 1.4.4z"/><circle cx="8" cy="9" r="1.5"/>'
   },
   {
@@ -39,7 +39,7 @@ export const BOOK_HUBS: HubData[] = [
     svg: '<path d="M16.5 3.5a2 2 0 0 1 2.8 2.8L8.5 17.1 4 18.5l1.4-4.5Z"/><path d="M14.2 5.8l2.8 2.8"/>'
   },
   {
-    title: 'XML', desc: 'Full DOCX-to-NLM XML pipeline with LaTeX / MathML / OMML conversion, element validation and output packaging.',
+    title: 'XML', desc: 'Full DOCX-to-BITS XML pipeline with LaTeX / MathML / OMML conversion, element validation and output packaging.',
     svg: '<path d="M9 8L4.5 12 9 16"/><path d="M15 8l4.5 4-4.5 4"/><path d="M13 5l-2 14"/>'
   },
   {

@@ -61,7 +61,11 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, on
             className="size-4 cursor-pointer accent-primary"
           />
         )}
-        {chapterOf(item)}
+        {item.project_id && item.chapter_id ? (
+          <Link to={uiPaths.chapterDetail(item.project_id, item.chapter_id)} draggable={false} className="hover:underline" title={chapterOf(item)}>
+            {chapterOf(item)}
+          </Link>
+        ) : chapterOf(item)}
       </div>
       <div className="text-xs text-muted">
         {item.project} · {clientOf(item)}

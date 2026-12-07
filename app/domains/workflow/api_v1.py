@@ -342,6 +342,34 @@ def create_stage_detail(data: StageDetailCreate, db: Session = Depends(get_db), 
     return crud.create_stage_detail(db, data)
 
 
+def _attach_link_ids(db: Session, rows: List[StageDetail], codes: set) -> None:
+    """Add project_id / client_id / chapter_id (ChapterInfo.id) so report rows can link to the
+    project and chapter folder pages. Additive: rows without a match keep None."""
+    from app.domains.projects.models import Project
+    from app.domains.workflow.models import ChapterInfo
+
+    if not codes:
+        return
+    proj_ref = {
+        code: (pid, cid)
+        for pid, code, cid in db.query(Project.id, Project.project_code, Project.client_id).filter(
+            Project.project_code.in_(codes), Project.is_deleted.isnot(True)
+        ).all()
+        if code
+    }
+    chapter_ids = {
+        (proj, chap): ch_id
+        for ch_id, proj, chap in db.query(ChapterInfo.id, ChapterInfo.project, ChapterInfo.chapters).filter(
+            ChapterInfo.project.in_(codes)
+        ).all()
+    }
+    for r in rows:
+        pid, cid = proj_ref.get(r.project, (None, None))
+        setattr(r, "project_id", pid)
+        setattr(r, "client_id", cid)
+        setattr(r, "chapter_id", chapter_ids.get((r.project, r.chapters)))
+
+
 def _filter_stage_details_for_viewer(
     db: Session,
     viewer,
@@ -379,6 +407,7 @@ def _filter_stage_details_for_viewer(
         }
         for r in rows:
             setattr(r, "project_title", title_map.get(r.project))
+        _attach_link_ids(db, rows, codes)
         return rows
 
     if is_admin_viewer:

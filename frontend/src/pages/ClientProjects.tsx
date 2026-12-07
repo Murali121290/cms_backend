@@ -24,6 +24,11 @@ import { ProjectInfoModal } from './ProjectInfoModal'
 import { ProjectBookMapModal } from './ProjectBookMapModal'
 import { useUsersStore } from '@/stores/usersStore'
 import { formatDate, formatDateTime } from '@/utils/dateUtils'
+import { uiPaths } from '@/utils/appPaths'
+import {
+  ChapterStatusBlock, PageChips, ExtraTableCells, EXTRA_TABLE_HEADERS, RowLink,
+  HISTORY_TOOLTIP, PAGES_TOOLTIP,
+} from '@/components/projects/ProjectListExtras'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -398,6 +403,13 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
   const completed = chapters.filter(c => c.status === 'complete').length
   const total = chapters.length
   const pct = total > 0 ? Math.round((completed / total) * 100) : 0
+  // Workflow (chapter_details) chapter status: one Chapters section instead of two.
+  const wmsTotal = project.wms_chapter_total ?? 0
+  const hasWms = wmsTotal > 0 && !!project.chapter_status_counts
+  const wmsDone = project.chapter_status_counts?.completed ?? 0
+  const shownTotal = hasWms ? wmsTotal : total
+  const shownCompleted = hasWms ? wmsDone : completed
+  const shownPct = shownTotal > 0 ? Math.round((shownCompleted / shownTotal) * 100) : 0
 
   const statusV = project.status
     ? statusToBadge(project.status.toLowerCase())
@@ -447,10 +459,10 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
       <div className="px-5 py-4 border-b border-border">
         <div className="flex items-start justify-between gap-2 mb-3">
           <div className="min-w-0 flex-1">
-            <p className="font-semibold text-text truncate">{project.project_code || project.project_title || `Project #${project.id}`}</p>
+            <p className="font-semibold text-text truncate"><RowLink to={uiPaths.clientProject(project.client_id, project.id)} title={project.project_title || project.project_code || undefined}>{project.project_code || project.project_title || `Project #${project.id}`}</RowLink></p>
             <div className="flex items-center gap-1.5 mt-0.5">
               {project.project_title && (
-                <span className="text-xs text-muted truncate max-w-[200px]" title={project.project_title}>{project.project_title}</span>
+                <span className="text-xs text-muted truncate max-w-[200px]" title={project.project_title}><RowLink to={uiPaths.clientProject(project.client_id, project.id)} title={project.project_title}>{project.project_title}</RowLink></span>
               )}
               <button
                 onClick={e => { e.stopPropagation(); onViewInfo() }}
@@ -494,7 +506,7 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
               {project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 && (
                 <button
                   onClick={e => { e.stopPropagation(); onOpenHistory() }}
-                  title="View due date change history"
+                  title={HISTORY_TOOLTIP}
                   className="text-muted hover:text-primary transition-colors flex-shrink-0"
                 >
                   <History size={12} />
@@ -566,7 +578,7 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
                 }
               }}
               className={`flex items-center gap-1 flex-shrink-0 ${project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 ? 'cursor-pointer hover:text-primary transition-colors' : ''}`}
-              title={project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 ? 'View due date history' : undefined}
+              title={project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 ? HISTORY_TOOLTIP : undefined}
             >
               <CalendarDays size={11} className="text-muted" />
               <span className="text-xs text-muted font-medium">Due:</span>
@@ -581,28 +593,28 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
         </div>
       </div>
 
-      {/* Chapters */}
+      {/* Chapters (workflow chapter status when available, else the CMS stage breakdown) */}
       <div className="px-5 py-3 flex-1">
         <div className="flex items-center justify-between mb-2.5">
           <span className="flex items-center gap-1.5 text-xs font-medium text-muted">
             <BookOpen size={12} className="flex-shrink-0" />
             Chapters
           </span>
-          <span className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full border ${total === 0
+          <span className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full border ${shownTotal === 0
             ? 'bg-surface text-muted border-border'
-            : pct === 100
+            : shownPct === 100
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-              : pct > 0
+              : shownPct > 0
                 ? 'bg-primary/8 text-primary border-primary/20'
                 : 'bg-surface text-muted border-border'
             }`}>
-            {completed}
+            {shownCompleted}
             <span className="font-normal opacity-60">/</span>
-            {total}
+            {shownTotal}
           </span>
         </div>
 
-        {total > 0 && (
+        {!hasWms && total > 0 && (
           <div className="h-1 rounded-full bg-border overflow-hidden">
             <div
               className={`h-full rounded-full transition-all duration-500 ${pct === 100 ? 'bg-emerald-500' : 'bg-primary'}`}
@@ -611,7 +623,9 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
           </div>
         )}
 
-        {chLoading ? (
+        {hasWms ? (
+          <ChapterStatusBlock project={project} bare />
+        ) : chLoading ? (
           <div className="mt-2 h-3 bg-surface animate-pulse rounded w-32" />
         ) : (
           <StageBreakdown chapters={chapters} />
@@ -697,17 +711,19 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
             )}
           </div>
         )}
+
       </div>
 
       {/* Footer: pages */}
-      {(project.estimated_pages != null || (project.actual_pages ?? 0) > 0) && (
-        <div className="px-5 py-2.5 border-t border-border flex gap-3">
+      {(project.estimated_pages != null || (project.actual_pages ?? 0) > 0 || !!project.ms_pages || !!project.proof_pages) && (
+        <div className="px-5 py-2.5 border-t border-border flex gap-3" title={PAGES_TOOLTIP}>
           {project.estimated_pages != null && (
             <span className="text-xs text-muted">Est. {project.estimated_pages}pp</span>
           )}
           {(project.actual_pages ?? 0) > 0 && (
             <span className="text-xs text-muted">Actual {project.actual_pages}pp</span>
           )}
+          <PageChips project={project} />
         </div>
       )}
 
@@ -1039,8 +1055,8 @@ export function ClientProjects() {
                     className="bg-card rounded-xl border border-border shadow-sm hover:shadow-md hover:border-primary/30 transition-all cursor-pointer flex flex-col gap-2 p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-mono text-muted truncate">{project.project_code}</p>
-                        <p className="text-sm font-semibold text-text truncate leading-snug">{projectLabel(project)}</p>
+                        <p className="text-xs font-mono text-muted truncate"><RowLink to={uiPaths.clientProject(clientId, project.id)}>{project.project_code}</RowLink></p>
+                        <p className="text-sm font-semibold text-text truncate leading-snug"><RowLink to={uiPaths.clientProject(clientId, project.id)} title={projectLabel(project)}>{projectLabel(project)}</RowLink></p>
                       </div>
                       {project.status && <Badge variant={statusV} className="flex-shrink-0 text-[10px]">{project.status}</Badge>}
                     </div>
@@ -1067,6 +1083,7 @@ export function ClientProjects() {
                             }
                           }}
                           className={`flex-shrink-0 flex items-center gap-1 ${project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 ? 'hover:text-primary' : ''}`}
+                          title={project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 ? HISTORY_TOOLTIP : undefined}
                         >
                           <CalendarDays size={10} /> {formatDate(project.due_date, 'en-GB', { day: '2-digit', month: 'short' })}
                           {project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 && (
@@ -1075,6 +1092,8 @@ export function ClientProjects() {
                         </span>
                       )}
                     </div>
+                    <ChapterStatusBlock project={project} />
+                    <PageChips project={project} />
                   </div>
                 )
               })}
@@ -1091,10 +1110,11 @@ export function ClientProjects() {
                     onClick={() => { if (project.status === 'Planning') { toast.error('Planning not approved yet.'); return } navigate(`/clients/${clientId}/projects/${project.id}`) }}
                     className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''}`}>
                     <div className="min-w-0 flex-1 flex items-center gap-3">
-                      <span className="text-[10px] font-mono text-muted w-24 flex-shrink-0 truncate">{project.project_code}</span>
+                      <span className="text-[10px] font-mono text-muted w-24 flex-shrink-0 truncate"><RowLink to={uiPaths.clientProject(clientId, project.id)}>{project.project_code}</RowLink></span>
                       <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-text truncate">{projectLabel(project)}</p>
+                        <p className="text-sm font-semibold text-text truncate"><RowLink to={uiPaths.clientProject(clientId, project.id)} title={projectLabel(project)}>{projectLabel(project)}</RowLink></p>
                         {project.workflow_name && <p className="text-xs text-muted">{project.workflow_name}</p>}
+                        <ChapterStatusBlock project={project} />
                       </div>
                     </div>
                     {project.status && <Badge variant={statusV} className="flex-shrink-0">{project.status}</Badge>}
@@ -1109,6 +1129,7 @@ export function ClientProjects() {
                             }
                           }}
                           className={`flex items-center gap-1 ${project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 ? 'hover:text-primary' : ''}`}
+                          title={project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 ? HISTORY_TOOLTIP : undefined}
                         >
                           <CalendarDays size={11} /> {formatDate(project.due_date)}
                           {project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 && (
@@ -1116,6 +1137,7 @@ export function ClientProjects() {
                           )}
                         </span>
                       )}
+                      <PageChips project={project} />
                     </div>
                     <ChevronRight size={14} className="text-muted flex-shrink-0" />
                   </div>
@@ -1130,7 +1152,10 @@ export function ClientProjects() {
               <table className="w-full text-sm border-collapse min-w-max">
                 <thead>
                   <tr className="border-b border-border bg-surface">
-                    {['Code', 'Title', 'Status', 'Workflow', 'PM', 'Due Date', 'History', 'Chapters', 'Pages'].map(h => (
+                    {['Code', 'Title', 'Status', 'Workflow', 'PM', 'Due Date', 'Chapters', 'Pages'].map(h => (
+                      <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase tracking-wider whitespace-nowrap" title={h === 'History' ? HISTORY_TOOLTIP : h === 'Pages' ? PAGES_TOOLTIP : undefined}>{h}</th>
+                    ))}
+                    {EXTRA_TABLE_HEADERS.map(h => (
                       <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase tracking-wider whitespace-nowrap">{h}</th>
                     ))}
                     {canAccess(['admin']) && <th className="px-4 py-3"></th>}
@@ -1139,42 +1164,32 @@ export function ClientProjects() {
                 <tbody>
                   {filtered.map((project, i) => {
                     const statusV = project.status ? statusToBadge(project.status.toLowerCase()) : 'default'
-                    const historyCount = project.due_date_history && Array.isArray(project.due_date_history) ? project.due_date_history.length : 0
                     return (
                       <tr key={project.id}
                         onClick={() => { if (project.status === 'Planning') { toast.error('Planning not approved yet.'); return } navigate(`/clients/${clientId}/projects/${project.id}`) }}
                         className={`cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''}`}>
-                        <td className="px-4 py-3 font-mono text-xs text-muted whitespace-nowrap">{project.project_code ?? '—'}</td>
-                        <td className="px-4 py-3 font-semibold text-text max-w-xs truncate">{projectLabel(project)}</td>
+                        <td className="px-4 py-3 font-mono text-xs text-muted whitespace-nowrap">{project.project_code ? <RowLink to={uiPaths.clientProject(clientId, project.id)}>{project.project_code}</RowLink> : '—'}</td>
+                        <td className="px-4 py-3 font-semibold text-text max-w-xs truncate"><RowLink to={uiPaths.clientProject(clientId, project.id)} title={projectLabel(project)}>{projectLabel(project)}</RowLink></td>
                         <td className="px-4 py-3"><Badge variant={statusV}>{project.status ?? '—'}</Badge></td>
                         <td className="px-4 py-3 text-xs text-muted whitespace-nowrap">{project.workflow_name ?? '—'}</td>
                         <td className="px-4 py-3 text-xs text-muted whitespace-nowrap">{project.project_manager ? useUsersStore.getState().getUserDisplayNameByUsername(project.project_manager) : '—'}</td>
                         <td className="px-4 py-3 text-xs text-muted whitespace-nowrap">
                           {formatDate(project.due_date)}
                         </td>
-                        <td className="px-4 py-3 text-xs whitespace-nowrap">
-                          {historyCount > 0 ? (
-                            <button
-                              type="button"
-                              onClick={e => {
-                                e.stopPropagation()
-                                setHistoryProject(project)
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 border border-amber-500/30 transition-colors"
-                              title="Click to view history of due date changes"
-                            >
-                              <History size={11} />
-                              {historyCount} change{historyCount !== 1 ? 's' : ''}
-                            </button>
-                          ) : (
-                            <span className="text-muted text-xs">—</span>
-                          )}
+                        <td className="px-4 py-3 text-xs text-center text-text font-medium" title="Completed / total chapters">
+                          {(project.wms_chapter_total ?? 0) > 0
+                            ? `${project.chapter_status_counts?.completed ?? 0} / ${project.wms_chapter_total}`
+                            : ((project as any).chapter_count ?? '—')}
                         </td>
-                        <td className="px-4 py-3 text-xs text-center text-text font-medium">{(project as any).chapter_count ?? '—'}</td>
-                        <td className="px-4 py-3 text-xs text-muted whitespace-nowrap">
-                          {project.estimated_pages != null ? `Est. ${project.estimated_pages}` : '—'}
-                          {(project.actual_pages ?? 0) > 0 ? ` / ${project.actual_pages} act.` : ''}
+                        <td className="px-4 py-3 text-xs text-muted whitespace-nowrap" title={PAGES_TOOLTIP}>
+                          {[
+                            project.estimated_pages != null ? `Est. ${project.estimated_pages}` : null,
+                            (project.actual_pages ?? 0) > 0 ? `${project.actual_pages} act.` : null,
+                            project.ms_pages ? `MS ${project.ms_pages}` : null,
+                            project.proof_pages ? `Proof ${project.proof_pages}` : null,
+                          ].filter(Boolean).join(' · ') || '—'}
                         </td>
+                        <ExtraTableCells project={project} />
                         {canAccess(['admin']) && (
                           <td className="px-4 py-3 text-right">
                             <button

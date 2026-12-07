@@ -41,6 +41,8 @@ from app.routers import workspace_v2
 app.include_router(workspace_v2.router)  # /api/v2/workspace — stage custody lifecycle + schedule
 from app.routers import file_locks
 app.include_router(file_locks.router, prefix="/api/v2", tags=["File Locks"])  # download-with-lock, editor sessions
+from app.routers import chapter_folders
+app.include_router(chapter_folders.router, prefix="/api/v2", tags=["Chapter Folders"])  # sub-folders inside chapter categories
 
 
 @app.on_event("startup")
@@ -270,6 +272,9 @@ def init_data():
                 "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS publisher VARCHAR(255)",
                 "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS bod_country VARCHAR(100)",
                 "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS version VARCHAR(50)",
+                # Chapter sub-folders + PDF page count (alembic 0087; FK added by the migration)
+                "ALTER TABLE files ADD COLUMN IF NOT EXISTS folder_id INTEGER",
+                "ALTER TABLE files ADD COLUMN IF NOT EXISTS page_count INTEGER",
             ]:
                 try:
                     db.execute(text(stmt))

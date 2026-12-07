@@ -43,6 +43,7 @@ class WorkspaceContext:
         self._loaded_projects: set[str] = set()
         self._loaded_workflows: set[str] = set()
         self._project_client: dict[str, str] = {}      # project code -> client company name
+        self._project_title: dict[str, str] = {}       # project code -> book title
         self._project_pm: dict[str, str] = {}          # project code -> PM username (Project.project_manager)
         self._client_by_code: dict[str, str] = {}      # client division code -> company name
         self._pm_names: dict[str, str] = {}            # username -> first name
@@ -74,6 +75,7 @@ class WorkspaceContext:
                     "project_manager_name": ch.project_manager_name or "-",
                     "current_stage": ch.stage_name,
                     "chapter_id": ch.id,
+                    "chapter_title": (getattr(ch, "chapter_title", None) or "").strip() or None,
                 }
             from app.domains.clients.models import Client
             from app.domains.projects.models import Project
@@ -82,6 +84,8 @@ class WorkspaceContext:
             companies = {c.id: c.company for c in self.db.query(Client).filter(Client.id.in_(client_ids)).all()} if client_ids else {}
             for p in projs:
                 self._project_ids[p.project_code] = p.id
+                if p.project_title:
+                    self._project_title[p.project_code] = p.project_title.strip()
                 name = companies.get(p.client_id) or p.client_name
                 if name:
                     self._project_client[p.project_code] = name
@@ -154,6 +158,8 @@ class WorkspaceContext:
             "project_manager_name": sd.project_manager_name or meta["project_manager_name"],
             "chapter_label": stage_service.chapter_label(sd.chapters),
             "client_name": self.client_name(sd),
+            "project_title": self._project_title.get(sd.project),
+            "chapter_title": meta.get("chapter_title"),
             "project_manager_display": self.pm_display(sd),
             "assignee_name": sd.assignee_name,
             "qa_assignee": sd.qa_assignee,

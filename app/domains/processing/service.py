@@ -1285,6 +1285,9 @@ def background_processing_task(
                                 category=new_category,
                                 is_original=False,
                                 uploaded_by_id=user_id,
+                                # Output sits in the source's sub-folder when it stays in the same category.
+                                folder_id=(getattr(file_record, "folder_id", None)
+                                           if (new_category or "").lower() == (file_record.category or "").lower() else None),
                             )
                             db.add(new_record)
                             logger.info(

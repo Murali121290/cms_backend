@@ -361,12 +361,15 @@ async def download_backup_or_folder_file(
     PREVIEWABLE_EXTS = {'.pdf', '.html', '.htm', '.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.bmp'}
     ext = os.path.splitext(file_name)[1].lower()
 
+    from app.utils.downloads import content_disposition
     return FileResponse(
         path=file_path,
-        filename=None if ext in PREVIEWABLE_EXTS else file_name,
         media_type='text/html; charset=utf-8' if ext in ('.html', '.htm') else None,
-        content_disposition_type='inline' if ext in PREVIEWABLE_EXTS else 'attachment',
-        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+        headers={
+            # Real name also for inline previews so "Save as" never falls back to "download".
+            "Content-Disposition": content_disposition(file_name, inline=ext in PREVIEWABLE_EXTS),
+            "Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0",
+        }
     )
 
 
@@ -1022,20 +1025,45 @@ async def download_chapter_zip(
     
     # Create temporary ZIP file
     temp_zip = tempfile.NamedTemporaryFile(delete=False, suffix='.zip')
-    zip_filename = f"{project.code}_Chapter_{chapter.number}.zip"
+    from app.utils.downloads import bulk_zip_name, content_disposition
+    zip_filename = bulk_zip_name(project.code, chapter.number)
     
+    # Files shown in a chapter sub-folder (chapter_folders) keep that folder in the zip: {Category}/{Folder}/{Sub}/file
+    from app.services.chapter_folder_service import folder_path as _folder_path
+    _folder_by_path = {}
+    for _f in db.query(models.File).filter(models.File.chapter_id == chapter_id, models.File.folder_id.isnot(None)).all():
+        if _f.path:
+            _folder_by_path[os.path.normcase(os.path.abspath(_f.path))] = _folder_path(db, _f.folder_id)
+
+    _written_arcs = set()
+    _indd_dirs = {}  # zip folder of an .indd -> its physical folder (Links/ added beside it)
     with zipfile.ZipFile(temp_zip.name, 'w', zipfile.ZIP_DEFLATED) as zipf:
         for root, dirs, files in os.walk(chapter_dir):
             for file in files:
                 file_path = os.path.join(root, file)
                 arcname = os.path.relpath(file_path, chapter_dir)
+                _sub = _folder_by_path.get(os.path.normcase(os.path.abspath(file_path)))
+                if _sub:
+                    arcname = os.path.join(os.path.dirname(arcname), _sub, os.path.basename(arcname))
                 zipf.write(file_path, arcname)
-    
+                _written_arcs.add(arcname.replace("\\", "/"))
+                if file.lower().endswith(".indd"):
+                    _indd_dirs.setdefault(os.path.dirname(arcname).replace("\\", "/"), root)
+
+        # InDesign packages: Links/ beside each .indd folder, built from the chapter's Art folder.
+        if _indd_dirs:
+            import logging
+            from app.services.file_service import pack_indd_links_into_zip
+            pack_indd_links_into_zip(
+                zipf, os.path.dirname(chapter_dir), chapter_dir, str(chapter.number),
+                _indd_dirs, _written_arcs, db=db, project_id=project.id,
+                logger=logging.getLogger(__name__),
+            )
+
     return FileResponse(
         temp_zip.name,
         media_type='application/zip',
-        filename=zip_filename,
-        headers={"Content-Disposition": f"attachment; filename={zip_filename}"}
+        headers={"Content-Disposition": content_disposition(zip_filename)}
     )
 
 @router.post("/projects/{project_id}/chapter/{chapter_id}/delete")
@@ -1125,10 +1153,11 @@ async def download_file(
         from app.domains.processing.service import resolve_physical_file_path
         physical_path = resolve_physical_file_path(file_record.path, file_service.UPLOAD_DIR)
 
+    from app.utils.downloads import content_disposition
     return FileResponse(
-        path=physical_path, 
-        filename=file_record.filename, 
-        media_type=mime or 'application/octet-stream'
+        path=physical_path,
+        media_type=mime or 'application/octet-stream',
+        headers={"Content-Disposition": content_disposition(file_record.filename)},
     )
 
 @router.post("/projects/files/{file_id}/delete")

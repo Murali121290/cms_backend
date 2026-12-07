@@ -36,6 +36,10 @@ export interface WorkspaceItem {
   chapter_label?: string | null;
   /** Client company name (`client` holds the code, e.g. KLUPA02). Optional for older backends. */
   client_name?: string | null;
+  /** Book title of the project. */
+  project_title?: string | null;
+  /** Chapter title, when set. */
+  chapter_title?: string | null;
   /** PM first name (falls back to username). */
   project_manager_display?: string | null;
   assignee_name: string | null;
