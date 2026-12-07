@@ -50,6 +50,14 @@ export interface PlanningItem {
   sla: number | null
 }
 
+export interface PlanningEmailPreview {
+  to: string[]
+  cc: string[]
+  subject: string
+  body_text: string
+  html_body: string
+}
+
 export interface PlanningPayload {
   client: string               // division_code
   project: string              // project_code
@@ -59,12 +67,18 @@ export interface PlanningPayload {
   reason?: string | null
   changed_by?: string | null
   items: PlanningItem[]
+  /** false = silent save (no approval email). */
+  notify?: boolean
 }
 
 export const stageDetailsApi = {
   /** Insert one row per chapter × stage when planning is approved. */
   createPlanningRows: (payload: PlanningPayload) =>
     api.post<StageDetail[]>('/api/v1/stage-details/plan', payload).then(r => r.data),
+
+  /** Render the planning email without sending it. Reflects the currently saved plan. */
+  planningEmailPreview: (params: { project: string; workflow?: string; reason?: string }) =>
+    api.get<PlanningEmailPreview>('/api/v1/stage-details/planning-email-preview', { params }).then(r => r.data),
 
   listByProject: (project: string) =>
     api.get<StageDetail[]>(`/api/v1/stage-details/project/${encodeURIComponent(project)}`).then(r => r.data),
