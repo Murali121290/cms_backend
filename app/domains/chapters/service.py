@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 
 from sqlalchemy.orm import Session
@@ -8,12 +9,16 @@ from app.domains.projects.models import Project
 
 
 _CHAPTER_CATEGORIES = ["Manuscript", "Art", "InDesign", "Proof", "XML", "Backup"]
+_WEEKLY_CHAPTER_RE = re.compile(r"^\d{1,2}-[A-Za-z]{3}-\d{2,4}$")
 
 
 def is_countable_chapter(chapter_name: str | None) -> bool:
-    """Return True only for numbered chapters (01, 02, ...), excluding Book (00), Appendix (A, B), Art, Design, CE support, FM, and BM."""
+    """Return True for numbered chapters (01, 02, ...) and weekly date chapters (02-Nov-26),
+    excluding Book (00), Appendix (A, B), Art, Design, CE support, FM, and BM."""
     name = (chapter_name or "").strip()
-    return name.isdigit() and int(name) > 0
+    if name.isdigit() and int(name) > 0:
+        return True
+    return bool(_WEEKLY_CHAPTER_RE.match(name))
 
 
 def count_book_chapters(chapters) -> int:

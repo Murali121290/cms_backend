@@ -479,13 +479,14 @@ from app.domains.auth.models import User
 
 def _send_planning_approved_email(
     project_code: str,
-    workflow_name: Optional[str],
-    approval_type: str,
+    workflow_name: Optional[str] = None,
+    approval_type: str = "Approved",
     reason: Optional[str] = None,
-    operator: Optional[str] = None
+    operator: Optional[str] = None,
+    chapter_filter: Optional[str] = None,
 ):
     """
-    Sends email notification when project planning is approved or re-approved.
+    Sends email notification when project planning is approved/re-approved (or MSS batch is launched for CGRN).
     - Recipient (TO): Each stage owner in the selected workflow (from stage config,
       StageMaster.owner_designation, or stage TO list).
     - CC: Project Manager, customer contact, and changing user.
@@ -494,10 +495,11 @@ def _send_planning_approved_email(
     """
     import logging
     import html
-    from app.database import SessionLocal
+    import app.database as _app_db
     from app.domains.projects.models import Project
     from app.domains.clients.models import Client
     from app.domains.chapters.service import count_book_chapters
+    from app.domains.workflow import stage_service as _stage_service
     from app.domains.workflow.models import StageDetail, StageMaster, WorkflowMaster
     from app.domains.workflow.transition_settings_api import _get_raw_config_for_client
     from app.domains.auth.models import User
@@ -505,7 +507,7 @@ def _send_planning_approved_email(
 
     logger = logging.getLogger(__name__)
 
-    db = SessionLocal()
+    db = _app_db.SessionLocal()
     try:
         from sqlalchemy import or_
         project = db.query(Project).filter(
@@ -523,8 +525,8 @@ def _send_planning_approved_email(
         client_name = project.client_name or (client_obj.company if client_obj else client_div)
         wf_name = workflow_name or project.workflow_name or ""
 
-        # Fetch client's transition configuration
-        cfg, _, _ = _get_raw_config_for_client(db, client_div)
+        # Fetch client's workflow-scoped transition configuration
+        cfg, _, _ = _get_raw_config_for_client(db, client_div, workflow_name=wf_name)
 
         # Check 'Planning Approved' stage configuration
         planning_cfg = cfg.get("Planning Approved") or {}
@@ -532,39 +534,52 @@ def _send_planning_approved_email(
             logger.info(f"[_send_planning_approved_email] 'Planning Approved' notification is disabled for {client_div}.")
             return
 
-        # 1. Resolve workflow stages
+        # 1. Resolve workflow stages in topological order (previous_stage -> next_stage)
         wf_stages = []
         if wf_name:
-            wf_stages = db.query(WorkflowMaster).filter(
+            raw_wf_stages = db.query(WorkflowMaster).filter(
                 WorkflowMaster.workflow_name == wf_name
             ).order_by(WorkflowMaster.id.asc()).all()
+            if raw_wf_stages:
+                by_name = {w.stage_name: w for w in raw_wf_stages}
+                first_w = next((w for w in raw_wf_stages if not (w.previous_stage or "").strip()), raw_wf_stages[0])
+                seen_w = set()
+                curr_w = first_w
+                while curr_w and curr_w.stage_name not in seen_w:
+                    wf_stages.append(curr_w)
+                    seen_w.add(curr_w.stage_name)
+                    curr_w = by_name.get(curr_w.next_stage) if curr_w.next_stage else None
+                for w in raw_wf_stages:
+                    if w.stage_name not in seen_w:
+                        wf_stages.append(w)
+                        seen_w.add(w.stage_name)
 
-        # 2. Collect stage owner emails for TO (ONLY stage owner per stage)
+        # 2. Collect stage owner emails for TO (every stage owner in workflow order)
         stage_owners_to = []
         for w in wf_stages:
             st = w.stage_name
             st_cfg = cfg.get(st, {})
-            stage_owner_found = None
+            found_for_stage: list[str] = []
 
             # A. Explicit stage owner email configured on this stage
             if st_cfg.get("stage_owner_email") and "@" in st_cfg["stage_owner_email"]:
-                stage_owner_found = st_cfg["stage_owner_email"].strip()
+                found_for_stage.append(st_cfg["stage_owner_email"].strip())
             # B. Stage owner username configured on this stage
             elif st_cfg.get("stage_owner_username"):
                 u = db.query(User).filter(User.username == st_cfg["stage_owner_username"].strip()).first()
                 if u and u.email and "@" in u.email:
-                    stage_owner_found = u.email.strip()
+                    found_for_stage.append(u.email.strip())
 
-            # C. StageMaster owner_designation mapping
-            if not stage_owner_found:
-                desig_u = resolve_stage_owner_by_designation(
+            # C. StageMaster owner_designation mapping (resolves all active users matching that role)
+            if not found_for_stage:
+                desig_users = _stage_service.resolve_stage_owners_by_designation(
                     db, st, project_code=project.project_code, client_identifier=client_div
                 )
-                if desig_u and desig_u.email and "@" in desig_u.email:
-                    stage_owner_found = desig_u.email.strip()
+                for du in desig_users:
+                    if du.email and "@" in du.email:
+                        found_for_stage.append(du.email.strip())
 
-            if stage_owner_found:
-                stage_owners_to.append(stage_owner_found)
+            stage_owners_to.extend(found_for_stage)
 
         # If configured TO in Planning Approved template has explicit emails
         configured_to = planning_cfg.get("to") or ["{workflow_stage_owners}"]
@@ -646,10 +661,13 @@ def _send_planning_approved_email(
             final_cc.append(hybrid_pm_email)
 
         # 4. Fetch planning schedule details (exclude non-chapter virtual folders like CE support)
+        sd_query = db.query(StageDetail).filter(
+            StageDetail.project == project.project_code
+        )
+        if chapter_filter:
+            sd_query = sd_query.filter(StageDetail.chapters == chapter_filter)
         sds = [
-            s for s in db.query(StageDetail).filter(
-                StageDetail.project == project.project_code
-            ).order_by(StageDetail.chapters.asc(), StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
+            s for s in sd_query.order_by(StageDetail.chapters.asc(), StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
             if (s.chapters or "").strip().lower() != "ce support"
         ]
 
@@ -697,6 +715,8 @@ def _send_planning_approved_email(
             ("accessibility", "Accessibility", project.accessibility),
             ("project_type", "Project Type", project.project_type),
         ]
+        if chapter_filter:
+            proj_fields_raw.append(("batch_folder", "Batch / Folder", chapter_filter))
         if reason:
             proj_fields_raw.append(("adjustment_reason", "Adjustment Reason", reason))
 

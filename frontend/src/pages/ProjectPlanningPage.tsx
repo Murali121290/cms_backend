@@ -223,6 +223,15 @@ export function addWorkingDays(startDate: Date, days: number, calendarData?: Cal
 }
 
 /**
+ * Due date for an SLA of `sla` working days, counting the start day as day 1
+ * (inclusive). A 1-day SLA is due on the start day; a 2-day SLA is due the next working day.
+ */
+export function slaDueDate(startDate: Date, sla: number, calendarData?: CalendarData): Date {
+  if (sla <= 1) return ensureWorkingDay(startDate, calendarData)
+  return addWorkingDays(startDate, sla - 1, calendarData)
+}
+
+/**
  * Get next working day after a date (for stage transitions).
  */
 export function getNextWorkingDay(date: Date, calendarData?: CalendarData): Date {
@@ -277,7 +286,7 @@ function buildBaseSchedule(
     const start = new Date(cursor)
     let due: Date
     if (slaDays && slaDays > 0) {
-      due = addWorkingDays(start, slaDays, calendarData)
+      due = slaDueDate(start, slaDays, calendarData)
     } else {
       due = new Date(start)
     }
@@ -374,7 +383,7 @@ function buildTrackSchedules(
 
         if (ws.stage_name in chOverrides) {
           // Manual override explicitly set by user for this cell
-          due = slaDays != null && slaDays > 0 ? addWorkingDays(start, slaDays, calendarData) : new Date(start)
+          due = slaDays != null && slaDays > 0 ? slaDueDate(start, slaDays, calendarData) : new Date(start)
           stageTracker.set(ws.stage_name, new Date(due))
         } else if (pageNorm != null && pageNorm > 0 && chPages != null && chPages > 0) {
           // Continuous cumulative page pooling:
@@ -388,7 +397,7 @@ function buildTrackSchedules(
           // Stage 0 calculates directly from the anchor start
           // Subsequent stages also ensure due date is >= start date + chapter's minimal days
           const baseAnchor = stageIdx === 0 ? ensureWorkingDay(validDate(anchor), calendarData) : start
-          const calculatedDue = addWorkingDays(baseAnchor, totalDaysNeeded, calendarData)
+          const calculatedDue = slaDueDate(baseAnchor, totalDaysNeeded, calendarData)
 
           const prevDue = stageTracker.get(ws.stage_name)
           if (prevDue && calculatedDue < prevDue) {
@@ -402,7 +411,7 @@ function buildTrackSchedules(
         } else {
           // Standard SLA calculation (no pageNorm or no page count, e.g. Job Initiation with default 1d SLA)
           // Every chapter simply starts at 'start' and finishes after slaDays (excluding non-working days)
-          due = slaDays != null && slaDays > 0 ? addWorkingDays(start, slaDays, calendarData) : new Date(start)
+          due = slaDays != null && slaDays > 0 ? slaDueDate(start, slaDays, calendarData) : new Date(start)
           stageTracker.set(ws.stage_name, new Date(due))
         }
       }
@@ -1001,9 +1010,12 @@ export function ProjectPlanningPage() {
   function handleDueDateChange(chId: number, stageName: string, startDate: Date, newDateStr: string) {
     if (!newDateStr) return
     const newDue = new Date(newDateStr + 'T00:00:00')
-    const startZero = new Date(startDate)
+    const startZero = ensureWorkingDay(new Date(startDate), calendarData)
     startZero.setHours(0, 0, 0, 0)
-    const diffDays = countWorkingDays(startZero, newDue, calendarData)
+    // Inverse of slaDueDate: working days from start to due, counting start as day 1
+    const diffDays = newDue.getTime() < startZero.getTime()
+      ? 0
+      : countWorkingDays(startZero, newDue, calendarData) + 1
 
     if (projectDueDateStr && newDateStr > projectDueDateStr) {
       toast.error(`Date cannot be above the project due date (${fmt(new Date(projectDueDateStr + 'T00:00:00'))})`)

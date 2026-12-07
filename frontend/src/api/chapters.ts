@@ -119,6 +119,91 @@ export const chaptersApi = {
     }).then(r => r.data)
   },
 
+  createWeeklyBatch: (
+    projectId: number,
+    payload: {
+      week_label: string
+      due_date?: string | null
+      received_date?: string | null
+      category?: 'Manuscript' | 'Misc'
+      assignee?: string | null
+      qa_assignee?: string | null
+      workflow_name?: string | null
+      send_approval_mail?: boolean
+      files: File[]
+    },
+  ) => {
+    const formData = new FormData()
+    formData.append('week_label', payload.week_label)
+    if (payload.due_date) formData.append('due_date', payload.due_date)
+    if (payload.received_date) formData.append('received_date', payload.received_date)
+    if (payload.category) formData.append('category', payload.category)
+    if (payload.assignee) formData.append('assignee', payload.assignee)
+    if (payload.qa_assignee) formData.append('qa_assignee', payload.qa_assignee)
+    if (payload.workflow_name) formData.append('workflow_name', payload.workflow_name)
+    if (payload.send_approval_mail !== undefined) {
+      formData.append('send_approval_mail', payload.send_approval_mail ? 'true' : 'false')
+    }
+    for (const f of payload.files) {
+      formData.append('files', f)
+    }
+    return api.post<{
+      status: string
+      chapter: Chapter
+      task_id: number
+      custody_status: string
+      stage_owner: string | null
+      stages_initialized: string[]
+      approval_mail_queued: boolean
+      category: string
+      input_count: number
+      final_edited_count: number
+      schedule: { stage_name: string; start_date: string | null; due_date: string | null }
+      uploaded: unknown[]
+      skipped: Array<{ filename: string; code?: string; message?: string }>
+    }>(`/projects/${projectId}/chapters/weekly-batch`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }).then(r => r.data)
+  },
+
+  getDispatchPreview: (projectId: number, chapterId: number) => {
+    return api.get<{
+      status: string
+      project_code: string
+      client_name: string | null
+      week_label: string
+      stage_name: string
+      to_emails: string[]
+      cc_emails: string[]
+      subject: string
+      edited_files: string[]
+      input_files: string[]
+    }>(`/projects/${projectId}/chapters/${chapterId}/dispatch-email-preview`).then(r => r.data)
+  },
+
+  sendDispatchEmail: (
+    projectId: number,
+    chapterId: number,
+    payload: {
+      to_emails: string[]
+      cc_emails?: string[]
+      subject?: string
+      notes?: string
+      mark_completed?: boolean
+    },
+  ) => {
+    return api.post<{
+      status: string
+      sent_to: string[]
+      cc: string[]
+      subject: string
+      final_edited_count: number
+      custody_status: string | null
+      stage_status: string | null
+      chapter: Chapter
+    }>(`/projects/${projectId}/chapters/${chapterId}/dispatch-email`, payload).then(r => r.data)
+  },
+
   updateTrackWorkflow: (projectId: number, track: string, workflowName: string) => {
     return api.patch<{ success: boolean; track: string; workflow_name: string }>(`/projects/${projectId}/track-workflows`, {
       track,

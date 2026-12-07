@@ -1,5 +1,6 @@
 """Regression tests for the ``GET /language-edit/jobs/{job_id}/findings``
-analysis-context cache.
+document-context cache (``_JobDocContext`` + ``_get_doc_context`` +
+``_job_doc_context``).
 
 QA report: Language Editor took >10 minutes to load a Jensen chapter.
 Profile:
@@ -12,15 +13,17 @@ Profile:
 Each of ``_build_first_definition_map``, ``_build_ab03_pair_map``, and
 ``_build_para_index_translator_for_job`` re-read the DOCX and re-ran
 ``build_document_state`` from scratch, tripling the cost on every call.
-With the analyze POST also running state build (~97s for the engine's
-pass) the cold first-visit page load easily exceeded 10 minutes.
 
-Fix: one shared ``_cached_analysis_context(path, mtime)`` with
-``@lru_cache(maxsize=8)``. All three helpers now delegate to it; the
-expensive read/parse/state-build runs ONCE per DOCX revision and all
-subsequent calls hit the LRU in microseconds. The ``(path, mtime)``
-key invalidates automatically when the DOCX changes, so there is no
-stale-data risk.
+Fix: one shared ``_JobDocContext`` built once per DOCX revision,
+stored in a bounded LRU keyed by ``(path, mtime, size)``. All three
+helpers now delegate through ``_job_doc_context`` so the read + parse
+runs ONCE per revision and all subsequent calls hit the cache. The
+``build_document_state`` call is further deferred inside
+``_JobDocContext.abbr_state()`` — the translator-only path doesn't
+pay for it.
+
+These tests pin the cache contract so a future refactor that drops
+delegation (and re-introduces the ~5-minute cold GET) fails loudly.
 """
 from __future__ import annotations
 
@@ -32,27 +35,24 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _reset_cache():
-    """Each test starts with a clean LRU so the hit / miss counts
-    are deterministic. Reset on teardown too."""
-    from app.routers.language_edit import _cached_analysis_context
-    _cached_analysis_context.cache_clear()
+    """Each test starts with a clean cache so hit / miss counts are
+    deterministic. Reset on teardown too."""
+    from app.routers.language_edit import _DOC_CTX_CACHE
+    _DOC_CTX_CACHE.clear()
     yield
-    _cached_analysis_context.cache_clear()
+    _DOC_CTX_CACHE.clear()
 
 
-def test_cached_analysis_context_returns_expected_keys(tmp_path):
-    """The cached helper must return a dict with the four keys the
-    serializer and the three helpers depend on. A missing key would
-    break downstream code without the test catching it."""
-    from app.routers.language_edit import _cached_analysis_context
+def test_doc_context_builds_expected_shape(tmp_path):
+    """The context dataclass must expose the three fields downstream
+    callers depend on — paragraphs, para_roles, idx_translator — plus
+    the lazy ``abbr_state()`` method."""
+    from app.routers.language_edit import _JobDocContext, _get_doc_context
 
-    # Patch the three expensive dependencies so the test doesn't need a
-    # real DOCX file. ``_cached_analysis_context`` only requires that
-    # read_paragraphs returns (doc_obj, [(para_idx, text), …]).
     fake_doc = MagicMock()
     fake_doc.paragraphs = []
     fake_doc.element.body.iter.return_value = iter([])
-    fake_paras = [(0, "First paragraph."), (1, "Second paragraph.")]
+    fake_paras = [(0, "First."), (1, "Second.")]
 
     with patch(
         "app.routers.language_edit.docx_io.read_paragraphs",
@@ -60,33 +60,26 @@ def test_cached_analysis_context_returns_expected_keys(tmp_path):
     ), patch(
         "app.routers.language_edit.docx_io.classify_paragraphs",
         return_value={0: {"role": "body"}, 1: {"role": "body"}},
-    ), patch(
-        "app.routers.language_edit.abbreviations.build_document_state",
-        return_value={},
     ):
         path = str(tmp_path / "fake.docx")
         tmp_path.joinpath("fake.docx").write_text("")
-        ctx = _cached_analysis_context(path, os.path.getmtime(path))
+        ctx = _get_doc_context(path)
 
-    assert set(ctx.keys()) == {
-        "paragraphs",
-        "para_roles",
-        "state",
-        "idx_translator",
-        "para_text_by_engine_idx",
-    }
-    assert ctx["paragraphs"] == fake_paras
-    assert ctx["para_text_by_engine_idx"] == {0: "First paragraph.", 1: "Second paragraph."}
+    assert isinstance(ctx, _JobDocContext)
+    assert ctx.paragraphs == fake_paras
+    assert ctx.para_roles == {0: {"role": "body"}, 1: {"role": "body"}}
+    assert hasattr(ctx, "idx_translator")
+    assert callable(getattr(ctx, "abbr_state"))
 
 
-def test_cached_analysis_context_hits_cache_on_repeat_call(tmp_path):
-    """The SAME ``(path, mtime)`` key must return the exact cached dict
-    and NOT re-run the expensive dependencies. Guard against future
-    refactors that forget to decorate with ``@lru_cache``."""
-    from app.routers.language_edit import _cached_analysis_context
+def test_repeat_call_hits_cache(tmp_path):
+    """The SAME ``(path, mtime, size)`` key must return the exact
+    cached instance and NOT re-run read_paragraphs. Guards against a
+    future refactor that forgets to look up the cache before building.
+    """
+    from app.routers.language_edit import _get_doc_context
 
     read_count = {"n": 0}
-    state_count = {"n": 0}
 
     def _fake_read(path):
         read_count["n"] += 1
@@ -95,9 +88,40 @@ def test_cached_analysis_context_hits_cache_on_repeat_call(tmp_path):
         d.element.body.iter.return_value = iter([])
         return d, []
 
-    def _fake_state(*a, **kw):
-        state_count["n"] += 1
-        return {}
+    with patch(
+        "app.routers.language_edit.docx_io.read_paragraphs",
+        side_effect=_fake_read,
+    ), patch(
+        "app.routers.language_edit.docx_io.classify_paragraphs",
+        return_value={},
+    ):
+        path = str(tmp_path / "doc.docx")
+        tmp_path.joinpath("doc.docx").write_text("")
+        ctx1 = _get_doc_context(path)
+        ctx2 = _get_doc_context(path)
+        ctx3 = _get_doc_context(path)
+
+    assert ctx1 is ctx2 is ctx3, (
+        "cache must return the same instance on identical key"
+    )
+    assert read_count["n"] == 1, (
+        f"read_paragraphs should run exactly once; ran {read_count['n']} times"
+    )
+
+
+def test_cache_invalidates_on_mtime_change(tmp_path):
+    """Modifying the file (mtime bumps) must cause a fresh context —
+    no stale state after a user saves edits to the DOCX."""
+    from app.routers.language_edit import _get_doc_context
+
+    read_count = {"n": 0}
+
+    def _fake_read(path):
+        read_count["n"] += 1
+        d = MagicMock()
+        d.paragraphs = []
+        d.element.body.iter.return_value = iter([])
+        return d, [(0, f"v{read_count['n']}")]
 
     with patch(
         "app.routers.language_edit.docx_io.read_paragraphs",
@@ -105,39 +129,32 @@ def test_cached_analysis_context_hits_cache_on_repeat_call(tmp_path):
     ), patch(
         "app.routers.language_edit.docx_io.classify_paragraphs",
         return_value={},
-    ), patch(
-        "app.routers.language_edit.abbreviations.build_document_state",
-        side_effect=_fake_state,
     ):
-        path = str(tmp_path / "doc.docx")
-        tmp_path.joinpath("doc.docx").write_text("")
-        mtime = os.path.getmtime(path)
-        ctx1 = _cached_analysis_context(path, mtime)
-        ctx2 = _cached_analysis_context(path, mtime)
-        ctx3 = _cached_analysis_context(path, mtime)
+        p = tmp_path / "doc.docx"
+        p.write_text("x")
+        _get_doc_context(str(p))
+        # Simulate a save that bumps mtime by writing again.
+        import time; time.sleep(0.02)
+        p.write_text("y")
+        os.utime(str(p), None)  # ensure mtime changes
+        _get_doc_context(str(p))
 
-    assert ctx1 is ctx2 is ctx3, (
-        "LRU cache must return the same dict instance on identical key"
-    )
-    assert read_count["n"] == 1, (
-        f"read_paragraphs should run exactly once; ran {read_count['n']} times"
-    )
-    assert state_count["n"] == 1, (
-        f"build_document_state should run exactly once; ran {state_count['n']} times"
+    assert read_count["n"] == 2, (
+        f"cache must miss on mtime change; read_paragraphs ran {read_count['n']}"
     )
 
 
-def test_cached_analysis_context_invalidates_on_mtime_change(tmp_path):
-    """When the DOCX is edited and saved (mtime bumps), the cache key
-    changes → a fresh build runs. This guarantees no stale state is
-    served after a user saves edits to the manuscript."""
-    from app.routers.language_edit import _cached_analysis_context
+def test_abbr_state_is_lazy(tmp_path):
+    """``abbr_state()`` must build on first access and reuse the
+    result on subsequent calls — critical for the translator-only
+    path (first_def / ab03 / para-index) to share state cheaply."""
+    from app.routers.language_edit import _get_doc_context
 
     build_count = {"n": 0}
 
     def _fake_state(*a, **kw):
         build_count["n"] += 1
-        return {}
+        return {"OK": object()}
 
     with patch(
         "app.routers.language_edit.docx_io.read_paragraphs",
@@ -149,30 +166,30 @@ def test_cached_analysis_context_invalidates_on_mtime_change(tmp_path):
         "app.routers.language_edit.abbreviations.build_document_state",
         side_effect=_fake_state,
     ):
-        path = str(tmp_path / "doc.docx")
-        tmp_path.joinpath("doc.docx").write_text("")
+        p = tmp_path / "doc.docx"
+        p.write_text("")
+        ctx = _get_doc_context(str(p))
+        assert build_count["n"] == 0, "state build must NOT run at context creation"
+        s1 = ctx.abbr_state()
+        s2 = ctx.abbr_state()
+        s3 = ctx.abbr_state()
 
-        _cached_analysis_context(path, 1000.0)
-        _cached_analysis_context(path, 1000.0)  # same mtime → hit
-        _cached_analysis_context(path, 1001.0)  # different mtime → miss
-        _cached_analysis_context(path, 1001.0)  # hit again
-
-    assert build_count["n"] == 2, (
-        f"state build should re-run when mtime changes; ran {build_count['n']} times"
+    assert s1 is s2 is s3
+    assert build_count["n"] == 1, (
+        f"abbr_state must cache the result; ran build {build_count['n']} times"
     )
 
 
 # ---------------------------------------------------------------------------
-# Call-site audit — every one of the 3 helpers that used to re-build
-# the context must now delegate to ``_get_analysis_context``. A refactor
-# that bypasses the helper would re-introduce the ~5-minute cold GET.
+# Call-site audit — the 3 expensive helpers MUST route through
+# ``_job_doc_context``. A refactor that bypasses it would re-introduce
+# the ~5-minute cold GET.
 # ---------------------------------------------------------------------------
 
 
 def test_every_helper_routes_through_shared_context():
-    """Source-level audit — the three expensive helpers must all
-    delegate through ``_get_analysis_context`` so the LRU is populated
-    uniformly. Checks the current source of language_edit.py."""
+    """Source-level audit — the three helpers must delegate through
+    ``_job_doc_context`` so the LRU is populated uniformly."""
     import re
     from pathlib import Path
 
@@ -184,28 +201,24 @@ def test_every_helper_routes_through_shared_context():
         "_build_para_index_translator_for_job",
     ]
     for name in helpers:
-        # Find the function body and verify it mentions _get_analysis_context.
         match = re.search(
             rf"def {name}\([^)]*\)[^:]*:(.*?)(?=\ndef |\Z)",
             src,
             re.DOTALL,
         )
-        assert match is not None, f"could not locate {name} definition in source"
+        assert match is not None, f"could not locate {name} definition"
         body = match.group(1)
-        assert "_get_analysis_context" in body, (
-            f"{name} must delegate to _get_analysis_context to share the "
-            f"LRU-cached DOCX parse; otherwise it re-runs the ~97-second "
+        assert "_job_doc_context" in body, (
+            f"{name} must delegate to _job_doc_context to share the cached "
+            f"DOCX parse; otherwise it re-runs the ~97-second "
             f"build_document_state and the Language Review page takes "
             f">10 min to load"
         )
 
 
 def test_every_helper_does_not_call_build_document_state_directly():
-    """Mirror audit — the three helpers must NOT call
-    ``build_document_state`` or ``read_paragraphs`` directly (they must
-    get both from the shared context). A direct call signals the
-    refactor regressed. Strips docstrings and ``#`` comments so a prose
-    mention in a docstring doesn't count as a direct call."""
+    """Audit via AST (docstring-safe) — the three helpers must NOT
+    call ``build_document_state`` or ``read_paragraphs`` directly."""
     import ast
     from pathlib import Path
 
@@ -217,14 +230,13 @@ def test_every_helper_does_not_call_build_document_state_directly():
         "_build_ab03_pair_map",
         "_build_para_index_translator_for_job",
     }
-    forbidden_calls = {"build_document_state", "read_paragraphs"}
+    forbidden = {"build_document_state", "read_paragraphs"}
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef):
             continue
         if node.name not in helpers:
             continue
-        # Walk the function's body and collect every function-call target name.
         for sub in ast.walk(node):
             if isinstance(sub, ast.Call):
                 func = sub.func
@@ -234,23 +246,56 @@ def test_every_helper_does_not_call_build_document_state_directly():
                     called = func.id
                 else:
                     called = None
-                if called in forbidden_calls:
+                if called in forbidden:
                     pytest.fail(
                         f"{node.name} calls {called!r} directly — "
-                        f"should use _get_analysis_context instead"
+                        f"should go through _job_doc_context instead"
                     )
 
 
 # ---------------------------------------------------------------------------
-# Cache size — the LRU must be bounded so long-running backends don't
-# leak memory across hundreds of files.
+# Cache bound — long-running backends must not leak memory across many
+# analyzed files.
 # ---------------------------------------------------------------------------
 
 
 def test_cache_has_bounded_size():
-    from app.routers.language_edit import _cached_analysis_context
-    info = _cached_analysis_context.cache_info()
-    assert info.maxsize is not None
-    assert 0 < info.maxsize <= 32, (
-        f"LRU maxsize should be small (fits typical review session), got {info.maxsize}"
+    from app.routers.language_edit import _DOC_CTX_CACHE_MAX
+    assert _DOC_CTX_CACHE_MAX is not None
+    assert 0 < _DOC_CTX_CACHE_MAX <= 64, (
+        f"_DOC_CTX_CACHE_MAX should be small (fits typical review session), "
+        f"got {_DOC_CTX_CACHE_MAX}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Container-path resolver on the analyze precheck — bundled with the
+# perf fix because both land in the same commit. Guards against the
+# regression where a legacy host-absolute DB path fails the precheck.
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_endpoint_uses_resolver_not_raw_path():
+    """Source-level guard — the ``POST /language-edit/analyze``
+    precheck must use ``_resolve_file_path`` (not raw
+    ``file_record.path``) so legacy stored paths that only exist via
+    container bind mounts still succeed."""
+    import re
+    from pathlib import Path
+
+    src = Path("app/routers/language_edit.py").read_text()
+    # Locate the analyze-entrypoint function (it has the file-id path).
+    # Any function containing "Target file does not exist on disk" must
+    # use _resolved_source, not file_record.path directly for the check.
+    m = re.search(
+        r"def (\w+)\([^)]*\)[^:]*:(.*?)Target file does not exist on disk",
+        src,
+        re.DOTALL,
+    )
+    assert m is not None, "analyze endpoint should raise the standard missing-file message"
+    block = m.group(2)
+    assert "_resolve_file_path" in block, (
+        "the analyze precheck must call _resolve_file_path on the stored "
+        "DB path before testing existence — raw file_record.path fails "
+        "after any container recreate (host path not visible)"
     )

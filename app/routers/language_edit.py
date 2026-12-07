@@ -3,12 +3,15 @@ API router for Ninja Inkflow Language Editing.
 Provides endpoints for rule management (CE support JSON sync), job execution, finding reviews, and redlined DOCX export.
 """
 import datetime
-import functools
 import hashlib
 import json
 import logging
 import os
+import threading
+import time
 import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 from fastapi import APIRouter, Depends, HTTPException, Body
 from fastapi.responses import FileResponse
@@ -727,7 +730,7 @@ def _cached_job_response(
     job: LanguageEditJob,
     file_record,
     compiled_term_lists,
-    spell_checker,
+    spell_check_available: bool,
 ) -> dict:
     """Shape the analyze response from a cached job row without
     re-running the engine. Mirrors the keys returned by the fresh-
@@ -749,7 +752,7 @@ def _cached_job_response(
         "rule_findings": by_source.get("rule", 0),
         "term_matches": by_source.get("term", 0),
         "typo_matches": by_source.get("typo", 0),
-        "spell_check_available": spell_checker is not None,
+        "spell_check_available": spell_check_available,
         "term_lists_applied": [
             {"id": cl.list_id, "name": cl.list_name} for cl in compiled_term_lists
         ],
@@ -770,10 +773,6 @@ def start_language_edit_analysis(
         raise HTTPException(status_code=404, detail=f"File ID {file_id} not found.")
     wf_access.ensure_can_write_file(db, current_user, file_record)  # assignee / stage owner / Admin
 
-    # Resolve stored DB path through the container-aware remapper so the
-    # check succeeds even when the stored path is a legacy host-absolute
-    # ``/Users/.../runtime/...`` form that only exists via the
-    # ``/opt/legacy_uploads`` bind mount inside the container.
     _resolved_source = _resolve_file_path(file_record.path or "")
     if not _resolved_source:
         raise HTTPException(status_code=400, detail="Target file does not exist on disk.")
@@ -823,6 +822,53 @@ def start_language_edit_analysis(
         )
         is_lww_ne_project = False
     project_profile_keys = project_rules_cfg.get("profile_keys") or []
+
+    # ─── Cache lookup ────────────────────────────────────────────────
+    # Compute the (file, config) cache key and short-circuit to the
+    # existing job if a matching one is already persisted. All setup
+    # above is cheap; the expensive work (spell-checker setup, DOCX
+    # read + classify, the engine loop below, bulk insert of findings)
+    # is what we skip.
+    #
+    # Postgres: serialise concurrent analyzes on the same file via a
+    # transaction-scoped advisory lock. The job row is only FLUSHED
+    # (not committed) until its findings are saved, so the lock is held
+    # for the whole analysis: a second caller waits, then hits the
+    # cache with the complete result. A crash or timeout rolls the job
+    # back instead of leaving an empty row that would be served as a
+    # "cached" result. SQLite: no-op; the UNIQUE constraint on
+    # (file_id, content_hash, rules_hash) still prevents duplicate rows
+    # via IntegrityError.
+    t_analyze = time.perf_counter()
+    try:
+        content_hash = _sha256_of_file(_resolved_source)
+    except OSError as exc:
+        logger.error("Failed to hash DOCX for cache lookup: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to read target DOCX file.")
+    rules_hash = _sha256_of_rules_input(project_rules_cfg, _assigned_term_list_ids)
+
+    _acquire_file_analysis_lock(db, file_record.id)
+
+    cached = (
+        db.query(LanguageEditJob)
+        .filter(
+            LanguageEditJob.file_id == file_record.id,
+            LanguageEditJob.content_hash == content_hash,
+            LanguageEditJob.rules_hash == rules_hash,
+            LanguageEditJob.status.in_(("in_review", "completed")),
+        )
+        .order_by(LanguageEditJob.created_at.desc())
+        .first()
+    )
+    if cached is not None:
+        logger.info(
+            "langedit analyze file=%s job=%s cache=hit total=%.2fs",
+            file_record.id, cached.job_id, time.perf_counter() - t_analyze,
+        )
+        return _cached_job_response(
+            db, cached, file_record, compiled_term_lists,
+            spell_check.SpellChecker is not None,
+        )
 
     # Build the spell-check whitelist once per analyze run. Terms, house-style
     # canonical pairs, and UK/US pair words are all considered correct — so
@@ -888,42 +934,6 @@ def start_language_edit_analysis(
         custom_words=custom_dict_words,
     )  # None if pyspellchecker missing
 
-    # ─── Cache lookup ────────────────────────────────────────────────
-    # Compute the (file, config) cache key and short-circuit to the
-    # existing job if a matching one is already persisted. All setup
-    # above is cheap; the expensive work (DOCX read + classify + the
-    # engine loop below + bulk insert of findings) is what we skip.
-    #
-    # Postgres: serialise concurrent analyzes on the same file via an
-    # advisory lock so the second caller waits for the first to commit
-    # and then hits the cache. SQLite: no-op; the UNIQUE constraint on
-    # (file_id, content_hash, rules_hash) still prevents duplicate rows
-    # via IntegrityError.
-    try:
-        content_hash = _sha256_of_file(_resolved_source)
-    except OSError as exc:
-        logger.error("Failed to hash DOCX for cache lookup: %s", exc)
-        raise HTTPException(status_code=500, detail="Failed to read target DOCX file.")
-    rules_hash = _sha256_of_rules_input(project_rules_cfg, _assigned_term_list_ids)
-
-    _acquire_file_analysis_lock(db, file_record.id)
-
-    cached = (
-        db.query(LanguageEditJob)
-        .filter(
-            LanguageEditJob.file_id == file_record.id,
-            LanguageEditJob.content_hash == content_hash,
-            LanguageEditJob.rules_hash == rules_hash,
-            LanguageEditJob.status.in_(("in_review", "completed")),
-        )
-        .order_by(LanguageEditJob.created_at.desc())
-        .first()
-    )
-    if cached is not None:
-        return _cached_job_response(
-            db, cached, file_record, compiled_term_lists, spell_checker,
-        )
-
     # Read paragraphs from DOCX
     try:
         doc_obj, paragraphs = docx_io.read_paragraphs(_resolved_source)
@@ -954,7 +964,10 @@ def start_language_edit_analysis(
     )
     db.add(job)
     try:
-        db.commit()
+        # Flush, not commit: the job and its findings become visible to
+        # other requests in ONE commit at the end (see the cache-lookup
+        # comment above).
+        db.flush()
     except IntegrityError:
         # A concurrent analyze finished between our cache-miss check and
         # our insert. Roll back, refetch the winner, and return its
@@ -975,7 +988,7 @@ def start_language_edit_analysis(
             # row. Fall through and raise so the client retries.
             raise HTTPException(status_code=500, detail="Analyze race resolution failed.")
         return _cached_job_response(
-            db, winner, file_record, compiled_term_lists, spell_checker,
+            db, winner, file_record, compiled_term_lists, spell_checker is not None,
         )
 
     total_findings_count = 0
@@ -1391,6 +1404,11 @@ def start_language_edit_analysis(
 
     job.total_findings = total_findings_count
     db.commit()
+    logger.info(
+        "langedit analyze file=%s job=%s cache=miss paragraphs=%d findings=%d total=%.2fs",
+        file_record.id, job_uuid, len(paragraphs), total_findings_count,
+        time.perf_counter() - t_analyze,
+    )
 
     return {
         "ok": True,
@@ -1470,6 +1488,97 @@ def _resolve_file_path(stored_path: str) -> Optional[str]:
     return None
 
 
+# ─── Per-document context shared by the findings serializers ─────────
+# GET findings / decide / restore / batch-decide each need the DOCX's
+# paragraphs, paragraph roles, the engine→XHTML paragraph-index
+# translator and the abbreviation document state. Previously four
+# helpers each re-read and re-classified the DOCX and two of them
+# rebuilt the abbreviation state, on EVERY request. The context is now
+# built once and kept in a small per-process LRU keyed on the file's
+# path + mtime + size, so it invalidates itself when the DOCX changes.
+
+
+@dataclass
+class _JobDocContext:
+    paragraphs: list
+    para_roles: dict
+    idx_translator: dict
+    _state: Any = None
+    _state_error: Optional[BaseException] = None
+    _state_built: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def abbr_state(self) -> dict:
+        """``build_document_state(audience="general", min_uses=2)`` for the
+        document, built lazily once. Re-raises the build error (callers
+        already log and degrade)."""
+        with self._lock:
+            if not self._state_built:
+                try:
+                    self._state = abbreviations.build_document_state(
+                        self.paragraphs, audience="general", min_uses=2,
+                        para_roles=self.para_roles,
+                    )
+                except Exception as exc:  # noqa: BLE001 — surfaced to caller
+                    self._state_error = exc
+                self._state_built = True
+            if self._state_error is not None:
+                raise self._state_error
+            return self._state
+
+
+_DOC_CTX_CACHE: "OrderedDict[tuple, _JobDocContext]" = OrderedDict()
+_DOC_CTX_CACHE_MAX = 16
+_DOC_CTX_LOCK = threading.Lock()
+
+
+def _get_doc_context(resolved_path: str) -> _JobDocContext:
+    """Read + classify the DOCX once per (path, mtime, size). Raises on
+    read failure (callers log and return their empty fallback)."""
+    st = os.stat(resolved_path)
+    key = (resolved_path, st.st_mtime_ns, st.st_size)
+    with _DOC_CTX_LOCK:
+        ctx = _DOC_CTX_CACHE.get(key)
+        if ctx is not None:
+            _DOC_CTX_CACHE.move_to_end(key)
+            return ctx
+    doc_obj, paragraphs = docx_io.read_paragraphs(resolved_path)
+    try:
+        para_roles = docx_io.classify_paragraphs(doc_obj)
+    except Exception:
+        para_roles = {}
+    ctx = _JobDocContext(
+        paragraphs=paragraphs,
+        para_roles=para_roles,
+        idx_translator=_build_body_para_index_translator(doc_obj),
+    )
+    with _DOC_CTX_LOCK:
+        _DOC_CTX_CACHE[key] = ctx
+        _DOC_CTX_CACHE.move_to_end(key)
+        while len(_DOC_CTX_CACHE) > _DOC_CTX_CACHE_MAX:
+            _DOC_CTX_CACHE.popitem(last=False)
+    return ctx
+
+
+def _job_doc_context(job: LanguageEditJob, db: Session, label: str) -> Optional[_JobDocContext]:
+    """Resolve the job's DOCX and return its cached context, or None
+    (after logging, prefixed with ``label``) when it can't be read."""
+    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
+    if not file_record:
+        return None
+    resolved = _resolve_file_path(file_record.path or "")
+    if not resolved:
+        logger.warning(
+            "%s: DOCX unreachable from container (DB path=%r)", label, file_record.path,
+        )
+        return None
+    try:
+        return _get_doc_context(resolved)
+    except Exception as exc:
+        logger.warning("%s: read_paragraphs failed: %s", label, exc)
+        return None
+
+
 def _build_ambiguous_scan_map(
     job: LanguageEditJob,
     db: Session,
@@ -1506,21 +1615,11 @@ def _build_ambiguous_scan_map(
     if not ab07_edited:
         return {}
 
-    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
-    if not file_record:
+    ctx = _job_doc_context(job, db, "ambiguous-scan")
+    if ctx is None:
         return {}
-    resolved = _resolve_file_path(file_record.path or "")
-    if not resolved:
-        return {}
-    try:
-        doc_obj, paragraphs = docx_io.read_paragraphs(resolved)
-    except Exception as exc:
-        logger.warning("ambiguous-scan: read_paragraphs failed: %s", exc)
-        return {}
-    try:
-        para_roles = docx_io.classify_paragraphs(doc_obj)
-    except Exception:
-        para_roles = {}
+    paragraphs = ctx.paragraphs
+    para_roles = ctx.para_roles
 
     excluded_roles = {"heading", "title", "reference", "caption", "extract"}
     excluded_flags = (
@@ -1565,93 +1664,23 @@ def _build_ambiguous_scan_map(
     return out
 
 
-@functools.lru_cache(maxsize=8)
-def _cached_analysis_context(resolved_path: str, mtime: float) -> dict:
-    """Perf-critical: build the (paragraphs, para_roles, document-state,
-    index-translator) tuple ONCE per DOCX revision and reuse it across
-    every helper that needs it on the same ``GET /findings`` request —
-    and across every subsequent request until the DOCX changes.
-
-    ``build_document_state`` is 96–100s on Jensen-sized chapters (627
-    abbreviations tracked across 271 paragraphs), yet the previous
-    design ran it THREE TIMES per request (first-def map, AB03 pair
-    map, index translator) for a cold total of ~5 min. Add the cold
-    ``analyze`` pass (~1–2 min) and the end-to-end Language Review
-    load exceeded 10 min, which is what QA reported.
-
-    The ``(path, mtime)`` cache key invalidates automatically when the
-    user saves the DOCX (mtime bumps) so there is no stale-data risk.
-    ``maxsize=8`` fits the number of chapters a reviewer typically
-    toggles between in a single session; older entries drop silently.
-    """
-    doc_obj, paragraphs = docx_io.read_paragraphs(resolved_path)
-    try:
-        para_roles = docx_io.classify_paragraphs(doc_obj)
-    except Exception as exc:
-        logger.warning("analysis context: classify_paragraphs failed: %s", exc)
-        para_roles = {}
-    try:
-        state = abbreviations.build_document_state(
-            paragraphs,
-            audience="general",
-            min_uses=2,
-            para_roles=para_roles,
-        )
-    except Exception as exc:
-        logger.warning("analysis context: build_document_state failed: %s", exc)
-        state = {}
-    idx_translator = _build_body_para_index_translator(doc_obj)
-    para_text_by_engine_idx = {pi: txt for pi, txt in paragraphs}
-    return {
-        "paragraphs": paragraphs,
-        "para_roles": para_roles,
-        "state": state,
-        "idx_translator": idx_translator,
-        "para_text_by_engine_idx": para_text_by_engine_idx,
-    }
-
-
-def _get_analysis_context(job: LanguageEditJob, db: Session) -> Optional[dict]:
-    """Resolve the job's DOCX path + mtime and return the cached
-    analysis context, rebuilding on the first call per DOCX revision.
-    Returns ``None`` when the DOCX is unreachable — callers fall back
-    to empty maps (same behaviour as the pre-refactor helpers)."""
-    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
-    if not file_record:
-        return None
-    resolved = _resolve_file_path(file_record.path or "")
-    if not resolved:
-        logger.warning(
-            "analysis context: DOCX unreachable from container (DB path=%r)",
-            file_record.path,
-        )
-        return None
-    try:
-        mtime = os.path.getmtime(resolved)
-    except OSError as exc:
-        logger.warning("analysis context: stat failed on %r: %s", resolved, exc)
-        return None
-    try:
-        return _cached_analysis_context(resolved, mtime)
-    except Exception as exc:
-        logger.warning("analysis context: build failed for %r: %s", resolved, exc)
-        return None
-
-
 def _build_para_index_translator_for_job(
     job: LanguageEditJob, db: Session,
 ) -> dict[int, int]:
-    """Returns the engine→XHTML paragraph-index translator for the job's
-    DOCX. Routed through the shared ``_get_analysis_context`` cache so
-    the DOCX is only read / parsed once per revision regardless of how
-    many serializer call sites ask for the translator in the same
-    request (the GET /findings path builds first_def_map, ab03_pair_map,
-    AND the serializer's per-row ``para_index`` translation — all now
-    free after the first miss)."""
-    ctx = _get_analysis_context(job, db)
-    if not ctx:
+    """Convenience helper: resolve the job's DOCX, read it, and build
+    the engine→XHTML paragraph-index translator.
+
+    Mirrors the lookup ``_build_first_definition_map`` performs (file
+    record → resolved path → docx Document) so a single translator can
+    be reused by both the finding serializer and the reference-location
+    map builders without each path re-reading the DOCX. Returns ``{}``
+    on any failure — the caller falls back to identity mapping which is
+    safe for documents without nested-paragraph divergence.
+    """
+    ctx = _job_doc_context(job, db, f"para-idx translator (job {job.job_id})")
+    if ctx is None:
         return {}
-    return ctx["idx_translator"]
+    return ctx.idx_translator
 
 
 def _build_body_para_index_translator(doc_obj) -> dict[int, int]:
@@ -1730,11 +1759,15 @@ def _build_first_definition_map(job: LanguageEditJob, db: Session) -> dict[str, 
           "kind":          str,   # e.g. "exp_paren_abbr"
         }
     """
-    ctx = _get_analysis_context(job, db)
-    if not ctx:
+    ctx = _job_doc_context(job, db, "first-def map")
+    if ctx is None:
         return {}
-    state = ctx["state"]
-    idx_translator = ctx["idx_translator"]
+    try:
+        state = ctx.abbr_state()
+    except Exception as exc:
+        logger.warning("first-def map: state build failed: %s", exc)
+        return {}
+    idx_translator = ctx.idx_translator
     out: dict[str, dict] = {}
     for abbr, s in state.items():
         if not s.definitions:
@@ -1782,12 +1815,22 @@ def _build_ab03_pair_map(job: LanguageEditJob, db: Session) -> dict[str, dict]:
     then simply omits ``related_occurrence`` and each AB03 card still
     renders as before.
     """
-    ctx = _get_analysis_context(job, db)
-    if not ctx:
+    ctx = _job_doc_context(job, db, "ab03 pair map")
+    if ctx is None:
         return {}
-    state = ctx["state"]
-    idx_translator = ctx["idx_translator"]
-    para_text_by_engine_idx = ctx["para_text_by_engine_idx"]
+    try:
+        state = ctx.abbr_state()
+    except Exception as exc:
+        logger.warning("ab03 pair map: state build failed: %s", exc)
+        return {}
+    paragraphs = ctx.paragraphs
+    idx_translator = ctx.idx_translator
+    # Map engine para_idx -> text so the first-use surface resolver
+    # below finds the right paragraph buffer regardless of whether
+    # ``paragraphs`` happens to be a flat list or a (idx, text) tuple
+    # list (``read_paragraphs`` returns tuples — indexing by position
+    # does not equal indexing by engine para_idx once filtered).
+    para_text_by_engine_idx = {pi: txt for pi, txt in paragraphs}
     out: dict[str, dict] = {}
     for abbr, s in state.items():
         first_abbr = s.first_abbr_position()
@@ -1849,10 +1892,15 @@ def get_job_findings(
         .all()
     )
 
+    t0 = time.perf_counter()
     first_def_map = _build_first_definition_map(job, db)
     ambiguous_scan_map = _build_ambiguous_scan_map(job, db, findings)
     ab03_pair_map = _build_ab03_pair_map(job, db)
     idx_translator = _build_para_index_translator_for_job(job, db)
+    logger.info(
+        "langedit findings job=%s file=%s findings=%d context=%.2fs",
+        job_id, job.file_id, len(findings), time.perf_counter() - t0,
+    )
 
     return {
         "job": {
@@ -2204,15 +2252,12 @@ def _reanalyze_abbreviations_for_job(
         )
 
     try:
-        doc_obj, paragraphs = docx_io.read_paragraphs(resolved_path)
+        doc_ctx = _get_doc_context(resolved_path)
     except Exception as exc:
         logger.warning("reanalyze_ab: failed to read DOCX at %s: %s", resolved_path, exc)
         return None
-    try:
-        para_roles = docx_io.classify_paragraphs(doc_obj)
-    except Exception as exc:
-        logger.warning("reanalyze_ab: classify failed: %s", exc)
-        para_roles = {}
+    paragraphs = doc_ctx.paragraphs
+    para_roles = doc_ctx.para_roles
 
     _EXCLUDED_ROLES = {"heading", "title", "reference", "caption", "extract"}
     _EXCLUDED_REGION_FLAGS = (

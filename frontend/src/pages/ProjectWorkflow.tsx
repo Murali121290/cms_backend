@@ -5,7 +5,7 @@ import {
   ArrowLeft, ChevronRight,
   Calendar, Clock, Zap, BookOpen, AlertCircle, CheckCircle2, AlertTriangle,
   RotateCcw, Layers, User, BookMarked, Info, Edit2, Plus, Bookmark, Search, Trash2,
-  Download, Upload
+  Download, Upload, Mail
 } from 'lucide-react'
 import { ViewSwitcher } from '@/components/ui/ViewSwitcher'
 import { useViewMode } from '@/hooks/useViewMode'
@@ -54,10 +54,56 @@ interface FinalDeliveryFile {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
+const WEEK_MONTHS: Record<string, number> = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+}
+
+function parseWeeklyDateMs(label: string): number | null {
+  const m = /^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/.exec((label || '').trim())
+  if (!m) return null
+  const mon = WEEK_MONTHS[m[2].toLowerCase()]
+  if (mon === undefined) return null
+  const day = parseInt(m[1], 10)
+  const yr = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10)
+  return new Date(yr, mon, day).getTime()
+}
+
+function formatWeeklyLabelFromIso(iso: string): string {
+  if (!iso) return ''
+  const [y, m, d] = iso.split('-')
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  const idx = parseInt(m, 10) - 1
+  if (!y || !d || isNaN(idx) || idx < 0 || idx > 11) return iso
+  return `${d.padStart(2, '0')}-${monthNames[idx]}-${y.slice(-2)}`
+}
+
+function toIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function getRecentMondayIso(ref: Date = new Date()): string {
+  const copy = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate())
+  const day = copy.getDay()
+  const diff = day === 0 ? -6 : 1 - day
+  copy.setDate(copy.getDate() + diff)
+  return toIsoDate(copy)
+}
+
+function addDaysIso(iso: string, days: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
+  if (!m) return ''
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  d.setDate(d.getDate() + days)
+  return toIsoDate(d)
+}
+
 function sortChapters(a: { chapters: string }, b: { chapters: string }) {
   function getOrderValue(ch: string) {
     if (ch === 'FM') return { type: 1, val: 0, str: '' }
     if (/^\d+$/.test(ch)) return { type: 2, val: parseInt(ch, 10), str: '' }
+    const wkMs = parseWeeklyDateMs(ch)
+    if (wkMs !== null) return { type: 2, val: wkMs, str: '' }
     if (ch === 'BM') return { type: 3, val: 0, str: '' }
     if (/^[A-Za-z]$/.test(ch)) return { type: 4, val: 0, str: ch }
     return { type: 5, val: 0, str: ch }
@@ -579,9 +625,13 @@ interface ChapterCardProps {
   onMove?: () => void
   /** Stage owner's name: who is working on a direct-move chapter when no one else is set. */
   stageOwnerName?: string | null
+  isWeeklyProject?: boolean
+  weeklyCounts?: { input: number; edited: number }
+  onUploadEdited?: (chapter: Chapter) => void
+  onDispatch?: (chapter: Chapter) => void
 }
 
-function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove, stageOwnerName }: ChapterCardProps) {
+function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove, stageOwnerName, isWeeklyProject, weeklyCounts, onUploadEdited, onDispatch }: ChapterCardProps) {
   const [updating, setUpdating] = useState(false)
 
   const status = statusMeta(chapter.status)
@@ -935,6 +985,45 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
             </span>
           </div>
         </div>
+        {task?.owner_name && (
+          <div className="flex items-center justify-between text-[11px] text-muted pt-0.5">
+            <span>Owner: <span className="text-text font-medium">{task.owner_name}</span></span>
+          </div>
+        )}
+        {isWeeklyProject && (
+          <div className="flex items-center justify-between gap-2 pt-1.5 mt-1 border-t border-border/60">
+            <div className="flex items-center gap-1.5 text-[10px]">
+              <span className="px-1.5 py-0.5 rounded bg-surface border border-border text-text font-medium">
+                Input: {weeklyCounts?.input ?? 0}
+              </span>
+              <span className={`px-1.5 py-0.5 rounded border font-medium ${(weeklyCounts?.edited ?? 0) > 0 ? 'bg-teal-50 text-teal-700 border-teal-200' : 'bg-surface border-border text-muted'}`}>
+                Edited: {weeklyCounts?.edited ?? 0}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
+              {onUploadEdited && (
+                <button
+                  type="button"
+                  onClick={() => onUploadEdited(chapter)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded border border-border bg-surface hover:bg-background text-text transition-colors"
+                  title="Upload final edited .docx/.zip files for this week"
+                >
+                  <Upload size={10} /> Edited
+                </button>
+              )}
+              {onDispatch && (
+                <button
+                  type="button"
+                  onClick={() => onDispatch(chapter)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
+                  title="Trigger final delivery dispatch email"
+                >
+                  <Mail size={10} /> Dispatch
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1048,6 +1137,28 @@ export function ProjectWorkflow() {
   const [allWorkflowNames, setAllWorkflowNames] = useState<string[]>([])
   const [newChapterCategory, setNewChapterCategory] = useState('indesign')
   const [allowRevision, setAllowRevision] = useState(true)
+  const [chapterAddMode, setChapterAddMode] = useState<'weekly' | 'zip'>('zip')
+  const [weeklyDateInput, setWeeklyDateInput] = useState('')
+  const [weeklyLabel, setWeeklyLabel] = useState('')
+  const [weeklyDueDate, setWeeklyDueDate] = useState('')
+  const [weeklyCategory, setWeeklyCategory] = useState<'Manuscript' | 'Misc'>('Manuscript')
+  const [weeklyAssignee, setWeeklyAssignee] = useState('')
+  const [weeklyFiles, setWeeklyFiles] = useState<File[]>([])
+  const [weeklySendApprovalMail, setWeeklySendApprovalMail] = useState(true)
+  const [sendingPlanApprovalMail, setSendingPlanApprovalMail] = useState(false)
+  const [weeklyFileCounts, setWeeklyFileCounts] = useState<Record<string, { input: number; edited: number }>>({})
+
+  // Weekly Dispatch Email Modal state
+  const [dispatchChapter, setDispatchChapter] = useState<Chapter | null>(null)
+  const [dispatchTo, setDispatchTo] = useState('')
+  const [dispatchCc, setDispatchCc] = useState('')
+  const [dispatchSubject, setDispatchSubject] = useState('')
+  const [dispatchNotes, setDispatchNotes] = useState('')
+  const [dispatchMarkCompleted, setDispatchMarkCompleted] = useState(true)
+  const [dispatchEditedFiles, setDispatchEditedFiles] = useState<string[]>([])
+  const [dispatchInputFiles, setDispatchInputFiles] = useState<string[]>([])
+  const [loadingDispatchPreview, setLoadingDispatchPreview] = useState(false)
+  const [sendingDispatch, setSendingDispatch] = useState(false)
 
   const DESIGN_UPLOAD_CATEGORIES = [
     { key: 'indesign', label: 'InDesign' },
@@ -1141,6 +1252,47 @@ export function ProjectWorkflow() {
 
   // Check if project has a complete book manuscript (00)
   const isBookProject = useMemo(() => manuscriptChapters.some(c => c.chapters === '00'), [manuscriptChapters])
+
+  const isCgrnProject = useMemo(() => {
+    const div = (project?.division_code || '').trim().toUpperCase()
+    const name = (project?.client_name || '').trim().toLowerCase()
+    const code = (project?.project_code || project?.code || '').trim().toUpperCase()
+    return div.includes('CGRN') || name.includes('common ground') || name.includes('cgrn') || code.includes('CGRN')
+  }, [project])
+
+  const isWeeklyProject = useMemo(() => {
+    const fd = project?.file_details as Record<string, unknown> | null | undefined
+    if (fd?.project_mode === 'weekly_batch') return true
+    if (!isCgrnProject) return false
+    if (fd?.skip_planning) return true
+    if ((project?.workflow_name || '').toLowerCase().includes('language editing only')) return true
+    return chapters.some(c => parseWeeklyDateMs(c.chapters) !== null)
+  }, [project, chapters, isCgrnProject])
+
+  const loadWeeklyFileCounts = useCallback(async () => {
+    if (!id || !isWeeklyProject) return
+    try {
+      const resp = await fetch(`/api/v2/projects/${id}/bulk-files-summary`, { credentials: 'include' })
+      if (!resp.ok) return
+      const data = await resp.json()
+      const map: Record<string, { input: number; edited: number }> = {}
+      for (const ch of data?.chapters ?? []) {
+        const key = String(ch.number || '').trim()
+        if (!key) continue
+        map[key] = {
+          input: Number(ch.counts?.Manuscript ?? 0),
+          edited: Number(ch.counts?.['Final Delivery'] ?? ch.counts?.Misc ?? 0),
+        }
+      }
+      setWeeklyFileCounts(map)
+    } catch {
+      // non-fatal
+    }
+  }, [id, isWeeklyProject])
+
+  useEffect(() => {
+    void loadWeeklyFileCounts()
+  }, [loadWeeklyFileCounts, chapters.length])
 
   const batchTargets = useMemo(() => {
     if (filterStage) {
@@ -1338,7 +1490,7 @@ export function ProjectWorkflow() {
     setChapters(prev => {
       const updated = prev.map(c => c.id === id ? { ...c, ...patch } : c)
       const allDone = updated.length > 0 && updated.every(c => c.status === 'complete')
-      if (allDone && project && project.status !== 'Completed') {
+      if (!isWeeklyProject && allDone && project && project.status !== 'Completed') {
         projectsApi.update(project.id, { status: 'Completed' })
           .then(p => setProject(p))
           .catch(() => toast.error('Failed to mark project as Completed'))
@@ -1356,7 +1508,7 @@ export function ProjectWorkflow() {
       }
       const info = chapter.stage_name ? plannedDueDates.get(`${chapter.chapters}||${chapter.stage_name}`) : undefined
       let newDue: string | null = chapter.due_date
-      if (assignee && info?.sla) {
+      if (assignee && info?.sla && !(isWeeklyProject && chapter.due_date)) {
         const d = new Date()
         d.setDate(d.getDate() + info.sla)
         newDue = d.toISOString().split('T')[0]
@@ -1441,16 +1593,151 @@ export function ProjectWorkflow() {
     }
   }
 
-  function openAddChapter() {
+  function openAddChapter(prefill?: { label: string; category?: 'Manuscript' | 'Misc' }) {
     setNewChapterNumber(activeTab === 'art' ? nextArtChapterNumber : nextChapterNumber)
     setNewChapterFile(null)
     setAddChapterError(null)
     setNewChapterCategory('indesign')
     setSelectedTrackWf(activeWorkflowName || '')
+    setChapterAddMode(activeTab === 'manuscript' && isWeeklyProject ? 'weekly' : 'zip')
+    const defaultMondayIso = getRecentMondayIso()
+    const targetLabel = prefill?.label || formatWeeklyLabelFromIso(defaultMondayIso)
+    const parsedMs = prefill?.label ? parseWeeklyDateMs(prefill.label) : null
+    const dateIso = parsedMs !== null ? toIsoDate(new Date(parsedMs)) : (prefill?.label ? '' : defaultMondayIso)
+    const dueIso = dateIso ? addDaysIso(dateIso, 4) : addDaysIso(defaultMondayIso, 4)
+    setWeeklyDateInput(dateIso)
+    setWeeklyLabel(targetLabel)
+    setWeeklyDueDate(dueIso)
+    setWeeklyCategory(prefill?.category ?? 'Manuscript')
+    setWeeklyAssignee('')
+    setWeeklyFiles([])
+    setWeeklySendApprovalMail(true)
     setIsAddChapterOpen(true)
   }
 
+  async function handleSendPlanApprovalMail() {
+    if (!id) return
+    setSendingPlanApprovalMail(true)
+    try {
+      const res = await projectsApi.sendPlanApprovalEmail(id)
+      toast.success(res.message || 'Plan approval email queued for stage owners.')
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to trigger plan approval email'))
+    } finally {
+      setSendingPlanApprovalMail(false)
+    }
+  }
+
+  async function openDispatchModal(ch: Chapter) {
+    setDispatchChapter(ch)
+    setDispatchTo('')
+    setDispatchCc('')
+    setDispatchSubject(`[${project?.project_code || project?.code || ''}] Weekly Batch ${ch.chapters} — Delivery Dispatch`)
+    setDispatchNotes('')
+    setDispatchMarkCompleted(true)
+    setDispatchEditedFiles([])
+    setDispatchInputFiles([])
+    setLoadingDispatchPreview(true)
+    try {
+      const preview = await chaptersApi.getDispatchPreview(id, ch.id)
+      setDispatchTo((preview.to_emails || []).join(', '))
+      setDispatchCc((preview.cc_emails || []).join(', '))
+      if (preview.subject) setDispatchSubject(preview.subject)
+      setDispatchEditedFiles(preview.edited_files || [])
+      setDispatchInputFiles(preview.input_files || [])
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to load dispatch preview'))
+    } finally {
+      setLoadingDispatchPreview(false)
+    }
+  }
+
+  async function handleSendDispatch() {
+    if (!dispatchChapter) return
+    const toList = dispatchTo.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean)
+    const ccList = dispatchCc.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean)
+    if (toList.length === 0) {
+      toast.error('Please enter at least one recipient email in To.')
+      return
+    }
+    setSendingDispatch(true)
+    try {
+      const res = await chaptersApi.sendDispatchEmail(id, dispatchChapter.id, {
+        to_emails: toList,
+        cc_emails: ccList,
+        subject: dispatchSubject.trim() || undefined,
+        notes: dispatchNotes.trim() || undefined,
+        mark_completed: dispatchMarkCompleted,
+      })
+      const projectCode = project?.code || project?.project_code || ''
+      const [refreshed, details] = await Promise.all([
+        chaptersApi.getByProject(projectCode),
+        projectCode ? stageDetailsApi.listByProject(projectCode).catch(() => []) : Promise.resolve([]),
+      ])
+      setChapters(refreshed)
+      setAllStageDetails(details || [])
+      void tasksQuery.refetch()
+      void loadWeeklyFileCounts()
+      setDispatchChapter(null)
+      toast.success(`Dispatch email triggered for ${res.chapter.chapters} (${res.sent_to.join(', ')})`)
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to send dispatch email'))
+    } finally {
+      setSendingDispatch(false)
+    }
+  }
+
   async function handleCreateChapter() {
+    if (activeTab === 'manuscript' && chapterAddMode === 'weekly') {
+      if (!weeklyLabel.trim()) {
+        setAddChapterError('Week chapter name is required (e.g. 02-Nov-26).')
+        return
+      }
+      setAddingChapter(true)
+      setAddChapterError(null)
+      try {
+        const res = await chaptersApi.createWeeklyBatch(id, {
+          week_label: weeklyLabel.trim(),
+          due_date: weeklyDueDate || null,
+          received_date: weeklyDateInput || null,
+          category: weeklyCategory,
+          assignee: weeklyAssignee || null,
+          workflow_name: selectedTrackWf || activeWorkflowName || null,
+          send_approval_mail: weeklyCategory === 'Manuscript' ? weeklySendApprovalMail : false,
+          files: weeklyFiles,
+        })
+        const projectCode = project?.code || project?.project_code || ''
+        const [refreshed, details, cmsChapters] = await Promise.all([
+          chaptersApi.getByProject(projectCode),
+          projectCode ? stageDetailsApi.listByProject(projectCode).catch(() => []) : Promise.resolve([]),
+          projectsApi.getProjectChapters(id).catch(() => ({ project: null, chapters: [] })),
+        ])
+        setChapters(refreshed)
+        setAllStageDetails(details || [])
+        setPlannedDueDates(buildDueDateMap(details || []))
+        const idMap = new Map<string, number>()
+        for (const c of cmsChapters.chapters ?? []) {
+          if (!c.number) continue
+          idMap.set(c.number, c.id)
+          if (/^\d+$/.test(c.number)) {
+            idMap.set(parseInt(c.number, 10).toString(), c.id)
+            idMap.set(c.number.padStart(2, '0'), c.id)
+          }
+        }
+        setCmsChapterIdMap(idMap)
+        void tasksQuery.refetch()
+        void loadWeeklyFileCounts()
+        setIsAddChapterOpen(false)
+        const catLabel = weeklyCategory === 'Misc' ? 'Final Edited' : 'Input'
+        const mailNote = res.approval_mail_queued ? ' — Plan Approval mail queued for stage owners.' : '.'
+        toast.success(`Week ${res.chapter.chapters} saved (${res.uploaded.length} ${catLabel} file${res.uploaded.length === 1 ? '' : 's'} loaded)${mailNote}`)
+      } catch (err) {
+        setAddChapterError(getApiErrorMessage(err, 'Failed to create weekly batch'))
+      } finally {
+        setAddingChapter(false)
+      }
+      return
+    }
     if (!newChapterFile) return
     setAddingChapter(true)
     setAddChapterError(null)
@@ -1562,7 +1849,9 @@ export function ProjectWorkflow() {
       return
     }
     const num = ch.chapters
-    const cmsId = cmsChapterIdMap.get(num) ?? cmsChapterIdMap.get(parseInt(num, 10).toString()) ?? cmsChapterIdMap.get(num.padStart(2, '0')) ?? null
+    const cmsId = cmsChapterIdMap.get(num)
+      ?? (/^\d+$/.test(num) ? (cmsChapterIdMap.get(parseInt(num, 10).toString()) ?? cmsChapterIdMap.get(num.padStart(2, '0'))) : null)
+      ?? null
     if (!cmsId) { toast.error(`Chapter "${num}" has no files yet.`); return }
     navigate(`${clientId ? `/clients/${clientId}/projects/${projectId}` : `/projects/${projectId}`}/chapters/${cmsId}`)
   }
@@ -1763,12 +2052,24 @@ export function ProjectWorkflow() {
             )}
           </div>
           <button
-            onClick={openAddChapter}
+            onClick={() => openAddChapter()}
             className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-primary text-white font-medium hover:bg-primary/90 transition-colors shrink-0"
           >
             <Plus size={12} />
-            New Chapter
+            {isWeeklyProject && activeTab === 'manuscript' ? 'New Weekly Batch' : 'New Chapter'}
           </button>
+          {isWeeklyProject && (
+            <button
+              type="button"
+              onClick={handleSendPlanApprovalMail}
+              disabled={sendingPlanApprovalMail || chapters.length === 0}
+              title="Send Book-style Plan Approval email to all workflow Stage Owners"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-surface text-text font-medium transition-colors shrink-0 disabled:opacity-50"
+            >
+              {sendingPlanApprovalMail ? <Spinner size="sm" /> : <Mail size={12} className="text-primary" />}
+              <span>{sendingPlanApprovalMail ? 'Sending…' : 'Send Plan Mail'}</span>
+            </button>
+          )}
           {canAccess(ROLE_PERMISSIONS.access_editorial_standards) && (
             <button
               onClick={() => navigate(uiPaths.projectEditorial(id))}
@@ -2176,6 +2477,10 @@ export function ProjectWorkflow() {
                     }}
                     onViewDetails={openChapter}
                     onOpenDelaySummary={setDelayModalChapter}
+                    isWeeklyProject={isWeeklyProject}
+                    weeklyCounts={weeklyFileCounts[ch.chapters]}
+                    onUploadEdited={chapter => openAddChapter({ label: chapter.chapters, category: 'Misc' })}
+                    onDispatch={openDispatchModal}
                     canDelete={canAccess(['admin'])}
                     onDelete={setChapterToDelete} />
                 ))}
@@ -2249,7 +2554,7 @@ export function ProjectWorkflow() {
                     <div key={ch.id} onClick={() => openChapter(ch)}
                       className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch, plannedDueDates).replace('border-l-4', 'border-l-[3px]')}`}>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <span className="text-xs font-bold text-primary uppercase w-8">{ch.chapters}</span>
+                        <span className="text-xs font-bold text-primary uppercase min-w-[4.5rem]">{ch.chapters}</span>
                         {(ch.revision ?? 1) > 1 && (
                           <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 border border-purple-200">
                             Rev {ch.revision}
@@ -2688,13 +2993,23 @@ export function ProjectWorkflow() {
       <Modal
         isOpen={isAddChapterOpen}
         onClose={() => { if (!addingChapter) setIsAddChapterOpen(false) }}
-        title={activeTab === 'art' ? 'New Art Chapters' : activeTab === 'design' ? 'New Design File' : 'New Chapters'}
+        title={
+          activeTab === 'art'
+            ? 'New Art Chapters'
+            : activeTab === 'design'
+              ? 'New Design File'
+              : isWeeklyProject && chapterAddMode === 'weekly'
+                ? 'Add Weekly Chapter & Files'
+                : 'New Chapters'
+        }
         description={
           activeTab === 'art'
             ? 'Add multiple Art chapters from a zip file.'
             : activeTab === 'design'
               ? 'Upload a file into the Design track.'
-              : 'Add multiple chapters at once from a zip file.'
+              : isWeeklyProject && chapterAddMode === 'weekly'
+                ? 'Create or append to a weekly chapter (e.g. 02-Nov-26) with a weekly due date and multiple DOCX files — no planning schedule required.'
+                : 'Add multiple chapters at once from a zip file.'
         }
         footer={
           <div className="flex gap-3 justify-end">
@@ -2709,19 +3024,45 @@ export function ProjectWorkflow() {
               onClick={handleCreateChapter}
               disabled={
                 addingChapter ||
-                !newChapterFile ||
-                (activeTab === 'design' && !designChapters[0] && !activeWorkflowName && !selectedTrackWf) ||
-                ((activeTab === 'manuscript' || activeTab === 'art') && !activeWorkflowName && !selectedTrackWf)
+                (activeTab === 'manuscript' && isWeeklyProject && chapterAddMode === 'weekly'
+                  ? !weeklyLabel.trim() || (!activeWorkflowName && !selectedTrackWf)
+                  : !newChapterFile ||
+                    (activeTab === 'design' && !designChapters[0] && !activeWorkflowName && !selectedTrackWf) ||
+                    ((activeTab === 'manuscript' || activeTab === 'art') && !activeWorkflowName && !selectedTrackWf))
               }
               className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
               {addingChapter && <Spinner size="sm" />}
-              {addingChapter ? 'Creating…' : activeTab === 'design' ? 'Upload File' : 'Create Chapters'}
+              {addingChapter
+                ? 'Saving…'
+                : activeTab === 'design'
+                  ? 'Upload File'
+                  : isWeeklyProject && chapterAddMode === 'weekly'
+                    ? `Save Week (${weeklyFiles.length} file${weeklyFiles.length === 1 ? '' : 's'})`
+                    : 'Create Chapters'}
             </button>
           </div>
         }
       >
         <div className="space-y-4">
+          {activeTab === 'manuscript' && isWeeklyProject && (
+            <div className="inline-flex rounded-lg border border-border bg-surface p-0.5">
+              <button
+                type="button"
+                onClick={() => { setChapterAddMode('weekly'); setAddChapterError(null) }}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${chapterAddMode === 'weekly' ? 'bg-primary text-white' : 'text-muted hover:text-text'}`}
+              >
+                Weekly Batch (Multi-DOCX)
+              </button>
+              <button
+                type="button"
+                onClick={() => { setChapterAddMode('zip'); setAddChapterError(null) }}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${chapterAddMode === 'zip' ? 'bg-primary text-white' : 'text-muted hover:text-text'}`}
+              >
+                Chapters (.zip)
+              </button>
+            </div>
+          )}
 
           {activeTab === 'design' && (
             <div>
@@ -2768,43 +3109,180 @@ export function ProjectWorkflow() {
             </p>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-muted mb-1">
-              {activeTab === 'art' ? 'Art files (.zip)' : activeTab === 'design' ? 'Design file (single or .zip)' : 'Chapters (.zip)'}
-            </label>
-            <UploadZone
-              accept={
-                (activeTab === 'art' || activeTab === 'manuscript')
-                  ? '.zip'
-                  : activeTab === 'design'
-                    ? '.zip,.png,.jpg,.jpeg,.gif,.tiff,.webp,.bmp,.pdf,.docx,.doc,.xlsx,.xls,.txt,.indb,.indd'
-                    : '.docx'
-              }
-              onFiles={files => setNewChapterFile(files[0] ?? null)}
-              isUploading={addingChapter}
-              label={newChapterFile ? newChapterFile.name : undefined}
-            />
-          </div>
+          {activeTab === 'manuscript' && isWeeklyProject && chapterAddMode === 'weekly' ? (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-muted mb-1">Upload Type</label>
+                <div className="inline-flex rounded-lg border border-border bg-surface p-0.5">
+                  <button
+                    type="button"
+                    disabled={addingChapter}
+                    onClick={() => setWeeklyCategory('Manuscript')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${weeklyCategory === 'Manuscript' ? 'bg-primary text-white' : 'text-muted hover:text-text'}`}
+                  >
+                    Input Files (Manuscript)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={addingChapter}
+                    onClick={() => setWeeklyCategory('Misc')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${weeklyCategory === 'Misc' ? 'bg-teal-600 text-white' : 'text-muted hover:text-text'}`}
+                  >
+                    Final Edited Files (Delivery)
+                  </button>
+                </div>
+              </div>
 
-          {(activeTab === 'manuscript' || activeTab === 'art') && (
-            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-surface border border-border">
-              <input
-                id="allow-revision-checkbox"
-                type="checkbox"
-                checked={allowRevision}
-                onChange={e => setAllowRevision(e.target.checked)}
-                disabled={addingChapter}
-                className="mt-0.5 h-4 w-4 rounded border-border text-primary focus:ring-primary/40 cursor-pointer"
-              />
-              <label htmlFor="allow-revision-checkbox" className="text-xs cursor-pointer select-none">
-                <span className="font-semibold text-text block">
-                  Upload as new revision if chapter already exists
-                </span>
-                <span className="text-[11px] text-muted block mt-0.5">
-                  Backs up existing chapter files (e.g. <code>_old_v1</code>), resets chapter to starting stage for planning approval, and increments revision count.
-                </span>
-              </label>
-            </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-muted mb-1">Received / Week Date (Monday)</label>
+                  <input
+                    type="date"
+                    value={weeklyDateInput}
+                    onChange={e => {
+                      const val = e.target.value
+                      setWeeklyDateInput(val)
+                      const fmt = formatWeeklyLabelFromIso(val)
+                      if (fmt) setWeeklyLabel(fmt)
+                      if (val) setWeeklyDueDate(addDaysIso(val, 4))
+                    }}
+                    disabled={addingChapter}
+                    className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-muted mb-1">Week Chapter Name <span className="text-danger">*</span></label>
+                  <input
+                    type="text"
+                    value={weeklyLabel}
+                    onChange={e => setWeeklyLabel(e.target.value)}
+                    placeholder="e.g. 02-Nov-26"
+                    disabled={addingChapter}
+                    className="w-full text-sm font-mono bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-muted mb-1">Copyediting / LE Schedule Due Date</label>
+                  <input
+                    type="date"
+                    value={weeklyDueDate}
+                    onChange={e => setWeeklyDueDate(e.target.value)}
+                    disabled={addingChapter}
+                    className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-muted mb-1">Initial Assignee (Optional)</label>
+                  <select
+                    value={weeklyAssignee}
+                    onChange={e => setWeeklyAssignee(e.target.value)}
+                    disabled={addingChapter}
+                    className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40"
+                  >
+                    <option value="">Yet to Assign (Leave Unassigned)</option>
+                    {users.filter(u => isRoleAllowedForStage(u.role || '', orderedStages[0]?.stage_name, stageRolesMap)).map(u => (
+                      <option key={u.user_name} value={u.user_name}>
+                        {getUserDisplayName(u.user_name, users)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-muted">
+                    {weeklyCategory === 'Misc' ? 'Final Edited DOCX Files (or ZIP)' : 'Input DOCX Files (10–15 articles expected)'}
+                  </label>
+                  {weeklyFiles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setWeeklyFiles([])}
+                      className="text-[11px] text-primary hover:underline"
+                    >
+                      Clear ({weeklyFiles.length})
+                    </button>
+                  )}
+                </div>
+                <UploadZone
+                  accept=".docx,.zip"
+                  multiple
+                  onFiles={files => setWeeklyFiles(prev => [...prev, ...files])}
+                  isUploading={addingChapter}
+                  label={
+                    weeklyFiles.length > 0
+                      ? `${weeklyFiles.length} article file(s) staged`
+                      : weeklyCategory === 'Misc'
+                        ? 'Drag & drop final edited .docx files (or .zip) here'
+                        : 'Drag & drop 10–15 .docx input files (or .zip) here'
+                  }
+                />
+                {weeklyFiles.length > 0 && (
+                  <div className="mt-2 max-h-28 overflow-y-auto border border-border rounded-lg divide-y divide-border text-xs">
+                    {weeklyFiles.map((f, idx) => (
+                      <div key={`${f.name}-${idx}`} className="flex items-center justify-between px-2.5 py-1">
+                        <span className="truncate font-mono">{f.name}</span>
+                        <span className="text-muted ml-2 flex-shrink-0">{Math.max(1, Math.round(f.size / 1024))} KB</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {weeklyCategory === 'Manuscript' && (
+                <label className="flex items-center gap-2 text-xs text-text cursor-pointer select-none pt-1">
+                  <input
+                    type="checkbox"
+                    checked={weeklySendApprovalMail}
+                    onChange={e => setWeeklySendApprovalMail(e.target.checked)}
+                    disabled={addingChapter}
+                    className="h-4 w-4 rounded border-border text-primary"
+                  />
+                  Send Plan Approval mail to workflow Stage Owner(s) &amp; PM
+                </label>
+              )}
+            </>
+          ) : (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-muted mb-1">
+                  {activeTab === 'art' ? 'Art files (.zip)' : activeTab === 'design' ? 'Design file (single or .zip)' : 'Chapters (.zip)'}
+                </label>
+                <UploadZone
+                  accept={
+                    (activeTab === 'art' || activeTab === 'manuscript')
+                      ? '.zip'
+                      : activeTab === 'design'
+                        ? '.zip,.png,.jpg,.jpeg,.gif,.tiff,.webp,.bmp,.pdf,.docx,.doc,.xlsx,.xls,.txt,.indb,.indd'
+                        : '.docx'
+                  }
+                  onFiles={files => setNewChapterFile(files[0] ?? null)}
+                  isUploading={addingChapter}
+                  label={newChapterFile ? newChapterFile.name : undefined}
+                />
+              </div>
+
+              {(activeTab === 'manuscript' || activeTab === 'art') && (
+                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-surface border border-border">
+                  <input
+                    id="allow-revision-checkbox"
+                    type="checkbox"
+                    checked={allowRevision}
+                    onChange={e => setAllowRevision(e.target.checked)}
+                    disabled={addingChapter}
+                    className="mt-0.5 h-4 w-4 rounded border-border text-primary focus:ring-primary/40 cursor-pointer"
+                  />
+                  <label htmlFor="allow-revision-checkbox" className="text-xs cursor-pointer select-none">
+                    <span className="font-semibold text-text block">
+                      Upload as new revision if chapter already exists
+                    </span>
+                    <span className="text-[11px] text-muted block mt-0.5">
+                      Backs up existing chapter files (e.g. <code>_old_v1</code>), resets chapter to starting stage for planning approval, and increments revision count.
+                    </span>
+                  </label>
+                </div>
+              )}
+            </>
           )}
 
           {addChapterError && (
@@ -2943,6 +3421,106 @@ export function ProjectWorkflow() {
         confirmLabel={deletingChapter ? "Deleting..." : "Delete"}
         loading={deletingChapter}
       />
+
+      {/* Weekly Batch Dispatch Email Modal */}
+      <Modal
+        isOpen={dispatchChapter !== null}
+        onClose={() => { if (!sendingDispatch) setDispatchChapter(null) }}
+        title={`Dispatch Weekly Batch — ${dispatchChapter?.chapters ?? ''}`}
+        description="Review recipients and final edited deliverables, then trigger the delivery dispatch email."
+        size="lg"
+        footer={
+          <div className="flex gap-3 justify-end">
+            <button
+              type="button"
+              onClick={() => setDispatchChapter(null)}
+              disabled={sendingDispatch}
+              className="px-4 py-2 text-sm font-medium text-text bg-background border border-border rounded-lg hover:bg-surface transition-colors disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSendDispatch}
+              disabled={sendingDispatch || loadingDispatchPreview || !dispatchTo.trim()}
+              className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50 inline-flex items-center gap-2"
+            >
+              {sendingDispatch && <Spinner size="sm" />}
+              <Mail size={14} />
+              {sendingDispatch ? 'Sending…' : dispatchMarkCompleted ? 'Send Dispatch & Complete' : 'Send Dispatch Email'}
+            </button>
+          </div>
+        }
+      >
+        {loadingDispatchPreview ? (
+          <div className="py-10 flex items-center justify-center"><Spinner size="md" /></div>
+        ) : (
+          <div className="space-y-3 text-sm">
+            <div>
+              <label className="block text-xs font-medium text-muted mb-1">To (comma-separated) <span className="text-danger">*</span></label>
+              <input
+                type="text"
+                value={dispatchTo}
+                onChange={e => setDispatchTo(e.target.value)}
+                placeholder="client@example.com, pm@example.com"
+                className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-muted mb-1">CC (comma-separated)</label>
+              <input
+                type="text"
+                value={dispatchCc}
+                onChange={e => setDispatchCc(e.target.value)}
+                placeholder="lead@example.com"
+                className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-muted mb-1">Subject</label>
+              <input
+                type="text"
+                value={dispatchSubject}
+                onChange={e => setDispatchSubject(e.target.value)}
+                className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-muted mb-1">
+                Final Edited Deliverables ({dispatchEditedFiles.length})
+              </label>
+              {dispatchEditedFiles.length > 0 ? (
+                <div className="max-h-28 overflow-y-auto border border-border rounded-lg p-2 bg-surface text-xs font-mono space-y-0.5">
+                  {dispatchEditedFiles.map(f => <div key={f}>{f}</div>)}
+                </div>
+              ) : (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  No Final Edited files uploaded yet (found {dispatchInputFiles.length} input manuscript file{dispatchInputFiles.length === 1 ? '' : 's'}). You can upload edited files first or still dispatch now.
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-muted mb-1">Dispatch Notes</label>
+              <textarea
+                rows={2}
+                value={dispatchNotes}
+                onChange={e => setDispatchNotes(e.target.value)}
+                placeholder="Optional delivery notes or summary..."
+                className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-text cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={dispatchMarkCompleted}
+                onChange={e => setDispatchMarkCompleted(e.target.checked)}
+                className="h-4 w-4 rounded border-border text-primary"
+              />
+              Mark weekly batch as Completed upon dispatch
+            </label>
+          </div>
+        )}
+      </Modal>
 
 
       {/* Bulk Download & Bulk Upload Modals */}

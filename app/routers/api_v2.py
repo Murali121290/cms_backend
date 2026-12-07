@@ -2166,12 +2166,13 @@ def resolve_track_workflow(
 @router.post("/projects/bootstrap", response_model=schemas_v2.ProjectBootstrapResponse)
 def api_v2_project_bootstrap(
     code: str = Form(...),
-    title: str = Form(...),
+    title: str | None = Form(None),
     client_id: int | None = Form(None),
     client_name: str | None = Form(None),
-    xml_standard: str = Form(...),
+    xml_standard: str = Form("N/A"),
     chapter_count: int | None = Form(None),
     workflow_name: str | None = Form(None),
+    skip_planning: bool = Form(False),
     division_code: str | None = Form(None),
     customer_contact: str | None = Form(None),
     category: str | None = Form(None),
@@ -2235,17 +2236,19 @@ def api_v2_project_bootstrap(
                 message=f"Unknown workflow type: {workflow_name}",
             )
 
+    resolved_title = (title or "").strip() or code.strip()
     try:
         project = project_service.create_project_with_initial_files(
             db,
             code=code,
-            title=title,
+            title=resolved_title,
             client_name=client_name,
-            xml_standard=xml_standard,
+            xml_standard=xml_standard or "N/A",
             chapter_count=chapter_count,
             files=files,
             upload_dir=file_service.UPLOAD_DIR,
             uploaded_by_id=viewer.id,
+            skip_planning=skip_planning,
         )
     except project_service.ProjectBootstrapValidationError as exc:
         logging.error(f"Project bootstrap validation error: {str(exc)}")
@@ -2321,6 +2324,10 @@ def api_v2_project_bootstrap(
     if art_workflow_name:
         track_wfs["art"] = art_workflow_name
     parsed_po_data["track_workflows"] = track_wfs
+
+    if skip_planning:
+        parsed_po_data["skip_planning"] = True
+        parsed_po_data["project_mode"] = "weekly_batch"
 
     if po_file is not None and po_file.filename:
         parsed_po_data["po_filename"] = po_file.filename
@@ -2510,11 +2517,17 @@ def api_v2_project_bootstrap(
         .all()
     )
 
+    redirect_target = (
+        (f"/clients/{project.client_id}/projects/{project.id}" if project.client_id else f"/projects/{project.id}")
+        if skip_planning
+        else f"/projects/{project.id}/planning"
+    )
+
     return schemas_v2.ProjectBootstrapResponse(
         project=_serialize_project_summary(project),
         chapters=[_serialize_chapter_summary(chapter) for chapter in chapters],
         ingested_files=[_serialize_file_record(file_record, viewer=viewer) for file_record in ingested_files],
-        redirect_to=f"/projects/{project.id}/planning",
+        redirect_to=redirect_target,
     )
 
 
@@ -4271,6 +4284,7 @@ def api_v2_cancel_checkout(
 def api_v2_upload_chapter_files(
     project_id: int,
     chapter_id: int,
+    background_tasks: BackgroundTasks,
     category: str = Form(...),
     files: list[UploadFile] = FastAPIFile(...),
     db: Session = Depends(database.get_db),
@@ -4300,6 +4314,40 @@ def api_v2_upload_chapter_files(
             code="PROJECT_OR_CHAPTER_NOT_FOUND",
             message="Project or chapter not found.",
         )
+
+    proj_obj = upload_result["project"]
+    ch_obj = upload_result["chapter"]
+    if (
+        category.strip().lower() == "manuscript"
+        and upload_result["uploaded"]
+        and _is_cgrn_no_schedule_project(proj_obj)
+    ):
+        from app.domains.workflow.models import StageDetail as _StageDetail
+        from app.domains.workflow.api_v1 import _send_planning_approved_email
+        ch_info = db.query(ChapterInfo).filter(
+            ChapterInfo.project == proj_obj.project_code,
+            ChapterInfo.chapters == ch_obj.number,
+        ).first()
+        if ch_info:
+            had_sd = db.query(_StageDetail).filter(
+                _StageDetail.project == proj_obj.project_code,
+                _StageDetail.chapters == ch_info.chapters,
+            ).first() is not None
+            _, _, wf_used = _ensure_workflow_stage_details_for_chapter(
+                db,
+                proj_obj,
+                ch_info,
+                workflow_name=ch_info.workflow or proj_obj.workflow_name,
+                actor_username=viewer.username,
+            )
+            background_tasks.add_task(
+                _send_planning_approved_email,
+                project_code=proj_obj.project_code,
+                workflow_name=wf_used,
+                approval_type="Re-approved" if had_sd else "Approved",
+                operator=viewer.username,
+                chapter_filter=ch_info.chapters,
+            )
 
     return schemas_v2.FileUploadResponse(
         uploaded=[_serialize_upload_result(item, viewer=viewer) for item in upload_result["uploaded"]],
@@ -9516,6 +9564,41 @@ def api_v2_update_chapter(chapter_id: int, payload: ChapterInfoUpdate, db: Sessi
     
     for field, value in update_data.items():
         setattr(chapter, field, value)
+
+    # Sync due_date to active StageDetail row(s) so Workspace/ProjectWorkflow reflect edits immediately
+    if "due_date" in update_data:
+        from app.domains.workflow.models import StageDetail as _StageDetail
+        from app.utils.timezone import get_app_timezone
+        from datetime import time as _time, timezone as _tz
+        sd_q = db.query(_StageDetail).filter(
+            _StageDetail.project == chapter.project,
+            _StageDetail.chapters == chapter.chapters,
+            _StageDetail.stage_status != "Completed",
+        )
+        if chapter.stage_name:
+            sd_q = sd_q.filter(_StageDetail.stage_name == chapter.stage_name)
+        new_due_val = chapter.due_date
+        if new_due_val is not None:
+            if isinstance(new_due_val, datetime):
+                if new_due_val.tzinfo is None:
+                    new_due_val = get_app_timezone().localize(
+                        datetime.combine(new_due_val.date(), _time(23, 59, 59))
+                    ).astimezone(_tz.utc)
+                else:
+                    new_due_val = new_due_val.astimezone(_tz.utc)
+            else:
+                new_due_val = get_app_timezone().localize(
+                    datetime.combine(new_due_val, _time(23, 59, 59))
+                ).astimezone(_tz.utc)
+        for sd_row in sd_q.all():
+            sd_row.planned_end_date = new_due_val
+            if new_due_val and sd_row.planned_start_date:
+                sd_start = sd_row.planned_start_date
+                if sd_start.tzinfo is None:
+                    sd_start = sd_start.replace(tzinfo=_tz.utc)
+                if new_due_val < sd_start:
+                    sd_row.planned_start_date = new_due_val
+
     db.commit()
     db.refresh(chapter)
     return chapter
@@ -9548,6 +9631,7 @@ def api_v2_bulk_update_status(project: str, payload: BulkUpdateStatusPayload, db
 @router.post("/projects/{project_id}/chapters/create-with-manuscript", response_model=ChapterInfoResponse)
 def api_v2_create_chapter_with_manuscript(
     project_id: int,
+    background_tasks: BackgroundTasks,
     number: str = Form(...),
     file: UploadFile = FastAPIFile(...),
     allow_revision: bool = Form(False),
@@ -9677,6 +9761,26 @@ def api_v2_create_chapter_with_manuscript(
 
     db.commit()
     db.refresh(new_chapter)
+    if upload_result["uploaded"] and _is_cgrn_no_schedule_project(project):
+        from app.domains.workflow.api_v1 import _send_planning_approved_email
+        new_chapter.status = "In-progress"
+        _, _, wf_used = _ensure_workflow_stage_details_for_chapter(
+            db,
+            project,
+            new_chapter,
+            workflow_name=new_chapter.workflow or project.workflow_name,
+            actor_username=viewer.username,
+        )
+        db.commit()
+        db.refresh(new_chapter)
+        background_tasks.add_task(
+            _send_planning_approved_email,
+            project_code=project.project_code,
+            workflow_name=wf_used,
+            approval_type="Re-approved" if (existing_chapter and allow_revision) else "Approved",
+            operator=viewer.username,
+            chapter_filter=new_chapter.chapters,
+        )
     return new_chapter
 
 
@@ -9975,6 +10079,845 @@ def api_v2_create_chapters_with_manuscript_zip(
         created=created,
         skipped=[schemas_v2.ChapterZipSkippedItem(**item) for item in skipped],
     )
+
+
+def _normalize_weekly_chapter_label(raw: str) -> str:
+    """Normalize a weekly chapter label; converts YYYY-MM-DD to DD-MMM-YY (e.g. 02-Nov-26)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+        try:
+            dt = datetime.strptime(cleaned, "%Y-%m-%d")
+            return dt.strftime("%d-%b-%y")
+        except ValueError:
+            pass
+    cleaned = re.sub(r"[\\/:*?\"<>|]+", "-", cleaned).strip(" .")
+    return cleaned
+
+
+def _parse_weekly_label_date(raw: str | None):
+    """Best-effort parse of YYYY-MM-DD or DD-MMM-YY/YYYY into a date object."""
+    val = (raw or "").strip()
+    if not val:
+        return None
+    from datetime import date as _date
+    try:
+        return _date.fromisoformat(val[:10])
+    except ValueError:
+        pass
+    for fmt in ("%d-%b-%y", "%d-%b-%Y"):
+        try:
+            return datetime.strptime(val, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _to_app_utc_datetime(d, *, end_of_day: bool = True):
+    """Convert a date into UTC datetime at start or end of day in app timezone."""
+    from datetime import time as _time, timezone as _tz
+    from app.utils.timezone import get_app_timezone
+    app_tz = get_app_timezone()
+    local_dt = datetime.combine(d, _time(23, 59, 59) if end_of_day else _time(9, 0, 0))
+    if hasattr(app_tz, "localize"):
+        return app_tz.localize(local_dt).astimezone(_tz.utc)
+    return local_dt.replace(tzinfo=app_tz).astimezone(_tz.utc)
+
+
+def _parse_weekly_due_datetime(due_str: str | None):
+    """Parse YYYY-MM-DD or ISO date into UTC datetime at 23:59:59 in app timezone."""
+    val = (due_str or "").strip()
+    if not val:
+        return None
+    from datetime import date as _date, timezone as _tz
+    try:
+        d = _date.fromisoformat(val[:10])
+        return _to_app_utc_datetime(d, end_of_day=True)
+    except ValueError:
+        try:
+            dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            return dt.astimezone(_tz.utc) if dt.tzinfo else dt.replace(tzinfo=_tz.utc)
+        except ValueError:
+            return None
+
+
+def _normalize_weekly_category(raw: str | None) -> str | None:
+    val = (raw or "Manuscript").strip().lower()
+    if val in ("", "manuscript", "input", "inputs"):
+        return "Manuscript"
+    if val in ("misc", "final delivery", "final_delivery", "final edited", "final_edited", "edited"):
+        return "Misc"
+    return None
+
+
+def _is_cgrn_no_schedule_project(project: Project) -> bool:
+    fd = getattr(project, "file_details", None) or {}
+    if isinstance(fd, dict) and (fd.get("skip_planning") or fd.get("project_mode") == "weekly_batch"):
+        return True
+    div = (getattr(project, "division_code", None) or "").upper()
+    cname = (getattr(project, "client_name", None) or "").lower()
+    pcode = (getattr(project, "project_code", None) or getattr(project, "code", None) or "").upper()
+    return "CGRN" in div or "common ground" in cname or "CGRN" in pcode
+
+
+def _ordered_workflow_stage_names(db: Session, workflow_name: str | None) -> list[str]:
+    from app.domains.workflow.models import WorkflowMaster as _WorkflowMaster
+    wf = (workflow_name or "").strip() or "Language Editing Only"
+    rows = db.query(_WorkflowMaster).filter(_WorkflowMaster.workflow_name == wf).order_by(_WorkflowMaster.id.asc()).all()
+    if not rows:
+        return ["Language Editing"]
+    by_name = {r.stage_name: r for r in rows}
+    first = next((r for r in rows if not (r.previous_stage or "").strip()), rows[0])
+    ordered: list[str] = []
+    seen: set[str] = set()
+    curr = first
+    while curr and curr.stage_name not in seen:
+        ordered.append(curr.stage_name)
+        seen.add(curr.stage_name)
+        curr = by_name.get(curr.next_stage) if curr.next_stage else None
+    for r in rows:
+        if r.stage_name not in seen:
+            ordered.append(r.stage_name)
+            seen.add(r.stage_name)
+    return ordered
+
+
+def _ensure_workflow_stage_details_for_chapter(
+    db: Session,
+    project: Project,
+    chapter: ChapterInfo,
+    *,
+    workflow_name: str | None = None,
+    received_utc: datetime | None = None,
+    due_utc: datetime | None = None,
+    explicit_due_update: bool = False,
+    actor_username: str = "system",
+    clean_assignee: str | None = None,
+    clean_qa: str | None = None,
+):
+    """Ensure StageDetail rows exist in topological workflow order for every stage in resolved_wf."""
+    from datetime import timedelta as _td, timezone as _tz
+    from app.domains.workflow import custody as _custody
+    from app.domains.workflow.models import StageDetail as _StageDetail, StageMaster as _StageMaster
+
+    resolved_wf = (workflow_name or "").strip() or chapter.workflow or project.workflow_name or "Language Editing Only"
+    ordered_stages = _ordered_workflow_stage_names(db, resolved_wf)
+    first_stage = ordered_stages[0]
+
+    now_utc = datetime.now(_tz.utc)
+    base_start = received_utc or now_utc
+    if base_start.tzinfo is None:
+        base_start = base_start.replace(tzinfo=_tz.utc)
+
+    overall_due = due_utc or chapter.due_date
+    if overall_due and overall_due.tzinfo is None:
+        overall_due = overall_due.replace(tzinfo=_tz.utc)
+
+    if not chapter.stage_name:
+        chapter.stage_name = first_stage
+    if not chapter.workflow:
+        chapter.workflow = resolved_wf
+
+    stage_slas = {
+        sm.stage_name: max(1, int(sm.sla_level1)) if sm.sla_level1 else 1
+        for sm in db.query(_StageMaster).filter(_StageMaster.stage_name.in_(ordered_stages)).all()
+    }
+
+    existing_rows = {
+        r.stage_name: r
+        for r in db.query(_StageDetail).filter(
+            _StageDetail.project == project.project_code,
+            _StageDetail.chapters == chapter.chapters,
+        ).all()
+    }
+
+    created_or_loaded: list[_StageDetail] = []
+    cur_start = base_start
+    total_stages = len(ordered_stages)
+    for idx, st_name in enumerate(ordered_stages):
+        sla_days = stage_slas.get(st_name, 1)
+        is_last = idx == total_stages - 1
+        if total_stages == 1:
+            st_end = overall_due or (cur_start + _td(days=sla_days))
+            st_start = min(cur_start, st_end) if overall_due else cur_start
+        else:
+            if is_last and overall_due is not None:
+                st_end = max(cur_start, overall_due)
+            elif overall_due is not None:
+                cand_end = cur_start + _td(days=sla_days)
+                st_end = min(overall_due, cand_end)
+                if st_end < cur_start:
+                    st_end = cur_start
+            else:
+                st_end = cur_start + _td(days=sla_days)
+            st_start = cur_start
+
+        sd_row = existing_rows.get(st_name)
+        if not sd_row:
+            is_first = idx == 0
+            row_assignee = clean_assignee if is_first else None
+            row_qa = clean_qa if is_first else None
+            initial_custody = _custody.IN_PROGRESS if row_assignee else _custody.UNASSIGNED
+            sd_row = _StageDetail(
+                client=project.division_code or "",
+                project=project.project_code,
+                chapters=chapter.chapters,
+                project_manager_name=project.project_manager,
+                assignee_name=row_assignee,
+                qa_assignee=row_qa,
+                planned_start_date=st_start,
+                planned_end_date=st_end if (is_last or overall_due is not None or total_stages > 1) else overall_due,
+                actual_start_date=now_utc if row_assignee else None,
+                stage_name=st_name,
+                workflow=resolved_wf,
+                complexity_level=getattr(project, "composition", None) or "Medium",
+                stage_level=idx + 1,
+                stage_status="In-progress",
+                custody_status=initial_custody,
+                assigned_by=actor_username if row_assignee else None,
+                priority=getattr(project, "priority", None) or "Normal",
+                history=[],
+            )
+            _custody.record_event(
+                sd_row,
+                "assign" if row_assignee else "arrived",
+                actor_username,
+                to_status=initial_custody,
+                extra={"assignee": row_assignee, "week_label": chapter.chapters},
+                at=now_utc,
+            )
+            db.add(sd_row)
+        elif idx == 0:
+            if explicit_due_update and overall_due is not None:
+                sd_row.planned_end_date = overall_due
+                if sd_row.planned_start_date:
+                    sd_s = sd_row.planned_start_date if sd_row.planned_start_date.tzinfo else sd_row.planned_start_date.replace(tzinfo=_tz.utc)
+                    if overall_due < sd_s:
+                        sd_row.planned_start_date = overall_due
+            if clean_assignee is not None:
+                before_c = _custody.effective_custody(sd_row)
+                sd_row.assignee_name = clean_assignee
+                if not sd_row.actual_start_date:
+                    sd_row.actual_start_date = now_utc
+                if before_c == _custody.UNASSIGNED:
+                    _custody.set_status(sd_row, _custody.IN_PROGRESS)
+                _custody.record_event(
+                    sd_row,
+                    "assign",
+                    actor_username,
+                    from_status=before_c,
+                    to_status=_custody.effective_custody(sd_row),
+                    extra={"assignee": clean_assignee},
+                    at=now_utc,
+                )
+            if clean_qa is not None:
+                sd_row.qa_assignee = clean_qa
+        elif is_last and explicit_due_update and overall_due is not None:
+            sd_row.planned_end_date = overall_due
+            if sd_row.planned_start_date:
+                sd_s = sd_row.planned_start_date if sd_row.planned_start_date.tzinfo else sd_row.planned_start_date.replace(tzinfo=_tz.utc)
+                if overall_due < sd_s:
+                    sd_row.planned_start_date = overall_due
+
+        created_or_loaded.append(sd_row)
+        cur_start = st_end
+
+    db.commit()
+    for r in created_or_loaded:
+        db.refresh(r)
+    return created_or_loaded[0], created_or_loaded, resolved_wf
+
+
+@router.post("/projects/{project_id}/chapters/weekly-batch")
+def api_v2_create_weekly_batch_chapter(
+    project_id: int,
+    background_tasks: BackgroundTasks,
+    week_label: str = Form(...),
+    due_date: str | None = Form(None),
+    received_date: str | None = Form(None),
+    category: str | None = Form("Manuscript"),
+    assignee: str | None = Form(None),
+    qa_assignee: str | None = Form(None),
+    workflow_name: str | None = Form(None),
+    send_approval_mail: bool = Form(True),
+    files: List[UploadFile] = FastAPIFile(default=[]),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Create or append to a weekly chapter (e.g. 02-Nov-26), auto-generate workflow StageDetail
+    schedules without ProjectPlanningPage, upload multiple .docx (or .zip) files into
+    Manuscript (input) or Misc (Final Edited), and send Book-style Plan Approval mail on MSS upload."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    norm_label = _normalize_weekly_chapter_label(week_label)
+    if not norm_label or norm_label in (".", ".."):
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_WEEK_LABEL",
+            message="Week chapter label is required (e.g. 02-Nov-26).",
+        )
+
+    target_category = _normalize_weekly_category(category)
+    if not target_category:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_CATEGORY",
+            message="Category must be Manuscript (input) or Misc (final edited).",
+        )
+
+    parsed_due_utc = _parse_weekly_due_datetime(due_date)
+    if due_date and due_date.strip() and parsed_due_utc is None:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_DUE_DATE",
+            message="Due date must be in YYYY-MM-DD or ISO format.",
+        )
+
+    parsed_received_date = _parse_weekly_label_date(received_date)
+    if received_date and received_date.strip() and parsed_received_date is None:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_RECEIVED_DATE",
+            message="Received date must be in YYYY-MM-DD or DD-MMM-YY format.",
+        )
+    if parsed_received_date is None:
+        parsed_received_date = _parse_weekly_label_date(norm_label)
+
+    from app.domains.workflow import custody as _custody, stage_service as _stage_service
+    from app.domains.workflow.models import StageDetail as _StageDetail
+    from datetime import timedelta as _td, timezone as _tz
+
+    now_utc = datetime.now(_tz.utc)
+    received_utc = _to_app_utc_datetime(parsed_received_date, end_of_day=False) if parsed_received_date else now_utc
+    if parsed_due_utc is None and parsed_received_date is not None and not (due_date and due_date.strip()):
+        # Default weekly SLA: Monday received -> Friday delivery (+4 days) when due_date is omitted on initial batch creation
+        auto_due_utc = _to_app_utc_datetime(parsed_received_date + _td(days=4), end_of_day=True)
+    else:
+        auto_due_utc = parsed_due_utc
+
+    resolved_wf = (workflow_name or "").strip() or project.workflow_name or "Language Editing Only"
+    ordered_stage_names = _ordered_workflow_stage_names(db, resolved_wf)
+    stage_name = ordered_stage_names[0]
+
+    # Validate optional assignee / qa_assignee against the starting stage
+    clean_assignee = (assignee or "").strip() or None
+    clean_qa = (qa_assignee or "").strip() or None
+    if clean_assignee:
+        person = _stage_service.validate_assignee(db, clean_assignee)
+        _stage_service.ensure_role_allowed(db, person, stage_name)
+    if clean_qa:
+        qa_person = _stage_service.validate_assignee(db, clean_qa)
+        _stage_service.ensure_role_allowed(db, qa_person, stage_name)
+
+    existing_ch = db.query(ChapterInfo).filter(
+        ChapterInfo.project == project.project_code,
+        ChapterInfo.chapters == norm_label,
+    ).first()
+    created_new_chapter = existing_ch is None
+
+    if existing_ch:
+        chapter = existing_ch
+        if parsed_due_utc is not None:
+            chapter.due_date = parsed_due_utc
+        if clean_assignee is not None:
+            chapter.current_assignee_name = clean_assignee
+        if not chapter.stage_name:
+            chapter.stage_name = stage_name
+        if not chapter.workflow:
+            chapter.workflow = resolved_wf
+        db.commit()
+        db.refresh(chapter)
+    else:
+        chapter = chapter_service.create_chapter(
+            db,
+            project_id=project_id,
+            number=norm_label,
+            title=norm_label,
+            upload_dir=file_service.UPLOAD_DIR,
+            status="In-progress",
+            workflow_name=resolved_wf,
+        )["chapter"]
+        chapter.stage_name = stage_name
+        chapter.workflow = resolved_wf
+        if auto_due_utc is not None:
+            chapter.due_date = auto_due_utc
+        if clean_assignee is not None:
+            chapter.current_assignee_name = clean_assignee
+        db.commit()
+        db.refresh(chapter)
+
+    had_existing_sd = db.query(_StageDetail).filter(
+        _StageDetail.project == project.project_code,
+        _StageDetail.chapters == norm_label,
+    ).first() is not None
+
+    sd, all_sds, resolved_wf = _ensure_workflow_stage_details_for_chapter(
+        db,
+        project,
+        chapter,
+        workflow_name=resolved_wf,
+        received_utc=received_utc,
+        due_utc=parsed_due_utc if had_existing_sd else auto_due_utc,
+        explicit_due_update=parsed_due_utc is not None,
+        actor_username=viewer.username,
+        clean_assignee=clean_assignee,
+        clean_qa=clean_qa,
+    )
+
+    # Unpack any uploaded ZIPs into individual .docx UploadFiles, or pass direct .docx files through
+    temp_dir = tempfile.mkdtemp()
+    file_handles: list = []
+    staged_uploads: list[UploadFile] = []
+    skipped_items: list[dict] = []
+
+    try:
+        for upload in files or []:
+            fname = os.path.basename(upload.filename or "").strip()
+            if not fname or fname.startswith("."):
+                continue
+            if fname.lower().endswith(".zip"):
+                zip_tmp = os.path.join(temp_dir, fname)
+                with open(zip_tmp, "wb") as zbuf:
+                    shutil.copyfileobj(upload.file, zbuf)
+                try:
+                    with zipfile.ZipFile(zip_tmp, "r") as zf:
+                        for idx, member in enumerate(zf.namelist()):
+                            m_name = os.path.basename(member)
+                            if not m_name or member.endswith("/") or "__MACOSX" in member or m_name.startswith("."):
+                                continue
+                            if not m_name.lower().endswith(".docx"):
+                                skipped_items.append({"filename": m_name, "code": "UNSUPPORTED_TYPE", "message": "Only .docx files are supported."})
+                                continue
+                            out_path = os.path.join(temp_dir, f"{idx}_{m_name}")
+                            with zf.open(member) as src, open(out_path, "wb") as dst:
+                                shutil.copyfileobj(src, dst)
+                            fh = open(out_path, "rb")
+                            file_handles.append(fh)
+                            staged_uploads.append(UploadFile(filename=m_name, file=fh))
+                except zipfile.BadZipFile:
+                    skipped_items.append({"filename": fname, "code": "INVALID_ZIP", "message": "Invalid ZIP archive."})
+            elif fname.lower().endswith(".docx"):
+                staged_uploads.append(upload)
+            else:
+                skipped_items.append({"filename": fname, "code": "UNSUPPORTED_TYPE", "message": "Only .docx or .zip files are supported."})
+
+        uploaded_records = []
+        if staged_uploads:
+            up_res = file_service.upload_chapter_files(
+                db,
+                project_id=project_id,
+                chapter_id=chapter.id,
+                category=target_category,
+                files=staged_uploads,
+                actor_user_id=viewer.id,
+                upload_dir=file_service.UPLOAD_DIR,
+            )
+            uploaded_records = [_serialize_upload_result(item, viewer=viewer) for item in up_res["uploaded"]]
+            skipped_items.extend(up_res["skipped"])
+    finally:
+        for fh in file_handles:
+            try:
+                fh.close()
+            except Exception:
+                pass
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+    # Best-effort total word/page count across all Manuscript files in this week chapter
+    total_words = 0
+    total_pages = 0
+    has_word_metrics = False
+    has_page_metrics = False
+    for db_file in db.query(models.File).filter(models.File.chapter_id == chapter.id, models.File.category == "Manuscript").all():
+        fpath = db_file.path
+        if fpath and os.path.isfile(fpath) and fpath.lower().endswith(".docx"):
+            try:
+                import docx as _docx
+                d = _docx.Document(fpath)
+                total_words += sum(len(p.text.split()) for p in d.paragraphs)
+                has_word_metrics = True
+            except Exception:
+                pass
+            try:
+                from lxml import etree as _ET
+                _NS = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
+                with zipfile.ZipFile(fpath) as _z:
+                    if "docProps/app.xml" in _z.namelist():
+                        with _z.open("docProps/app.xml") as _f:
+                            _tree = _ET.parse(_f)
+                            _pages_el = _tree.find(f"{{{_NS}}}Pages")
+                            if _pages_el is not None and _pages_el.text:
+                                total_pages += int(_pages_el.text)
+                                has_page_metrics = True
+            except Exception:
+                pass
+
+    if has_word_metrics:
+        chapter.word_count = total_words
+    if has_page_metrics:
+        chapter.manuscript_pages = total_pages
+        project.manuscript_pages = sum(
+            ci.manuscript_pages or 0
+            for ci in db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all()
+        )
+    chapter_service.sync_project_chapter_count(db, project)
+    db.commit()
+    db.refresh(chapter)
+    db.refresh(sd)
+
+    stage_owner = _stage_service.resolve_stage_owner_by_designation(
+        db, stage_name, project_code=project.project_code, client_identifier=project.division_code
+    )
+    input_count = db.query(models.File).filter(models.File.chapter_id == chapter.id, models.File.category == "Manuscript").count()
+    final_edited_count = db.query(models.File).filter(models.File.chapter_id == chapter.id, models.File.category == "Misc").count()
+
+    approval_mail_queued = False
+    if target_category == "Manuscript" and send_approval_mail and (uploaded_records or created_new_chapter):
+        from app.domains.workflow.api_v1 import _send_planning_approved_email
+        background_tasks.add_task(
+            _send_planning_approved_email,
+            project_code=project.project_code,
+            workflow_name=resolved_wf,
+            approval_type="Approved" if created_new_chapter else "Re-approved",
+            operator=viewer.username,
+            chapter_filter=norm_label,
+        )
+        approval_mail_queued = True
+
+    return {
+        "status": "ok",
+        "chapter": ChapterInfoResponse.model_validate(chapter).model_dump(),
+        "task_id": sd.id,
+        "custody_status": _custody.effective_custody(sd),
+        "stage_owner": stage_owner.username if stage_owner else None,
+        "stages_initialized": [r.stage_name for r in all_sds],
+        "approval_mail_queued": approval_mail_queued,
+        "category": target_category,
+        "input_count": input_count,
+        "final_edited_count": final_edited_count,
+        "schedule": {
+            "stage_name": stage_name,
+            "start_date": sd.planned_start_date.isoformat() if sd.planned_start_date else None,
+            "due_date": sd.planned_end_date.isoformat() if sd.planned_end_date else None,
+        },
+        "uploaded": uploaded_records,
+        "skipped": skipped_items,
+    }
+
+
+class ManualPlanApprovalEmailPayload(BaseModel):
+    chapter_label: str | None = None
+    reason: str | None = None
+
+
+@router.post("/projects/{project_id}/send-plan-approval-email")
+def api_v2_send_plan_approval_email(
+    project_id: int,
+    background_tasks: BackgroundTasks,
+    payload: ManualPlanApprovalEmailPayload | None = Body(default=None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Trigger the Book-style Plan Approval email to workflow Stage Owners for a CGRN / No-Schedule project."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    ch_label = (payload.chapter_label or "").strip() if payload else ""
+    reason = (payload.reason or "").strip() if payload else ""
+    wf_used = project.workflow_name or "Language Editing Only"
+
+    if ch_label:
+        ch = db.query(ChapterInfo).filter(
+            ChapterInfo.project == project.project_code,
+            ChapterInfo.chapters == ch_label,
+        ).first()
+        if ch:
+            _, _, wf_used = _ensure_workflow_stage_details_for_chapter(
+                db, project, ch, workflow_name=ch.workflow or wf_used, actor_username=viewer.username
+            )
+    else:
+        for ch in db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all():
+            if (ch.chapters or "").strip().lower() in ("design", "ce support"):
+                continue
+            _, _, wf_used = _ensure_workflow_stage_details_for_chapter(
+                db, project, ch, workflow_name=ch.workflow or wf_used, actor_username=viewer.username
+            )
+
+    from app.domains.workflow.api_v1 import _send_planning_approved_email
+    background_tasks.add_task(
+        _send_planning_approved_email,
+        project_code=project.project_code,
+        workflow_name=wf_used,
+        approval_type="Re-approved" if reason else "Approved",
+        reason=reason or None,
+        operator=viewer.username,
+        chapter_filter=ch_label or None,
+    )
+    return {
+        "status": "ok",
+        "project_code": project.project_code,
+        "workflow_name": wf_used,
+        "chapter_filter": ch_label or None,
+        "message": "Plan approval notification queued for workflow stage owners.",
+    }
+
+
+def _resolve_weekly_dispatch_context(db: Session, project: Project, chapter: ChapterInfo):
+    from app.domains.clients.models import Client as _Client
+    from app.domains.workflow import stage_service as _stage_service
+    from app.domains.workflow.models import StageDetail as _StageDetail, StageMaster as _StageMaster
+
+    stage_name = chapter.stage_name or "Language Editing"
+    sd = db.query(_StageDetail).filter(
+        _StageDetail.project == project.project_code,
+        _StageDetail.chapters == chapter.chapters,
+        _StageDetail.stage_name == stage_name,
+    ).first()
+    if not sd:
+        sd = db.query(_StageDetail).filter(
+            _StageDetail.project == project.project_code,
+            _StageDetail.chapters == chapter.chapters,
+        ).order_by(_StageDetail.id.asc()).first()
+        if sd:
+            stage_name = sd.stage_name
+
+    to_candidates: list[str] = []
+    cc_candidates: list[str] = []
+
+    if getattr(project, "customer_contact", None) and "@" in str(project.customer_contact):
+        to_candidates.append(str(project.customer_contact).strip())
+
+    client_row = None
+    if getattr(project, "client_id", None):
+        client_row = db.query(_Client).filter(_Client.id == project.client_id).first()
+    elif getattr(project, "division_code", None):
+        client_row = db.query(_Client).filter(_Client.division == project.division_code).first()
+    if client_row and getattr(client_row, "email", None) and "@" in client_row.email:
+        to_candidates.append(client_row.email.strip())
+
+    if getattr(project, "project_manager", None):
+        pm_user = db.query(models.User).filter(models.User.username == project.project_manager).first()
+        if pm_user and pm_user.email and "@" in pm_user.email:
+            to_candidates.append(pm_user.email.strip())
+
+    owner = _stage_service.resolve_stage_owner_by_designation(
+        db, stage_name, project_code=project.project_code, client_identifier=project.division_code
+    )
+    if owner and owner.email and "@" in owner.email:
+        cc_candidates.append(owner.email.strip())
+
+    st_master = db.query(_StageMaster).filter(_StageMaster.stage_name == stage_name).first()
+    if st_master and st_master.group_email and "@" in st_master.group_email:
+        cc_candidates.append(st_master.group_email.strip())
+
+    dedup_to = list(dict.fromkeys(e for e in to_candidates if e))
+    dedup_cc = [e for e in dict.fromkeys(e for e in cc_candidates if e) if e not in dedup_to]
+
+    edited_files = [
+        f.filename
+        for f in db.query(models.File)
+        .filter(models.File.chapter_id == chapter.id, models.File.category == "Misc")
+        .order_by(models.File.filename.asc())
+        .all()
+    ]
+    input_files = [
+        f.filename
+        for f in db.query(models.File)
+        .filter(models.File.chapter_id == chapter.id, models.File.category == "Manuscript")
+        .order_by(models.File.filename.asc())
+        .all()
+    ]
+
+    return {
+        "sd": sd,
+        "stage_name": stage_name,
+        "to_emails": dedup_to,
+        "cc_emails": dedup_cc,
+        "edited_files": edited_files,
+        "input_files": input_files,
+    }
+
+
+@router.get("/projects/{project_id}/chapters/{chapter_id}/dispatch-email-preview")
+def api_v2_weekly_dispatch_email_preview(
+    project_id: int,
+    chapter_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    chapter = db.query(ChapterInfo).filter(
+        ChapterInfo.id == chapter_id,
+        ChapterInfo.project == project.project_code,
+    ).first()
+    if not chapter:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="CHAPTER_NOT_FOUND", message="Chapter not found.")
+
+    ctx = _resolve_weekly_dispatch_context(db, project, chapter)
+    default_subject = f"[{project.project_code}] Weekly Batch {chapter.chapters} — Delivery Dispatch"
+    return {
+        "status": "ok",
+        "project_code": project.project_code,
+        "client_name": project.client_name,
+        "week_label": chapter.chapters,
+        "stage_name": ctx["stage_name"],
+        "to_emails": ctx["to_emails"],
+        "cc_emails": ctx["cc_emails"],
+        "subject": default_subject,
+        "edited_files": ctx["edited_files"],
+        "input_files": ctx["input_files"],
+    }
+
+
+class WeeklyDispatchEmailPayload(BaseModel):
+    to_emails: list[str]
+    cc_emails: list[str] = []
+    subject: str | None = None
+    notes: str | None = None
+    mark_completed: bool = True
+
+
+@router.post("/projects/{project_id}/chapters/{chapter_id}/dispatch-email")
+def api_v2_weekly_dispatch_email(
+    project_id: int,
+    chapter_id: int,
+    payload: WeeklyDispatchEmailPayload,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Send final delivery dispatch email for a weekly batch and optionally mark it Completed."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    chapter = db.query(ChapterInfo).filter(
+        ChapterInfo.id == chapter_id,
+        ChapterInfo.project == project.project_code,
+    ).first()
+    if not chapter:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="CHAPTER_NOT_FOUND", message="Chapter not found.")
+
+    valid_to = [e.strip() for e in (payload.to_emails or []) if e and "@" in e]
+    valid_cc = [e.strip() for e in (payload.cc_emails or []) if e and "@" in e]
+    if not valid_to:
+        return _error_response(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            code="RECIPIENT_REQUIRED",
+            message="At least one valid recipient email (To) is required to trigger dispatch.",
+        )
+
+    from app.domains.notifications.email_service import send_email
+    from app.domains.workflow import custody as _custody
+    from html import escape
+    from datetime import timezone as _tz
+
+    ctx = _resolve_weekly_dispatch_context(db, project, chapter)
+    deliverables = ctx["edited_files"] or ctx["input_files"]
+    subject = (payload.subject or "").strip() or f"[{project.project_code}] Weekly Batch {chapter.chapters} — Delivery Dispatch"
+    notes_clean = (payload.notes or "").strip()
+    now_utc = datetime.now(_tz.utc)
+
+    files_text = "\n".join(f"  - {name}" for name in deliverables) if deliverables else "  (No files attached/listed)"
+    text_body = (
+        f"Hello,\n\n"
+        f"Weekly batch {chapter.chapters} for project {project.project_code} ({project.client_name or ''}) is ready for delivery.\n\n"
+        f"Stage: {ctx['stage_name']}\n"
+        f"Final Edited Articles ({len(ctx['edited_files'])}):\n{files_text}\n"
+        + (f"\nDispatch Notes:\n{notes_clean}\n" if notes_clean else "")
+        + "\nRegards,\nS4C Ninja Inkflow"
+    )
+    files_html = (
+        "<ul>" + "".join(f"<li>{escape(name)}</li>" for name in deliverables) + "</ul>"
+        if deliverables
+        else "<p><em>No files listed</em></p>"
+    )
+    html_body = (
+        "<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#111827'>"
+        "<p>Hello,</p>"
+        f"<p>Weekly batch <strong>{escape(chapter.chapters)}</strong> for project "
+        f"<strong>{escape(project.project_code)}</strong> ({escape(project.client_name or '')}) is ready for delivery.</p>"
+        f"<p><strong>Stage:</strong> {escape(ctx['stage_name'])}<br>"
+        f"<strong>Final Edited Articles:</strong> {len(ctx['edited_files'])}</p>"
+        f"{files_html}"
+        + (f"<p><strong>Dispatch Notes:</strong><br>{escape(notes_clean)}</p>" if notes_clean else "")
+        + "<p>Regards,<br>S4C Ninja Inkflow</p></div>"
+    )
+
+    send_email(
+        to_email=", ".join(valid_to),
+        subject=subject,
+        text_body=text_body,
+        html_body=html_body,
+        cc_emails=valid_cc or None,
+    )
+
+    sd = ctx["sd"]
+    custody_state = None
+    stage_status = None
+    if sd:
+        before_c = _custody.effective_custody(sd)
+        if payload.mark_completed:
+            sd.stage_status = "Completed"
+            sd.custody_status = _custody.TRANSITIONED
+            sd.actual_end_date = now_utc
+            chapter.status = "complete"
+            chapter.current_assignee_name = None
+        _custody.record_event(
+            sd,
+            "dispatch_email",
+            viewer.username,
+            from_status=before_c,
+            to_status=_custody.effective_custody(sd),
+            notes=notes_clean or None,
+            extra={
+                "to": valid_to,
+                "cc": valid_cc,
+                "subject": subject,
+                "final_edited_count": len(ctx["edited_files"]),
+            },
+            at=now_utc,
+        )
+        custody_state = _custody.effective_custody(sd)
+        stage_status = sd.stage_status
+    elif payload.mark_completed:
+        chapter.status = "complete"
+        chapter.current_assignee_name = None
+
+    db.commit()
+    db.refresh(chapter)
+
+    return {
+        "status": "ok",
+        "sent_to": valid_to,
+        "cc": valid_cc,
+        "subject": subject,
+        "final_edited_count": len(ctx["edited_files"]),
+        "custody_status": custody_state,
+        "stage_status": stage_status,
+        "chapter": ChapterInfoResponse.model_validate(chapter).model_dump(),
+    }
 
 
 @router.post("/projects/{project_id}/chapters/create-with-art-zip", response_model=schemas_v2.ChapterZipUploadResponse)

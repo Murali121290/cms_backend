@@ -413,9 +413,6 @@ export function LanguageReviewPage() {
     () => (commentsQuery.data ?? []).filter((c) => !c.parent_uuid),
     [commentsQuery.data]
   )
-  const fetchComments = useCallback(() => {
-    void commentsQuery.refetch()
-  }, [commentsQuery.refetch])
 
   const handleCreateComment = async (customText?: string) => {
     const textToPost = customText || newCommentText
@@ -578,11 +575,11 @@ export function LanguageReviewPage() {
     }
   }, [parsedProjectId])
 
+  // Comments load through useCommentsQuery on mount; no explicit refetch here.
   useEffect(() => {
     initJob()
     loadRulesConfig()
-    fetchComments()
-  }, [initJob, loadRulesConfig, fetchComments])
+  }, [initJob, loadRulesConfig])
 
   // Scroll active finding card into view when selectedFindingId changes
   useEffect(() => {
@@ -3001,13 +2998,10 @@ export function LanguageReviewPage() {
         </div>
       </header>
 
-      {/* ══ SPLIT SCREEN WORKSPACE ═════════════════════════════════════════════ */}
-      {loading ? (
-        <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-500 bg-slate-50">
-          <Loader2 className="animate-spin text-violet-600" size={32} />
-          <p className="text-sm font-medium">{loadingMessage}</p>
-        </div>
-      ) : (
+      {/* ══ SPLIT SCREEN WORKSPACE ═════════════════════════════════════════════
+          The manuscript renders as soon as its XHTML arrives; the language
+          analysis (``loading``) only gates the findings list in the sidebar. */}
+      {(
         <div className="flex-1 flex overflow-hidden">
           
           {/* ── LEFT SIDE: WYSIWYG MANUSCRIPT CANVAS (FULL WIDTH) ── */}
@@ -3457,7 +3451,15 @@ export function LanguageReviewPage() {
                   onBack={closeIgnoredPanel}
                 />
               ) : activeRightTab !== 'rules' ? (
-                activeCategoryFindings.length === 0 ? (
+                loading ? (
+                  <div
+                    data-testid="findings-loading"
+                    className="py-12 flex flex-col items-center gap-2 text-center text-slate-500 text-xs"
+                  >
+                    <Loader2 className="animate-spin text-violet-600" size={20} />
+                    <span className="font-medium">{loadingMessage}</span>
+                  </div>
+                ) : activeCategoryFindings.length === 0 ? (
                   <div className="py-12 text-center text-slate-400 text-xs">
                     No suggestions found in this category.
                   </div>

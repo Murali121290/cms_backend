@@ -404,6 +404,41 @@ def resolve_stage_owner_by_designation(db: Session, stage_name: str, project_cod
     return users[0]
 
 
+def resolve_stage_owners_by_designation(db: Session, stage_name: Optional[str], *,
+                                        project_code: Optional[str] = None,
+                                        client_identifier: Optional[str] = None) -> list[User]:
+    """Return all active Users owning this stage (matching StageMaster.owner_designation against User.role or additional_roles)."""
+    from app.domains.workflow import access
+
+    if not stage_name:
+        return []
+    stage_rec = db.execute(select(StageMaster).where(StageMaster.stage_name == stage_name)).scalars().first()
+    if not stage_rec or not (stage_rec.owner_designation or "").strip():
+        return []
+    want = access._owner_key(stage_rec.owner_designation.strip())
+
+    if access.owner_is_project_pm(stage_rec):
+        pm_names = access.project_pm_usernames(db, project_code)
+        if not pm_names:
+            return []
+        return list(
+            db.execute(
+                select(User).where(User.username.in_(pm_names), User.active_status == True).order_by(User.id)  # noqa: E712
+            ).scalars().all()
+        )
+
+    matched: list[User] = []
+    for u in db.execute(select(User).where(User.active_status == True).order_by(User.id)).scalars().all():  # noqa: E712
+        role_keys = {access._owner_key(u.role)}
+        extra = getattr(u, "additional_roles", None)
+        if isinstance(extra, list):
+            role_keys.update(access._owner_key(r) for r in extra if isinstance(r, str))
+        role_keys.discard("")
+        if want in role_keys:
+            matched.append(u)
+    return matched
+
+
 # ── assignment ────────────────────────────────────────────────────────────────
 
 def _sync_custody_on_assign(sd: StageDetail, old_assignee: Optional[str], new_assignee: Optional[str], actor: Optional[str],

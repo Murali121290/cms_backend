@@ -297,6 +297,17 @@ export const projectsApi = {
     const r = await api.get<BulkFilesSummaryResponse>(`/projects/${projectId}/bulk-files-summary`)
     return r.data
   },
+
+  sendPlanApprovalEmail: async (
+    projectId: number,
+    payload?: { chapter_label?: string | null; reason?: string | null },
+  ): Promise<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string }> => {
+    const r = await api.post<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string }>(
+      `/projects/${projectId}/send-plan-approval-email`,
+      payload ?? {},
+    )
+    return r.data
+  },
 }
 
 export interface ChapterFileSummary {

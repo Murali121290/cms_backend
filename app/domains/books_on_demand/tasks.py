@@ -4,15 +4,61 @@ import os
 import re
 import csv
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 from sqlalchemy import func
 
-KOLKATA_TZ = ZoneInfo("Asia/Kolkata")
 from app.core.celery_app import celery_app
 from app.database import SessionLocal
+from app.domains.books_on_demand.config import (
+    BOD_BOOK_STEM_SUFFIX,
+    BOD_COVER_EXTENSIONS,
+    BOD_COVER_STEM_SUFFIX,
+    BOD_CSV_DELIMITERS,
+    BOD_CSV_EXTENSIONS,
+    BOD_CSV_FIELD_PATTERNS,
+    BOD_CSV_STRING_FIELDS,
+    BOD_DAILY_SUMMARY_SKIP_WEEKDAY,
+    BOD_DAILY_SUMMARY_WINDOW_MINUTES,
+    BOD_DEFAULT_ANALYSIS_STAGE,
+    BOD_DEFAULT_INITIAL_STAGE,
+    BOD_DEFAULT_JOB_STATUS,
+    BOD_DEFAULT_STAGES_CSV,
+    BOD_DEFAULT_STORED_CSV_SOURCE,
+    BOD_DEFAULT_UPLOAD_FOLDER,
+    BOD_DUE_DAYS_IMAGE,
+    BOD_DUE_DAYS_TEXT,
+    BOD_EMPTY_LANGUAGE_SENTINEL,
+    BOD_FTP_DEFAULT_DIR,
+    BOD_FTP_DEFAULT_PORT,
+    BOD_FTP_DEFAULT_TIMEOUT,
+    BOD_FTP_DEFAULT_TIMEZONE,
+    BOD_FTP_STATE_FILENAME,
+    BOD_INPUT_DATE_FORMAT,
+    BOD_LANGUAGE_CODE_MAP,
+    BOD_PDF_EXTENSIONS,
+    BOD_PDF_SAMPLE_PAGES,
+    BOD_PDF_TYPE_IMAGE,
+    BOD_PDF_TYPE_TEXT,
+    BOD_PRIORITY_FASTRACK_VALUE,
+    BOD_PROJECT_ROOT_DIR,
+    BOD_REMARK_COVER_MISSING,
+    BOD_REMARK_PDF_NOT_IN_CSV,
+    BOD_REMARK_PDF_NOT_RECEIVED,
+    BOD_BOOK_STATUS_NOT_RECEIVED,
+    BOD_BOOK_STATUS_RECEIVED,
+    BOD_EMPTY_PDF_MIN_BYTES,
+    BOD_EMPTY_PDF_QUERY,
+    BOD_REMARK_PDF_ZERO_KB,
+    BOD_REPORT_DATE_FORMAT,
+    BOD_STATUS_NOT_RECEIVED,
+    BOD_STATUS_RECEIVED,
+    BOD_TIMEZONE,
+    BOD_TIMEZONE_NAME,
+    BOD_UPLOAD_SUBDIR,
+    to_bod_language_code,
+)
 from app.domains.books_on_demand.models import BodJob, BodCsvEntry
 from app.domains.books_on_demand.services.ftp_service import BodFtpService
-from app.domains.books_on_demand.utils import calculate_bod_due_date
+from app.domains.books_on_demand.utils import calculate_bod_due_date, calculate_bod_fastrack_date
 from app.domains.notifications.email_service import (
     send_bod_new_job_email,
     send_bod_daily_receipt_summary_email,
@@ -22,11 +68,11 @@ from app.core.config import get_settings
 
 logger = logging.getLogger("app.worker.bod")
 
-_COVER_EXTENSIONS = (".jpg", ".jpeg")
+KOLKATA_TZ = BOD_TIMEZONE
 
 
 def _is_cover_image_file(filename: str | None) -> bool:
-    return bool(filename and filename.strip().lower().endswith(_COVER_EXTENSIONS))
+    return bool(filename and filename.strip().lower().endswith(BOD_COVER_EXTENSIONS))
 
 
 def _extract_isbn_from_filename(filename: str | None) -> str:
@@ -65,7 +111,7 @@ def _find_matching_cover_in_ftp_files(
         return None
 
     by_lower = {f.lower(): f for f in cover_candidates}
-    for ext in _COVER_EXTENSIONS:
+    for ext in BOD_COVER_EXTENSIONS:
         hit = by_lower.get(f"{pdf_project_name}{ext}".lower())
         if hit:
             return hit
@@ -77,17 +123,17 @@ def _find_matching_cover_in_ftp_files(
         return None
 
     preferred_stems: list[str] = []
-    if pdf_project_name.lower().endswith("_b"):
-        preferred_stems.append(f"{pdf_project_name[:-2]}_C")
-    preferred_stems.extend([f"{isbn}_C", isbn])
+    if pdf_project_name.lower().endswith(BOD_BOOK_STEM_SUFFIX):
+        preferred_stems.append(f"{pdf_project_name[:-len(BOD_BOOK_STEM_SUFFIX)]}{BOD_COVER_STEM_SUFFIX}")
+    preferred_stems.extend([f"{isbn}{BOD_COVER_STEM_SUFFIX}", isbn])
 
     for stem in preferred_stems:
-        for ext in _COVER_EXTENSIONS:
+        for ext in BOD_COVER_EXTENSIONS:
             hit = by_lower.get(f"{stem}{ext}".lower())
             if hit:
                 return hit
 
-    for ext in _COVER_EXTENSIONS:
+    for ext in BOD_COVER_EXTENSIONS:
         for f in cover_candidates:
             if f.lower().endswith(ext) and _extract_isbn_from_filename(f) == isbn:
                 return f
@@ -138,10 +184,10 @@ def _extract_valid_isbn_digits(raw_val: str) -> str:
 
 
 def _detect_csv_delimiter(first_line: str) -> str:
-    """Detect delimiter (comma, tab, semicolon) ignoring characters inside quoted fields."""
-    best_delim = ","
+    """Detect delimiter (comma, tab, semicolon, pipe) ignoring characters inside quoted fields."""
+    best_delim = BOD_CSV_DELIMITERS[0]
     best_count = 1
-    for cand in (",", "\t", ";"):
+    for cand in BOD_CSV_DELIMITERS:
         try:
             cols = len(next(csv.reader([first_line], delimiter=cand), []))
             if cols > best_count:
@@ -150,6 +196,20 @@ def _detect_csv_delimiter(first_line: str) -> str:
         except Exception:
             continue
     return best_delim
+
+
+def _normalize_bod_language(raw_lang: str | None) -> str | None:
+    """Convert BOD CSV / ISO language codes (e.g. 'ger', 'nob') to full language names."""
+    val = (raw_lang or "").strip()
+    if not val or val.lower() == BOD_EMPTY_LANGUAGE_SENTINEL.lower():
+        return None
+    lower = val.lower()
+    if lower in BOD_LANGUAGE_CODE_MAP:
+        return BOD_LANGUAGE_CODE_MAP[lower]
+    from app.core.config import LANGUAGE_MAP
+    if lower in LANGUAGE_MAP:
+        return LANGUAGE_MAP[lower]
+    return val
 
 
 def _prepare_csv_lines_and_delimiter(csv_content: str) -> tuple[list[str], str]:
@@ -190,34 +250,24 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
 
         reader = csv.DictReader(lines, delimiter=delimiter)
         if reader.fieldnames:
-            isbn_col = None
-            eisbn_col = None
-            filename_col = None
-            pages_col = None
-            pdf_type_col = None
-            lang_col = None
-
+            col_map: dict[str, str] = {}
             for col in reader.fieldnames:
                 if not col:
                     continue
                 cl = col.strip()
-                if re.search(r'\be-?isbn\b', cl, re.IGNORECASE):
-                    eisbn_col = col
-                elif re.search(r'\b(?:p-?isbn|print\s*isbn|isbn)\b', cl, re.IGNORECASE):
-                    isbn_col = col
-                elif re.search(r'\b(?:file\s*name|filename|file)\b', cl, re.IGNORECASE):
-                    filename_col = col
-                elif re.search(r'\b(?:pages?|page\s*count)\b', cl, re.IGNORECASE):
-                    pages_col = col
-                elif re.search(r'\b(?:pdf\s*type|type)\b', cl, re.IGNORECASE):
-                    pdf_type_col = col
-                elif re.search(r'\b(?:lang|language)\b', cl, re.IGNORECASE):
-                    lang_col = col
+                for field_name, pattern in BOD_CSV_FIELD_PATTERNS:
+                    if pattern.search(cl):
+                        col_map[field_name] = col
+                        break
+
+            def _cell(row_dict: dict, field_name: str) -> str:
+                header = col_map.get(field_name)
+                return str(row_dict.get(header, "") or "").strip() if header else ""
 
             for row in reader:
-                raw_isbn = str(row.get(isbn_col, "") or "").strip() if isbn_col else ""
-                raw_eisbn = str(row.get(eisbn_col, "") or "").strip() if eisbn_col else ""
-                raw_fn = str(row.get(filename_col, "") or "").strip() if filename_col else ""
+                raw_isbn = _cell(row, "isbn")
+                raw_eisbn = _cell(row, "eisbn")
+                raw_fn = _cell(row, "raw_filename")
 
                 # PDF filename prefix (before '_') is the 10- or 13-digit print ISBN
                 fn_digits = _extract_isbn_from_filename(raw_fn) if raw_fn else ""
@@ -232,15 +282,18 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
                 if not isbn_digits and not eisbn_digits and not raw_fn:
                     continue
 
-                # Parse optional columns
-                pages_val = None
-                if pages_col and row.get(pages_col):
-                    p_digits = "".join(ch for ch in str(row.get(pages_col)) if ch.isdigit())
-                    if p_digits:
-                        pages_val = int(p_digits)
+                # Parse optional mapped CSV columns
+                mapped_vals: dict[str, str | None] = {
+                    field_name: (_cell(row, field_name) or None)
+                    for field_name in BOD_CSV_STRING_FIELDS
+                }
+                mapped_vals["language"] = _normalize_bod_language(mapped_vals.get("language"))
 
-                ptype_val = str(row.get(pdf_type_col, "") or "").strip() if pdf_type_col else None
-                lang_val = str(row.get(lang_col, "") or "").strip() if lang_col else None
+                clean_extra = {
+                    (k.strip() if isinstance(k, str) else k): (v.strip() if isinstance(v, str) else v)
+                    for k, v in row.items()
+                    if k is not None
+                }
 
                 # Look up existing entry strictly by unique ISBN / eISBN when available
                 # (fall back to raw_filename only if row has no valid ISBN); never overwrite duplicates
@@ -274,30 +327,17 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
                         "isbn": isbn_digits or None,
                         "eisbn": eisbn_digits or None,
                         "raw_filename": raw_fn or None,
-                        "pages": pages_val,
-                        "pdf_type": ptype_val or None,
-                        "language": lang_val or None,
-                        "extra_data": {
-                            (k.strip() if isinstance(k, str) else k): (v.strip() if isinstance(v, str) else v)
-                            for k, v in row.items()
-                            if k is not None
-                        },
+                        **mapped_vals,
+                        "extra_data": clean_extra,
                     })
                 else:
-                    clean_extra = {
-                        (k.strip() if isinstance(k, str) else k): (v.strip() if isinstance(v, str) else v)
-                        for k, v in row.items()
-                        if k is not None
-                    }
                     entry = BodCsvEntry(
                         isbn=isbn_digits or None,
                         eisbn=eisbn_digits or None,
                         raw_filename=raw_fn or None,
                         source_csv_filename=source_csv_filename,
-                        pages=pages_val,
-                        pdf_type=ptype_val or None,
-                        language=lang_val or None,
-                        extra_data=clean_extra
+                        extra_data=clean_extra,
+                        **mapped_vals,
                     )
                     db.add(entry)
                     if isbn_digits:
@@ -323,6 +363,21 @@ def _parse_and_store_csv_entries(db, csv_content: str, source_csv_filename: str)
     return []
 
 
+_BOD_JOB_CSV_METADATA_FIELDS = ("title", "author", "publisher", "bod_country", "version")
+
+
+def _is_csv_priority_fastrack(priority: str | None) -> bool:
+    return (priority or "").strip().upper() == BOD_PRIORITY_FASTRACK_VALUE
+
+
+def _has_priority_history_entry(due_date_history: list | None) -> bool:
+    for item in due_date_history or []:
+        for chg in (item.get("changes") or []) if isinstance(item, dict) else []:
+            if isinstance(chg, dict) and chg.get("field") == "Priority":
+                return True
+    return False
+
+
 def _sync_csv_metadata_to_job(
     job: BodJob,
     csv_entry: BodCsvEntry | None,
@@ -330,7 +385,7 @@ def _sync_csv_metadata_to_job(
     matched_isbn: str | None = None,
     override_language: bool = False,
 ) -> bool:
-    """Populate missing isbn/eisbn and CSV metadata onto an existing BodJob."""
+    """Populate missing isbn/eisbn, CSV metadata fields, and priority-based Fastrack onto BodJob."""
     changed = False
     resolved_isbn = (csv_entry.isbn if csv_entry and csv_entry.isbn else None) or pdf_isbn
     if resolved_isbn and not job.isbn:
@@ -347,18 +402,45 @@ def _sync_csv_metadata_to_job(
             changed = True
 
     if csv_entry:
-        if not csv_entry.matched_job_id:
+        if job.id and not csv_entry.matched_job_id:
             csv_entry.matched_job_id = job.id
             changed = True
-        if csv_entry.pages and not job.pdf_page_count:
-            job.pdf_page_count = csv_entry.pages
-            changed = True
-        if csv_entry.pdf_type and not job.pdf_type:
-            job.pdf_type = csv_entry.pdf_type
-            changed = True
-        csv_lang = (csv_entry.language or "").strip()
-        if csv_lang and csv_lang.lower() != "none":
-            if override_language or not job.pdf_language or job.pdf_language == "None":
+
+        for field_name in _BOD_JOB_CSV_METADATA_FIELDS:
+            val = (getattr(csv_entry, field_name, None) or "").strip()
+            if val and not getattr(job, field_name, None):
+                setattr(job, field_name, val)
+                changed = True
+
+        if _is_csv_priority_fastrack(csv_entry.priority):
+            base_dt = job.created_at or datetime.now(timezone.utc)
+            if not job.is_fastrack and not _has_priority_history_entry(job.due_date_history):
+                fastrack_dt = calculate_bod_fastrack_date(base_dt)
+                job.is_fastrack = True
+                if not job.fastrack_requested_date:
+                    job.fastrack_requested_date = fastrack_dt
+                history = list(job.due_date_history) if job.due_date_history else []
+                history.append({
+                    "changes": [
+                        {"field": "Priority", "old": "Normal", "new": "Fastrack"},
+                        {"field": "Fastrack Date", "old": None, "new": job.fastrack_requested_date.strftime("%d %b %Y")},
+                    ],
+                    "date": job.fastrack_requested_date.strftime("%Y-%m-%d"),
+                    "reason": f"System update priority based on CSV priority ({csv_entry.priority})",
+                    "changed_by": "System",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                })
+                job.due_date_history = history
+                from sqlalchemy.orm.attributes import flag_modified
+                flag_modified(job, "due_date_history")
+                changed = True
+            elif job.is_fastrack and not job.fastrack_requested_date:
+                job.fastrack_requested_date = calculate_bod_fastrack_date(base_dt)
+                changed = True
+
+        csv_lang = _normalize_bod_language(csv_entry.language) or ""
+        if csv_lang:
+            if override_language or not job.pdf_language or job.pdf_language == BOD_EMPTY_LANGUAGE_SENTINEL:
                 if job.pdf_language != csv_lang:
                     job.pdf_language = csv_lang
                     changed = True
@@ -412,7 +494,7 @@ def _find_matching_isbn_for_pdf(db, pdf_filename: str) -> tuple[str | None, BodC
 
 
 def _ftp_state_path(bod_upload_dir: str) -> str:
-    return os.path.join(bod_upload_dir, ".ftp_last_fetch.json")
+    return os.path.join(bod_upload_dir, BOD_FTP_STATE_FILENAME)
 
 
 def _load_ftp_fetch_state(db, state_path: str) -> tuple[datetime | None, set[str]]:
@@ -467,7 +549,7 @@ def _save_ftp_fetch_state(
             ts_val = None
         payload = {
             "last_fetch_at": ts_val,
-            "timezone": "Asia/Kolkata",
+            "timezone": BOD_TIMEZONE_NAME,
             "seen_at_last_ts": sorted(seen_at_last_ts),
         }
         with open(state_path, "w", encoding="utf-8") as f:
@@ -502,13 +584,145 @@ def _is_ftp_file_newer_than_last_fetch(
     return False
 
 
+
+
+def _is_pdf_empty(path: str | None) -> bool:
+    """True when the PDF is missing or shows as 0 KB."""
+    if not path or not os.path.exists(path):
+        return True
+    return os.path.getsize(path) < BOD_EMPTY_PDF_MIN_BYTES
+
+
+def _open_zero_kb_hold(job: BodJob, now_iso: str) -> None:
+    """Put a job on Hold with the default query because its PDF is 0 KB. Caller commits."""
+    from sqlalchemy.orm.attributes import flag_modified
+    history = list(job.hold_support_history) if job.hold_support_history else []
+    history.append({
+        "id": f"HS-{job.id or 'new'}-{len(history) + 1}",
+        "type": "Hold",
+        "status": "Open",
+        "query_reason": BOD_EMPTY_PDF_QUERY,
+        "created_by": "System",
+        "created_at": now_iso,
+        "stage_at_hold": job.current_stage_name,
+    })
+    job.hold_support_history = history
+    job.status = "Hold"
+    flag_modified(job, "hold_support_history")
+
+
+def _replace_zero_kb_pdf(ftp, db, job: BodJob, pdf_name: str) -> bool:
+    """
+    Download the re-uploaded PDF over the 0 KB file, resolve the default hold and
+    move the job from Add job to Job Analysis. Returns False if the new file is also empty.
+    """
+    from sqlalchemy.orm.attributes import flag_modified
+    import fitz
+
+    if not job.pdf_filepath:
+        return False
+    local_path = job.pdf_filepath
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+    if ftp is not None:
+        # FTP path: fetch the re-uploaded file. With ftp=None the caller has already saved it.
+        ftp.download_file(pdf_name, local_path)
+    if _is_pdf_empty(local_path):
+        logger.warning(f"Re-uploaded PDF {pdf_name} is still 0 KB; job {job.id} stays on hold")
+        return False
+
+    page_count = None
+    pdf_type = None
+    try:
+        doc = fitz.open(local_path)
+        page_count = doc.page_count
+        pdf_type = BOD_PDF_TYPE_IMAGE
+        for i in range(min(BOD_PDF_SAMPLE_PAGES, doc.page_count)):
+            if doc[i].get_text().strip():
+                pdf_type = BOD_PDF_TYPE_TEXT
+                break
+        doc.close()
+    except Exception as e:
+        logger.error(f"Could not read re-uploaded PDF {pdf_name}: {e}")
+
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    job.pdf_filepath = local_path
+    job.pdf_filename = pdf_name
+    job.pdf_page_count = page_count
+    job.pdf_type = pdf_type
+
+    # Resolve the default hold(s)
+    history = list(job.hold_support_history) if job.hold_support_history else []
+    for record in history:
+        if record.get("status") == "Open":
+            record["status"] = "Resolved"
+            record["resolution_notes"] = "PDF re-uploaded to FTP. Hold resolved automatically."
+            record["resolved_by"] = "System"
+            record["resolved_at"] = now_iso
+    job.hold_support_history = history
+    flag_modified(job, "hold_support_history")
+    job.status = "Active"
+
+    # Move Add job -> Job Analysis
+    if job.current_stage_name == "Add job":
+        settings = get_settings()
+        stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else BOD_DEFAULT_STAGES_CSV
+        stages = [s.strip() for s in stages_str.split(",")]
+        analysis_idx = stages.index(BOD_DEFAULT_ANALYSIS_STAGE) if BOD_DEFAULT_ANALYSIS_STAGE in stages else 1
+        stage_history = dict(job.stage_history) if job.stage_history else {}
+        add_data = dict(stage_history.get("Add job", {}) or {})
+        add_data["end_time"] = now_iso
+        stage_history["Add job"] = add_data
+        analysis_data = dict(stage_history.get(BOD_DEFAULT_ANALYSIS_STAGE, {}) or {})
+        analysis_data["start_time"] = now_iso
+        stage_history[BOD_DEFAULT_ANALYSIS_STAGE] = analysis_data
+        job.stage_history = stage_history
+        flag_modified(job, "stage_history")
+        job.current_stage_index = analysis_idx
+        job.current_stage_name = BOD_DEFAULT_ANALYSIS_STAGE
+        job.due_date = calculate_bod_due_date(pdf_type, page_count, now)
+
+    db.commit()
+    db.refresh(job)
+    logger.info(f"Job {job.id}: re-uploaded PDF {pdf_name} replaced the 0 KB file and moved to {BOD_DEFAULT_ANALYSIS_STAGE}")
+    return True
+
+
+def _find_active_job_by_isbn(db, isbns: list):
+    """An active (not deleted) BOD job with one of these ISBNs. ISBN is unique per active job."""
+    wanted = [str(i).strip() for i in isbns if i]
+    if not wanted:
+        return None
+    return db.query(BodJob).filter(
+        BodJob.is_deleted == False,
+        BodJob.isbn.in_(wanted),
+    ).first()
+
+
+def _find_zero_kb_job(db, pdf_name: str, isbns: list):
+    """
+    An active Add job whose PDF is 0 KB and whose ISBN matches.
+    The 10/13-digit number in the file name is the ISBN (not the eISBN).
+    """
+    wanted = {str(i).strip() for i in isbns if i}
+    if not wanted:
+        return None
+    candidates = db.query(BodJob).filter(BodJob.is_deleted == False).all()
+    for job in candidates:
+        if not _is_pdf_empty(job.pdf_filepath):
+            continue
+        if job.isbn and str(job.isbn).strip() in wanted:
+            return job
+    return None
+
+
 @celery_app.task(acks_late=True)
 def watch_ftp_for_new_pdfs():
     logger.info("Starting FTP watch for Books on Demand PDFs...")
     db = SessionLocal()
     settings = get_settings()
-    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
-    bod_upload_dir = os.path.join(upload_dir, "bod")
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", None) or BOD_DEFAULT_UPLOAD_FOLDER
+    bod_upload_dir = os.path.join(upload_dir, BOD_UPLOAD_SUBDIR)
     os.makedirs(bod_upload_dir, exist_ok=True)
     
     try:
@@ -525,14 +739,14 @@ def watch_ftp_for_new_pdfs():
                 settings.BOD_FTP_HOST,
                 settings.BOD_FTP_USERNAME,
                 settings.BOD_FTP_PASSWORD,
-                port=getattr(settings, "BOD_FTP_PORT", 21),
-                timeout=getattr(settings, "BOD_FTP_TIMEOUT", 15),
+                port=getattr(settings, "BOD_FTP_PORT", BOD_FTP_DEFAULT_PORT),
+                timeout=getattr(settings, "BOD_FTP_TIMEOUT", BOD_FTP_DEFAULT_TIMEOUT),
                 use_tls=getattr(settings, "BOD_FTP_USE_TLS", True),
                 passive=getattr(settings, "BOD_FTP_PASSIVE", True),
                 ssl_verify=getattr(settings, "BOD_FTP_SSL_VERIFY", True),
                 ca_file=getattr(settings, "BOD_FTP_CA_FILE", None) or None
             ) as ftp:
-                target_dir = settings.BOD_FTP_BASE_PATH if settings.BOD_FTP_BASE_PATH else "BOD"
+                target_dir = settings.BOD_FTP_BASE_PATH if settings.BOD_FTP_BASE_PATH else BOD_FTP_DEFAULT_DIR
                 raw_prod_base = getattr(settings, "BOD_FTP_PRODUCTION_PATH", None)
                 prod_base = raw_prod_base.strip().strip('/') if isinstance(raw_prod_base, str) else ""
                 try:
@@ -544,17 +758,17 @@ def watch_ftp_for_new_pdfs():
                 state_path = _ftp_state_path(bod_upload_dir)
                 last_fetch_dt, seen_at_last_ts = _load_ftp_fetch_state(db, state_path)
 
-                ftp_server_tz = getattr(settings, "BOD_FTP_TIMEZONE", "UTC") or "UTC"
+                ftp_server_tz = getattr(settings, "BOD_FTP_TIMEZONE", BOD_FTP_DEFAULT_TIMEZONE) or BOD_FTP_DEFAULT_TIMEZONE
                 all_ftp_mtimes = ftp.list_files_with_mtime(server_timezone=ftp_server_tz)
                 all_ftp_files = list(all_ftp_mtimes.keys())
                 pdfs = [
                     f for f in all_ftp_files
-                    if f.lower().endswith('.pdf')
+                    if f.lower().endswith(BOD_PDF_EXTENSIONS)
                     and _is_ftp_file_newer_than_last_fetch(f, all_ftp_mtimes.get(f), last_fetch_dt, seen_at_last_ts)
                 ]
                 csv_files = [
                     f for f in all_ftp_files
-                    if f.lower().endswith('.csv')
+                    if f.lower().endswith(BOD_CSV_EXTENSIONS)
                     and _is_ftp_file_newer_than_last_fetch(f, all_ftp_mtimes.get(f), last_fetch_dt, seen_at_last_ts)
                 ]
                 cover_files = [
@@ -603,16 +817,25 @@ def watch_ftp_for_new_pdfs():
                     except Exception as err:
                         logger.warning(f"Could not read CSV file {csv_name} from FTP: {err}")
 
-                stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+                stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else BOD_DEFAULT_STAGES_CSV
                 stages = [s.strip() for s in stages_str.split(",")]
-                add_job_stage = stages[0] if len(stages) > 0 else "Add job"
-                job_analysis_stage = stages[1] if len(stages) > 1 else "Job Analysis"
+                add_job_stage = stages[0] if len(stages) > 0 else BOD_DEFAULT_INITIAL_STAGE
+                job_analysis_stage = stages[1] if len(stages) > 1 else BOD_DEFAULT_ANALYSIS_STAGE
 
                 # 1. Advance pending 'Add job' items matching stored CSV entries to 'Job Analysis',
                 # and backfill missing isbn/eisbn/metadata on active already-uploaded jobs.
                 active_sync_jobs = db.query(BodJob).filter(
                     BodJob.is_deleted == False,
-                    (BodJob.current_stage_name == add_job_stage) | (BodJob.isbn == None) | (BodJob.eisbn == None),
+                    (
+                        (BodJob.current_stage_name == add_job_stage)
+                        | (BodJob.isbn == None)
+                        | (BodJob.eisbn == None)
+                        | (BodJob.title == None)
+                        | (BodJob.author == None)
+                        | (BodJob.publisher == None)
+                        | (BodJob.bod_country == None)
+                        | (BodJob.version == None)
+                    ),
                 ).all()
 
                 now_utc = datetime.now(timezone.utc)
@@ -625,7 +848,7 @@ def watch_ftp_for_new_pdfs():
                     is_add_job = existing_job.current_stage_name == add_job_stage
 
                     if is_add_job and matched_isbn:
-                        src_csv = csv_entry.source_csv_filename if csv_entry else "stored_csv"
+                        src_csv = csv_entry.source_csv_filename if csv_entry else BOD_DEFAULT_STORED_CSV_SOURCE
                         _sync_csv_metadata_to_job(
                             existing_job,
                             csv_entry,
@@ -679,6 +902,11 @@ def watch_ftp_for_new_pdfs():
                     job_eisbn = csv_entry.eisbn if (csv_entry and csv_entry.eisbn) else None
 
                     if active_job:
+                        # A job on hold because its PDF was 0 KB: replace it once a non-empty PDF arrives
+                        if _is_pdf_empty(active_job.pdf_filepath):
+                            if _replace_zero_kb_pdf(ftp, db, active_job, pdf_name):
+                                processed_file_mtimes.append((pdf_name, all_ftp_mtimes.get(pdf_name)))
+                                continue
                         if _sync_csv_metadata_to_job(
                             active_job,
                             csv_entry,
@@ -692,13 +920,36 @@ def watch_ftp_for_new_pdfs():
 
                     # If no active job exists (or previous was soft-deleted), ingest as a new row
                     logger.info(f"Found new PDF for BOD folder: {pdf_name}")
-                    project_name = pdf_name.rsplit('.', 1)[0]
-                    
-                    project_dir = os.path.join(bod_upload_dir, "BOD", project_name)
+                    # Folder is named by ISBN (CSV ISBN, else the ISBN in the file name); fall back to the file stem
+                    project_name = (
+                        (csv_entry.isbn if csv_entry and csv_entry.isbn else None)
+                        or _extract_isbn_from_filename(pdf_name)
+                        or pdf_name.rsplit('.', 1)[0]
+                    )
+
+                    project_dir = os.path.join(bod_upload_dir, BOD_PROJECT_ROOT_DIR, project_name)
                     os.makedirs(project_dir, exist_ok=True)
                     
                     local_path = os.path.join(project_dir, pdf_name)
                     ftp.download_file(pdf_name, local_path)
+
+                    # A PDF that is 0 KB (less than 512 bytes, which the UI shows as 0 KB) is not usable.
+                    # Such jobs stay in Add job and are not moved to Job Analysis.
+                    pdf_is_empty = (not os.path.exists(local_path)) or os.path.getsize(local_path) < 512
+                    if pdf_is_empty:
+                        logger.warning(f"BOD PDF {pdf_name} is 0 KB; holding job in Add job")
+                    else:
+                        # A good PDF for a job already held as 0 KB (same ISBN, possibly a different file name):
+                        # replace that job's PDF instead of creating a duplicate job.
+                        zero_job = _find_zero_kb_job(db, pdf_name, [pdf_isbn, job_isbn])
+                        if zero_job:
+                            logger.info(f"Re-uploaded PDF {pdf_name} matches 0 KB job {zero_job.id}; replacing it")
+                            zero_job.pdf_filename = pdf_name
+                            zero_job.pdf_filepath = local_path
+                            db.commit()
+                            if _replace_zero_kb_pdf(ftp, db, zero_job, pdf_name):
+                                processed_file_mtimes.append((pdf_name, all_ftp_mtimes.get(pdf_name)))
+                                continue
 
                     # Look for matching image/cover file (.jpg/.jpeg only, by exact stem or 10/13-digit ISBN prefix)
                     cover_filename = None
@@ -717,25 +968,24 @@ def watch_ftp_for_new_pdfs():
                             cover_filename = None
                             cover_filepath = None
                     
-                    csv_lang = (csv_entry.language or "").strip() if csv_entry else ""
-                    if csv_lang.lower() == "none":
-                        csv_lang = ""
+                    csv_lang = _normalize_bod_language(csv_entry.language) if csv_entry else ""
+                    csv_lang = csv_lang or ""
 
                     page_count = None
                     pdf_type = None
-                    pdf_language = csv_lang if csv_lang else "None"
+                    pdf_language = csv_lang if csv_lang else BOD_EMPTY_LANGUAGE_SENTINEL
                     try:
                         import fitz
                         doc = fitz.open(local_path)
                         page_count = doc.page_count
                         
-                        pdf_type = "Image PDF"
+                        pdf_type = BOD_PDF_TYPE_IMAGE
                         text_content = ""
-                        for i in range(min(5, doc.page_count)):
+                        for i in range(min(BOD_PDF_SAMPLE_PAGES, doc.page_count)):
                             page = doc[i]
                             text = page.get_text().strip()
                             if text:
-                                pdf_type = "Text PDF"
+                                pdf_type = BOD_PDF_TYPE_TEXT
                                 if csv_lang:
                                     break
                                 text_content += text + " "
@@ -753,17 +1003,11 @@ def watch_ftp_for_new_pdfs():
                     except Exception as e:
                         logger.error(f"Failed to extract page count and type for {pdf_name}: {e}")
 
-                    if csv_entry:
-                        if not page_count and csv_entry.pages:
-                            page_count = csv_entry.pages
-                        if not pdf_type and csv_entry.pdf_type:
-                            pdf_type = csv_entry.pdf_type
-                    
                     # Determine stage:
                     # If matching ISBN is found in stored CSV, move directly to 'Job Analysis', and calculate due date from now_utc.
                     # If matching CSV/ISBN is not present, stay in 'Add job' with no due date set yet.
-                    src_csv = csv_entry.source_csv_filename if csv_entry else "stored_csv"
-                    if matched_isbn:
+                    src_csv = csv_entry.source_csv_filename if csv_entry else BOD_DEFAULT_STORED_CSV_SOURCE
+                    if matched_isbn and not pdf_is_empty:
                         initial_stage_name = job_analysis_stage
                         initial_stage_index = stages.index(job_analysis_stage) if job_analysis_stage in stages else 1
                         calculated_due_date = calculate_bod_due_date(pdf_type, page_count, now_utc)
@@ -788,6 +1032,26 @@ def watch_ftp_for_new_pdfs():
                             }
                         }
                 
+                    if pdf_is_empty:
+                        initial_stage_name = add_job_stage
+                        initial_stage_index = 0
+                        calculated_due_date = None
+                        initial_history = {
+                            add_job_stage: {
+                                "start_time": now_iso,
+                                "remark": "PDF is 0 KB - held in Add job, not moved to Job Analysis",
+                            }
+                        }
+
+                    # One active job per ISBN: never add a duplicate
+                    existing_isbn_job = _find_active_job_by_isbn(db, [pdf_isbn, job_isbn])
+                    if existing_isbn_job is not None:
+                        logger.warning(
+                            f"Skipped {pdf_name}: active job {existing_isbn_job.id} already has ISBN {existing_isbn_job.isbn}"
+                        )
+                        processed_file_mtimes.append((pdf_name, all_ftp_mtimes.get(pdf_name)))
+                        continue
+
                     new_job = BodJob(
                         project_name=project_name,
                         pdf_filename=pdf_name,
@@ -802,18 +1066,26 @@ def watch_ftp_for_new_pdfs():
                         current_stage_index=initial_stage_index,
                         current_stage_name=initial_stage_name,
                         stage_history=initial_history,
-                        status="Active",
+                        status=BOD_DEFAULT_JOB_STATUS,
                         created_at=now_utc,
                         due_date=calculated_due_date
                     )
+                    _sync_csv_metadata_to_job(
+                        new_job,
+                        csv_entry,
+                        pdf_isbn=pdf_isbn,
+                        matched_isbn=matched_isbn,
+                        override_language=False,
+                    )
+                    if pdf_is_empty:
+                        _open_zero_kb_hold(new_job, now_iso)
                     db.add(new_job)
                     db.commit()
                     db.refresh(new_job)
 
-                    if csv_entry:
+                    if csv_entry and not csv_entry.matched_job_id:
                         csv_entry.matched_job_id = new_job.id
                         db.commit()
-                    db.commit()
                     db.refresh(new_job)
                     
                     if settings.BOD_MANAGER_EMAIL:
@@ -821,7 +1093,17 @@ def watch_ftp_for_new_pdfs():
                             settings.BOD_MANAGER_EMAIL,
                             new_job.project_name,
                             pdf_name,
-                            cover_filename=cover_filename
+                            cover_filename=cover_filename,
+                            is_fastrack=bool(new_job.is_fastrack),
+                            fastrack_date=(
+                                new_job.fastrack_requested_date.strftime("%d %b %Y")
+                                if new_job.fastrack_requested_date else None
+                            ),
+                            fastrack_note=next(
+                                (h.get("reason") for h in reversed(new_job.due_date_history or []) if h.get("reason")),
+                                None,
+                            ) if new_job.is_fastrack else None,
+                            pdf_zero_kb=bool(pdf_is_empty),
                         )
 
                     # Move the processed file(s) from input folder to dedicated project folder under BOD_FTP_PRODUCTION_PATH on FTP
@@ -865,7 +1147,7 @@ def watch_ftp_for_new_pdfs():
                     ):
                         continue
 
-                    job_dir = os.path.dirname(matching_job.pdf_filepath) if matching_job.pdf_filepath else os.path.join(bod_upload_dir, "BOD", matching_job.project_name)
+                    job_dir = os.path.dirname(matching_job.pdf_filepath) if matching_job.pdf_filepath else os.path.join(bod_upload_dir, BOD_PROJECT_ROOT_DIR, matching_job.project_name)
                     os.makedirs(job_dir, exist_ok=True)
                     local_cover_path = os.path.join(job_dir, cover_name)
                     try:
@@ -957,37 +1239,53 @@ def _build_csv_entry_summary_row(
     extra = entry.extra_data or {}
 
     if matched_job and matched_job.created_at:
-        row_date_display = matched_job.created_at.astimezone(kolkata_tz).strftime("%m/%d/%Y")
+        row_date_display = matched_job.created_at.astimezone(kolkata_tz).strftime(BOD_REPORT_DATE_FORMAT)
     elif entry_created_local:
-        row_date_display = entry_created_local.strftime("%m/%d/%Y")
+        row_date_display = entry_created_local.strftime(BOD_REPORT_DATE_FORMAT)
     else:
         row_date_display = fallback_date
 
-    isbn_display = entry.isbn or extra.get("ISBN") or extra.get("PISBN") or "-"
-    pages_display = str(entry.pages) if entry.pages else (str(matched_job.pdf_page_count) if matched_job and matched_job.pdf_page_count else "-")
-    type_display = entry.pdf_type or (matched_job.pdf_type if matched_job else "-") or "-"
-    lang_display = entry.language or (matched_job.pdf_language if matched_job and matched_job.pdf_language != "None" else "-") or "-"
-    alt_text_display = extra.get("Alt Text Available?") or extra.get("Alt Text") or "Not Received"
+    eisbn_display = entry.eisbn or extra.get("ISBN-eBook") or extra.get("eISBN") or (matched_job.eisbn if matched_job else None) or "-"
+    isbn_display = entry.isbn or extra.get("ISBN Print") or extra.get("ISBN") or extra.get("PISBN") or (matched_job.isbn if matched_job else None) or "-"
+    title_display = entry.title or extra.get("Titel") or extra.get("Title") or (matched_job.title if matched_job and matched_job.title else None) or "-"
+    pages_display = str(matched_job.pdf_page_count) if matched_job and matched_job.pdf_page_count else (str(extra.get("Pages")).strip() if extra.get("Pages") else "-")
+    version_display = entry.version or extra.get("Version") or (matched_job.version if matched_job and matched_job.version else (matched_job.revision if matched_job and matched_job.revision else None)) or "-"
+    lang_display = (
+        to_bod_language_code(entry.language)
+        or to_bod_language_code(matched_job.pdf_language if matched_job else None)
+        or "-"
+    )
+    alt_text_display = extra.get("Alt Text Available?") or extra.get("Alt Text") or BOD_STATUS_NOT_RECEIVED
 
     if matched_job:
         has_cover = bool(matched_job.cover_filename and matched_job.cover_filepath and os.path.exists(matched_job.cover_filepath))
-        cover_display = "Received" if has_cover else "Not Received"
+        book_display = BOD_BOOK_STATUS_RECEIVED
+        cover_display = BOD_STATUS_RECEIVED if has_cover else BOD_STATUS_NOT_RECEIVED
         file_size_display = _get_file_size_kb(matched_job.pdf_filepath)
-        remarks = "" if has_cover else "Cover Image Missing"
+        remark_parts = []
+        if _is_pdf_empty(matched_job.pdf_filepath):
+            remark_parts.append(BOD_REMARK_PDF_ZERO_KB)
+        if not has_cover:
+            remark_parts.append(BOD_REMARK_COVER_MISSING)
+        remarks = "; ".join(remark_parts)
     else:
-        cover_display = "Not Received"
+        book_display = BOD_BOOK_STATUS_NOT_RECEIVED
+        cover_display = BOD_STATUS_NOT_RECEIVED
         file_size_display = "-"
-        remarks = "PDF Not Received"
+        remarks = BOD_REMARK_PDF_NOT_RECEIVED
 
     return {
+        "rec_date": row_date_display,
         "date": row_date_display,
+        "eisbn": eisbn_display,
         "isbn": isbn_display,
-        "title": "-",
+        "title": title_display,
         "pages": pages_display,
-        "input_type": type_display,
-        "cover": cover_display,
-        "language": lang_display,
+        "version": version_display,
         "file_size_kb": file_size_display,
+        "language": lang_display,
+        "book": book_display,
+        "cover": cover_display,
         "alt_text": alt_text_display,
         "remarks": remarks,
     }
@@ -1004,9 +1302,8 @@ def _send_fetched_csv_acknowledgements(
         logger.warning("BOD_MANAGER_EMAIL is not configured. Skipping CSV fetch acknowledgement email.")
         return
 
-    from zoneinfo import ZoneInfo
-    kolkata_tz = ZoneInfo("Asia/Kolkata")
-    display_date = datetime.now(kolkata_tz).strftime("%m/%d/%Y")
+    kolkata_tz = BOD_TIMEZONE
+    display_date = datetime.now(kolkata_tz).strftime(BOD_REPORT_DATE_FORMAT)
 
     for csv_name, parsed_items in fetched_csv_batches:
         try:
@@ -1030,10 +1327,8 @@ def _send_fetched_csv_acknowledgements(
                         eisbn=item.get("eisbn"),
                         raw_filename=item.get("raw_filename"),
                         source_csv_filename=csv_name,
-                        pages=item.get("pages"),
-                        pdf_type=item.get("pdf_type"),
-                        language=item.get("language"),
                         extra_data=item.get("extra_data"),
+                        **{f: item.get(f) for f in BOD_CSV_STRING_FIELDS},
                     )
                     matched_job = _resolve_matched_job_for_csv_entry(
                         db, existing_entry or transient_entry
@@ -1048,7 +1343,7 @@ def _send_fetched_csv_acknowledgements(
                             if existing_entry.created_at.tzinfo
                             else existing_entry.created_at
                         )
-                        dup_date = dup_dt.strftime("%m/%d/%Y")
+                        dup_date = dup_dt.strftime(BOD_REPORT_DATE_FORMAT)
                     else:
                         dup_date = display_date
                     row["remarks"] = f"Duplicate ({dup_src}, {dup_date})"
@@ -1109,34 +1404,31 @@ def send_bod_daily_receipt_summary(target_date_str: str | None = None):
 
     try:
         now_utc = datetime.now(timezone.utc)
-        # Determine target date window (in Asia/Kolkata timezone: UTC+5:30)
-        from zoneinfo import ZoneInfo
-        kolkata_tz = ZoneInfo("Asia/Kolkata")
+        kolkata_tz = BOD_TIMEZONE
         now_local = datetime.now(kolkata_tz)
 
         if target_date_str:
             try:
-                ref_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
+                ref_date = datetime.strptime(target_date_str, BOD_INPUT_DATE_FORMAT).date()
             except Exception:
                 ref_date = now_local.date()
         else:
             ref_date = now_local.date()
             # If scheduled automatically (no target_date_str provided) and today is Sunday, skip
-            if ref_date.weekday() == 6:  # 6 = Sunday
+            if ref_date.weekday() == BOD_DAILY_SUMMARY_SKIP_WEEKDAY:
                 logger.info(f"Today is {ref_date.strftime('%A')}. Skipping BOD daily receipt summary.")
                 return {"status": "skipped", "reason": "sunday", "date": ref_date.isoformat()}
             
             # Guard against Celery Beat catch-up triggers:
-            # If triggered without explicit date, ensure current local time is within 30 minutes of configured schedule time
+            # If triggered without explicit date, ensure current local time is within configured schedule window
             summary_time_str = getattr(settings, "BOD_DAILY_SUMMARY_TIME", None)
             if summary_time_str and str(summary_time_str).strip():
                 try:
                     s_hour, s_minute = [int(p) for p in str(summary_time_str).strip().split(":", 1)]
-                    # Allow execution within a 30-minute window of the scheduled time
                     scheduled_minutes = s_hour * 60 + s_minute
                     current_minutes = now_local.hour * 60 + now_local.minute
                     diff = abs(current_minutes - scheduled_minutes)
-                    if diff > 30:
+                    if diff > BOD_DAILY_SUMMARY_WINDOW_MINUTES:
                         logger.warning(
                             f"Skipping catch-up/stale execution: current time {now_local.strftime('%H:%M')} "
                             f"is not near scheduled BOD_DAILY_SUMMARY_TIME {summary_time_str}."
@@ -1150,7 +1442,7 @@ def send_bod_daily_receipt_summary(target_date_str: str | None = None):
                 except Exception as ex:
                     logger.warning(f"Could not parse BOD_DAILY_SUMMARY_TIME for window check: {ex}")
 
-        display_date = ref_date.strftime("%m/%d/%Y")
+        display_date = ref_date.strftime(BOD_REPORT_DATE_FORMAT)
 
         # Start and end of today in local time, converted to UTC
         start_of_day_local = datetime(ref_date.year, ref_date.month, ref_date.day, 0, 0, 0, tzinfo=kolkata_tz)
@@ -1203,21 +1495,31 @@ def send_bod_daily_receipt_summary(target_date_str: str | None = None):
                 continue
 
             has_cover = bool(job.cover_filename and job.cover_filepath and os.path.exists(job.cover_filepath))
-            cover_display = "Received" if has_cover else "Not Received"
+            cover_display = BOD_STATUS_RECEIVED if has_cover else BOD_STATUS_NOT_RECEIVED
             file_size_display = _get_file_size_kb(job.pdf_filepath)
-            job_date_str = job.created_at.astimezone(kolkata_tz).strftime("%m/%d/%Y") if job.created_at else display_date
+            job_date_str = job.created_at.astimezone(kolkata_tz).strftime(BOD_REPORT_DATE_FORMAT) if job.created_at else display_date
 
             summary_rows.append({
+                "rec_date": job_date_str,
                 "date": job_date_str,
-                "isbn": job.eisbn or job.project_name or "-",
-                "title": "-",
+                "eisbn": job.eisbn or "-",
+                "isbn": job.isbn or job.project_name or "-",
+                "title": job.title or "-",
                 "pages": str(job.pdf_page_count) if job.pdf_page_count else "-",
-                "input_type": job.pdf_type or "-",
-                "cover": cover_display,
-                "language": job.pdf_language if job.pdf_language and job.pdf_language != "None" else "-",
+                "version": job.version or job.revision or "-",
                 "file_size_kb": file_size_display,
-                "alt_text": "Not Received",
-                "remarks": "PDF Not Listed in CSV"
+                "language": (
+                    to_bod_language_code(job.pdf_language)
+                    if job.pdf_language and job.pdf_language != BOD_EMPTY_LANGUAGE_SENTINEL
+                    else "-"
+                ),
+                "book": BOD_BOOK_STATUS_RECEIVED,
+                "cover": cover_display,
+                "alt_text": BOD_STATUS_NOT_RECEIVED,
+                "remarks": "; ".join(
+                    [BOD_REMARK_PDF_NOT_IN_CSV]
+                    + ([BOD_REMARK_PDF_ZERO_KB] if _is_pdf_empty(job.pdf_filepath) else [])
+                ),
             })
 
         logger.info(f"Sending BOD daily receipt summary to {manager_email} with {len(summary_rows)} rows...")

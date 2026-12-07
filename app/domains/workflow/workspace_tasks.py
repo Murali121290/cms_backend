@@ -601,6 +601,10 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
         custody.set_status(sd, custody.TRANSITIONED)
         custody.record_event(sd, "move_next", actor.username, from_status=before, to_status=custody.TRANSITIONED,
                              extra={"to_stage": None}, at=now)
+        info = stage_service.chapter_info(db, sd.project, sd.chapters)
+        if info:
+            info.status = "complete"
+            info.current_assignee_name = None
     release_chapter_locks(db, sd)
     db.commit()
     db.refresh(sd)

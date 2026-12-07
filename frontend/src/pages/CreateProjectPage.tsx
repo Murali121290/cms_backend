@@ -87,20 +87,17 @@ function formatExtraValue(value: unknown): string | null {
 
 // ── Validation ────────────────────────────────────────────────────────────────
 
-function validate(f: Partial<ProjectCreate>): Record<string, string> {
+function validate(f: Partial<ProjectCreate>, isWeeklyMode = false): Record<string, string> {
   const e: Record<string, string> = {}
   if (!f.client_id) e.client_id = 'Client is required'
   if (!f.project_code?.trim()) e.project_code = 'Project Code is required'
-  if (!f.project_title?.trim()) e.project_title = 'Project Title is required'
   if (!f.workflow_name?.trim()) e.workflow_name = 'Workflow is required'
-  if (!f.xml_standard?.trim()) e.xml_standard = 'XML Standard is required'
-  if (!f.copyright_year) e.copyright_year = 'Copyright Year is required'
-  if (!f.due_date?.trim()) e.due_date = 'Due Date is required'
-  // if (!f.isbn_no?.trim()) {
-  //   e.isbn_no = 'ISBN is required'
-  // } else if (!/^[0-9]{9}[0-9X]$|^[0-9]{13}$/i.test(f.isbn_no.trim())) {
-  //   e.isbn_no = 'ISBN must be 10 or 13 characters'
-  // }
+  if (!isWeeklyMode) {
+    if (!f.project_title?.trim()) e.project_title = 'Project Title is required'
+    if (!f.xml_standard?.trim()) e.xml_standard = 'XML Standard is required'
+    if (!f.copyright_year) e.copyright_year = 'Copyright Year is required'
+    if (!f.due_date?.trim()) e.due_date = 'Due Date is required'
+  }
   return e
 }
 
@@ -409,6 +406,7 @@ export function CreateProjectPage() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [zipFile, setZipFile] = useState<File | null>(null)
+  const [isWeeklyMode, setIsWeeklyMode] = useState(false)
 
   // PO import — poFilledValues tracks exactly which values we auto-filled, so removing
   // the PO reverts only those (a manual edit made afterwards is never clobbered).
@@ -614,25 +612,55 @@ export function CreateProjectPage() {
   }, [form.division_code, form.client_id, clients])
 
   const isKlupa02Customer = selectedDivisionCode.trim().toUpperCase() === 'KLUPA02'
+  const isCgrnClient = useMemo(() => {
+    const div = selectedDivisionCode.trim().toUpperCase()
+    const name = (form.client_name ?? '').trim().toLowerCase()
+    return div.includes('CGRN') || name.includes('common ground') || name === 'cgrn'
+  }, [selectedDivisionCode, form.client_name])
+
+  useEffect(() => {
+    if (!isCgrnClient && isWeeklyMode) {
+      setIsWeeklyMode(false)
+    }
+  }, [isCgrnClient, isWeeklyMode])
   const currentClientPm = (form.client_project_manager ?? '').trim()
   const showKlupa02ClientPmSelect =
     isKlupa02Customer &&
     (!currentClientPm || KLUPA02_CLIENT_PM_OPTIONS.some(o => o.value === currentClientPm))
 
   // Filter strictly to active workflows mapped to the selected client's division code
+  // (in Weekly/No-Schedule mode, also include unmapped or single-stage Language Editing workflows)
   const workflowNames = useMemo(() => {
     const divCode = selectedDivisionCode.toLowerCase()
     if (!divCode) return []
 
     return Array.from(workflowMap.entries())
-      .filter(([_, stages]) => {
+      .filter(([name, stages]) => {
         if (stages[0]?.active_status === false) return false
         const divs = stages.flatMap(s => s.division_codes ?? [])
-        return divs.some(d => d.trim().toLowerCase() === divCode)
+        const mappedToClient = divs.some(d => d.trim().toLowerCase() === divCode)
+        if (mappedToClient) return true
+        if (isWeeklyMode && (divs.length === 0 || name.toLowerCase().includes('language editing'))) {
+          return true
+        }
+        return false
       })
       .map(([name]) => name)
       .sort((a, b) => a.localeCompare(b))
-  }, [workflowMap, selectedDivisionCode])
+  }, [workflowMap, selectedDivisionCode, isWeeklyMode])
+
+  useEffect(() => {
+    if (!isWeeklyMode) return
+    if (!msWfName && workflowNames.length > 0) {
+      const preferred = workflowNames.find(n => n.toLowerCase().includes('language editing only'))
+        || workflowNames.find(n => n.toLowerCase().includes('language editing'))
+        || workflowNames[0]
+      if (preferred) {
+        setMsWfEnabled(true)
+        setMsWfName(preferred)
+      }
+    }
+  }, [isWeeklyMode, workflowNames, msWfName])
 
   // Clear selected track workflows if they are not mapped to the current client
   useEffect(() => {
@@ -686,8 +714,8 @@ export function CreateProjectPage() {
   async function handleSubmit() {
     const primaryWf = msWfName || designWfName || artWfName || ''
     const formWithWf = { ...form, workflow_name: primaryWf }
-    const errs = validate(formWithWf)
-    if (!zipFile) {
+    const errs = validate(formWithWf, isWeeklyMode)
+    if (!isWeeklyMode && !zipFile) {
       errs.zip_file = 'ZIP file is required'
     }
     if (Object.keys(errs).length) {
@@ -706,9 +734,12 @@ export function CreateProjectPage() {
     setSaving(true)
     try {
       const formData = new FormData()
-      formData.append('code', form.project_code ?? '')
-      formData.append('title', form.project_title ?? '')
-      formData.append('xml_standard', form.xml_standard ?? 'BITS')
+      const projectCode = (form.project_code ?? '').trim()
+      const projectTitle = (form.project_title ?? '').trim() || projectCode
+      formData.append('code', projectCode)
+      formData.append('title', projectTitle)
+      formData.append('xml_standard', isWeeklyMode ? 'N/A' : (form.xml_standard ?? 'BITS'))
+      if (isWeeklyMode) formData.append('skip_planning', 'true')
       if (form.client_id) formData.append('client_id', String(form.client_id))
       if (form.client_name) formData.append('client_name', form.client_name)
 
@@ -765,7 +796,7 @@ export function CreateProjectPage() {
 
       toast.success(`Project "${response.project.title ?? response.project.code}" created`)
 
-      if (zipFile && response.project.id) {
+      if (!isWeeklyMode && zipFile && response.project.id) {
         try {
           const previewData = await projectsApi.previewZip(response.project.id, zipFile)
           toast.success(`ZIP extracted — please map the files`)
@@ -835,56 +866,60 @@ export function CreateProjectPage() {
       ) : (
         <div className="bg-card rounded-2xl border border-border p-6 shadow-sm flex flex-col gap-6">
           <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-            {/* ── PO Import ───────────────────────────── */}
-            <Section title="Import from Purchase Order" icon={FileText} />
-            <p className="col-span-2 -mt-2 text-xs text-muted">
-              Optional — upload the customer's PO/RFQ to pre-fill the fields below. Nothing here is required; you can fill everything in by hand instead.
-            </p>
-            <PoUpload onExtracted={handlePoExtracted} onRemove={handlePoRemove} />
+            {!isWeeklyMode && (
+              <>
+                {/* ── PO Import ───────────────────────────── */}
+                <Section title="Import from Purchase Order" icon={FileText} />
+                <p className="col-span-2 -mt-2 text-xs text-muted">
+                  Optional — upload the customer's PO/RFQ to pre-fill the fields below. Nothing here is required; you can fill everything in by hand instead.
+                </p>
+                <PoUpload onExtracted={handlePoExtracted} onRemove={handlePoRemove} />
 
-            {poResult && (
-              Object.keys(poResult.fields).some(k => formatExtraValue(poResult.fields[k]) !== null) ||
-              Object.keys(poResult.extras).some(k => formatExtraValue(poResult.extras[k]) !== null)
-            ) && (
-                <details className="col-span-2 rounded-xl border border-border overflow-hidden">
-                  <summary className="list-none cursor-pointer px-4 py-3 bg-surface flex items-center justify-between text-sm font-semibold text-text">
-                    <span>Extracted PO Details</span>
-                    <ChevronDown size={14} className="text-muted" />
-                  </summary>
-                  <div className="px-4 py-3 flex flex-col gap-2">
-                    {Object.keys(poResult.fields).some(k => formatExtraValue(poResult.fields[k]) !== null) && (
-                      <>
-                        <div className="text-[10px] font-bold uppercase tracking-widest text-primary/80 mt-1 mb-1">Auto-filled Fields</div>
-                        {Object.entries(poResult.fields).map(([key, value]) => {
-                          const formatted = formatExtraValue(value)
-                          if (formatted === null) return null
-                          return (
-                            <div key={key} className="flex gap-3 text-xs py-1.5 border-b border-border/50 last:border-b-0">
-                              <span className="w-44 flex-shrink-0 font-medium text-muted">{humanizeKey(key)}</span>
-                              <span className="text-text font-semibold">{formatted}</span>
-                            </div>
-                          )
-                        })}
-                      </>
-                    )}
-                    {Object.keys(poResult.extras).some(k => formatExtraValue(poResult.extras[k]) !== null) && (
-                      <>
-                        <div className="text-[10px] font-bold uppercase tracking-widest text-muted mt-3 mb-1 pt-3 border-t border-border/50">Extra Details</div>
-                        {Object.entries(poResult.extras).map(([key, value]) => {
-                          const formatted = formatExtraValue(value)
-                          if (formatted === null) return null
-                          return (
-                            <div key={`extra-${key}`} className="flex gap-3 text-xs py-1.5 border-b border-border/50 last:border-b-0">
-                              <span className="w-44 flex-shrink-0 font-medium text-muted">{humanizeKey(key)}</span>
-                              <span className="text-text font-semibold">{formatted}</span>
-                            </div>
-                          )
-                        })}
-                      </>
-                    )}
-                  </div>
-                </details>
-              )}
+                {poResult && (
+                  Object.keys(poResult.fields).some(k => formatExtraValue(poResult.fields[k]) !== null) ||
+                  Object.keys(poResult.extras).some(k => formatExtraValue(poResult.extras[k]) !== null)
+                ) && (
+                    <details className="col-span-2 rounded-xl border border-border overflow-hidden">
+                      <summary className="list-none cursor-pointer px-4 py-3 bg-surface flex items-center justify-between text-sm font-semibold text-text">
+                        <span>Extracted PO Details</span>
+                        <ChevronDown size={14} className="text-muted" />
+                      </summary>
+                      <div className="px-4 py-3 flex flex-col gap-2">
+                        {Object.keys(poResult.fields).some(k => formatExtraValue(poResult.fields[k]) !== null) && (
+                          <>
+                            <div className="text-[10px] font-bold uppercase tracking-widest text-primary/80 mt-1 mb-1">Auto-filled Fields</div>
+                            {Object.entries(poResult.fields).map(([key, value]) => {
+                              const formatted = formatExtraValue(value)
+                              if (formatted === null) return null
+                              return (
+                                <div key={key} className="flex gap-3 text-xs py-1.5 border-b border-border/50 last:border-b-0">
+                                  <span className="w-44 flex-shrink-0 font-medium text-muted">{humanizeKey(key)}</span>
+                                  <span className="text-text font-semibold">{formatted}</span>
+                                </div>
+                              )
+                            })}
+                          </>
+                        )}
+                        {Object.keys(poResult.extras).some(k => formatExtraValue(poResult.extras[k]) !== null) && (
+                          <>
+                            <div className="text-[10px] font-bold uppercase tracking-widest text-muted mt-3 mb-1 pt-3 border-t border-border/50">Extra Details</div>
+                            {Object.entries(poResult.extras).map(([key, value]) => {
+                              const formatted = formatExtraValue(value)
+                              if (formatted === null) return null
+                              return (
+                                <div key={`extra-${key}`} className="flex gap-3 text-xs py-1.5 border-b border-border/50 last:border-b-0">
+                                  <span className="w-44 flex-shrink-0 font-medium text-muted">{humanizeKey(key)}</span>
+                                  <span className="text-text font-semibold">{formatted}</span>
+                                </div>
+                              )
+                            })}
+                          </>
+                        )}
+                      </div>
+                    </details>
+                  )}
+              </>
+            )}
 
             {/* ── Project Information ─────────────────── */}
             <Section title="Project Information" icon={BookOpen} />
@@ -934,6 +969,34 @@ export function CreateProjectPage() {
               placeholder="Auto-filled from client"
               className="bg-surface cursor-default text-muted"
             />
+            {isCgrnClient && (
+              <div className="col-span-2 flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-surface border border-border">
+                <div>
+                  <p className="text-xs font-semibold text-text">Project Mode (CGRN)</p>
+                  <p className="text-[11px] text-muted">
+                    {isWeeklyMode
+                      ? 'Monthly / Weekly Batch — starts Active immediately (no Project Planning or initial ZIP required).'
+                      : 'Standard Book Project — includes PO import, ZIP mapping, and Project Planning schedule.'}
+                  </p>
+                </div>
+                <div className="inline-flex rounded-lg border border-border bg-background p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => { setIsWeeklyMode(false); setErrors({}) }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${!isWeeklyMode ? 'bg-primary text-white' : 'text-muted hover:text-text'}`}
+                  >
+                    Standard (With Schedule)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setIsWeeklyMode(true); setDesignWfEnabled(false); setArtWfEnabled(false); setMsWfEnabled(true); setErrors({}) }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${isWeeklyMode ? 'bg-primary text-white' : 'text-muted hover:text-text'}`}
+                  >
+                    Monthly / Weekly (No Schedule)
+                  </button>
+                </div>
+              </div>
+            )}
             <Input
               label="Category"
               value={form.category ?? ''}
@@ -1008,15 +1071,17 @@ export function CreateProjectPage() {
               <Input
                 id="project_title"
                 label="Project Title"
-                required
+                required={!isWeeklyMode}
                 value={form.project_title ?? ''}
                 onChange={e => set('project_title', e.target.value)}
-                placeholder="Full project title"
+                placeholder={isWeeklyMode ? 'Optional — defaults to Project Code (e.g. CGRN_Nov_190615)' : 'Full project title'}
                 error={errors.project_title}
               />
             </div>
 
-            {/* Project Manager (Client) and Author row */}
+            {!isWeeklyMode && (
+              <>
+                {/* Project Manager (Client) and Author row */}
             {showKlupa02ClientPmSelect ? (
               <Select
                 label="Project Manager (Client)"
@@ -1154,9 +1219,11 @@ export function CreateProjectPage() {
               value={form.due_date ?? ''}
               onChange={e => set('due_date', e.target.value || null)}
             />
+              </>
+            )}
 
             {/* ── Workflow Track Configurator ─────────── */}
-            <Section title="Workflow Track Configurator" icon={Layers} />
+            <Section title={isWeeklyMode ? 'Workflow Selection' : 'Workflow Track Configurator'} icon={Layers} />
 
             <div className="col-span-2 space-y-4">
               <p className="text-xs text-muted">
@@ -1173,34 +1240,36 @@ export function CreateProjectPage() {
               ) : null}
 
               {/* Design Track */}
-              <div className={`p-4 rounded-xl border transition-all ${designWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
-                <div className="flex items-center justify-between mb-3">
-                  <label className="flex items-center gap-2 font-semibold text-sm text-text cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={designWfEnabled}
-                      onChange={() => setDesignWfEnabled(!designWfEnabled)}
-                      className="rounded border-border bg-surface text-primary focus:ring-primary/20"
-                    />
-                    🎨 Design Track Workflow
-                  </label>
+              {!isWeeklyMode && (
+                <div className={`p-4 rounded-xl border transition-all ${designWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
+                  <div className="flex items-center justify-between mb-3">
+                    <label className="flex items-center gap-2 font-semibold text-sm text-text cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={designWfEnabled}
+                        onChange={() => setDesignWfEnabled(!designWfEnabled)}
+                        className="rounded border-border bg-surface text-primary focus:ring-primary/20"
+                      />
+                      🎨 Design Track Workflow
+                    </label>
+                    {designWfEnabled && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold uppercase">Design</span>
+                    )}
+                  </div>
+
                   {designWfEnabled && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold uppercase">Design</span>
+                    <div className="space-y-3">
+                      <Select
+                        label="Design Workflow"
+                        value={designWfName}
+                        onChange={e => setDesignWfName(e.target.value)}
+                        options={workflowNames.map(n => ({ value: n, label: n }))}
+                        placeholder="Select Design Workflow"
+                      />
+                    </div>
                   )}
                 </div>
-
-                {designWfEnabled && (
-                  <div className="space-y-3">
-                    <Select
-                      label="Design Workflow"
-                      value={designWfName}
-                      onChange={e => setDesignWfName(e.target.value)}
-                      options={workflowNames.map(n => ({ value: n, label: n }))}
-                      placeholder="Select Design Workflow"
-                    />
-                  </div>
-                )}
-              </div>
+              )}
 
               {/* Manuscript Track */}
               <div className={`p-4 rounded-xl border transition-all ${msWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
@@ -1233,45 +1302,51 @@ export function CreateProjectPage() {
               </div>
 
               {/* Art Track */}
-              <div className={`p-4 rounded-xl border transition-all ${artWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
-                <div className="flex items-center justify-between mb-3">
-                  <label className="flex items-center gap-2 font-semibold text-sm text-text cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={artWfEnabled}
-                      onChange={() => setArtWfEnabled(!artWfEnabled)}
-                      className="rounded border-border bg-surface text-primary focus:ring-primary/20"
-                    />
-                    📐 Art Track Workflow
-                  </label>
+              {!isWeeklyMode && (
+                <div className={`p-4 rounded-xl border transition-all ${artWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
+                  <div className="flex items-center justify-between mb-3">
+                    <label className="flex items-center gap-2 font-semibold text-sm text-text cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={artWfEnabled}
+                        onChange={() => setArtWfEnabled(!artWfEnabled)}
+                        className="rounded border-border bg-surface text-primary focus:ring-primary/20"
+                      />
+                      📐 Art Track Workflow
+                    </label>
+                    {artWfEnabled && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold uppercase">Art</span>
+                    )}
+                  </div>
+
                   {artWfEnabled && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold uppercase">Art</span>
+                    <div className="grid grid-cols-2 gap-4">
+                      <Select
+                        label="Art Workflow"
+                        value={artWfName}
+                        onChange={e => setArtWfName(e.target.value)}
+                        options={workflowNames.map(n => ({ value: n, label: n }))}
+                        placeholder="Select Art Workflow"
+                      />
+                    </div>
                   )}
                 </div>
-
-                {artWfEnabled && (
-                  <div className="grid grid-cols-2 gap-4">
-                    <Select
-                      label="Art Workflow"
-                      value={artWfName}
-                      onChange={e => setArtWfName(e.target.value)}
-                      options={workflowNames.map(n => ({ value: n, label: n }))}
-                      placeholder="Select Art Workflow"
-                    />
-                  </div>
-                )}
-              </div>
+              )}
 
               {errors.workflow_name && <p className="text-xs text-danger">{errors.workflow_name}</p>}
             </div>
 
-            {/* ── ZIP Upload ──────────────────────────── */}
-            <Section title="ZIP File Upload" icon={Upload} required />
+            {!isWeeklyMode && (
+              <>
+                {/* ── ZIP Upload ──────────────────────────── */}
+                <Section title="ZIP File Upload" icon={Upload} required />
 
-            <div id="zip_file" className="col-span-2 flex flex-col gap-1 outline-none" tabIndex={-1}>
-              <ZipUpload onFileReady={setZipFile} />
-              {errors.zip_file && <p className="text-xs text-danger mt-1">{errors.zip_file}</p>}
-            </div>
+                <div id="zip_file" className="col-span-2 flex flex-col gap-1 outline-none" tabIndex={-1}>
+                  <ZipUpload onFileReady={setZipFile} />
+                  {errors.zip_file && <p className="text-xs text-danger mt-1">{errors.zip_file}</p>}
+                </div>
+              </>
+            )}
           </div>
 
           {/* Form Actions */}

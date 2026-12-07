@@ -245,6 +245,31 @@ def init_data():
                 "ALTER TABLE files ADD COLUMN IF NOT EXISTS active_lock_session_id INTEGER",
                 # BOD CSS Match HTML report column (alembic 0083)
                 "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS css_report_filepath VARCHAR(1024)",
+                # BOD CSV manifest columns (alembic 0086)
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS title VARCHAR(500)",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS titel",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS author VARCHAR(500)",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS autor",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS publisher VARCHAR(255)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS bod_country VARCHAR(100)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS type VARCHAR(100)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS client VARCHAR(100)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS version VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS doi VARCHAR(255)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS priority VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS width VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS height VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries ADD COLUMN IF NOT EXISTS easytaz VARCHAR(50)",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS breite",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS hoehe",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS pages",
+                "ALTER TABLE bod_csv_entries DROP COLUMN IF EXISTS pdf_type",
+                # BOD jobs CSV metadata columns (alembic 0086)
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS title VARCHAR(500)",
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS author VARCHAR(500)",
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS publisher VARCHAR(255)",
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS bod_country VARCHAR(100)",
+                "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS version VARCHAR(50)",
             ]:
                 try:
                     db.execute(text(stmt))
@@ -316,5 +341,70 @@ def init_data():
                     db.commit()
                 except Exception:
                     db.rollback()
+
+        # Ensure Language Editing stage and single-stage "Language Editing Only" workflow exist
+        try:
+            from app.domains.workflow.models import StageMaster, WorkflowMaster
+            from app.domains.clients.models import Client
+
+            cgrn_clients = [
+                c for c in db.query(Client).all()
+                if (c.division and "cgrn" in c.division.lower())
+                or (c.company and "common ground" in c.company.lower())
+            ]
+            cgrn_divs = [c.division.strip() for c in cgrn_clients if c.division and c.division.strip()]
+            # Seed Language Editing + single-stage workflow on production/CGRN DBs,
+            # leaving minimal unit-test databases with custom stage sets untouched.
+            if cgrn_clients or db.query(StageMaster).count() >= 5:
+                le_stage = db.query(StageMaster).filter(StageMaster.stage_name == "Language Editing").first()
+                if not le_stage:
+                    is_pg = bool(db.bind and db.bind.dialect.name == "postgresql")
+                    if is_pg:
+                        le_stage = StageMaster(
+                            stage_name="Language Editing",
+                            description="Single-stage language editing and style compliance.",
+                            owner_designation="Team Lead - LE",
+                            sla_level1=3,
+                            sla_level2=5,
+                            sla_level3=7,
+                            roles=["Team Lead - LE", "Team Lead - Editorial", "Copyeditor"],
+                            processing_actions=[],
+                            handback_checklist=[],
+                            active_status=True,
+                        )
+                        db.add(le_stage)
+                    else:
+                        import json as _json
+                        db.execute(
+                            text(
+                                "INSERT INTO stage_master "
+                                "(stage_name, description, owner_designation, sla_level1, sla_level2, sla_level3, roles, processing_actions, handback_checklist, active_status) "
+                                "VALUES (:stage_name, :description, :owner_designation, 3, 5, 7, :roles, :actions, :checklist, 1)"
+                            ),
+                            {
+                                "stage_name": "Language Editing",
+                                "description": "Single-stage language editing and style compliance.",
+                                "owner_designation": "Team Lead - LE",
+                                "roles": _json.dumps(["Team Lead - LE", "Team Lead - Editorial", "Copyeditor"]),
+                                "actions": "[]",
+                                "checklist": "[]",
+                            },
+                        )
+                    db.commit()
+
+                le_wf = db.query(WorkflowMaster).filter(WorkflowMaster.workflow_name == "Language Editing Only").first()
+                if not le_wf:
+                    db.add(WorkflowMaster(
+                        workflow_name="Language Editing Only",
+                        stage_name="Language Editing",
+                        previous_stage=None,
+                        next_stage=None,
+                        description="Single-stage Language Editing workflow for monthly/weekly batch projects.",
+                        division_codes=cgrn_divs,
+                        active_status=True,
+                    ))
+                    db.commit()
+        except Exception:
+            db.rollback()
     finally:
         db.close()
