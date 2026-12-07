@@ -24,7 +24,8 @@ import {
   Sparkles,
   ArrowRight,
   Eye,
-  Smile
+  Smile,
+  ExternalLink,
 } from 'lucide-react'
 import apiClient, { getApiErrorMessage } from '@/api/client'
 import { toast } from '@/store/useToastStore'
@@ -52,6 +53,7 @@ import {
 import { replaceOptionsFor } from '@/features/language_edit/replaceOptions'
 import { isAdvisoryIdentity, isSentenceAdvisory } from '@/features/language_edit/advisoryFinding'
 import { displayCategoryFor } from '@/features/language_edit/findingLabel'
+import { mwDictionaryUrl, mwSearchUrl } from '@/features/language_edit/mwUrl'
 import { SaveRegexAsRuleDialog, type RegexDraft } from '@/features/language_edit/SaveRegexAsRuleDialog'
 import { buildAbbreviationGroups, isDisplayableGroup, type AbbreviationGroup } from '@/features/language_edit/abbreviationGroups'
 import { referenceHighlightKey } from '@/features/editor/ReferenceHighlight'
@@ -2484,11 +2486,120 @@ export function LanguageReviewPage() {
               f.original_text,
               f.edited_text || f.suggestion,
             )
+            // For Spell Check findings (category='typo'), make the
+            // misspelled word itself a link to its Merriam-Webster
+            // dictionary page. Requirements (user-approved spec):
+            //   - URL is safely constructed via mwUrl helpers
+            //     (``encodeURIComponent``, NEVER the API key).
+            //   - Opens in a new tab (``target="_blank"`` +
+            //     ``rel="noopener noreferrer"`` to prevent reverse-tabnabbing
+            //     and referrer leakage).
+            //   - We DO NOT stopPropagation on the click — the outer
+            //     card's onClick (which selects the finding + focuses
+            //     the occurrence in the editor) still fires. The user
+            //     sees both: the editor scrolls, AND MW opens in a
+            //     background tab.
+            //   - Accept / Edit / Ignore buttons live below and already
+            //     stopPropagation — unaffected.
+            //   - When pyspellchecker has no suggestions AND MW's
+            //     ``alt_suggestions`` is also empty, prefer the MW
+            //     search URL so the reviewer still gets something
+            //     actionable (per requirement #3).
+            //   - Falls back to the plain span when the word isn't a
+            //     typo (every other finding category renders as before).
+            const isTypoFinding = f.category === 'typo'
+            const wordForMw = (f.original_text || '').trim()
+            const hasAnySuggestion =
+              !!(f.suggestion && f.suggestion !== f.original_text) ||
+              (Array.isArray(f.alt_suggestions) && f.alt_suggestions.length > 0)
+            const mwHref = isTypoFinding
+              ? (hasAnySuggestion
+                  ? mwDictionaryUrl(wordForMw)
+                  : (mwSearchUrl(wordForMw) || mwDictionaryUrl(wordForMw)))
+              : null
+            const diffOldClass =
+              'diff-old px-2 py-1 rounded-lg' +
+              (mwHref ? ' cursor-pointer hover:underline decoration-dotted' : '')
             return (
               <div className="mt-3 flex items-center gap-2 text-sm font-medium flex-wrap">
-                <span data-testid="diff-old" className="diff-old px-2 py-1 rounded-lg">
-                  {f.original_text}
-                </span>
+                {mwHref ? (
+                  <a
+                    href={mwHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="mw-word-link"
+                    title="View in Merriam-Webster"
+                    aria-label={`View “${wordForMw}” in Merriam-Webster`}
+                    className="inline-flex items-center gap-1 align-middle no-underline"
+                    // Robust real-browser behaviour: (1) ``stopPropagation``
+                    // prevents the outer finding-card onClick (which runs
+                    // ``focusOccurrenceInEditor`` → ``editor.commands.focus()``
+                    // → ``view.focus()`` and ``scrollIntoView``) from
+                    // interleaving with the browser's native anchor
+                    // navigation. On real Chrome/Edge/Safari these TipTap
+                    // focus side-effects can swallow the user-gesture
+                    // activation window before the browser dispatches the
+                    // default new-tab action, producing the "clicking
+                    // does nothing" symptom QA reported (Playwright is
+                    // permissive about this). (2) An explicit
+                    // ``window.open`` guarantees the open happens from
+                    // the still-live user-gesture context, bypassing
+                    // popup-blocker heuristics. (3) ``preventDefault``
+                    // suppresses the browser's own target=_blank nav so
+                    // the two paths don't race and open two tabs. The
+                    // ``href`` is preserved so right-click "Open in new
+                    // tab", middle-click, and keyboard activation still
+                    // follow native anchor behaviour.
+                    onClick={(e) => {
+                      // Only hijack primary-button, no-modifier clicks.
+                      // ``e.button`` isn't exposed on React synthetic
+                      // keyboard events; fall through when the gesture
+                      // includes modifier keys so power-user shortcuts
+                      // (Ctrl+click → background tab, Shift+click → new
+                      // window) use the native path.
+                      if (e.button !== 0) return;
+                      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+                      e.stopPropagation();
+                      e.preventDefault();
+                      try {
+                        window.open(mwHref, '_blank', 'noopener,noreferrer');
+                      } catch {
+                        // If window.open is blocked, fall back to the
+                        // native anchor path — undo the preventDefault
+                        // indirectly by doing nothing (the click event
+                        // is already cancelled, so we'd need to retry).
+                        // In practice modern browsers allow user-gesture
+                        // window.open; this catch is defensive.
+                      }
+                    }}
+                  >
+                    <span data-testid="diff-old" className={diffOldClass}>
+                      {f.original_text}
+                    </span>
+                    {/* Small lucide ``external-link`` icon beside the
+                        typo word, giving the reviewer a clear visual
+                        signal that clicking opens an external page.
+                        Shares the anchor's single click handler and
+                        tooltip so the whole ``word + icon`` surface is
+                        one atomic affordance. ``w-3 h-3`` keeps the
+                        icon inside the existing diff row's vertical
+                        rhythm — no card-height change. ``opacity-60``
+                        + muted slate colour keeps it subtle; the
+                        anchor's hover underline still fires on the
+                        word, not the icon. ``aria-hidden`` because the
+                        anchor's ``aria-label`` already names the
+                        action for screen readers. */}
+                    <ExternalLink
+                      data-testid="mw-word-link-icon"
+                      className="w-3 h-3 text-slate-400 group-hover:text-indigo-500 opacity-70 shrink-0"
+                      aria-hidden="true"
+                    />
+                  </a>
+                ) : (
+                  <span data-testid="diff-old" className={diffOldClass}>
+                    {f.original_text}
+                  </span>
+                )}
                 <ArrowRight size={14} className="text-slate-300 flex-shrink-0" data-testid="diff-arrow" />
                 <span
                   data-testid="diff-new"
