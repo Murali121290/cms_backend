@@ -1,4 +1,5 @@
 import os
+import json
 import shutil
 import fitz
 from typing import Optional, Any, List, Dict
@@ -1856,6 +1857,69 @@ class EndnoteRequest(BaseModel):
 
 class CrossrefRequest(BaseModel):
     analyze_only: bool = True
+    custom_keywords: Optional[List[str]] = None
+
+
+class CustomCrossrefLabelRequest(BaseModel):
+    label: str
+
+
+def _custom_crossref_labels_path() -> str:
+    base = os.path.join(get_settings().UPLOAD_FOLDER, "post_prod", "web_pdf")
+    os.makedirs(base, exist_ok=True)
+    return os.path.join(base, "custom_crossref_labels.json")
+
+
+def _load_custom_crossref_labels() -> List[str]:
+    path = _custom_crossref_labels_path()
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return crossref_service._normalize_custom_keywords([str(x) for x in data])
+    except Exception:
+        pass
+    return []
+
+
+def _save_custom_crossref_labels(labels: List[str]) -> List[str]:
+    cleaned = crossref_service._normalize_custom_keywords(labels)
+    path = _custom_crossref_labels_path()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(cleaned, f, indent=2)
+    return cleaned
+
+
+@router.get("/crossref-labels")
+def list_custom_crossref_labels(user=Depends(check_post_prod_access)):
+    """Return persisted custom cross-reference labels shared across projects."""
+    return {"labels": _load_custom_crossref_labels()}
+
+
+@router.post("/crossref-labels")
+def add_custom_crossref_label(
+    request: CustomCrossrefLabelRequest,
+    user=Depends(check_post_prod_access),
+):
+    """Persist one or more comma-separated custom cross-reference labels."""
+    parts = [p.strip() for p in request.label.split(",") if p.strip()]
+    existing = _load_custom_crossref_labels()
+    updated = _save_custom_crossref_labels(existing + parts)
+    return {"labels": updated}
+
+
+@router.delete("/crossref-labels/{label}")
+def delete_custom_crossref_label(
+    label: str,
+    user=Depends(check_post_prod_access),
+):
+    """Remove a saved custom cross-reference label."""
+    target = label.strip().lower()
+    existing = _load_custom_crossref_labels()
+    updated = _save_custom_crossref_labels([x for x in existing if x.lower() != target])
+    return {"labels": updated}
 
 
 class IndexLinkRequest(BaseModel):
@@ -1990,7 +2054,11 @@ def generate_crossref_links(
             raise HTTPException(status_code=404, detail="No PDF file available.")
 
     try:
-        result = crossref_service.find_crossrefs_in_pdf(bookmarked_pdf_path, request.analyze_only)
+        result = crossref_service.find_crossrefs_in_pdf(
+            bookmarked_pdf_path,
+            request.analyze_only,
+            custom_keywords=request.custom_keywords,
+        )
 
         # Always record the analysis
         web_pdf_projects_db.record_step_completion(

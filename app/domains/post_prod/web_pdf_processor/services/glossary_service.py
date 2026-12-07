@@ -143,6 +143,7 @@ def extract_glossary_definitions(doc, start_p: int, end_p: int) -> dict:
                                 break
 
                         # If still not ending with dash/colon and at line end, check start of next line
+                        wrapped_to_next_line = False
                         if not any(accum_txt.endswith(d) for d in ['—', '–', '-', ':']) and s_idx == len(spans) - 1 and l_idx + 1 < len(lines):
                             next_l = lines[l_idx + 1]
                             next_spans = next_l.get('spans', [])
@@ -157,14 +158,16 @@ def extract_glossary_definitions(doc, start_p: int, end_p: int) -> dict:
                                     else:
                                         accum_txt += ' ' + n_txt
                                     matched_spans.append(ns)
+                                    wrapped_to_next_line = True
 
                     # Accept headword if:
                     # 1. Ends with dash or colon (e.g. "Term — Definition" or "Term: Definition")
-                    # 2. Or is a bold start-of-line entry followed by non-bold definition (e.g. "Advocacy  Campaigning...")
+                    # 2. Or is a bold start-of-line entry followed by non-bold definition (e.g. "Advocacy\u2002 Campaigning...")
                     has_punct = any(accum_txt.endswith(d) for d in ['—', '–', '-', ':'])
                     is_start_of_entry = (s_idx == 0 or (s_idx == 1 and not lines[l_idx]['spans'][0].get('text', '').strip()))
-                    
-                    if has_punct or (is_start_of_entry and len(matched_spans) < len(spans)):
+                    followed_by_nonbold = (len(lines[l_idx + 1].get('spans', [])) > 1) if wrapped_to_next_line else (len(matched_spans) < len(spans))
+
+                    if has_punct or (is_start_of_entry and followed_by_nonbold):
                         clean_term = accum_txt.rstrip('—–-:\u2002\u2003\t ').strip()
                         # Exclude single letter alphabet headings like 'A', 'B', 'C'
                         if clean_term and 2 <= len(clean_term) < 90 and not clean_term.isdigit() and not re.match(r'^[A-Z]$', clean_term):

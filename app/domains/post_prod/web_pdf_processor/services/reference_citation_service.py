@@ -33,9 +33,9 @@ _YEAR_SPECIAL = r"(?:n\.d\.|in\s+press)"
 _YEAR_ANY = rf"(?:{_Y}|{_YEAR_SPECIAL})"
 _LOCATOR_TAIL = r'(?:,\s*pp?\.\s*\d+(?:[\u2013\u2014\-]\d+)?)?'
 
-# In-text parenthetical citation pattern: e.g. (Smith, 2020), (Donahue, 1996, p. 484)
+# In-text parenthetical or square-bracketed citation pattern: e.g. (Smith, 2020), [Merten, 2017]
 _RE_PAREN = re.compile(
-    r'\(([^\s\d][^()]{1,200}?' + _YEAR_ANY + _LOCATOR_TAIL + r')\)',
+    r'(?:\(([^\s\d][^()]{1,200}?' + _YEAR_ANY + _LOCATOR_TAIL + r')\)|\[([^\s\d][^\[\]]{1,200}?' + _YEAR_ANY + _LOCATOR_TAIL + r')\])',
     re.UNICODE | re.IGNORECASE | re.DOTALL
 )
 
@@ -279,11 +279,17 @@ def _parse_reference_entries_on_page(page: pymupdf.Page, page_num: int) -> List[
 
         # Split col_str by APA reference start pattern
         # e.g. "American Hospital Association. (2003)." or "Gilligan, C. (1982)."
-        pattern = re.compile(r'(?:^|\n)(?P<authors>[A-Z][^\n\r]{2,120}?)\.?\s*\((?P<year>(?:19|20)\d{2}[a-z]?|n\.d\.|in\s+press)\)', re.UNICODE)
+        pattern = re.compile(
+            r'(?:^|\n)(?:'
+            r'(?P<authors>[A-Z][^\n\r]{2,120}?)\.?\s*\((?P<year>(?:19|20)\d{2}[a-z]?|n\.d\.|in\s+press)\)'
+            r'|(?P<authors2>[A-Z][^\n\r]{1,80}?),\s*(?P<year2>(?:19|20)\d{2}[a-z]?)\s*(?=\n|$)'
+            r')',
+            re.UNICODE
+        )
         matches = list(pattern.finditer(col_str))
         for idx, m in enumerate(matches):
-            authors_raw = m.group("authors").strip().rstrip(".,")
-            year_raw = m.group("year").strip()
+            authors_raw = (m.group("authors") or m.group("authors2") or "").strip().rstrip(".,")
+            year_raw = (m.group("year") or m.group("year2") or "").strip()
             start_pos = m.start()
             end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(col_str)
             raw_entry = col_str[start_pos:end_pos].strip()
@@ -362,7 +368,7 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
 
         # 1. Search for parenthetical citations
         for m in _RE_PAREN.finditer(page_text):
-            inner = m.group(1).strip()
+            inner = (m.group(1) or m.group(2) or '').strip()
             # Clean internal soft-hyphens or line breaks
             inner_clean = re.sub(r'[\r\n\t]+', ' ', inner)
             inner_clean = re.sub(r'\s*-\s*', '-', inner_clean)
