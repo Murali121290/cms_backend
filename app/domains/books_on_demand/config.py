@@ -142,7 +142,12 @@ def to_bod_language_code(raw_lang: str | None) -> str | None:
 BOD_ROLE_STAGE_ACCESS: dict[str, list[str] | str] = {
     "accessibilityspecialistmanager": "ALL",
     "teamleadaccessibility": "ALL",
-    "accessibilityspecialist": ["Job Analysis", "Production"],
-    "accessibilityqcoperator": ["QC"],
+    "accessibilityspecialist": ["Production","QC"],
+    "accessibilityqcoperator": ["Production","QC"],
     "epubconversionoperator": ["Production"],
 }
+
+# Who may delete a BOD job (Admin always may). Normalised role names.
+BOD_DELETE_ROLES: list[str] = ["accessibilityspecialistmanager"]
+# Who may enable, change or turn off Fastrack (Admin always may). Normalised role names.
+BOD_FASTRACK_ROLES: list[str] = ["accessibilityspecialistmanager", "teamleadaccessibility"]

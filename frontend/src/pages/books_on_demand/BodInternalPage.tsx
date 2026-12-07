@@ -21,15 +21,22 @@ import {
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
   const navigate = useNavigate()
-  const { isAdmin, isManager, hasRole } = useRBAC()
-  // Delete is allowed for Admins and Accessibility Specialist Managers
-  const canDeleteBodJob = isAdmin || hasRole('Accessibility Specialist Manager')
+  const { isAdmin, isManager } = useRBAC()
+  // What this user may do on the BOD page; the server decides (roles are set in config.py)
+  const [bodPerms, setBodPerms] = useState<{ can_delete: boolean; can_fastrack: boolean }>({ can_delete: false, can_fastrack: false })
+  const canDeleteBodJob = bodPerms.can_delete
   const viewer = useSessionStore(s => s.viewer)
 
   const [jobs, setJobs] = useState<any[]>([])
   const [users, setUsers] = useState<any[]>([])
   const [csvPendingItems, setCsvPendingItems] = useState<any[]>([])
   const [csvExpandedId, setCsvExpandedId] = useState<number | null>(null)
+
+  useEffect(() => {
+    api.get('/bod/permissions')
+      .then(({ data }) => setBodPerms({ can_delete: !!data?.can_delete, can_fastrack: !!data?.can_fastrack }))
+      .catch(() => setBodPerms({ can_delete: false, can_fastrack: false }))
+  }, [])
   // Table rows are rendered in pages; more rows load as the user scrolls to the bottom
   const TABLE_PAGE_SIZE = 50
   const [tableVisibleCount, setTableVisibleCount] = useState(TABLE_PAGE_SIZE)
@@ -2727,7 +2734,7 @@ export function BodInternalPage() {
                                   if (completed) return
                                   handleFastrackClick(e, job)
                                 }}
-                                disabled={completed || togglingFastrackId === job.id}
+                                disabled={completed || !bodPerms.can_fastrack || togglingFastrackId === job.id}
                                 className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-bold border transition-all select-none shadow-2xs ${completed
                                   ? job.is_fastrack
                                     ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
@@ -3142,7 +3149,7 @@ export function BodInternalPage() {
                               if (isJobCompleted(job)) return
                               handleFastrackClick(e, job)
                             }}
-                            disabled={isJobCompleted(job) || togglingFastrackId === job.id}
+                            disabled={isJobCompleted(job) || !bodPerms.can_fastrack || togglingFastrackId === job.id}
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border transition-all select-none ${isJobCompleted(job)
                               ? job.is_fastrack
                                 ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'

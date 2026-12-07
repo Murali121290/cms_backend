@@ -41,7 +41,12 @@ from app.domains.notifications.email_service import (
 from pydantic import BaseModel
 from app.domains.auth.security import get_current_user_from_cookie
 from app.core.config import get_settings
-from app.domains.books_on_demand.config import BOD_ROLE_STAGE_ACCESS, BOD_DEFAULT_STAGES_CSV
+from app.domains.books_on_demand.config import (
+    BOD_DEFAULT_STAGES_CSV,
+    BOD_DELETE_ROLES,
+    BOD_FASTRACK_ROLES,
+    BOD_ROLE_STAGE_ACCESS,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -84,11 +89,8 @@ def _normalize_bod_role(value) -> str:
     return re.sub(r"[\s\-_]", "", str(value).lower())
 
 
-def _bod_stage_access(user) -> set | None:
-    """
-    Stages of BOD jobs this user may see. None means no restriction (Admin/Manager or
-    a user without any BOD role mapping, i.e. existing behaviour).
-    """
+def _bod_role_names(user) -> set:
+    """Normalised role names of a user: main roles, additional roles, role, designation, access level."""
     names = set()
     for r in getattr(user, "roles", None) or []:
         name = getattr(r, "name", r)
@@ -101,7 +103,23 @@ def _bod_stage_access(user) -> set | None:
         value = getattr(user, attr, None)
         if isinstance(value, str) and value:
             names.add(_normalize_bod_role(value))
+    return names
 
+
+def _bod_can(user, role_keys: list) -> bool:
+    """Admin, or a user holding one of the given roles (from config)."""
+    names = _bod_role_names(user)
+    if any("admin" in n for n in names):
+        return True
+    return bool(names & {_normalize_bod_role(k) for k in role_keys})
+
+
+def _bod_stage_access(user) -> set | None:
+    """
+    Stages of BOD jobs this user may see. None means no restriction (Admin/Manager or
+    a user without any BOD role mapping, i.e. existing behaviour).
+    """
+    names = _bod_role_names(user)
     if any(("admin" in n or "manager" in n) for n in names):
         return None
     settings = get_settings()
@@ -115,6 +133,15 @@ def _bod_stage_access(user) -> set | None:
             matched = True
             allowed |= set(configured_stages) if stages == "ALL" else set(stages)
     return allowed if matched else None
+
+
+@router.get("/permissions")
+def get_bod_permissions(current_user = Depends(get_current_user_from_cookie)):
+    """What the current user may do on the BOD page (roles come from config.py)."""
+    return {
+        "can_delete": _bod_can(current_user, BOD_DELETE_ROLES),
+        "can_fastrack": _bod_can(current_user, BOD_FASTRACK_ROLES),
+    }
 
 
 def _job_pdf_is_zero_kb(job: BodJob) -> bool:
@@ -799,13 +826,8 @@ def get_customer_report(
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: int, db: Session = Depends(get_db), current_user = Depends(get_current_user_from_cookie)):
     """Delete a job and its associated files. Only Admins can do this."""
-    is_authorized = (
-        (current_user.access_level and current_user.access_level.lower() in ('admin', 'manager')) or
-        (current_user.role and any(r in current_user.role.lower() for r in ('admin', 'manager'))) or
-        (current_user.designation and any(d in current_user.designation.lower() for d in ('admin', 'manager')))
-    )
-    if not is_authorized:
-        raise HTTPException(status_code=403, detail="Only Admins or Managers can delete jobs")
+    if not _bod_can(current_user, BOD_DELETE_ROLES):
+        raise HTTPException(status_code=403, detail="You are not allowed to delete BOD jobs")
         
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job:
@@ -867,6 +889,8 @@ def toggle_fastrack(
     current_user = Depends(get_current_user_from_cookie)
 ):
     """Enable, update, or disable fastrack status for a BOD job, tracking changes in due_date_history."""
+    if not _bod_can(current_user, BOD_FASTRACK_ROLES):
+        raise HTTPException(status_code=403, detail="You are not allowed to change Fastrack for BOD jobs")
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
