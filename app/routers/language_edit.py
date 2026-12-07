@@ -773,7 +773,8 @@ def start_language_edit_analysis(
         raise HTTPException(status_code=404, detail=f"File ID {file_id} not found.")
     wf_access.ensure_can_write_file(db, current_user, file_record)  # assignee / stage owner / Admin
 
-    if not file_record.path or not os.path.exists(file_record.path):
+    _resolved_source = _resolve_file_path(file_record.path or "")
+    if not _resolved_source:
         raise HTTPException(status_code=400, detail="Target file does not exist on disk.")
 
     if not file_record.filename.endswith(".docx"):
@@ -840,7 +841,7 @@ def start_language_edit_analysis(
     # via IntegrityError.
     t_analyze = time.perf_counter()
     try:
-        content_hash = _sha256_of_file(file_record.path)
+        content_hash = _sha256_of_file(_resolved_source)
     except OSError as exc:
         logger.error("Failed to hash DOCX for cache lookup: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to read target DOCX file.")
@@ -935,9 +936,9 @@ def start_language_edit_analysis(
 
     # Read paragraphs from DOCX
     try:
-        doc_obj, paragraphs = docx_io.read_paragraphs(file_record.path)
+        doc_obj, paragraphs = docx_io.read_paragraphs(_resolved_source)
     except Exception as exc:
-        logger.error("Failed to read DOCX at %s: %s", file_record.path, exc)
+        logger.error("Failed to read DOCX at %s: %s", _resolved_source, exc)
         raise HTTPException(status_code=500, detail="Failed to read target DOCX file.")
 
     # Phase D: paragraph-role metadata for the abbreviations module.

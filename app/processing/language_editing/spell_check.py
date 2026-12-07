@@ -29,6 +29,7 @@ import threading
 from typing import Any, Iterable, Optional
 
 from .rules import Finding
+from . import mw_dictionary as _mw
 
 try:
     from spellchecker import SpellChecker  # type: ignore
@@ -500,6 +501,11 @@ def spell_check_paragraph(
 
     # Cache suggestions per lowercase word (candidates() is Levenshtein-heavy).
     sugg_cache: dict[str, list[str]] = {}
+    # Cache MW verdicts per lowercase word WITHIN this paragraph. Second
+    # layer on top of mw_dictionary's own LRU — guarantees at-most-one
+    # verify() call per unique word per paragraph even if the LRU is
+    # bypassed (e.g. in tests, or if the LRU was cleared mid-request).
+    mw_verdict_cache: dict[str, _mw.MwVerdict] = {}
 
     out: list[Finding] = []
     for s, e, w, sentence_initial in tokens:
@@ -549,26 +555,71 @@ def spell_check_paragraph(
                     scored = sorted(cands, key=lambda c: (-_freq(c), c))
                     sugg_cache[wl] = scored[:max_suggestions]
         suggestions = sugg_cache[wl]
-        if not suggestions:
+        # ─── Merriam-Webster authoritative verification ────────────
+        # The surviving candidate already passed every local FP guard
+        # (whitelists, protected spans, capitalization heuristics,
+        # hyphen compounds, possessive stripping, morphological
+        # variants). MW is the final arbiter: if MW's dictionary
+        # carries this word, pyspellchecker's miss is the FP — drop
+        # the finding. If MW doesn't carry it, merge MW's suggestions
+        # with pyspellchecker's so the reviewer sees the best of both.
+        # ``mw.verify`` returns MwVerdict(None, ()) when the feature is
+        # disabled OR when MW is unreachable — in that case we keep
+        # today's pyspellchecker-only behaviour verbatim.
+        if wl in mw_verdict_cache:
+            mw_verdict = mw_verdict_cache[wl]
+        else:
+            mw_verdict = _mw.verify(wl)
+            mw_verdict_cache[wl] = mw_verdict
+        if mw_verdict.valid is True:
+            # MW confirms this IS a word. Suppress the typo finding —
+            # pyspellchecker's base dict just missed it.
             continue
-        best = suggestions[0]
-        # Preserve input case.
+        mw_suggestions = (
+            list(mw_verdict.suggestions) if mw_verdict.valid is False else []
+        )
+        if not suggestions and not mw_suggestions:
+            # Nothing to suggest from either source — drop (same rule as
+            # the pyspellchecker-only path).
+            continue
+        # Prefer pyspellchecker's top suggestion when it has one (frequency-
+        # ranked); fall back to MW's first near-match so the finding still
+        # carries an actionable correction when pyspellchecker has nothing.
+        if suggestions:
+            best = suggestions[0]
+            py_alts = suggestions[1:]
+        else:
+            best = mw_suggestions[0]
+            py_alts = []
+        # Merge MW suggestions into the alt list without duplicating
+        # whatever pyspellchecker already proposed. Order: pyspellchecker
+        # primary + pyspellchecker alts (frequency-ranked) + MW alts
+        # (MW order).
+        seen_norm = {best.lower()} | {a.lower() for a in py_alts}
+        merged_alts: list[str] = list(py_alts)
+        for m in mw_suggestions:
+            if m.lower() not in seen_norm:
+                merged_alts.append(m)
+                seen_norm.add(m.lower())
+
+        # Preserve input case for the primary suggestion.
         if w.isupper():
             best = best.upper()
         elif w[:1].isupper():
             best = best[:1].upper() + best[1:]
-        alts = suggestions[1:]
+
+        # Case-preserve alts for display.
+        disp_alts: list[str] = []
+        for a in merged_alts:
+            if w.isupper():
+                disp_alts.append(a.upper())
+            elif w[:1].isupper():
+                disp_alts.append(a[:1].upper() + a[1:])
+            else:
+                disp_alts.append(a)
+
         msg = f"Possible typo: '{w}' -> '{best}'"
-        if alts:
-            # Case-preserve alts for display.
-            disp_alts = []
-            for a in alts:
-                if w.isupper():
-                    disp_alts.append(a.upper())
-                elif w[:1].isupper():
-                    disp_alts.append(a[:1].upper() + a[1:])
-                else:
-                    disp_alts.append(a)
+        if disp_alts:
             msg += f" (alt: {', '.join(disp_alts)})"
         out.append(Finding(
             rule_id=f"typo:{wl}",
@@ -580,5 +631,6 @@ def spell_check_paragraph(
             message=msg,
             severity="warning",
             autofixable=False,
+            alt_suggestions=disp_alts,
         ))
     return out
