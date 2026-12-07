@@ -31,6 +31,7 @@ export function BodInternalPage() {
   const [users, setUsers] = useState<any[]>([])
   const [csvPendingItems, setCsvPendingItems] = useState<any[]>([])
   const [csvExpandedId, setCsvExpandedId] = useState<number | null>(null)
+  const [bodAssignees, setBodAssignees] = useState<any[]>([])
 
   useEffect(() => {
     api.get('/bod/permissions')
@@ -161,6 +162,7 @@ export function BodInternalPage() {
     try {
       const uList = await usersApi.list()
       setUsers(uList)
+      api.get('/bod/assignees').then(({ data }) => setBodAssignees(Array.isArray(data) ? data : [])).catch(() => setBodAssignees([]))
     } catch (err) {
       console.error('Failed to fetch users', err)
     }
@@ -819,8 +821,15 @@ export function BodInternalPage() {
     }
   }
 
-  // BOD assignees: only users with BOD customer access
-  const hasBodCustomerAccess = (u: any) => Array.isArray(u?.customer_access) && u.customer_access.includes('BOD')
+  // Assignee options for a job: BOD customer access AND a role that allows the job's current stage
+  // (Admin and Manager are allowed every stage). Rules are on the server, in config.py.
+  const assigneesForStage = (stage: string) =>
+    bodAssignees
+      .filter(a => Array.isArray(a.stages) && a.stages.includes(stage))
+      .map(a => ({
+        value: a.user_name,
+        label: `${a.first_name} ${a.last_name}`.trim() || a.user_name,
+      }))
 
   const getUserDisplayName = (username: string | null | undefined) => {
     if (!username) return ''
@@ -2654,10 +2663,7 @@ export function BodInternalPage() {
 
                       const assigneeOptions = [
                         { value: '', label: '— Unassigned —' },
-                        ...users.filter(u => u.active_status && hasBodCustomerAccess(u)).map(u => ({
-                          value: u.user_name,
-                          label: formatUserDisplayName(u)
-                        }))
+                        ...assigneesForStage(job.current_stage_name),
                       ]
                       if (currentAssignee && !assigneeOptions.some(o => o.value === currentAssignee)) {
                         assigneeOptions.push({ value: currentAssignee, label: getUserDisplayName(currentAssignee) })
@@ -3035,10 +3041,7 @@ export function BodInternalPage() {
 
               const assigneeOptions = [
                 { value: '', label: '— Unassigned —' },
-                ...users.filter(u => u.active_status && hasBodCustomerAccess(u)).map(u => ({
-                  value: u.user_name,
-                  label: formatUserDisplayName(u)
-                }))
+                ...assigneesForStage(job.current_stage_name),
               ]
               if (currentAssignee && !assigneeOptions.some(o => o.value === currentAssignee)) {
                 assigneeOptions.push({ value: currentAssignee, label: getUserDisplayName(currentAssignee) })

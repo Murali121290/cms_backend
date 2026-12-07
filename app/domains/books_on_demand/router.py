@@ -135,6 +135,39 @@ def _bod_stage_access(user) -> set | None:
     return allowed if matched else None
 
 
+def _bod_assignee_stages(user, configured_stages: list) -> set:
+    """Stages where this user may be an assignee: all for Admin/Manager, else only stages their BOD role allows."""
+    names = _bod_role_names(user)
+    if any(("admin" in n or "manager" in n) for n in names):
+        return set(configured_stages)
+    allowed = set()
+    for role_key, stages in BOD_ROLE_STAGE_ACCESS.items():
+        if role_key in names:
+            allowed |= set(configured_stages) if stages == "ALL" else set(stages)
+    return allowed
+
+
+@router.get("/assignees")
+def list_bod_assignees(db: Session = Depends(get_db), current_user = Depends(get_current_user_from_cookie)):
+    """Active users with BOD customer access, with the BOD stages each may be assigned to."""
+    from app.domains.auth.models import User
+    settings = get_settings()
+    configured_stages = [
+        st.strip() for st in (settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV).split(",") if st.strip()
+    ]
+    result = []
+    for u in db.query(User).filter(User.is_active == True).all():
+        if "BOD" not in (u.customer_access or []):
+            continue
+        result.append({
+            "user_name": u.username,
+            "first_name": u.first_name or "",
+            "last_name": u.last_name or "",
+            "stages": sorted(_bod_assignee_stages(u, configured_stages)),
+        })
+    return result
+
+
 @router.get("/permissions")
 def get_bod_permissions(current_user = Depends(get_current_user_from_cookie)):
     """What the current user may do on the BOD page (roles come from config.py)."""
