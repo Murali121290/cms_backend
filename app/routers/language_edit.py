@@ -3,6 +3,7 @@ API router for Ninja Inkflow Language Editing.
 Provides endpoints for rule management (CE support JSON sync), job execution, finding reviews, and redlined DOCX export.
 """
 import datetime
+import functools
 import hashlib
 import json
 import logging
@@ -769,7 +770,12 @@ def start_language_edit_analysis(
         raise HTTPException(status_code=404, detail=f"File ID {file_id} not found.")
     wf_access.ensure_can_write_file(db, current_user, file_record)  # assignee / stage owner / Admin
 
-    if not file_record.path or not os.path.exists(file_record.path):
+    # Resolve stored DB path through the container-aware remapper so the
+    # check succeeds even when the stored path is a legacy host-absolute
+    # ``/Users/.../runtime/...`` form that only exists via the
+    # ``/opt/legacy_uploads`` bind mount inside the container.
+    _resolved_source = _resolve_file_path(file_record.path or "")
+    if not _resolved_source:
         raise HTTPException(status_code=400, detail="Target file does not exist on disk.")
 
     if not file_record.filename.endswith(".docx"):
@@ -894,7 +900,7 @@ def start_language_edit_analysis(
     # (file_id, content_hash, rules_hash) still prevents duplicate rows
     # via IntegrityError.
     try:
-        content_hash = _sha256_of_file(file_record.path)
+        content_hash = _sha256_of_file(_resolved_source)
     except OSError as exc:
         logger.error("Failed to hash DOCX for cache lookup: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to read target DOCX file.")
@@ -920,9 +926,9 @@ def start_language_edit_analysis(
 
     # Read paragraphs from DOCX
     try:
-        doc_obj, paragraphs = docx_io.read_paragraphs(file_record.path)
+        doc_obj, paragraphs = docx_io.read_paragraphs(_resolved_source)
     except Exception as exc:
-        logger.error("Failed to read DOCX at %s: %s", file_record.path, exc)
+        logger.error("Failed to read DOCX at %s: %s", _resolved_source, exc)
         raise HTTPException(status_code=500, detail="Failed to read target DOCX file.")
 
     # Phase D: paragraph-role metadata for the abbreviations module.
@@ -1559,31 +1565,93 @@ def _build_ambiguous_scan_map(
     return out
 
 
+@functools.lru_cache(maxsize=8)
+def _cached_analysis_context(resolved_path: str, mtime: float) -> dict:
+    """Perf-critical: build the (paragraphs, para_roles, document-state,
+    index-translator) tuple ONCE per DOCX revision and reuse it across
+    every helper that needs it on the same ``GET /findings`` request —
+    and across every subsequent request until the DOCX changes.
+
+    ``build_document_state`` is 96–100s on Jensen-sized chapters (627
+    abbreviations tracked across 271 paragraphs), yet the previous
+    design ran it THREE TIMES per request (first-def map, AB03 pair
+    map, index translator) for a cold total of ~5 min. Add the cold
+    ``analyze`` pass (~1–2 min) and the end-to-end Language Review
+    load exceeded 10 min, which is what QA reported.
+
+    The ``(path, mtime)`` cache key invalidates automatically when the
+    user saves the DOCX (mtime bumps) so there is no stale-data risk.
+    ``maxsize=8`` fits the number of chapters a reviewer typically
+    toggles between in a single session; older entries drop silently.
+    """
+    doc_obj, paragraphs = docx_io.read_paragraphs(resolved_path)
+    try:
+        para_roles = docx_io.classify_paragraphs(doc_obj)
+    except Exception as exc:
+        logger.warning("analysis context: classify_paragraphs failed: %s", exc)
+        para_roles = {}
+    try:
+        state = abbreviations.build_document_state(
+            paragraphs,
+            audience="general",
+            min_uses=2,
+            para_roles=para_roles,
+        )
+    except Exception as exc:
+        logger.warning("analysis context: build_document_state failed: %s", exc)
+        state = {}
+    idx_translator = _build_body_para_index_translator(doc_obj)
+    para_text_by_engine_idx = {pi: txt for pi, txt in paragraphs}
+    return {
+        "paragraphs": paragraphs,
+        "para_roles": para_roles,
+        "state": state,
+        "idx_translator": idx_translator,
+        "para_text_by_engine_idx": para_text_by_engine_idx,
+    }
+
+
+def _get_analysis_context(job: LanguageEditJob, db: Session) -> Optional[dict]:
+    """Resolve the job's DOCX path + mtime and return the cached
+    analysis context, rebuilding on the first call per DOCX revision.
+    Returns ``None`` when the DOCX is unreachable — callers fall back
+    to empty maps (same behaviour as the pre-refactor helpers)."""
+    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
+    if not file_record:
+        return None
+    resolved = _resolve_file_path(file_record.path or "")
+    if not resolved:
+        logger.warning(
+            "analysis context: DOCX unreachable from container (DB path=%r)",
+            file_record.path,
+        )
+        return None
+    try:
+        mtime = os.path.getmtime(resolved)
+    except OSError as exc:
+        logger.warning("analysis context: stat failed on %r: %s", resolved, exc)
+        return None
+    try:
+        return _cached_analysis_context(resolved, mtime)
+    except Exception as exc:
+        logger.warning("analysis context: build failed for %r: %s", resolved, exc)
+        return None
+
+
 def _build_para_index_translator_for_job(
     job: LanguageEditJob, db: Session,
 ) -> dict[int, int]:
-    """Convenience helper: resolve the job's DOCX, read it, and build
-    the engine→XHTML paragraph-index translator.
-
-    Mirrors the lookup ``_build_first_definition_map`` performs (file
-    record → resolved path → docx Document) so a single translator can
-    be reused by both the finding serializer and the reference-location
-    map builders without each path re-reading the DOCX. Returns ``{}``
-    on any failure — the caller falls back to identity mapping which is
-    safe for documents without nested-paragraph divergence.
-    """
-    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
-    if not file_record:
+    """Returns the engine→XHTML paragraph-index translator for the job's
+    DOCX. Routed through the shared ``_get_analysis_context`` cache so
+    the DOCX is only read / parsed once per revision regardless of how
+    many serializer call sites ask for the translator in the same
+    request (the GET /findings path builds first_def_map, ab03_pair_map,
+    AND the serializer's per-row ``para_index`` translation — all now
+    free after the first miss)."""
+    ctx = _get_analysis_context(job, db)
+    if not ctx:
         return {}
-    resolved = _resolve_file_path(file_record.path or "")
-    if not resolved:
-        return {}
-    try:
-        doc_obj, _ = docx_io.read_paragraphs(resolved)
-    except Exception as exc:
-        logger.warning("para-idx translator (job %s) read failed: %s", job.job_id, exc)
-        return {}
-    return _build_body_para_index_translator(doc_obj)
+    return ctx["idx_translator"]
 
 
 def _build_body_para_index_translator(doc_obj) -> dict[int, int]:
@@ -1662,33 +1730,11 @@ def _build_first_definition_map(job: LanguageEditJob, db: Session) -> dict[str, 
           "kind":          str,   # e.g. "exp_paren_abbr"
         }
     """
-    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
-    if not file_record:
+    ctx = _get_analysis_context(job, db)
+    if not ctx:
         return {}
-    resolved = _resolve_file_path(file_record.path or "")
-    if not resolved:
-        logger.warning(
-            "first-def map: DOCX unreachable from container (DB path=%r)",
-            file_record.path,
-        )
-        return {}
-    try:
-        doc_obj, paragraphs = docx_io.read_paragraphs(resolved)
-    except Exception as exc:
-        logger.warning("first-def map: read_paragraphs failed: %s", exc)
-        return {}
-    try:
-        para_roles = docx_io.classify_paragraphs(doc_obj)
-    except Exception:
-        para_roles = {}
-    try:
-        state = abbreviations.build_document_state(
-            paragraphs, audience="general", min_uses=2, para_roles=para_roles,
-        )
-    except Exception as exc:
-        logger.warning("first-def map: state build failed: %s", exc)
-        return {}
-    idx_translator = _build_body_para_index_translator(doc_obj)
+    state = ctx["state"]
+    idx_translator = ctx["idx_translator"]
     out: dict[str, dict] = {}
     for abbr, s in state.items():
         if not s.definitions:
@@ -1736,39 +1782,12 @@ def _build_ab03_pair_map(job: LanguageEditJob, db: Session) -> dict[str, dict]:
     then simply omits ``related_occurrence`` and each AB03 card still
     renders as before.
     """
-    file_record = db.query(models.File).filter(models.File.id == job.file_id).first()
-    if not file_record:
+    ctx = _get_analysis_context(job, db)
+    if not ctx:
         return {}
-    resolved = _resolve_file_path(file_record.path or "")
-    if not resolved:
-        logger.warning(
-            "ab03 pair map: DOCX unreachable from container (DB path=%r)",
-            file_record.path,
-        )
-        return {}
-    try:
-        doc_obj, paragraphs = docx_io.read_paragraphs(resolved)
-    except Exception as exc:
-        logger.warning("ab03 pair map: read_paragraphs failed: %s", exc)
-        return {}
-    try:
-        para_roles = docx_io.classify_paragraphs(doc_obj)
-    except Exception:
-        para_roles = {}
-    try:
-        state = abbreviations.build_document_state(
-            paragraphs, audience="general", min_uses=2, para_roles=para_roles,
-        )
-    except Exception as exc:
-        logger.warning("ab03 pair map: state build failed: %s", exc)
-        return {}
-    idx_translator = _build_body_para_index_translator(doc_obj)
-    # Map engine para_idx -> text so the first-use surface resolver
-    # below finds the right paragraph buffer regardless of whether
-    # ``paragraphs`` happens to be a flat list or a (idx, text) tuple
-    # list (``read_paragraphs`` returns tuples — indexing by position
-    # does not equal indexing by engine para_idx once filtered).
-    para_text_by_engine_idx = {pi: txt for pi, txt in paragraphs}
+    state = ctx["state"]
+    idx_translator = ctx["idx_translator"]
+    para_text_by_engine_idx = ctx["para_text_by_engine_idx"]
     out: dict[str, dict] = {}
     for abbr, s in state.items():
         first_abbr = s.first_abbr_position()
