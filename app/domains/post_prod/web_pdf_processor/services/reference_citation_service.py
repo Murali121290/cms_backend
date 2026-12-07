@@ -394,44 +394,44 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                         author_raw = part_core[:ym.start()].strip().rstrip(",")
                     else:
                         continue
-                    # Skip common false positives (e.g. "Table 1, 2020", "see page 12")
-                    if re.match(r'^(?:Figure|Table|Box|Eq|Equation|Page|Section|Chapter)\b', author_raw, re.IGNORECASE):
-                        continue
-                    if len(author_raw) < 2:
-                        continue
+                # Skip common false positives (e.g. "Table 1, 2020", "see page 12")
+                if re.match(r'^(?:Figure|Table|Box|Eq|Equation|Page|Section|Chapter)\b', author_raw, re.IGNORECASE):
+                    continue
+                if len(author_raw) < 2:
+                    continue
 
-                    # Search matching rect on the page
-                    quads = page.search_for(part[:30])
-                    cite_rect = quads[0] if quads else None
+                # Search matching rect on the page
+                quads = page.search_for(part[:30])
+                cite_rect = quads[0] if quads else None
 
-                    # Prefer references in the same chapter or nearest following reference section
-                    candidate_bib = bibliography
-                    if sorted_ref_starts:
-                        # Find the first ref section that is >= pno
-                        following_refs = [rp for rp in sorted_ref_starts if rp >= pno]
-                        if following_refs:
-                            nearest_ref_page = following_refs[0] + 1
-                            chapter_bib = [b for b in bibliography if abs(b["page"] - nearest_ref_page) <= 2]
-                            if chapter_bib:
-                                candidate_bib = chapter_bib + bibliography
+                # Prefer references in the same chapter or nearest following reference section
+                candidate_bib = bibliography
+                if sorted_ref_starts:
+                    # Find the first ref section that is >= pno
+                    following_refs = [rp for rp in sorted_ref_starts if rp >= pno]
+                    if following_refs:
+                        nearest_ref_page = following_refs[0] + 1
+                        chapter_bib = [b for b in bibliography if abs(b["page"] - nearest_ref_page) <= 2]
+                        if chapter_bib:
+                            candidate_bib = chapter_bib + bibliography
 
-                    # Match against bibliography
-                    matched_ref, match_type, score = _match_citation_to_bib(author_raw, year_raw, candidate_bib)
+                # Match against bibliography
+                matched_ref, match_type, score = _match_citation_to_bib(author_raw, year_raw, candidate_bib)
 
-                    citations_found.append({
-                        "raw_citation": m.group(0),
-                        "author": author_raw,
-                        "year": year_raw,
-                        "locator": locator,
-                        "page": page_num,
-                        "rect": cite_rect,
-                        "matched_ref": matched_ref,
-                        "match_type": match_type,
-                        "def_page": matched_ref["page"] if matched_ref else None,
-                        "ref_author": matched_ref["full_author"] if matched_ref else None,
-                        "ref_text": matched_ref["raw_text"][:120] if matched_ref else None,
-                        "is_linked": False
-                    })
+                citations_found.append({
+                    "raw_citation": m.group(0),
+                    "author": author_raw,
+                    "year": year_raw,
+                    "locator": locator,
+                    "page": page_num,
+                    "rect": cite_rect,
+                    "matched_ref": matched_ref,
+                    "match_type": match_type,
+                    "def_page": matched_ref["page"] if matched_ref else None,
+                    "ref_author": matched_ref["full_author"] if matched_ref else None,
+                    "ref_text": matched_ref["raw_text"][:120] if matched_ref else None,
+                    "is_linked": False
+                })
 
         # 2. Search for narrative citations: e.g. "Sellman (1997)" or "Beauchamp and Childress (2019)"
         for m in _RE_NARRATIVE.finditer(page_text):

@@ -424,10 +424,16 @@ def _is_skippable_toc_author_line(lines: list, idx: int, stop_author_re) -> bool
             or 'oblique' in s.get('font', '').lower()
             for s in spans
         )
+    prev_txt = lines[idx - 1]['text'].strip() if idx > 0 else ''
+    prev_ok = bool(
+        re.search(r'(?:\s*\.{2,}|\s{2,}|\s+)([ivxlcdm]+|\d+)$', prev_txt, re.IGNORECASE)
+        or (idx > 0 and prev_txt.endswith(','))
+        or (idx > 0 and all(w == w.upper() for w in re.split(r'\s+', prev_txt) if w.lower() not in ('and', '&', 'with', 'by') and any(c.isalpha() for c in w)))
+    )
     if (
         _is_italic_line(lines[idx])
         and idx > 0
-        and re.search(r'(?:\s*\.{2,}|\s{2,}|\s+)([ivxlcdm]+|\d+)$', lines[idx - 1]['text'].strip(), re.IGNORECASE)
+        and prev_ok
         and not re.match(r'^(?:\d+(?:\.\d+)*\.?\s+|chapter\b|part\b|section\b|appendix\b)', nxt_author, re.IGNORECASE)
         and idx + 1 < len(lines)
         and not _is_italic_line(lines[idx + 1])
@@ -440,7 +446,7 @@ def _is_skippable_toc_author_line(lines: list, idx: int, stop_author_re) -> bool
         len(words_no_conj) >= 2
         and all(w == w.upper() and any(c.isalpha() for c in w) for w in words_no_conj)
         and idx > 0
-        and re.search(r'(?:\s*\.{2,}|\s{2,}|\s+)([ivxlcdm]+|\d+)$', lines[idx - 1]['text'].strip(), re.IGNORECASE)
+        and prev_ok
         and not re.match(r'^(?:\d+(?:\.\d+)*\.?\s+|chapter\b|part\b|section\b|appendix\b)', nxt_author, re.IGNORECASE)
     ):
         return True
@@ -456,7 +462,7 @@ def _is_skippable_toc_author_line(lines: list, idx: int, stop_author_re) -> bool
     if (
         idx > 0
         and idx + 1 < len(lines)
-        and re.search(r'(?:\s*\.{2,}|\s{2,}|\s+)([ivxlcdm]+|\d+)$', lines[idx - 1]['text'].strip(), re.IGNORECASE)
+        and prev_ok
         and not re.match(r'^(?:\d+(?:\.\d+)*\.?\s+|chapter\b|part\b|section\b|appendix\b)', nxt_author, re.IGNORECASE)
     ):
         sig_curr = _line_font_sig(lines[idx])
@@ -823,7 +829,7 @@ def find_toc_entries(doc):
                         i += look + 1
                         # Skip author line(s)
                         author_skip_count = 0
-                        while not is_roman and i < len(lines) and author_skip_count < 2:
+                        while i < len(lines) and author_skip_count < 3:
                             if _is_skippable_toc_author_line(lines, i, stop_author_re):
                                 i += 1
                                 author_skip_count += 1
@@ -1209,7 +1215,7 @@ def find_toc_entries(doc):
                         i += consumed
                         # Skip author / contributor line if any (but never skip line 1 of a wrapped 2-line TOC entry, or after front matter)
                         author_skip_count = 0
-                        while not is_roman and i < len(lines) and author_skip_count < 2:
+                        while i < len(lines) and author_skip_count < 3:
                             if _is_skippable_toc_author_line(lines, i, stop_author_re):
                                 i += 1
                                 author_skip_count += 1
@@ -1412,10 +1418,22 @@ def find_toc_entries(doc):
             and (e.get('is_part') or re.match(r'^(?:chapter\b|\d+[\.\,:;\-\–\—\)\]\s])', e.get('title', ''), re.IGNORECASE))
         ]
         if ch_l1_x0s and not has_punct_chapters:
-            base_ch_x0 = min(ch_l1_x0s)
+            page_base_x0 = {}
+            for e in toc_entries:
+                if (
+                    e.get('level') == 1
+                    and e.get('x0') is not None
+                    and not e.get('is_roman')
+                    and (e.get('is_part') or re.match(r'^(?:chapter\b|\d+[\.\,:;\-\–\—\)\]\s])', e.get('title', ''), re.IGNORECASE))
+                ):
+                    sp = e.get('source_page')
+                    if sp not in page_base_x0 or e['x0'] < page_base_x0[sp]:
+                        page_base_x0[sp] = e['x0']
             active_l2_x0 = None
             for e in toc_entries[first_ch_idx:]:
                 ex0 = e.get('x0')
+                sp = e.get('source_page')
+                base_ch_x0 = page_base_x0.get(sp, min(ch_l1_x0s))
                 tl = e.get('title', '').lower()
                 is_sep_ch = bool(sep_ch_re.match(e.get('title', '').strip()))
                 is_bm = e.get('is_roman') or any(bm in tl for bm in [
@@ -3002,9 +3020,13 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
         for p_idx in range(min(first_body_p, len(doc))):
             if p_idx in toc_page_set or p_idx in list_pages:
                 continue
-            top_txt = doc[p_idx].get_text('text')[:200].lower()
+            top_txt = doc[p_idx].get_text('text')[:1000].lower()
             if re.search(r'\blist\s+of\s+(?:clinical\s+)?(?:skills|procedures|figures|tables|boxes|illustrations)\b', top_txt):
                 list_pages.add(p_idx)
+            elif (p_idx - 1) in list_pages:
+                pg_num_lines = sum(1 for ln in doc[p_idx].get_text('text').splitlines() if re.search(r'\d+\s*$', ln.strip()))
+                if pg_num_lines >= 5:
+                    list_pages.add(p_idx)
 
         for lp_idx in sorted(list_pages):
             if lp_idx in toc_page_set or not (0 <= lp_idx < len(doc)):
