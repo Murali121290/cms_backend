@@ -1858,6 +1858,12 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
 
     # A 0 KB PDF cannot move from Add job to Job Analysis
     if current_stage == "Add job" and stages[curr_idx + 1] == "Job Analysis":
+        from app.domains.books_on_demand.tasks import _job_has_csv
+        if not _job_has_csv(db, job):
+            raise HTTPException(
+                status_code=400,
+                detail="No CSV row for this job. Add the CSV before moving it to Job Analysis.",
+            )
         pdf_path = job.pdf_filepath
         if not pdf_path or not os.path.exists(pdf_path) or os.path.getsize(pdf_path) < 512:
             raise HTTPException(
