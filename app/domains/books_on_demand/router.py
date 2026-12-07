@@ -41,6 +41,7 @@ from app.domains.notifications.email_service import (
 from pydantic import BaseModel
 from app.domains.auth.security import get_current_user_from_cookie
 from app.core.config import get_settings
+from app.domains.books_on_demand.config import BOD_ROLE_STAGE_ACCESS, BOD_DEFAULT_STAGES_CSV
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -79,6 +80,43 @@ def _resolve_job_isbn(job: BodJob) -> str:
 _resolve_job_eisbn = _resolve_job_isbn
 
 
+def _normalize_bod_role(value) -> str:
+    return re.sub(r"[\s\-_]", "", str(value).lower())
+
+
+def _bod_stage_access(user) -> set | None:
+    """
+    Stages of BOD jobs this user may see. None means no restriction (Admin/Manager or
+    a user without any BOD role mapping, i.e. existing behaviour).
+    """
+    names = set()
+    for r in getattr(user, "roles", None) or []:
+        name = getattr(r, "name", r)
+        if isinstance(name, str):
+            names.add(_normalize_bod_role(name))
+    for extra in getattr(user, "additional_roles", None) or []:
+        if isinstance(extra, str):
+            names.add(_normalize_bod_role(extra))
+    for attr in ("role", "designation", "access_level"):
+        value = getattr(user, attr, None)
+        if isinstance(value, str) and value:
+            names.add(_normalize_bod_role(value))
+
+    if any(("admin" in n or "manager" in n) for n in names):
+        return None
+    settings = get_settings()
+    configured_stages = [
+        st.strip() for st in (settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV).split(",") if st.strip()
+    ]
+    allowed = set()
+    matched = False
+    for role_key, stages in BOD_ROLE_STAGE_ACCESS.items():
+        if role_key in names:
+            matched = True
+            allowed |= set(configured_stages) if stages == "ALL" else set(stages)
+    return allowed if matched else None
+
+
 def _job_pdf_is_zero_kb(job: BodJob) -> bool:
     """True when the job's PDF is missing or shows as 0 KB (under 512 bytes)."""
     path = job.pdf_filepath
@@ -106,10 +144,14 @@ def _mark_production_work_started(job: BodJob, db: Session, force: bool = False)
 
 
 @router.get("/csv-pending")
-def list_csv_pending(db: Session = Depends(get_db)):
+def list_csv_pending(db: Session = Depends(get_db), current_user = Depends(get_current_user_from_cookie)):
     """CSV manifest entries whose PDF has not been received yet (no active job matched)."""
     from app.domains.books_on_demand.models import BodCsvEntry
     from app.domains.books_on_demand.tasks import _resolve_matched_job_for_csv_entry
+
+    allowed = _bod_stage_access(current_user)
+    if allowed is not None and "Add job" not in allowed:
+        return {"count": 0, "items": []}
 
     items = []
     for entry in db.query(BodCsvEntry).order_by(BodCsvEntry.id.asc()).all():
@@ -191,13 +233,16 @@ def match_csv_pending(
 
 
 @router.get("/jobs")
-def list_jobs(status: str = None, db: Session = Depends(get_db)):
+def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = Depends(get_current_user_from_cookie)):
     """List all Books on Demand jobs with optional filtering."""
     query = db.query(BodJob).filter(BodJob.is_deleted == False)
     if status:
         query = query.filter(BodJob.status == status)
     
     jobs = query.all()
+    allowed_stages = _bod_stage_access(current_user)
+    if allowed_stages is not None:
+        jobs = [j for j in jobs if j.current_stage_name in allowed_stages]
     settings = get_settings()
     upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
 
@@ -1313,7 +1358,7 @@ def reopen_job(
 
     # Move job to stage: QC, status: Active, current_assignee: None (YTS)
     settings = get_settings()
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
     stages = [s.strip() for s in stages_str.split(",")]
     qc_index = stages.index("QC") if "QC" in stages else 3
 
@@ -1822,7 +1867,7 @@ def advance_job_stage(job_id: int, background_tasks: BackgroundTasks, db: Sessio
 
 def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Session):
     settings = get_settings()
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
     stages = [s.strip() for s in stages_str.split(",")]
     
     try:
@@ -2003,7 +2048,7 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
         return False, f"FTP upload failed: {str(e)}"
 
     # ONLY AFTER FTP SUCCEEDS: Update stage to Archive and status to Completed
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
     stages = [s.strip() for s in stages_str.split(",")]
     archive_index = stages.index("Archive") if "Archive" in stages else len(stages) - 1
 
@@ -2517,7 +2562,7 @@ def create_job(
     except Exception as e:
         logger.error(f"Failed to extract page count and type for {file.filename}: {e}")
         
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
     stages = [s.strip() for s in stages_str.split(",")]
     first_stage = stages[0]
     
