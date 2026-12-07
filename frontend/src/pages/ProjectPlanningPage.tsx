@@ -12,7 +12,7 @@ import type { Stage } from '@/api/stages'
 import { toast } from '@/store/useToastStore'
 import { FullPageSpinner, Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/Button'
-import { stageDetailsApi, type StageHistoryEntry } from '@/api/stageDetails'
+import { stageDetailsApi, type StageHistoryEntry, type PlanningEmailPreview } from '@/api/stageDetails'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUsersStore } from '@/stores/usersStore'
@@ -605,6 +605,9 @@ export function ProjectPlanningPage() {
   const [isCustomizeStagesOpen, setIsCustomizeStagesOpen] = useState(false)
   const [localSkippedStages, setLocalSkippedStages] = useState<Record<string, string[]>>({})
   const [skipReason, setSkipReason] = useState('')
+  const [sendPlanningEmail, setSendPlanningEmail] = useState(true)
+  const [emailPreview, setEmailPreview] = useState<PlanningEmailPreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
 
   const loadPlanningData = useCallback(async (opts?: { silent?: boolean }) => {
     if (!id) return
@@ -783,6 +786,7 @@ export function ProjectPlanningPage() {
   }, [completedStages, wfStagesMap, project?.workflow_name])
 
   useEffect(() => { loadPlanningData() }, [loadPlanningData])
+
 
   const isFirstCompChange = useRef(true)
   useEffect(() => {
@@ -1028,6 +1032,24 @@ export function ProjectPlanningPage() {
     }))
   }
 
+  async function openEmailPreview() {
+    if (!project) return
+    setPreviewLoading(true)
+    try {
+      const preview = await stageDetailsApi.planningEmailPreview({
+        project: project.code || project.project_code || '',
+        workflow: project.workflow_name || undefined,
+        reason: adjustmentReason.trim() || undefined,
+      })
+      setEmailPreview(preview)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      toast.error(`Could not load email preview: ${msg}`)
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
+
   const unplannedChapters = useMemo(
     () => alreadyApproved ? chapters.filter(ch => !plannedChapterNumbers.has(ch.chapters)) : [],
     [alreadyApproved, chapters, plannedChapterNumbers]
@@ -1106,6 +1128,7 @@ export function ProjectPlanningPage() {
     }
 
     // Prompt for adjustment reason if re-approving an existing plan
+    setSendPlanningEmail(true)
     if (alreadyApproved) {
       setAdjustmentReason('')
       setIsReasonModalOpen(true)
@@ -1182,6 +1205,7 @@ export function ProjectPlanningPage() {
             reason: reason || null,
             changed_by: currentUserFullName || project.project_manager || null,
             items,
+            notify: sendPlanningEmail,
           })
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err)
@@ -1641,6 +1665,10 @@ export function ProjectPlanningPage() {
                 variant="ghost"
                 size="sm"
                 onClick={() => {
+                  // Discard unsaved adjustments: loadPlanningData resets due/SLA, but the
+                  // start-date overrides and the header start date live outside it.
+                  setCellStarts({})
+                  setPlanningStartDate(null)
                   setIsAdjusting(false)
                   loadPlanningData({ silent: true })
                 }}
@@ -2053,6 +2081,28 @@ export function ProjectPlanningPage() {
               </p>
             </div>
 
+            <div className="space-y-2 pt-3 border-t border-border">
+              <div className="flex items-center justify-between gap-3">
+                <label className="flex items-center gap-2 text-xs font-medium text-text cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={sendPlanningEmail}
+                    onChange={e => setSendPlanningEmail(e.target.checked)}
+                    className="rounded border-border text-primary focus:ring-primary/30 h-4 w-4"
+                  />
+                  Send planning email to stage owners
+                </label>
+                <Button variant="outline" size="sm" onClick={openEmailPreview} isLoading={previewLoading}>
+                  Preview email
+                </Button>
+              </div>
+              <p className="text-[11px] text-muted">
+                {sendPlanningEmail
+                  ? 'The email is sent when you confirm the re-approval.'
+                  : 'No email will be sent for this re-approval.'}
+              </p>
+            </div>
+
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
               <Button
                 variant="outline"
@@ -2081,6 +2131,37 @@ export function ProjectPlanningPage() {
               >
                 Confirm & Re-approve
               </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Planning Email Preview Modal */}
+      {emailPreview && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+          <div className="bg-card border border-border rounded-xl shadow-2xl max-w-3xl w-full p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <h3 className="text-base font-semibold text-text">Planning Email Preview</h3>
+              <button
+                onClick={() => setEmailPreview(null)}
+                className="text-muted hover:text-text p-1.5 rounded-lg hover:bg-surface transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="space-y-1 text-xs">
+              <div><span className="font-semibold text-muted">To:</span> <span className="text-text">{emailPreview.to.join(', ') || '—'}</span></div>
+              <div><span className="font-semibold text-muted">Cc:</span> <span className="text-text">{emailPreview.cc.join(', ') || '—'}</span></div>
+              <div><span className="font-semibold text-muted">Subject:</span> <span className="text-text">{emailPreview.subject}</span></div>
+            </div>
+            <iframe
+              title="Planning email preview"
+              srcDoc={emailPreview.html_body}
+              sandbox=""
+              className="w-full h-[480px] rounded-lg border border-border bg-background"
+            />
+            <div className="flex justify-end pt-2 border-t border-border">
+              <Button size="sm" variant="outline" onClick={() => setEmailPreview(null)}>Close</Button>
             </div>
           </div>
         </div>

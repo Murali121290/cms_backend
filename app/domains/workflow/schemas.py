@@ -230,6 +230,8 @@ class BulkPlannedCreate(BaseModel):
     reason: Optional[str] = None
     changed_by: Optional[str] = None
     items: List[BulkPlannedItem]
+    # False for silent date saves made while adjusting planning (no approval email).
+    notify: bool = True
 
 
 class StageDetailResponse(StageDetailBase):

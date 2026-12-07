@@ -476,6 +476,34 @@ def list_stage_details(
     return _filter_stage_details_for_viewer(db, viewer, skip=skip, limit=limit)
 
 
+@router.get("/stage-details/planning-email-preview")
+def planning_email_preview(
+    project: str,
+    workflow: Optional[str] = None,
+    reason: Optional[str] = None,
+    viewer=Depends(get_current_user_from_cookie),
+):
+    """Render the planning approval email without sending it (used by the re-approve preview).
+    Note: the body is built from the currently saved plan, not unsaved edits."""
+    if viewer is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    result = _send_planning_approved_email(
+        project_code=project,
+        workflow_name=workflow,
+        approval_type="Re-approved" if reason else "Approved",
+        reason=reason,
+        dry_run=True,
+    )
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No planning email would be sent (disabled for this client or no recipients).",
+        )
+    if "error" in result:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result["error"])
+    return result
+
+
 @router.get("/stage-details/{detail_id}", response_model=StageDetailResponse)
 def get_stage_detail(detail_id: int, db: Session = Depends(get_db)):
     detail = crud.get_stage_detail(db, detail_id)
@@ -513,9 +541,11 @@ def _send_planning_approved_email(
     reason: Optional[str] = None,
     operator: Optional[str] = None,
     chapter_filter: Optional[str] = None,
+    dry_run: bool = False,
 ):
     """
     Sends email notification when project planning is approved/re-approved (or MSS batch is launched for CGRN).
+    With dry_run=True nothing is sent; the rendered email is returned instead (or None / {"error": ...}).
     - Recipient (TO): Each stage owner in the selected workflow (from stage config,
       StageMaster.owner_designation, or stage TO list).
     - CC: Project Manager, customer contact, and changing user.
@@ -770,7 +800,7 @@ def _send_planning_approved_email(
 
         # Build Stage Schedule HTML & Text tables partitioned into:
         # 1. Manuscripts
-        # 2. Art Tracks
+        # 2. Art
         # 3. Design
         from collections import defaultdict
 
@@ -779,7 +809,7 @@ def _send_planning_approved_email(
             if lower == "design":
                 return "Design"
             elif "art" in lower:
-                return "Art Tracks"
+                return "Art"
             else:
                 return "Manuscripts"
 
@@ -811,8 +841,8 @@ def _send_planning_approved_email(
             trk = _get_track_name(s.chapters)
             track_data[trk][s.stage_name].append(s)
 
-        # Standard display order for tracks (always include Manuscripts, Design, and Art Tracks)
-        track_display_order = ["Manuscripts", "Design", "Art Tracks"]
+        # Standard display order for tracks (always include Manuscripts, Design, and Art)
+        track_display_order = ["Manuscripts", "Design", "Art"]
         available_tracks = list(track_display_order)
         for t in track_data.keys():
             if t not in available_tracks:
@@ -928,7 +958,7 @@ def _send_planning_approved_email(
             track_colors = {
                 "Manuscripts": "#2563eb",
                 "Design": "#d97706",
-                "Art Tracks": "#059669",
+                "Art": "#059669",
             }
             trk_color = track_colors.get(trk_name, "#4f46e5")
 
@@ -1046,7 +1076,16 @@ def _send_planning_approved_email(
 
         if not final_to:
             logger.warning(f"[_send_planning_approved_email] No recipients resolved for project {project_code}. Skipping email dispatch.")
-            return
+            return None
+
+        if dry_run:
+            return {
+                "to": list(final_to),
+                "cc": list(final_cc),
+                "subject": subj,
+                "body_text": body_text,
+                "html_body": html_body,
+            }
 
         to_str = ", ".join(final_to)
         logger.info(f"[_send_planning_approved_email] Dispatching to: {to_str}, cc: {final_cc}, subject: {subj}")
@@ -1059,8 +1098,11 @@ def _send_planning_approved_email(
         )
     except Exception as e:
         logger.error(f"[_send_planning_approved_email] Failed to dispatch planning approval email: {e}", exc_info=True)
+        if dry_run:
+            return {"error": str(e)}
     finally:
         db.close()
+    return None
 
 
 @router.post("/stage-details/plan", response_model=List[StageDetailResponse])
@@ -1215,16 +1257,17 @@ def create_planning_rows(
     for d in details:
         db.refresh(d)
 
-    # Trigger planning approval / re-approval email notification
-    approval_type = "Re-approved" if (payload.reason or any(d.history for d in details)) else "Approved"
-    background_tasks.add_task(
-        _send_planning_approved_email,
-        project_code=payload.project,
-        workflow_name=payload.workflow,
-        approval_type=approval_type,
-        reason=payload.reason,
-        operator=operator
-    )
+    # Trigger planning approval / re-approval email notification (skipped for silent date saves)
+    if payload.notify:
+        approval_type = "Re-approved" if (payload.reason or any(d.history for d in details)) else "Approved"
+        background_tasks.add_task(
+            _send_planning_approved_email,
+            project_code=payload.project,
+            workflow_name=payload.workflow,
+            approval_type=approval_type,
+            reason=payload.reason,
+            operator=operator
+        )
 
     return details
 
