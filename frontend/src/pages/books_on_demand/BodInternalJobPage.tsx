@@ -17,6 +17,17 @@ import {
 import { useUsersStore } from '@/stores/usersStore'
 import { useSessionStore } from '@/stores/sessionStore'
 
+// Hold & support record type for default queries raised when a job leaves Job Analysis (matches backend config)
+const BOD_AUTO_QUERY_TYPE = 'Query'
+
+// Query number from a default query key (Q15 -> 15); null for other tickets.
+// Keyed on query_key, so a query that was sent to the customer (now type Hold) keeps its place.
+const bodQueryNumber = (record: any): number | null => {
+  if (!record?.query_key) return null
+  const n = parseInt(String(record.query_key).replace(/\D/g, ''), 10)
+  return Number.isNaN(n) ? null : n
+}
+
 export const BOD_LANGUAGES = [
   'English',
   'German',
@@ -49,7 +60,12 @@ export function BodInternalJobPage() {
   const [isUploadingCover, setIsUploadingCover] = useState(false)
   const [isOpeningValidator, setIsOpeningValidator] = useState(false)
   const [activeTab, setActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files' | 'status' | 'reopen'>('stage')
-  const [holdSupportFilter, setHoldSupportFilter] = useState<'all' | 'Hold' | 'Support'>('all')
+  const [holdSupportFilter, setHoldSupportFilter] = useState<'all' | 'Hold' | 'Support' | 'Query'>('all')
+  const [holdStatusFilter, setHoldStatusFilter] = useState<'all' | 'Open' | 'Resolved'>('all')
+  // Auto-raised BOD queries: which one is being resolved and its resolution notes
+  const [resolvingQueryId, setResolvingQueryId] = useState<string | null>(null)
+  const [queryResolutionText, setQueryResolutionText] = useState('')
+  const [isResolvingQuery, setIsResolvingQuery] = useState(false)
   const [aceFile, setAceFile] = useState<File | null>(null)
   const [epubcheckFile, setEpubcheckFile] = useState<File | null>(null)
   const [isUploadingReports, setIsUploadingReports] = useState(false)
@@ -237,6 +253,7 @@ export function BodInternalJobPage() {
   const [isSavingAnalysis, setIsSavingAnalysis] = useState(false)
   const [analysisPages, setAnalysisPages] = useState<number | string>('')
   const [analysisEisbn, setAnalysisEisbn] = useState<string>('')
+  const [analysisTitle, setAnalysisTitle] = useState<string>('')
   const [analysisType, setAnalysisType] = useState<string>('Text PDF')
   const [analysisLanguage, setAnalysisLanguage] = useState<string>('English')
   const [analysisDueDate, setAnalysisDueDate] = useState<string>('')
@@ -250,6 +267,7 @@ export function BodInternalJobPage() {
     if (!job) return
     setAnalysisPages(job.pdf_page_count ?? '')
     setAnalysisEisbn(job.eisbn || '')
+    setAnalysisTitle(job.title || '')
     setAnalysisType(job.pdf_type || 'Text PDF')
     setAnalysisLanguage(job.pdf_language || 'English')
     const dStr = job.due_date ? formatLocalYmd(job.due_date) : ''
@@ -272,6 +290,7 @@ export function BodInternalJobPage() {
       await api.put(`/bod/jobs/${job.id}/analysis`, {
         pdf_page_count: isNaN(pageCountNum as any) ? null : pageCountNum,
         eisbn: analysisEisbn.trim() || null,
+        title: analysisTitle.trim() || null,
         pdf_type: analysisType,
         pdf_language: analysisLanguage,
         due_date: formattedDueDate,
@@ -528,6 +547,44 @@ export function BodInternalJobPage() {
     }
   }
 
+  const handleResolveQuery = async (recordId: string) => {
+    if (!queryResolutionText.trim()) {
+      toast.error('Please enter resolution notes.')
+      return
+    }
+    try {
+      setIsResolvingQuery(true)
+      const formData = new FormData()
+      formData.append('description', queryResolutionText.trim())
+      await api.put(`/bod/jobs/${job.id}/queries/${recordId}/resolve`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      })
+      toast.success('Query resolved')
+      setResolvingQueryId(null)
+      setQueryResolutionText('')
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to resolve query:', err)
+      toast.error(err.response?.data?.detail || 'Failed to resolve query')
+    } finally {
+      setIsResolvingQuery(false)
+    }
+  }
+
+  const handleAskCustomerQuery = async (record: any) => {
+    try {
+      setIsResolvingQuery(true)
+      await api.put(`/bod/jobs/${job.id}/queries/${record.id}/ask-customer`)
+      toast.success('Query sent to customer. Job is on Hold.')
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to send query to customer:', err)
+      toast.error(err.response?.data?.detail || 'Failed to send query to customer')
+    } finally {
+      setIsResolvingQuery(false)
+    }
+  }
+
   const handleReopenSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!reopenReason.trim()) {
@@ -579,6 +636,10 @@ export function BodInternalJobPage() {
   }
 
   const isCompleted = job.status === 'Completed'
+  // Default BOD queries must all be resolved before the job can leave Job Analysis
+  const openAutoQueryCount = (job.hold_support_history || []).filter(
+    (r: any) => r.query_key && r.status === 'Open'
+  ).length
   const canUploadEpub = !isCompleted && (job.current_stage_name === 'Production' || job.current_stage_name === 'QC')
 
   const getUserDisplayName = (username: string | null | undefined) => {
@@ -707,12 +768,19 @@ export function BodInternalJobPage() {
               variant="primary"
               size="sm"
               onClick={proceedToProduction}
-              disabled={isAdvancing}
+              disabled={isAdvancing || openAutoQueryCount > 0}
+              title={openAutoQueryCount > 0 ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first` : undefined}
               className="h-9 px-3.5 font-semibold"
               rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
             >
               {isAdvancing ? 'Proceeding...' : 'Proceed to Production'}
             </Button>
+          )}
+
+          {!isCompleted && job.current_stage_name === 'Job Analysis' && openAutoQueryCount > 0 && (
+            <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 self-center">
+              {openAutoQueryCount} query(ies) open
+            </span>
           )}
 
           {!isCompleted && job.epub_filename && (
@@ -935,7 +1003,7 @@ export function BodInternalJobPage() {
                   </span>
                 </div>
                 <p className="text-xs text-muted m-0 mt-0.5">
-                  Review and update document specifications (eISBN, Pages, Type, Language, Due Date). Due date is computed from the date moved to Job Analysis.
+                  Review and update document specifications (eISBN, Title, Pages, Type, Language, Due Date). Due date is computed from the date moved to Job Analysis.
                 </p>
               </div>
             </div>
@@ -959,11 +1027,18 @@ export function BodInternalJobPage() {
           </div>
 
           {!isEditingAnalysis ? (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 pt-4">
               <div className="bg-background/70 border border-border/60 rounded-lg p-3">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</span>
                 <p className="text-base font-bold text-text mt-1 m-0 truncate" title={job.eisbn || ''}>
                   {job.eisbn || <span className="text-muted font-normal italic">Not set</span>}
+                </p>
+              </div>
+
+              <div className="bg-background/70 border border-border/60 rounded-lg p-3 col-span-2 sm:col-span-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Title</span>
+                <p className="text-base font-bold text-text mt-1 m-0 line-clamp-2" title={job.title || ''}>
+                  {job.title || <span className="text-muted font-normal italic">Not set</span>}
                 </p>
               </div>
 
@@ -1010,7 +1085,7 @@ export function BodInternalJobPage() {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 pt-4">
               <div className="space-y-1">
                 <label className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</label>
                 <input
@@ -1018,6 +1093,17 @@ export function BodInternalJobPage() {
                   value={analysisEisbn}
                   onChange={(e) => setAnalysisEisbn(e.target.value)}
                   placeholder="e.g. 9783696305819"
+                  className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-xs text-text focus:outline-none focus:border-primary transition-colors"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-muted">Title</label>
+                <input
+                  type="text"
+                  value={analysisTitle}
+                  onChange={(e) => setAnalysisTitle(e.target.value)}
+                  placeholder="Book title"
                   className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-xs text-text focus:outline-none focus:border-primary transition-colors"
                 />
               </div>
@@ -1606,6 +1692,39 @@ export function BodInternalJobPage() {
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          onClick={() => setHoldStatusFilter(holdStatusFilter === 'Open' ? 'all' : 'Open')}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdStatusFilter === 'Open'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs ring-1 ring-amber-400'
+                            : 'bg-background border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                            }`}
+                          title={holdStatusFilter === 'Open' ? 'Click to show all statuses' : 'Click to show only unresolved'}
+                        >
+                          Unresolved {job.hold_support_history.filter((h: any) => h.status === 'Open').length > 0 && `(${job.hold_support_history.filter((h: any) => h.status === 'Open').length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHoldStatusFilter(holdStatusFilter === 'Resolved' ? 'all' : 'Resolved')}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdStatusFilter === 'Resolved'
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs ring-1 ring-emerald-400'
+                            : 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                            }`}
+                          title={holdStatusFilter === 'Resolved' ? 'Click to show all statuses' : 'Click to show only resolved'}
+                        >
+                          Resolved {job.hold_support_history.filter((h: any) => h.status === 'Resolved').length > 0 && `(${job.hold_support_history.filter((h: any) => h.status === 'Resolved').length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHoldSupportFilter(holdSupportFilter === 'Query' ? 'all' : 'Query')}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdSupportFilter === 'Query'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs ring-1 ring-amber-400'
+                            : 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-200 hover:bg-amber-200'
+                            }`}
+                          title={holdSupportFilter === 'Query' ? 'Click to show all tickets' : 'Click to filter default queries only'}
+                        >
+                          Query {job.hold_support_history.filter((h: any) => h.type === BOD_AUTO_QUERY_TYPE).length > 0 && `(${job.hold_support_history.filter((h: any) => h.type === BOD_AUTO_QUERY_TYPE).length})`}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setHoldSupportFilter(holdSupportFilter === 'Hold' ? 'all' : 'Hold')}
                           className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdSupportFilter === 'Hold'
                             ? 'bg-sky-600 text-white border-sky-600 shadow-xs ring-1 ring-sky-400'
@@ -1630,17 +1749,30 @@ export function BodInternalJobPage() {
                     </div>
                     {[...job.hold_support_history]
                       .filter((record: any) => holdSupportFilter === 'all' || record.type === holdSupportFilter)
+                      .filter((record: any) => holdStatusFilter === 'all' || record.status === holdStatusFilter)
                       .reverse()
+                      // Default queries first, in query order (Q8, Q9 … Q15); other tickets keep newest-first
+                      .sort((a: any, b: any) => {
+                        const qa = bodQueryNumber(a)
+                        const qb = bodQueryNumber(b)
+                        if (qa !== null && qb !== null) return qa - qb
+                        if (qa !== null) return -1
+                        if (qb !== null) return 1
+                        return 0
+                      })
                       .map((record: any, idx: number) => {
                         const isOpen = record.status === 'Open'
                         const isHold = record.type === 'Hold'
                         const isSupport = record.type === 'Support'
+                        const isQuery = record.type === BOD_AUTO_QUERY_TYPE
 
                         return (
                           <div
                             key={record.id || idx}
                             className={`bg-background border rounded-lg p-3.5 space-y-3 ${isOpen
-                              ? isHold
+                              ? isQuery
+                                ? 'border-amber-400 ring-1 ring-amber-300/40'
+                                : isHold
                                 ? 'border-sky-400 ring-1 ring-sky-300/40'
                                 : 'border-blue-400 ring-1 ring-blue-300/40'
                               : 'border-border'
@@ -1649,7 +1781,9 @@ export function BodInternalJobPage() {
                             {/* Header */}
                             <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
                               <div className="flex items-center gap-2">
-                                <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isHold
+                                <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isQuery
+                                  ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-200'
+                                  : isHold
                                   ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
                                   : isSupport
                                     ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
@@ -1726,6 +1860,65 @@ export function BodInternalJobPage() {
                               </div>
                             )}
 
+                            {record.sent_to_customer && (
+                              <p className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 m-0 flex items-center gap-1">
+                                <HelpCircle size={12} /> Sent to customer{record.customer_ticket_id ? ` (ticket ${record.customer_ticket_id})` : ''}{record.sent_to_customer_at ? ` • ${formatDateTime(record.sent_to_customer_at)}` : ''}
+                              </p>
+                            )}
+
+                            {/* Per-query resolve (auto-raised BOD queries) */}
+                            {isQuery && isOpen && (
+                              resolvingQueryId === record.id ? (
+                                <div className="space-y-2 pt-1 border-t border-border/40">
+                                  <textarea
+                                    value={queryResolutionText}
+                                    onChange={(e) => setQueryResolutionText(e.target.value)}
+                                    placeholder="How was this checked / resolved? (Mandatory)"
+                                    rows={3}
+                                    className="w-full p-2.5 bg-background border border-border rounded-lg text-xs text-text placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary resize-y"
+                                  />
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => { setResolvingQueryId(null); setQueryResolutionText('') }}
+                                      disabled={isResolvingQuery}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border text-muted hover:bg-accent"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResolveQuery(record.id)}
+                                      disabled={isResolvingQuery || !queryResolutionText.trim()}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      {isResolvingQuery ? 'Saving...' : 'Confirm Resolve'}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex justify-end items-center gap-2 pt-1 border-t border-border/40">
+                                  {!record.sent_to_customer && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAskCustomerQuery(record)}
+                                      disabled={isResolvingQuery}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md border border-sky-400 text-sky-800 dark:text-sky-200 bg-[#E0F2FE] hover:bg-sky-100 dark:bg-sky-950/60 inline-flex items-center gap-1 disabled:opacity-50"
+                                    >
+                                      <HelpCircle size={13} /> Ask Customer
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => { setResolvingQueryId(record.id); setQueryResolutionText('') }}
+                                    className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1"
+                                  >
+                                    <CheckCircle size={13} /> Resolve
+                                  </button>
+                                </div>
+                              )
+                            )}
+
                             {/* Resolution Details */}
                             {record.status === 'Resolved' && (
                               <div className="space-y-1 bg-emerald-500/5 p-2.5 rounded border border-emerald-500/20">
@@ -1774,7 +1967,7 @@ export function BodInternalJobPage() {
                 ) : null}
 
                 {/* 2. Timeline fallback / Status transitions */}
-                {job.due_date_history && Array.isArray(job.due_date_history) && job.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
+                {/* {job.due_date_history && Array.isArray(job.due_date_history) && job.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
                   <div className="space-y-2 pt-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted block">
                       Status Change Activity Log
@@ -1836,7 +2029,7 @@ export function BodInternalJobPage() {
                         )
                       })}
                   </div>
-                )}
+                )} */}
               </div>
             )}
 

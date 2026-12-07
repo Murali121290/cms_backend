@@ -46,6 +46,8 @@ from app.domains.books_on_demand.config import (
     BOD_DELETE_ROLES,
     BOD_FASTRACK_ROLES,
     BOD_ROLE_STAGE_ACCESS,
+    BOD_AUTO_QUERY_STAGE,
+    BOD_AUTO_QUERY_TYPE,
 )
 
 router = APIRouter()
@@ -1075,7 +1077,11 @@ def update_job_hold_support(
     hold_history = list(job.hold_support_history) if job.hold_support_history else []
 
     # If resolving to Active, save resolution files under the open record's folder if it exists
-    open_record = next((item for item in hold_history if item.get("status") == "Open"), None)
+    # Auto-queries are resolved one by one (see resolve_job_query), never through the job-level Hold/Support flow
+    open_record = next(
+        (item for item in hold_history if item.get("status") == "Open" and item.get("type") != BOD_AUTO_QUERY_TYPE),
+        None,
+    )
     if target_status == "Active" and open_record:
         record_id = open_record.get("id") or f"HS-{job.id}-{len(hold_history)}"
     else:
@@ -1116,7 +1122,7 @@ def update_job_hold_support(
     if target_status in ["Hold", "Support"]:
         # If there was an open item of another type or same type, we resolve it first
         for item in hold_history:
-            if item.get("status") == "Open":
+            if item.get("status") == "Open" and item.get("type") != BOD_AUTO_QUERY_TYPE and not item.get("query_key"):
                 item["status"] = "Resolved"
                 item["resolved_at"] = now_iso
                 item["resolved_by"] = full_name
@@ -1165,7 +1171,7 @@ def update_job_hold_support(
         # Resolve any currently Open Hold or Support records
         resolved_any = False
         for item in hold_history:
-            if item.get("status") == "Open":
+            if item.get("status") == "Open" and item.get("type") != BOD_AUTO_QUERY_TYPE:
                 item["status"] = "Resolved"
                 item["resolved_at"] = now_iso
                 item["resolved_by"] = full_name
@@ -1248,6 +1254,256 @@ def update_job_hold_support(
         "new_status": job.status,
         "hold_support_history": job.hold_support_history,
         "due_date_history": job.due_date_history
+    }
+
+
+@router.put("/jobs/{job_id}/queries/{record_id}/resolve")
+def resolve_job_query(
+    job_id: int,
+    record_id: str,
+    description: str = Form(...),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Resolve one auto-raised BOD query (Job Analysis defaults). Other queries and the job status are untouched."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    desc = (description or "").strip()
+    if not desc:
+        raise HTTPException(status_code=400, detail="Resolution notes are required.")
+
+    hold_history = list(job.hold_support_history or [])
+    record = next(
+        (r for r in hold_history if r.get("id") == record_id and r.get("type") == BOD_AUTO_QUERY_TYPE),
+        None,
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Query not found")
+    if record.get("status") != "Open":
+        raise HTTPException(status_code=400, detail="Query is already resolved")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    record["status"] = "Resolved"
+    record["resolution_notes"] = desc
+    record["resolved_by"] = full_name
+    record["resolved_at"] = now_iso
+
+    job.hold_support_history = hold_history
+    flag_modified(job, "hold_support_history")
+    db.commit()
+    db.refresh(job)
+
+    return {
+        "status": "success",
+        "job_id": job.id,
+        "record_id": record_id,
+        "hold_support_history": job.hold_support_history,
+    }
+
+
+@router.put("/jobs/{job_id}/hold-tickets/{ticket_id}/answer")
+def answer_hold_ticket(
+    job_id: int,
+    ticket_id: str,
+    description: str = Form(...),
+    files: List[UploadFile] = File(default=[]),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """
+    Answer one open Hold ticket (customer reply). Only this ticket is resolved; the job goes back to Active
+    once no open Hold/Support tickets remain.
+    """
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    desc = (description or "").strip()
+    if not desc:
+        raise HTTPException(status_code=400, detail="Answer is required.")
+
+    hold_history = list(job.hold_support_history or [])
+    record = next(
+        (r for r in hold_history if r.get("id") == ticket_id and r.get("type") == "Hold"),
+        None,
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Hold ticket not found")
+    if record.get("status") != "Open":
+        raise HTTPException(status_code=400, detail="This query is already answered")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    saved_attachments = []
+    allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
+    upload_files = [f for f in (files or []) if f and f.filename]
+    if upload_files:
+        settings = get_settings()
+        upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+        project_name = job.project_name or str(job.id)
+        hold_files_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "hold_attachments", ticket_id)
+        os.makedirs(hold_files_dir, exist_ok=True)
+        for upload_file in upload_files:
+            orig_name = os.path.basename(upload_file.filename)
+            _, ext = os.path.splitext(orig_name)
+            if ext.lower() not in allowed_extensions:
+                continue
+            safe_filename = f"{ticket_id}_{orig_name}"
+            dest_path = os.path.join(hold_files_dir, safe_filename)
+            with open(dest_path, "wb") as buffer:
+                shutil.copyfileobj(upload_file.file, buffer)
+            saved_attachments.append({
+                "filename": orig_name,
+                "saved_filename": safe_filename,
+                "filepath": dest_path,
+                "size": os.path.getsize(dest_path),
+                "uploaded_at": now_iso,
+            })
+
+    record["status"] = "Resolved"
+    record["resolution_notes"] = desc
+    record["resolved_by"] = full_name
+    record["resolved_at"] = now_iso
+    if saved_attachments:
+        record["resolution_attachments"] = (record.get("resolution_attachments") or []) + saved_attachments
+
+    still_open = any(r.get("status") == "Open" and r.get("type") in ("Hold", "Support") for r in hold_history)
+    old_status = job.status or "Active"
+    job.hold_support_history = hold_history
+    flag_modified(job, "hold_support_history")
+
+    if not still_open and old_status != "Active":
+        job.status = "Active"
+        due_history = list(job.due_date_history) if job.due_date_history else []
+        due_history.append({
+            "field": "Status",
+            "old_status": old_status,
+            "new_status": "Active",
+            "reason": desc,
+            "action": "Resolve",
+            "changed_by": full_name,
+            "timestamp": now_iso,
+            "changes": [{"field": "Status", "old": old_status, "new": "Active"}],
+        })
+        job.due_date_history = due_history
+        flag_modified(job, "due_date_history")
+
+    db.commit()
+    db.refresh(job)
+
+    return {
+        "status": "success",
+        "job_id": job.id,
+        "new_status": job.status,
+        "hold_support_history": job.hold_support_history,
+        "due_date_history": job.due_date_history,
+    }
+
+
+@router.put("/jobs/{job_id}/queries/{record_id}/ask-customer")
+def ask_customer_about_query(
+    job_id: int,
+    record_id: str,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """
+    Send one auto-raised query to the customer. The query itself becomes a Hold ticket (no separate record),
+    and the job is put on Hold so it shows on the customer dashboard.
+    """
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    hold_history = list(job.hold_support_history or [])
+    record = next(
+        (r for r in hold_history if r.get("id") == record_id and r.get("type") == BOD_AUTO_QUERY_TYPE),
+        None,
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Query not found")
+    if record.get("status") != "Open":
+        raise HTTPException(status_code=400, detail="Query is already resolved")
+    if record.get("sent_to_customer"):
+        raise HTTPException(status_code=400, detail="Query has already been sent to the customer")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    old_status = job.status or "Active"
+
+    # Convert the query into a Hold ticket in place
+    record["type"] = "Hold"
+    record["sent_to_customer"] = True
+    record["sent_to_customer_at"] = now_iso
+    record["customer_ticket_id"] = None
+    job.hold_support_history = hold_history
+    flag_modified(job, "hold_support_history")
+
+    # Same side effects as a manual Hold: job status, unassign, audit trail
+    job.status = "Hold"
+    job.current_assignee = None
+    assign_history = list(job.assigned_users) if isinstance(job.assigned_users, list) else []
+    assign_history.append({
+        "user_id": None,
+        "stage": job.current_stage_name,
+        "time": now_iso,
+        "assigned_by": full_name,
+        "action": f"Unassigned on Hold: sent to customer ({record.get('query_key') or record_id})",
+    })
+    job.assigned_users = assign_history
+    flag_modified(job, "assigned_users")
+    if job.stage_history and job.current_stage_name in job.stage_history:
+        st_history = dict(job.stage_history)
+        st_data = dict(st_history[job.current_stage_name])
+        st_data["assignee"] = None
+        st_history[job.current_stage_name] = st_data
+        job.stage_history = st_history
+        flag_modified(job, "stage_history")
+
+    due_history = list(job.due_date_history) if job.due_date_history else []
+    due_history.append({
+        "field": "Status",
+        "old_status": old_status,
+        "new_status": "Hold",
+        "reason": f"Customer query ({record.get('query_key') or record_id}): {record.get('query_reason')}",
+        "action": "Report Hold",
+        "changed_by": full_name,
+        "timestamp": now_iso,
+        "changes": [{"field": "Status", "old": old_status, "new": "Hold"}],
+    })
+    job.due_date_history = due_history
+    flag_modified(job, "due_date_history")
+
+    db.commit()
+    db.refresh(job)
+
+    return {
+        "status": "success",
+        "job_id": job.id,
+        "new_status": job.status,
+        "hold_support_history": job.hold_support_history,
     }
 
 
@@ -1644,6 +1900,7 @@ class BodAnalysisUpdateRequest(BaseModel):
     pdf_language: Optional[str] = None
     isbn: Optional[str] = None
     eisbn: Optional[str] = None
+    title: Optional[str] = None
     due_date: Optional[str] = None
     due_date_reason: Optional[str] = None
 
@@ -1724,6 +1981,18 @@ def update_job_analysis(
                 "new": new_eisbn if new_eisbn else None
             })
             job.eisbn = new_eisbn or None
+
+    # 4b. Title
+    if payload.title is not None:
+        new_title = payload.title.strip() if payload.title else ""
+        old_title = (getattr(job, "title", None) or "").strip()
+        if new_title != old_title:
+            changes.append({
+                "field": "Title",
+                "old": old_title if old_title else None,
+                "new": new_title if new_title else None
+            })
+            job.title = new_title or None
 
     # 5. Due Date
     old_due_local = job.due_date.astimezone(LOCAL_TZ) if (job.due_date and job.due_date.tzinfo) else job.due_date
@@ -1935,6 +2204,18 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     if curr_idx >= len(stages) - 1:
         raise HTTPException(status_code=400, detail="Job is already at the final stage")
         
+    # Default queries are raised on entering Job Analysis and must all be resolved before the job can move on
+    from app.domains.books_on_demand.config import BOD_AUTO_QUERY_TYPE
+    open_auto_queries = [
+        r for r in (job.hold_support_history or [])
+        if r.get("query_key") and r.get("status") == "Open"
+    ]
+    if open_auto_queries:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{len(open_auto_queries)} BOD query(ies) still open. Resolve all queries in Hold & Support before advancing.",
+        )
+
     # Mark end time for current stage
     now_iso = datetime.now(timezone.utc).isoformat()
     history = dict(job.stage_history) if job.stage_history else {}
@@ -2041,7 +2322,12 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     history[new_stage] = new_stage_data
     job.stage_history = history
     flag_modified(job, "stage_history")
-    
+
+    # Entering Job Analysis raises the default BOD queries (job status stays as it is)
+    if new_stage in (BOD_AUTO_QUERY_STAGE, "Production"):
+        from app.domains.books_on_demand.utils import ensure_auto_queries
+        ensure_auto_queries(job, now_iso)
+
     # If moving to Archive, status becomes Completed
     if job.current_stage_index == len(stages) - 1:
         job.status = "Completed"
@@ -2606,14 +2892,14 @@ def create_job(
                 pdf_type = "Text PDF"
                 text_content += text + " "
         
-        if text_content:
-            try:
-                from langdetect import detect
-                code = detect(text_content)
-                from app.core.config import LANGUAGE_MAP
-                pdf_language = LANGUAGE_MAP.get(code, code.upper())
-            except Exception:
-                pass
+        # if text_content:
+        #     try:
+        #         from langdetect import detect
+        #         code = detect(text_content)
+        #         from app.core.config import LANGUAGE_MAP
+        #         pdf_language = LANGUAGE_MAP.get(code, code.upper())
+        #     except Exception:
+        #         pass
         
         doc.close()
     except Exception as e:

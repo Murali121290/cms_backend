@@ -151,3 +151,43 @@ BOD_ROLE_STAGE_ACCESS: dict[str, list[str] | str] = {
 BOD_DELETE_ROLES: list[str] = ["accessibilityspecialistmanager"]
 # Who may enable, change or turn off Fastrack (Admin always may). Normalised role names.
 BOD_FASTRACK_ROLES: list[str] = ["accessibilityspecialistmanager", "teamleadaccessibility"]
+
+
+# Default queries raised automatically when a job leaves "Job Analysis".
+# Each one is added to hold_support_history as an Open "Query" record that must be resolved one by one.
+# Keys are stable IDs so a query is never raised twice for the same job.
+BOD_AUTO_QUERY_STAGE = "Job Analysis"
+BOD_AUTO_QUERY_TYPE = "Query"
+BOD_AUTO_QUERIES: list[tuple[str, str]] = [
+    ("Q2", "Check whether the PDF file is corrupted or fails to open."),
+    ("Q7", "Check whether the PDF is a text-based PDF."),
+    ("Q8", "Check whether programming code that may require special handling in the EPUB is present. "
+           "(Flag the title for special review and record affected pages / examples.)"),
+    ("Q9", "Verify whether interactive content is available."),
+    ("Q10", "Verify whether sheet notes are available."),
+    ("Q11", "Check whether the book only contains images, is heavily structured, or has illustrated designs "
+            "not suitable for e-book production."),
+    ("Q12", "Check for files with text extraction problems due to broken character mapping in the source PDF, "
+            "or because text exists only as images. Raise a query to BoD so BoD can decide whether to skip the "
+            "e-book or provide a new input file."),
+    ("Q13", "References to material included only in the print version (such as CDs on front and back matter) "
+            "must be removed, and the file must be flagged for special review."),
+    ("Q14", "Verify whether the PDF contains mathematical or structural formulas that cannot be converted to text "
+            "in the EPUB programming code. Flag the file for special review."),
+    ("Q15", "Check for tables with more than 5 columns."),
+]
+
+
+# Queries raised only when a job field is empty in the database (CSV metadata missing).
+# (key, query text, job attribute to check)
+BOD_CONDITIONAL_QUERIES: list[tuple[str, str, str]] = [
+    ("Q4", "Language details are missing in the database. Please check the language in the CSV.", "pdf_language"),
+    ("Q5", "EISBN is missing in the database. Please check the EISBN in the CSV.", "eisbn"),
+    ("Q6", "Book title is missing in the database. Please check the title in the CSV.", "title"),
+]
+
+# Queries raised when a job enters Production, only if the check fails.
+BOD_PRODUCTION_STAGE = "Production"
+BOD_PRODUCTION_CONDITIONAL_QUERIES: list[tuple[str, str, str]] = [
+    ("Q1", "Cover image is missing. Please check the cover file is available.", "cover"),
+]

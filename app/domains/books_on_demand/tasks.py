@@ -58,7 +58,8 @@ from app.domains.books_on_demand.config import (
 )
 from app.domains.books_on_demand.models import BodJob, BodCsvEntry
 from app.domains.books_on_demand.services.ftp_service import BodFtpService
-from app.domains.books_on_demand.utils import calculate_bod_due_date, calculate_bod_fastrack_date
+from app.domains.books_on_demand.utils import calculate_bod_due_date, calculate_bod_fastrack_date, ensure_auto_queries, migrate_sent_queries, dedupe_auto_queries
+from app.domains.books_on_demand.config import BOD_AUTO_QUERY_STAGE, BOD_PRODUCTION_STAGE
 from app.domains.notifications.email_service import (
     send_bod_new_job_email,
     send_bod_daily_receipt_summary_email,
@@ -682,6 +683,7 @@ def _replace_zero_kb_pdf(ftp, db, job: BodJob, pdf_name: str) -> bool:
         job.current_stage_index = analysis_idx
         job.current_stage_name = BOD_DEFAULT_ANALYSIS_STAGE
         job.due_date = calculate_bod_due_date(pdf_type, page_count, now)
+        ensure_auto_queries(job, datetime.now(timezone.utc).isoformat())
 
     db.commit()
     db.refresh(job)
@@ -726,10 +728,41 @@ def _find_zero_kb_job(db, pdf_name: str, isbns: list):
     return None
 
 
+def _sweep_auto_queries(db) -> int:
+    """Give default queries to any job sitting in Job Analysis that is missing them (backfill + safety net)."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    changed = 0
+    jobs = (
+        db.query(BodJob)
+        .filter(
+            BodJob.is_deleted == False,
+            BodJob.current_stage_name.in_([BOD_AUTO_QUERY_STAGE, BOD_PRODUCTION_STAGE]),
+        )
+        .all()
+    )
+    for job in jobs:
+        if dedupe_auto_queries(job):
+            changed += 1
+        if migrate_sent_queries(job):
+            changed += 1
+        if ensure_auto_queries(job, now_iso):
+            changed += 1
+    if changed:
+        db.commit()
+    return changed
+
+
 @celery_app.task(acks_late=True)
 def watch_ftp_for_new_pdfs():
     logger.info("Starting FTP watch for Books on Demand PDFs...")
     db = SessionLocal()
+    try:
+        swept = _sweep_auto_queries(db)
+        if swept:
+            logger.info(f"Added default BOD queries to {swept} job(s) in {BOD_AUTO_QUERY_STAGE}")
+    except Exception:
+        db.rollback()
+        logger.exception("Failed sweeping default BOD queries")
     settings = get_settings()
     upload_dir = getattr(settings, "UPLOAD_FOLDER", None) or BOD_DEFAULT_UPLOAD_FOLDER
     bod_upload_dir = os.path.join(upload_dir, BOD_UPLOAD_SUBDIR)
@@ -872,6 +905,7 @@ def watch_ftp_for_new_pdfs():
                         existing_job.current_stage_name = job_analysis_stage
                         existing_job.current_stage_index = stages.index(job_analysis_stage) if job_analysis_stage in stages else 1
                         existing_job.due_date = calculate_bod_due_date(existing_job.pdf_type, existing_job.pdf_page_count, now_utc)
+                        ensure_auto_queries(existing_job, now_iso)
 
                         history = dict(existing_job.stage_history) if existing_job.stage_history else {}
                         if add_job_stage in history:
@@ -1000,14 +1034,14 @@ def watch_ftp_for_new_pdfs():
                                     break
                                 text_content += text + " "
                         
-                        if not csv_lang and text_content:
-                            try:
-                                from langdetect import detect
-                                code = detect(text_content)
-                                from app.core.config import LANGUAGE_MAP
-                                pdf_language = LANGUAGE_MAP.get(code, code.upper())
-                            except Exception:
-                                pass
+                        # if not csv_lang and text_content:
+                        #     try:
+                        #         from langdetect import detect
+                        #         code = detect(text_content)
+                        #         from app.core.config import LANGUAGE_MAP
+                        #         pdf_language = LANGUAGE_MAP.get(code, code.upper())
+                        #     except Exception:
+                        #         pass
                                 
                         doc.close()
                     except Exception as e:

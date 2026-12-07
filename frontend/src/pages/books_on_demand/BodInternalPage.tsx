@@ -4344,7 +4344,7 @@ export function BodInternalPage() {
                   ) : null}
 
                   {/* 2. Timeline fallback / Status transitions */}
-                  {historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
+                  {/* {historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
                     <div className="space-y-2 pt-2">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-muted block">
                         Status Change Activity Log
@@ -4388,7 +4388,7 @@ export function BodInternalPage() {
                           </div>
                         ))}
                     </div>
-                  )}
+                  )} */}
                 </div>
               )}
 
