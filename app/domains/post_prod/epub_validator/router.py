@@ -1156,6 +1156,7 @@ def get_qc_readiness_status(folder_name: str, db: Session = Depends(get_db)):
     2. ACE: ace/report.json totals must have critical=0, serious=0, moderate=0, minor=0
     3. Customised check: Latest validation json in validations/ must have all issues_count == 0
     4. Output EPUB: output/*.epub must exist and be <= 100 MB
+    5. CSS comparison: css/report.html must exist (run the CSS check if not)
     """
     import glob
     import json
@@ -1381,12 +1382,28 @@ def get_qc_readiness_status(folder_name: str, db: Session = Depends(get_db)):
                 "file_size_mb": 0,
             }
 
+    # ── Stage 5: CSS comparison report ─────────────────────────────────────
+    css_report_path = os.path.join(project_dir, "css", "report.html")
+    if os.path.isfile(css_report_path):
+        stages["css_comparison"] = {
+            "status": "passed",
+            "message": "CSS comparison report found (css/report.html).",
+            "file_name": "css/report.html",
+        }
+    else:
+        stages["css_comparison"] = {
+            "status": "failed",
+            "message": "CSS comparison report not found (css/report.html). Please run the CSS check.",
+            "file_name": "css/report.html",
+        }
+
     # Overall readiness
     all_passed = (
         stages.get("epubcheck", {}).get("status") == "passed"
         and stages.get("ace", {}).get("status") == "passed"
         and stages.get("customised_check", {}).get("status") == "passed"
         and stages.get("output_epub", {}).get("status") == "passed"
+        and stages.get("css_comparison", {}).get("status") == "passed"
     )
 
     return {
