@@ -664,7 +664,8 @@ def _replace_zero_kb_pdf(ftp, db, job: BodJob, pdf_name: str) -> bool:
     job.status = "Active"
 
     # Move Add job -> Job Analysis
-    if job.current_stage_name == "Add job":
+    # Move to Job Analysis only when the job has its CSV row too
+    if job.current_stage_name == "Add job" and _job_has_csv(db, job):
         settings = get_settings()
         stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else BOD_DEFAULT_STAGES_CSV
         stages = [s.strip() for s in stages_str.split(",")]
@@ -686,6 +687,15 @@ def _replace_zero_kb_pdf(ftp, db, job: BodJob, pdf_name: str) -> bool:
     db.refresh(job)
     logger.info(f"Job {job.id}: re-uploaded PDF {pdf_name} replaced the 0 KB file and moved to {BOD_DEFAULT_ANALYSIS_STAGE}")
     return True
+
+
+def _job_has_csv(db, job: BodJob) -> bool:
+    """True when a CSV row exists for this job (linked, or matching its ISBN/eISBN)."""
+    ids = [v for v in (job.isbn, job.eisbn) if v]
+    cond = BodCsvEntry.matched_job_id == job.id
+    if ids:
+        cond = cond | BodCsvEntry.isbn.in_(ids) | BodCsvEntry.eisbn.in_(ids)
+    return db.query(BodCsvEntry.id).filter(cond).first() is not None
 
 
 def _find_active_job_by_isbn(db, isbns: list):
