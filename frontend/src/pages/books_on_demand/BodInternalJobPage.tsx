@@ -915,16 +915,6 @@ export function BodInternalJobPage() {
                 </p>
               </div>
             </div>
-
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={proceedToJobAnalysis}
-              disabled={isAdvancing}
-              rightIcon={!isAdvancing ? <ArrowRight size={13} /> : undefined}
-            >
-              {isAdvancing ? 'Moving...' : 'Move to Job Analysis'}
-            </Button>
           </div>
         </div>
       )}
