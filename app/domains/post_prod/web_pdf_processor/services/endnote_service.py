@@ -70,13 +70,21 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
         # Each chapter has its own references section page(s)
         for _, p_idx in all_ref_entries:
             ref_pages_set.add(p_idx)
-        # Also check page following ref_start if it continues references
-        for p_idx in list(ref_pages_set):
-            if p_idx + 1 < len(doc) and p_idx + 1 not in [cr[1] for cr in chapter_page_ranges]:
-                next_p = doc[p_idx + 1]
-                t_sample = next_p.get_text()[:300]
-                if re.search(r'^\s*(?:\[\d+\]|\d+[\.\)])', t_sample, re.MULTILINE):
-                    ref_pages_set.add(p_idx + 1)
+        # Expand to all consecutive continuation pages of each References/Notes section
+        chapter_starts = {cr[1] for cr in chapter_page_ranges}
+        non_ref_toc_starts = {
+            p_1 - 1 for _lvl, title, p_1 in toc
+            if not re.search(r'^(?:Notes?|Endnotes?|References?)\b', title.strip(), re.IGNORECASE)
+        }
+        queue = sorted(ref_pages_set)
+        while queue:
+            cur_p = queue.pop(0)
+            nxt = cur_p + 1
+            if nxt < len(doc) and nxt not in ref_pages_set and nxt not in chapter_starts and nxt not in non_ref_toc_starts:
+                t_sample = doc[nxt].get_text()[:1500]
+                if re.search(r'^\s*(?:\[\d{1,4}\]|\(\d{1,4}\)|\d{1,4}[\.\)])(?:\s|$)', t_sample, re.MULTILINE):
+                    ref_pages_set.add(nxt)
+                    queue.append(nxt)
         body_pages = [p for p in range(len(doc)) if p not in ref_pages_set]
         ref_pages = sorted(ref_pages_set)
     else:
@@ -251,13 +259,29 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                         if sep == "-" and item_idx + 1 < len(parsed_items):
                             next_val, next_r_box, _ = parsed_items[item_idx + 1]
                             if 0 < next_val - val <= 15:
-                                # Expand full range so all numbers [val .. next_val] get mapped to the citation box
-                                next_r_click = fitz.Rect(next_r_box.x0 - 1.5, next_r_box.y0 - 1.5, next_r_box.x1 + 1.5, next_r_box.y1 + 1.5)
-                                full_range_box = r_click | next_r_click
+                                # Assign non-overlapping boxes: start digit -> val, dash gap -> intermediate(s), end digit -> next_val
+                                start_box = fitz.Rect(r_box.x0 - 1.5, r_box.y0 - 1.5, r_box.x1 + 0.3, r_box.y1 + 1.5)
+                                next_r_click = fitz.Rect(next_r_box.x0 - 0.3, next_r_box.y0 - 1.5, next_r_box.x1 + 1.5, next_r_box.y1 + 1.5)
+                                mid_count = max(0, next_val - val - 1)
+                                gap_x0 = r_box.x1 + 0.3
+                                gap_x1 = next_r_box.x0 - 0.3
                                 for r_num in range(val, next_val + 1):
                                     key = (chapter_num, r_num)
-                                    # First note links to its own click box, last to next_r_click, intermediate share full_range_box
-                                    c_box = r_click if r_num == val else (next_r_click if r_num == next_val else full_range_box)
+                                    if r_num == val:
+                                        c_box = start_box
+                                    elif r_num == next_val:
+                                        c_box = next_r_click
+                                    elif mid_count > 0 and gap_x1 > gap_x0:
+                                        m_i = r_num - val - 1
+                                        slice_w = (gap_x1 - gap_x0) / mid_count
+                                        c_box = fitz.Rect(
+                                            gap_x0 + m_i * slice_w,
+                                            min(start_box.y0, next_r_click.y0),
+                                            gap_x0 + (m_i + 1) * slice_w,
+                                            max(start_box.y1, next_r_click.y1),
+                                        )
+                                    else:
+                                        c_box = start_box | next_r_click
                                     note_references[key].append({
                                         "page_idx": page_idx,
                                         "page": page_idx + 1,
@@ -299,7 +323,7 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                 if ref_y_start is not None and ly < ref_y_start:
                     continue
                 lt = "".join(s.get("text", "") for s in l.get("spans", [])).strip()
-                if re.match(r'^(?:\[\d{1,4}\]|\d{1,4}[\.\)\:\-]?)(\t|\s+|$)', lt) and l.get("spans"):
+                if re.match(r'^(?:\[\d{1,4}\]|\(\d{1,4}\)|\d{1,4}[\.\)\:\-]?)(\t|\s+|$)', lt) and l.get("spans"):
                     raw_x0_counts[round(l["spans"][0]["bbox"][0], 1)] += 1
 
     primary_note_margins = [m for m, cnt in raw_x0_counts.items() if cnt >= 5]
@@ -377,10 +401,10 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                     curr_chapter_num = 99
                     continue
 
-                # Match numbered note definitions: "[1]", "1.", "1.\t", "1) ", "10.\t Marvin..."
-                defn_match = re.match(r'^(?:\[(\d{1,4})\]|(\d{1,4})[\.\)\:\-]?)(\t|\s+|$)', line_text)
+                # Match numbered note definitions: "[1]", "(1)", "1.", "1.\t", "1) ", "10.\t Marvin..."
+                defn_match = re.match(r'^(?:\[(\d{1,4})\]|\((\d{1,4})\)|(\d{1,4})[\.\)\:\-]?)(\t|\s+|$)', line_text)
                 if defn_match and line.get("spans"):
-                    note_num = int(defn_match.group(1) or defn_match.group(2))
+                    note_num = int(defn_match.group(1) or defn_match.group(2) or defn_match.group(3))
                     if note_num >= 1900:  # Skip years that wrap to line start
                         continue
 
@@ -389,8 +413,8 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                     x0 = span["bbox"][0]
                     x0_round = round(x0, 1)
                     if primary_note_margins:
-                        # Allow up to 12pt left shift for right-aligned 2-digit/3-digit note numbers (e.g. '10.', '100.')
-                        is_valid_margin = any(-12.0 <= (x0_round - pm) <= 3.0 for pm in primary_note_margins)
+                        # Allow -12pt left shift (2/3-digit numbers) and +8pt right shift (right-aligned narrow single-digit e.g. '[1]')
+                        is_valid_margin = any(-12.0 <= (x0_round - pm) <= 8.0 for pm in primary_note_margins)
                     else:
                         is_valid_margin = (x0 < 160) or (220 < x0 < 380)
 
