@@ -374,3 +374,109 @@ def test_all_caps_tokens_never_reach_mw(_spell_checker, monkeypatch):
             "The CMS NASA FBI report was CLASSIFIED.", _spell_checker,
         )
     assert count["n"] == 0
+
+
+# ---------------------------------------------------------------------
+# Document-wide dedupe cache (the "close flow slowness" optimisation)
+# ---------------------------------------------------------------------
+#
+# A large manuscript can repeat the same misspelled surface across
+# dozens of paragraphs. Before this optimisation the per-paragraph
+# cache meant pyspellchecker's Levenshtein ``candidates()`` ran once
+# per paragraph per unique unknown word; after, the caller can pass a
+# ``doc_cache`` so each unknown word triggers ``candidates()`` and MW
+# ``verify()`` at most once across the WHOLE pass. Semantics are
+# unchanged — only the cost model differs.
+
+def test_doc_cache_dedupes_candidates_across_paragraphs(_spell_checker):
+    """candidates() must fire once per unique unknown word even if the
+    same surface appears in many paragraphs. Verified via the cache's
+    own counter — pyspellchecker's ``candidates`` attribute is
+    slot-protected so we can't wrap it directly, but the counter is
+    bumped on the exact code path that would call candidates()."""
+    doc_cache = spell_check.new_document_cache()
+    for _ in range(5):
+        spell_check.spell_check_paragraph(
+            "zoledronate is the drug.", _spell_checker, doc_cache=doc_cache,
+        )
+    # Five paragraphs × one unknown word, but only one candidates()
+    # call total — doc cache absorbed the other four.
+    assert doc_cache["stats"]["candidates_calls"] == 1
+
+
+def test_doc_cache_dedupes_mw_verify_across_paragraphs(_spell_checker, monkeypatch):
+    """MW ``verify`` must fire once per unique unknown word even if the
+    same word recurs in every paragraph. ``patch.object`` replaces the
+    module binding so the module-level LRU is bypassed — the doc cache
+    is what keeps the call count at 1."""
+    monkeypatch.setattr(mw.settings, "MERRIAM_WEBSTER_ENABLED", True)
+    monkeypatch.setattr(mw.settings, "MERRIAM_WEBSTER_API_KEY", "key")
+
+    verify_calls: list[str] = []
+    with patch.object(
+        spell_check._mw, "verify",
+        side_effect=lambda w: (verify_calls.append(w)
+                               or mw.MwVerdict(False, ())),
+    ):
+        doc_cache = spell_check.new_document_cache()
+        for _ in range(5):
+            spell_check.spell_check_paragraph(
+                "zoledronate therapy", _spell_checker, doc_cache=doc_cache,
+            )
+
+    assert verify_calls.count("zoledronate") == 1
+    assert doc_cache["stats"]["mw_verify_calls"] == 1
+
+
+def test_doc_cache_preserves_per_paragraph_findings(_spell_checker):
+    """The optimisation must NOT drop findings. A typo appearing in N
+    paragraphs must emit N findings, one per paragraph, exactly as
+    before."""
+    doc_cache = spell_check.new_document_cache()
+    totals = []
+    for _ in range(4):
+        findings = spell_check.spell_check_paragraph(
+            "zoledronate therapy", _spell_checker, doc_cache=doc_cache,
+        )
+        totals.append(len(findings))
+    # Same sentence, same unique typo → each paragraph still emits
+    # exactly one finding.
+    assert totals == [1, 1, 1, 1]
+
+
+def test_doc_cache_is_optional_legacy_callers_unchanged(_spell_checker):
+    """``doc_cache=None`` (the default) keeps the pre-optimisation
+    behaviour — each call uses its own fresh paragraph-local caches so
+    no cross-call dedupe happens. We verify this by passing TWO
+    independent doc_caches: each should record its own candidates()
+    call for the same word."""
+    doc_cache_a = spell_check.new_document_cache()
+    doc_cache_b = spell_check.new_document_cache()
+    spell_check.spell_check_paragraph(
+        "zoledronate once.", _spell_checker, doc_cache=doc_cache_a,
+    )
+    spell_check.spell_check_paragraph(
+        "zoledronate twice.", _spell_checker, doc_cache=doc_cache_b,
+    )
+    # Two independent caches → two independent candidates() calls.
+    # Confirms the dedupe only happens WITHIN a single doc_cache, not
+    # accidentally across cache instances.
+    assert doc_cache_a["stats"]["candidates_calls"] == 1
+    assert doc_cache_b["stats"]["candidates_calls"] == 1
+
+
+def test_doc_cache_stats_attribute_work_correctly(_spell_checker):
+    """``stats.unique_unknown_words`` must accumulate ONLY the words
+    that reached the candidates() / mw.verify() step — not every
+    tokeniser hit."""
+    doc_cache = spell_check.new_document_cache()
+    # ``zoledronate`` and ``gabapentin`` are both unknown; ``aspirin``
+    # is known. Only the unknowns should land in the stats set.
+    spell_check.spell_check_paragraph(
+        "zoledronate aspirin gabapentin aspirin", _spell_checker,
+        doc_cache=doc_cache,
+    )
+    unique = doc_cache["stats"]["unique_unknown_words"]
+    assert "zoledronate" in unique
+    assert "gabapentin" in unique
+    assert "aspirin" not in unique

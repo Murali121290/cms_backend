@@ -200,3 +200,133 @@ def run_xml_conversion_celery_task(self, project_id: int, job_id: int | None = N
     """
     from app.domains.post_prod.xml_conversion.tasks import run_xml_conversion_pipeline
     return run_xml_conversion_pipeline(project_id, job_id)
+
+
+@celery_app.task(
+    bind=True,
+    acks_late=True,
+    name="app.core.worker.run_language_edit_analysis_bg",
+    max_retries=2,
+    default_retry_delay=30,
+)
+def run_language_edit_analysis_bg(self, file_id: int, bg_token: str, user_id: int):
+    """Background Celery task for the automatic Spell Check on File Close.
+
+    The HTTP ``enqueue-analyze`` endpoint stamps an initial
+    ``langedit_bg:{bg_token}`` entry in Redis with status ``queued`` and
+    dispatches this task. We flip it to ``running`` immediately, call
+    the existing synchronous analyze pipeline (which already handles
+    the (file, rules) content-hash cache, the document-wide dedupe,
+    the MW LRU + circuit breaker, and the DB bulk-insert), and then
+    write the final ``completed`` / ``failed`` state. The Language
+    Review page polls Redis via the status endpoint — it never blocks
+    the file-close flow.
+
+    Retries are capped at 2 with a 30-second back-off so an MW outage
+    or a transient DB hiccup doesn't leave the user stuck in a
+    ``running`` state forever.
+    """
+    import datetime as _dt
+    import json as _json
+    import logging as _logging
+
+    import redis as _redis
+
+    from app.core.config import get_settings as _get_settings
+    from app.database import SessionLocal as _SessionLocal
+    from app.domains.auth.models import User as _User
+    from app.domains.processing.language_edit_models import (
+        LanguageEditFinding as _LanguageEditFinding,
+    )
+    from app.routers.language_edit import (
+        start_language_edit_analysis as _start_language_edit_analysis,
+    )
+
+    _logger = _logging.getLogger("app.celery.run_language_edit_analysis_bg")
+    _settings = _get_settings()
+    _redis_key = f"langedit_bg:{bg_token}"
+    _r = _redis.from_url(getattr(_settings, "REDIS_URL", "redis://redis:6379/0"))
+
+    def _patch_status(update: dict) -> None:
+        """Merge-update the Redis status blob. 24-hour TTL so completed
+        notifications survive overnight; queued entries never hit the
+        TTL because the task flips them inside seconds."""
+        try:
+            raw = _r.get(_redis_key)
+            current = _json.loads(raw) if raw else {}
+        except Exception:
+            current = {}
+        current.update(update)
+        try:
+            _r.setex(_redis_key, 86400, _json.dumps(current))
+        except Exception:
+            _logger.warning("Failed to persist bg status for %s", bg_token, exc_info=True)
+
+    _patch_status({
+        "status": "running",
+        "started_at": _dt.datetime.utcnow().isoformat() + "Z",
+    })
+
+    db = _SessionLocal()
+    try:
+        user = db.query(_User).filter(_User.id == user_id).first()
+        if user is None:
+            _patch_status({
+                "status": "failed",
+                "error": f"User {user_id} not found.",
+                "completed_at": _dt.datetime.utcnow().isoformat() + "Z",
+            })
+            return {"ok": False, "error": "user_not_found"}
+
+        # The sync endpoint handles file resolution, auth, cache
+        # lookup, and the full paragraph loop. We invoke it as a
+        # plain function so there's zero duplication of the analyze
+        # body — the only difference from a regular HTTP call is
+        # that we skip the FastAPI layer and feed our own session +
+        # user in directly.
+        response = _start_language_edit_analysis(file_id, db=db, current_user=user)
+
+        job_id = response.get("job_id") if isinstance(response, dict) else None
+        total_findings = int(response.get("total_findings", 0) if isinstance(response, dict) else 0)
+        cached = bool(response.get("cached", False)) if isinstance(response, dict) else False
+
+        typo_count = 0
+        if job_id:
+            typo_count = (
+                db.query(_LanguageEditFinding)
+                .filter(
+                    _LanguageEditFinding.job_id == job_id,
+                    _LanguageEditFinding.category == "typo",
+                    _LanguageEditFinding.status == "pending",
+                )
+                .count()
+            )
+
+        _patch_status({
+            "status": "completed",
+            "job_id": job_id,
+            "total_findings": total_findings,
+            "typo_findings": typo_count,
+            "cached": cached,
+            "completed_at": _dt.datetime.utcnow().isoformat() + "Z",
+        })
+        return {"ok": True, "job_id": job_id, "typo_findings": typo_count}
+    except Exception as exc:  # noqa: BLE001 — final guard for user-facing status
+        _logger.exception("background spell check failed bg_token=%s", bg_token)
+        _patch_status({
+            "status": "failed",
+            "error": str(exc)[:500] or exc.__class__.__name__,
+            "completed_at": _dt.datetime.utcnow().isoformat() + "Z",
+        })
+        # Only retry transient DB / MW issues, not permission denials.
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            try:
+                raise self.retry(exc=exc)
+            except Exception:
+                pass
+        return {"ok": False, "error": str(exc)[:200]}
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass

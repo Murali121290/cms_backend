@@ -285,6 +285,36 @@ def build_whitelist(
     return out
 
 
+def new_document_cache() -> dict:
+    """Factory for the document-wide spell-check cache used across a whole
+    analyze pass. See the ``doc_cache`` parameter on ``spell_check_paragraph``.
+
+    Keys:
+      * ``sugg``   – ``dict[str, list[str]]``  cached pyspellchecker
+                    candidate() results per lowercase word
+      * ``mw``     – ``dict[str, MwVerdict]``  cached Merriam-Webster
+                    verdicts per lowercase word
+      * ``compound`` – ``dict[str, bool]``     cached is-compound-of-known
+
+    These are kept as string-keyed plain dicts so the caller can introspect
+    cache hit rates without importing any private types. Callers that don't
+    pass a ``doc_cache`` still work exactly as before — each paragraph gets
+    its own local caches.
+    """
+    return {
+        "sugg": {},
+        "mw": {},
+        "compound": {},
+        # Instrumentation counters. The analyze endpoint reads these after
+        # the full-document pass to log pyspell / MW call attribution.
+        "stats": {
+            "unique_unknown_words": set(),
+            "candidates_calls": 0,
+            "mw_verify_calls": 0,
+        },
+    }
+
+
 def spell_check_paragraph(
     text: str,
     sc,
@@ -292,6 +322,7 @@ def spell_check_paragraph(
     exclude_spans: Optional[list[tuple[int, int]]] = None,
     max_suggestions: int = _DEFAULT_MAX_SUGGESTIONS,
     protected_spans: Optional[list[tuple[int, int]]] = None,
+    doc_cache: Optional[dict] = None,
 ) -> list[Finding]:
     """Return 'typo' findings for `text` using the provided SpellChecker.
 
@@ -309,6 +340,13 @@ def spell_check_paragraph(
 
     URL/email spans are detected internally and skipped using overlap
     semantics (we don't want to flag words inside https://… links).
+
+    ``doc_cache`` is an optional document-wide cache (see
+    ``new_document_cache``). When provided, pyspellchecker's Levenshtein
+    ``candidates()`` lookup, the compound-of-known check, and Merriam-Webster
+    verdicts dedupe across every paragraph in the document — a typo that
+    appears in 200 paragraphs triggers one ``candidates()`` call total
+    instead of 200. Semantics are identical; only the cost model changes.
 
     Each returned Finding uses offsets relative to `text`."""
     if sc is None or not text:
@@ -476,7 +514,13 @@ def spell_check_paragraph(
     # like `ichill` (i + chill) and `recieve` (re + cieve) OUT — single
     # letters, prepositions, and genuine typos still get flagged.
     _COMPOUND_MIN_PART = 3
-    _COMPOUND_CACHE: dict[str, bool] = {}
+    # Compound-of-known check is pure (depends only on ``w`` and ``sc``).
+    # The ``sc`` passed in is the same instance for every paragraph in a
+    # single analyze pass, so a document-wide cache has the same semantics
+    # as a per-paragraph one but amortises across repeated unknown words.
+    _COMPOUND_CACHE: dict[str, bool] = (
+        doc_cache["compound"] if doc_cache is not None else {}
+    )
 
     def _is_compound_of_known(w: str) -> bool:
         if w in _COMPOUND_CACHE:
@@ -499,13 +543,23 @@ def spell_check_paragraph(
     if not unknown:
         return []
 
-    # Cache suggestions per lowercase word (candidates() is Levenshtein-heavy).
-    sugg_cache: dict[str, list[str]] = {}
-    # Cache MW verdicts per lowercase word WITHIN this paragraph. Second
-    # layer on top of mw_dictionary's own LRU — guarantees at-most-one
-    # verify() call per unique word per paragraph even if the LRU is
-    # bypassed (e.g. in tests, or if the LRU was cleared mid-request).
-    mw_verdict_cache: dict[str, _mw.MwVerdict] = {}
+    # Suggestion cache: Levenshtein-heavy candidates() is the hot path on
+    # large documents. Hoist to the doc-wide cache when supplied so a word
+    # that's a typo in 50 paragraphs runs candidates() exactly once.
+    sugg_cache: dict[str, list[str]] = (
+        doc_cache["sugg"] if doc_cache is not None else {}
+    )
+    # MW verdict cache: the mw_dictionary module itself has an LRU, but
+    # bypassing it 200× still costs 200 function-call chains. Hoisting to
+    # the doc-wide cache guarantees one lookup per unique unknown word per
+    # analyze, even if the module LRU is cold or has been evicted.
+    mw_verdict_cache: dict[str, _mw.MwVerdict] = (
+        doc_cache["mw"] if doc_cache is not None else {}
+    )
+    # Instrumentation: attribute candidate() / verify() calls at analyze
+    # end. Only recorded when a doc_cache is passed so single-paragraph
+    # callers (tests, ad-hoc) don't pay even the set.add() cost.
+    _stats = doc_cache["stats"] if doc_cache is not None else None
 
     out: list[Finding] = []
     for s, e, w, sentence_initial in tokens:
@@ -522,6 +576,9 @@ def spell_check_paragraph(
         if len(w) > 1 and w[0].isupper():
             continue
         if wl not in sugg_cache:
+            if _stats is not None:
+                _stats["unique_unknown_words"].add(wl)
+                _stats["candidates_calls"] += 1
             cands = sc.candidates(wl)
             if not cands:
                 sugg_cache[wl] = []
@@ -569,6 +626,8 @@ def spell_check_paragraph(
         if wl in mw_verdict_cache:
             mw_verdict = mw_verdict_cache[wl]
         else:
+            if _stats is not None:
+                _stats["mw_verify_calls"] += 1
             mw_verdict = _mw.verify(wl)
             mw_verdict_cache[wl] = mw_verdict
         if mw_verdict.valid is True:

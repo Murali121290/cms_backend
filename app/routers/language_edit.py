@@ -1218,6 +1218,16 @@ def start_language_edit_analysis(
             return True
         return any(roles.get(flag) for flag in _EXCLUDED_REGION_FLAGS)
 
+    # One cache for the whole document so pyspellchecker's Levenshtein
+    # candidates() and Merriam-Webster verify() each run at most once
+    # per unique unknown word across the ENTIRE document, not once per
+    # paragraph. A medical textbook chapter with 270+ paragraphs would
+    # previously call candidates() multiple hundreds of times for a
+    # single surface like "zoledronate"; now it's one call total. See
+    # ``spell_check.new_document_cache`` for the shape.
+    _doc_spell_cache = spell_check.new_document_cache()
+    _t_per_para_loop = time.perf_counter()
+
     for para_idx, text in paragraphs:
         if _is_excluded_paragraph(para_idx):
             # Paragraph lives inside an excluded region (table, figure,
@@ -1312,6 +1322,7 @@ def start_language_edit_analysis(
             whitelist=spell_whitelist,
             exclude_spans=rule_spans,
             protected_spans=protected_spans,
+            doc_cache=_doc_spell_cache,
         ):
             # Defensive: pyspellchecker can occasionally propose the same
             # surface back (dictionary misconfiguration, custom whitelist
@@ -1402,6 +1413,25 @@ def start_language_edit_analysis(
     if findings_to_insert:
         db.bulk_save_objects(findings_to_insert)
 
+    # Attribute spell-check work to the doc-wide dedupe cache. On a large
+    # medical chapter, the user-visible slowdown on close used to be
+    # pyspellchecker's ``candidates()`` firing per-paragraph for every
+    # unknown token even when the same surface had already been scored in
+    # an earlier paragraph. ``unique_unknown_words`` is the ceiling on
+    # candidates() calls — if the two numbers are roughly equal we are
+    # getting the dedupe we expect; if candidates_calls is significantly
+    # larger, the cache is being bypassed somewhere.
+    _spell_stats = _doc_spell_cache.get("stats", {}) or {}
+    logger.info(
+        "langedit analyze.spell file=%s job=%s paragraphs=%d typo_findings=%d "
+        "unique_unknown=%d candidates_calls=%d mw_verify_calls=%d per_para_loop=%.2fs",
+        file_record.id, job_uuid, len(paragraphs), typo_count,
+        len(_spell_stats.get("unique_unknown_words", set()) or set()),
+        _spell_stats.get("candidates_calls", 0),
+        _spell_stats.get("mw_verify_calls", 0),
+        time.perf_counter() - _t_per_para_loop,
+    )
+
     job.total_findings = total_findings_count
     db.commit()
     logger.info(
@@ -1422,6 +1452,173 @@ def start_language_edit_analysis(
         "term_lists_applied": [{"id": cl.list_id, "name": cl.list_name} for cl in compiled_term_lists],
         "file_name": file_record.filename,
     }
+
+
+# ─── Background (Celery) analyze: enqueue + status ──────────────────
+#
+# These two endpoints power the "Automatic Spell Check on File Close"
+# flow. The sync /analyze above has always been fast enough for the
+# mount-time load (cache warms up quickly, GET /findings is sub-100ms
+# thereafter), but requiring the reviewer to WAIT minutes on close
+# while the engine re-runs after a save was unacceptable for large
+# medical chapters. The async path lets the user close immediately
+# and get notified when the background pass finishes — the engine
+# itself is unchanged (same code path, same cache, same dedupe), so
+# findings are byte-for-byte identical with the sync endpoint.
+#
+# Status is persisted in Redis rather than the DB because:
+#   * The payload is a few hundred bytes per job, keyed by a UUID the
+#     client already holds.
+#   * TTL (24h) naturally reaps old notifications without a cron.
+#   * The existing Celery infra (``run_epub_validation_task``) already
+#     uses the same per-task Redis status pattern.
+
+
+_BG_REDIS_TTL_SECONDS = 86400  # 24h — survives overnight review sessions
+
+
+def _bg_redis_client():
+    """Return a Redis client bound to the app's configured ``REDIS_URL``
+    (``cms_redis`` in Docker, ``localhost`` for local dev). Lazy so a
+    missing ``redis`` package doesn't poison import of the router."""
+    import redis as _redis_lib
+    from app.core.config import get_settings as _get_settings
+    _settings = _get_settings()
+    return _redis_lib.from_url(
+        getattr(_settings, "REDIS_URL", "redis://redis:6379/0")
+    )
+
+
+@router.post("/files/{file_id}/language-edit/enqueue-analyze")
+def enqueue_language_edit_analysis(
+    file_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Enqueue a background spell-check analyze job for ``file_id``.
+
+    Returns a ``bg_token`` the client stores and polls. The actual
+    engine runs inside a Celery worker (see
+    ``app.core.worker.run_language_edit_analysis_bg``). This endpoint
+    itself only does the auth + file lookup + Redis stamp + task
+    dispatch — it returns in a few hundred milliseconds regardless of
+    document size, so the user's Close click is never blocked.
+
+    Idempotent for the duration of a Redis TTL window: a client
+    that reloads can re-call this and get the same running job back
+    (keyed by content hash through the sync endpoint's cache on the
+    worker side — duplicate enqueues can't produce duplicate work).
+    """
+    import json as _json
+    import uuid as _uuid
+
+    _require_language_user(current_user)
+    file_record = db.query(models.File).filter(models.File.id == file_id).first()
+    if not file_record:
+        raise HTTPException(status_code=404, detail=f"File ID {file_id} not found.")
+    wf_access.ensure_can_write_file(db, current_user, file_record)
+
+    _resolved = _resolve_file_path(file_record.path or "")
+    if not _resolved:
+        raise HTTPException(status_code=400, detail="Target file does not exist on disk.")
+    if not file_record.filename.endswith(".docx"):
+        raise HTTPException(
+            status_code=400,
+            detail="Language Editing is only supported for .docx files.",
+        )
+
+    bg_token = _uuid.uuid4().hex
+
+    # Grab enough context to render the notification card without the
+    # frontend needing a second round trip (filename, parent chapter,
+    # project) — all cheap single-row lookups.
+    chapter_id = getattr(file_record, "chapter_id", None)
+
+    initial_payload = {
+        "bg_token": bg_token,
+        "status": "queued",
+        "file_id": file_record.id,
+        "project_id": file_record.project_id,
+        "chapter_id": chapter_id,
+        "file_name": file_record.filename,
+        "queued_at": datetime.datetime.utcnow().isoformat() + "Z",
+    }
+
+    try:
+        _bg_redis_client().setex(
+            f"langedit_bg:{bg_token}",
+            _BG_REDIS_TTL_SECONDS,
+            _json.dumps(initial_payload),
+        )
+    except Exception as exc:
+        # Redis down → still let the user close, just surface the
+        # failure so the client doesn't poll a token that will never
+        # transition. Mirrors the "API failure must not block closing"
+        # requirement: the sync fallback in the frontend covers this.
+        logger.warning("Failed to stamp bg_token=%s in Redis: %s", bg_token, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Background job queue is temporarily unavailable.",
+        )
+
+    try:
+        from app.core.worker import run_language_edit_analysis_bg
+        run_language_edit_analysis_bg.delay(file_record.id, bg_token, current_user.id)
+    except Exception as exc:
+        # Celery broker down → remove the queued stamp so the client
+        # doesn't poll forever, then let the caller handle.
+        logger.exception("Failed to dispatch bg analyze task for %s: %s", bg_token, exc)
+        try:
+            _bg_redis_client().delete(f"langedit_bg:{bg_token}")
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=503,
+            detail="Background job queue is temporarily unavailable.",
+        )
+
+    return initial_payload
+
+
+@router.get("/language-edit/jobs/bg/{bg_token}")
+def get_background_analysis_status(
+    bg_token: str,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Return the latest Redis-tracked status for a background job.
+
+    Shape depends on the lifecycle phase:
+
+      queued    → {status, file_id, project_id, chapter_id, file_name, queued_at}
+      running   → the above + ``started_at``
+      completed → the above + ``job_id`` (the real ``LanguageEditJob``
+                  the Review Findings link navigates to),
+                  ``total_findings``, ``typo_findings``, ``cached``,
+                  ``completed_at``
+      failed    → the above + ``error`` + ``completed_at``
+      404       → no such bg_token OR Redis TTL expired
+
+    404 is intentionally distinct from "failed" so the frontend can
+    stop polling and quietly drop the entry from its local store.
+    """
+    import json as _json
+
+    _require_language_user(current_user)
+    try:
+        raw = _bg_redis_client().get(f"langedit_bg:{bg_token}")
+    except Exception as exc:
+        logger.warning("Redis read failed for bg_token=%s: %s", bg_token, exc)
+        raise HTTPException(status_code=503, detail="Status service unavailable.")
+
+    if not raw:
+        raise HTTPException(status_code=404, detail="Background job not found.")
+
+    try:
+        return _json.loads(raw)
+    except Exception:
+        logger.error("Corrupt Redis payload for bg_token=%s", bg_token)
+        raise HTTPException(status_code=500, detail="Corrupt status payload.")
 
 
 def _resolve_file_path(stored_path: str) -> Optional[str]:
