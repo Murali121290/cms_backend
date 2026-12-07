@@ -90,6 +90,24 @@ class Settings(BaseSettings):
     UMLS_API_KEY: str = ""
     UMLS_BASE_URL: str = "https://uts-ws.nlm.nih.gov/rest"
 
+    # Merriam-Webster Collegiate Dictionary API — authoritative spelling
+    # verification layer for the Language-Editing typo detector. When a key
+    # is configured and ``MERRIAM_WEBSTER_ENABLED`` is True, candidate typos
+    # that survive the local FP-suppression chain are verified against MW:
+    # confirmed-valid words suppress the typo finding, confirmed-invalid
+    # words carry MW's suggestions alongside pyspellchecker's. Blank key
+    # (the default) → module is a no-op and the pipeline runs exactly as
+    # before. The key is backend-only — it never reaches the frontend or a
+    # client response.
+    MERRIAM_WEBSTER_API_KEY: str = ""
+    MERRIAM_WEBSTER_BASE_URL: str = "https://www.dictionaryapi.com/api/v3/references/collegiate/json/"
+    MERRIAM_WEBSTER_TIMEOUT_SECONDS: int = 8
+    MERRIAM_WEBSTER_ENABLED: bool = False
+    # Cache TTL for MW verdicts in Redis (30 days by default — a word's
+    # dictionary status is effectively stable). Set to 0 to disable Redis
+    # caching; L1 process-local cache still applies.
+    MERRIAM_WEBSTER_REDIS_TTL_SECONDS: int = 60 * 60 * 24 * 30
+
     REF_TARGET_STYLE: str = "APA"   # AMA, APA, CGRN
 
     SMTP_FROM: str = "inkflow-noreply@example.com"
