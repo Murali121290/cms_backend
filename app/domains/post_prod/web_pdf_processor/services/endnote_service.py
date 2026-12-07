@@ -586,7 +586,8 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
 
     # If numeric endnotes found genuine definitions (e.g. at least 5 or > 20% matched), it is a numeric book!
     # Otherwise, check for Author-Year (APA/Harvard) citations.
-    if valid_defs_count >= 5 or (len(note_entries) > 0 and valid_defs_count / len(note_entries) > 0.2):
+    matched_cites_count = sum(1 for n in note_entries if n.get("reference_page") is not None and n.get("definition_page") is not None)
+    if matched_cites_count >= 5 or (len(note_entries) > 0 and matched_cites_count / len(note_entries) > 0.2):
         return {
             "total_notes": len(note_entries),
             "linked": linked_count,
@@ -599,7 +600,7 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
     try:
         from .reference_citation_service import find_reference_citations_in_pdf
         cite_res = find_reference_citations_in_pdf(pdf_path, analyze_only)
-        if cite_res.get("matched", 0) > valid_defs_count:
+        if cite_res.get("matched", 0) > matched_cites_count:
             normalized_details = []
             for d in cite_res.get("details", []):
                 normalized_details.append({
