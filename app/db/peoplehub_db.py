@@ -64,6 +64,17 @@ def get_peoplehub_session():
         _PeopleHubSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     return _PeopleHubSessionLocal()
 
+def _ph_names(row: dict, full_name: str) -> tuple[str, str]:
+    """
+    First and last name from the employees table, used as they are (blank stays blank).
+    Only when there is no employees row (employee_id is NULL after the join) is the full name split.
+    """
+    if row.get("employee_id") is not None:
+        return (row.get("first_name") or "").strip(), (row.get("last_name") or "").strip()
+    parts = (full_name or "").split()
+    return (parts[0] if parts else ""), (" ".join(parts[1:]) if len(parts) > 1 else "")
+
+
 def find_peoplehub_user(identifier: str) -> Optional[Dict[str, Any]]:
     """
     Search PeopleHub DB for a user by employee_id or company_email ONLY.
@@ -113,8 +124,7 @@ def find_peoplehub_user(identifier: str) -> Optional[Dict[str, Any]]:
         email_val = row.get("company_email") or row.get("email")
         
         full_n = row.get("full_name") or ""
-        fn = row.get("first_name") or (full_n.split()[0] if full_n else "")
-        ln = row.get("last_name") or (" ".join(full_n.split()[1:]) if full_n and " " in full_n else "")
+        fn, ln = _ph_names(row, full_n)
 
         return {
             "user_id": row["user_id"],
@@ -168,8 +178,7 @@ def get_all_peoplehub_users() -> list[dict]:
             role_name = row.get("role_name") or "Employee"
             email_val = row.get("company_email") or row.get("email") or f"{emp_id}@s4carlisle.com"
             full_n = row.get("full_name") or ""
-            fn = row.get("first_name") or (full_n.split()[0] if full_n else "")
-            ln = row.get("last_name") or (" ".join(full_n.split()[1:]) if full_n and " " in full_n else "")
+            fn, ln = _ph_names(row, full_n)
             users_list.append({
                 "user_id": row.get("user_id"),
                 "employee_id": str(emp_id),
