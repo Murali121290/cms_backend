@@ -32,6 +32,7 @@ from app.domains.books_on_demand.utils import (
     generate_bod_history_csv,
 )
 from app.domains.notifications.email_service import (
+    send_bod_customer_queries_email,
     send_bod_qc_ready_email,
     send_bod_new_job_email,
     send_bod_job_completed_email,
@@ -1414,6 +1415,36 @@ def answer_hold_ticket(
         "hold_support_history": job.hold_support_history,
         "due_date_history": job.due_date_history,
     }
+
+
+@router.post("/jobs/{job_id}/email-customer-queries")
+def email_customer_queries(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Email the customer every open query that was moved to the customer (BOD_CUSTOMER_EMAIL)."""
+    settings = get_settings()
+    customer_email = (getattr(settings, "BOD_CUSTOMER_EMAIL", "") or "").strip()
+    if not customer_email:
+        raise HTTPException(status_code=400, detail="BOD_CUSTOMER_EMAIL is not set in the environment.")
+
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    queries = [
+        r for r in (job.hold_support_history or [])
+        if r.get("sent_to_customer") and r.get("status") == "Open"
+    ]
+    if not queries:
+        raise HTTPException(status_code=400, detail="No queries have been moved to the customer.")
+
+    project_name = job.project_name or job.pdf_filename or str(job.id)
+    if not send_bod_customer_queries_email(customer_email, project_name, queries):
+        raise HTTPException(status_code=502, detail="Email could not be sent. Check the SMTP settings and try again.")
+
+    return {"status": "success", "emailed_to": customer_email, "query_count": len(queries)}
 
 
 @router.put("/jobs/{job_id}/queries/{record_id}/ask-customer")

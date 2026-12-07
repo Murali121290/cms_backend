@@ -56,6 +56,7 @@ export function BodInternalJobPage() {
   const [users, setUsers] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [isAdvancing, setIsAdvancing] = useState(false)
+  const [isEmailingCustomer, setIsEmailingCustomer] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [isUploadingCover, setIsUploadingCover] = useState(false)
   const [isOpeningValidator, setIsOpeningValidator] = useState(false)
@@ -547,6 +548,19 @@ export function BodInternalJobPage() {
     }
   }
 
+  const emailCustomerQueries = async () => {
+    try {
+      setIsEmailingCustomer(true)
+      const { data } = await api.post(`/bod/jobs/${job.id}/email-customer-queries`)
+      toast.success(`Emailed ${data.query_count} query(ies) to ${data.emailed_to}`)
+    } catch (err: any) {
+      console.error('Failed to email customer queries:', err)
+      toast.error(err.response?.data?.detail || 'Failed to email customer queries')
+    } finally {
+      setIsEmailingCustomer(false)
+    }
+  }
+
   const handleResolveQuery = async (recordId: string) => {
     if (!queryResolutionText.trim()) {
       toast.error('Please enter resolution notes.')
@@ -639,6 +653,10 @@ export function BodInternalJobPage() {
   // Default BOD queries must all be resolved before the job can leave Job Analysis
   const openAutoQueryCount = (job.hold_support_history || []).filter(
     (r: any) => r.query_key && r.status === 'Open'
+  ).length
+  // Open queries that were moved to the customer (these are emailed to BOD_CUSTOMER_EMAIL)
+  const sentToCustomerCount = (job.hold_support_history || []).filter(
+    (r: any) => r.sent_to_customer && r.status === 'Open'
   ).length
   const canUploadEpub = !isCompleted && (job.current_stage_name === 'Production' || job.current_stage_name === 'QC')
 
@@ -781,6 +799,18 @@ export function BodInternalJobPage() {
             <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 self-center">
               {openAutoQueryCount} query(ies) open
             </span>
+          )}
+
+          {!isCompleted && job.current_stage_name === 'Job Analysis' && sentToCustomerCount > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={emailCustomerQueries}
+              disabled={isEmailingCustomer}
+              className="h-9 px-3.5 font-semibold"
+            >
+              {isEmailingCustomer ? 'Emailing...' : `Email Customer (${sentToCustomerCount})`}
+            </Button>
           )}
 
           {!isCompleted && job.epub_filename && (

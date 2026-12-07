@@ -133,15 +133,19 @@ def send_email(
             server.send_message(msg, to_addrs=all_recipients)
         logger.info(f"Sent email to {to_email} (cc: {cc_emails}) with subject: {subject}")
         print(f"SUCCESS: Sent email to {to_email} (cc: {cc_emails}) with subject: {subject}")
+        return True
     except smtplib.SMTPAuthenticationError as e:
         logger.error(f"SMTP Authentication failed for {smtp_user}: {str(e)}. Check credentials or use App Password for Office 365.")
         print(f"FAILED: Authentication error. For Office 365, use an App Password instead of regular password.")
+        return False
     except smtplib.SMTPException as e:
         logger.error(f"SMTP error sending to {to_email}: {str(e)}")
         print(f"FAILED to send email to {to_email}. SMTP Error: {str(e)}")
+        return False
     except Exception as e:
         logger.error(f"Failed to send email to {to_email}: {str(e)}")
         print(f"FAILED to send email to {to_email}. Error: {str(e)}")
+        return False
 
 
 def send_bod_new_job_email(
@@ -768,3 +772,35 @@ def send_bod_csv_fetch_acknowledgement_email(
         include_date_col=False,
     )
 
+
+def send_bod_customer_queries_email(customer_email: str, project_name: str, queries: list[dict]) -> bool:
+    """Email the customer the queries the team has raised for a BOD job. Returns True if the send succeeded."""
+    subject = f"Books on Demand - Queries for your review [{project_name}]"
+    lines = [f"{idx}. {q.get('query_reason') or ''}" for idx, q in enumerate(queries, start=1)]
+    text_body = (
+        "Hello,\n\n"
+        "Please review the following queries for your Books on Demand project and reply to each.\n\n"
+        f"Project: {project_name}\n\n"
+        + "\n\n".join(lines)
+        + "\n\nBest regards,\nS4Carlisle Inkflow Automated System\n"
+    )
+    items_html = "".join(
+        '<li style="margin-bottom: 10px;">' + str(q.get("query_reason") or "").replace("<", "&lt;") + "</li>"
+        for q in queries
+    )
+    html_body = f"""
+    <html>
+      <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 20px;">
+        <h2 style="color: #2c3e50;">Queries for your review</h2>
+        <p>Hello,</p>
+        <p>Please review the following queries for your Books on Demand project and reply to each.</p>
+        <div style="background-color: #f8f9fa; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0;">
+            <p style="margin: 0 0 10px 0;"><strong>Project:</strong> {project_name}</p>
+            <ol style="margin: 0; padding-left: 20px;">{items_html}</ol>
+        </div>
+        <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+      </body>
+    </html>
+    """
+    return bool(send_email(customer_email, subject, text_body, html_body))
