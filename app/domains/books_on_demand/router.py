@@ -41,6 +41,12 @@ from app.domains.notifications.email_service import (
 from pydantic import BaseModel
 from app.domains.auth.security import get_current_user_from_cookie
 from app.core.config import get_settings
+from app.domains.books_on_demand.config import (
+    BOD_DEFAULT_STAGES_CSV,
+    BOD_DELETE_ROLES,
+    BOD_FASTRACK_ROLES,
+    BOD_ROLE_STAGE_ACCESS,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -79,6 +85,98 @@ def _resolve_job_isbn(job: BodJob) -> str:
 _resolve_job_eisbn = _resolve_job_isbn
 
 
+def _normalize_bod_role(value) -> str:
+    return re.sub(r"[\s\-_]", "", str(value).lower())
+
+
+def _bod_role_names(user) -> set:
+    """Normalised role names of a user: main roles, additional roles, role, designation, access level."""
+    names = set()
+    for r in getattr(user, "roles", None) or []:
+        name = getattr(r, "name", r)
+        if isinstance(name, str):
+            names.add(_normalize_bod_role(name))
+    for extra in getattr(user, "additional_roles", None) or []:
+        if isinstance(extra, str):
+            names.add(_normalize_bod_role(extra))
+    for attr in ("role", "designation", "access_level"):
+        value = getattr(user, attr, None)
+        if isinstance(value, str) and value:
+            names.add(_normalize_bod_role(value))
+    return names
+
+
+def _bod_can(user, role_keys: list) -> bool:
+    """Admin, or a user holding one of the given roles (from config)."""
+    names = _bod_role_names(user)
+    if any("admin" in n for n in names):
+        return True
+    return bool(names & {_normalize_bod_role(k) for k in role_keys})
+
+
+def _bod_stage_access(user) -> set | None:
+    """
+    Stages of BOD jobs this user may see. None means no restriction (Admin/Manager or
+    a user without any BOD role mapping, i.e. existing behaviour).
+    """
+    names = _bod_role_names(user)
+    if any(("admin" in n or "manager" in n) for n in names):
+        return None
+    settings = get_settings()
+    configured_stages = [
+        st.strip() for st in (settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV).split(",") if st.strip()
+    ]
+    allowed = set()
+    matched = False
+    for role_key, stages in BOD_ROLE_STAGE_ACCESS.items():
+        if role_key in names:
+            matched = True
+            allowed |= set(configured_stages) if stages == "ALL" else set(stages)
+    return allowed if matched else None
+
+
+def _bod_assignee_stages(user, configured_stages: list) -> set:
+    """Stages where this user may be an assignee: all for Admin/Manager, else only stages their BOD role allows."""
+    names = _bod_role_names(user)
+    if any(("admin" in n or "manager" in n) for n in names):
+        return set(configured_stages)
+    allowed = set()
+    for role_key, stages in BOD_ROLE_STAGE_ACCESS.items():
+        if role_key in names:
+            allowed |= set(configured_stages) if stages == "ALL" else set(stages)
+    return allowed
+
+
+@router.get("/assignees")
+def list_bod_assignees(db: Session = Depends(get_db), current_user = Depends(get_current_user_from_cookie)):
+    """Active users with BOD customer access, with the BOD stages each may be assigned to."""
+    from app.domains.auth.models import User
+    settings = get_settings()
+    configured_stages = [
+        st.strip() for st in (settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV).split(",") if st.strip()
+    ]
+    result = []
+    for u in db.query(User).filter(User.is_active == True).all():
+        if "BOD" not in (u.customer_access or []):
+            continue
+        result.append({
+            "user_name": u.username,
+            "first_name": u.first_name or "",
+            "last_name": u.last_name or "",
+            "stages": sorted(_bod_assignee_stages(u, configured_stages)),
+        })
+    return result
+
+
+@router.get("/permissions")
+def get_bod_permissions(current_user = Depends(get_current_user_from_cookie)):
+    """What the current user may do on the BOD page (roles come from config.py)."""
+    return {
+        "can_delete": _bod_can(current_user, BOD_DELETE_ROLES),
+        "can_fastrack": _bod_can(current_user, BOD_FASTRACK_ROLES),
+    }
+
+
 def _job_pdf_is_zero_kb(job: BodJob) -> bool:
     """True when the job's PDF is missing or shows as 0 KB (under 512 bytes)."""
     path = job.pdf_filepath
@@ -106,10 +204,14 @@ def _mark_production_work_started(job: BodJob, db: Session, force: bool = False)
 
 
 @router.get("/csv-pending")
-def list_csv_pending(db: Session = Depends(get_db)):
+def list_csv_pending(db: Session = Depends(get_db), current_user = Depends(get_current_user_from_cookie)):
     """CSV manifest entries whose PDF has not been received yet (no active job matched)."""
     from app.domains.books_on_demand.models import BodCsvEntry
     from app.domains.books_on_demand.tasks import _resolve_matched_job_for_csv_entry
+
+    allowed = _bod_stage_access(current_user)
+    if allowed is not None and "Add job" not in allowed:
+        return {"count": 0, "items": []}
 
     items = []
     for entry in db.query(BodCsvEntry).order_by(BodCsvEntry.id.asc()).all():
@@ -191,13 +293,16 @@ def match_csv_pending(
 
 
 @router.get("/jobs")
-def list_jobs(status: str = None, db: Session = Depends(get_db)):
+def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = Depends(get_current_user_from_cookie)):
     """List all Books on Demand jobs with optional filtering."""
     query = db.query(BodJob).filter(BodJob.is_deleted == False)
     if status:
         query = query.filter(BodJob.status == status)
     
     jobs = query.all()
+    allowed_stages = _bod_stage_access(current_user)
+    if allowed_stages is not None:
+        jobs = [j for j in jobs if j.current_stage_name in allowed_stages]
     settings = get_settings()
     upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
 
@@ -754,13 +859,8 @@ def get_customer_report(
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: int, db: Session = Depends(get_db), current_user = Depends(get_current_user_from_cookie)):
     """Delete a job and its associated files. Only Admins can do this."""
-    is_authorized = (
-        (current_user.access_level and current_user.access_level.lower() in ('admin', 'manager')) or
-        (current_user.role and any(r in current_user.role.lower() for r in ('admin', 'manager'))) or
-        (current_user.designation and any(d in current_user.designation.lower() for d in ('admin', 'manager')))
-    )
-    if not is_authorized:
-        raise HTTPException(status_code=403, detail="Only Admins or Managers can delete jobs")
+    if not _bod_can(current_user, BOD_DELETE_ROLES):
+        raise HTTPException(status_code=403, detail="You are not allowed to delete BOD jobs")
         
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job:
@@ -822,6 +922,8 @@ def toggle_fastrack(
     current_user = Depends(get_current_user_from_cookie)
 ):
     """Enable, update, or disable fastrack status for a BOD job, tracking changes in due_date_history."""
+    if not _bod_can(current_user, BOD_FASTRACK_ROLES):
+        raise HTTPException(status_code=403, detail="You are not allowed to change Fastrack for BOD jobs")
     job = db.query(BodJob).filter(BodJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -1313,7 +1415,7 @@ def reopen_job(
 
     # Move job to stage: QC, status: Active, current_assignee: None (YTS)
     settings = get_settings()
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
     stages = [s.strip() for s in stages_str.split(",")]
     qc_index = stages.index("QC") if "QC" in stages else 3
 
@@ -1822,7 +1924,7 @@ def advance_job_stage(job_id: int, background_tasks: BackgroundTasks, db: Sessio
 
 def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Session):
     settings = get_settings()
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
     stages = [s.strip() for s in stages_str.split(",")]
     
     try:
@@ -2003,7 +2105,7 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
         return False, f"FTP upload failed: {str(e)}"
 
     # ONLY AFTER FTP SUCCEEDS: Update stage to Archive and status to Completed
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
     stages = [s.strip() for s in stages_str.split(",")]
     archive_index = stages.index("Archive") if "Archive" in stages else len(stages) - 1
 
@@ -2517,7 +2619,7 @@ def create_job(
     except Exception as e:
         logger.error(f"Failed to extract page count and type for {file.filename}: {e}")
         
-    stages_str = settings.BOD_CUSTOM_STAGES if settings.BOD_CUSTOM_STAGES else "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
     stages = [s.strip() for s in stages_str.split(",")]
     first_stage = stages[0]
     

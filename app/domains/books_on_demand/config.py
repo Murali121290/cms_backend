@@ -25,7 +25,8 @@ BOD_FTP_DEFAULT_TIMEOUT = 15
 BOD_FTP_DEFAULT_TIMEZONE = "UTC"
 
 # Workflow stage & job defaults
-BOD_DEFAULT_STAGES_CSV = "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
+# Stage list comes from the environment (BOD_CUSTOM_STAGES); this is only read from settings, never typed here
+BOD_DEFAULT_STAGES_CSV = get_settings().BOD_CUSTOM_STAGES
 BOD_DEFAULT_INITIAL_STAGE = "Add job"
 BOD_DEFAULT_ANALYSIS_STAGE = "Job Analysis"
 BOD_DEFAULT_JOB_STATUS = "Active"
@@ -132,3 +133,21 @@ def to_bod_language_code(raw_lang: str | None) -> str | None:
     if lower in ("norwegian bokmål", "norwegian bokmal", "norwegian nynorsk"):
         return BOD_LANGUAGE_NAME_TO_CODE_MAP.get("norwegian", lower)
     return val
+
+
+# Role-based BOD access: which stages each role can see.
+# Keys are role names normalised (lowercase, no spaces, hyphens or underscores).
+# Value is a list of stage names, or "ALL" for every stage in BOD_CUSTOM_STAGES.
+# Admin and Manager roles always see every stage. Users with no BOD role see every stage.
+BOD_ROLE_STAGE_ACCESS: dict[str, list[str] | str] = {
+    "accessibilityspecialistmanager": "ALL",
+    "teamleadaccessibility": "ALL",
+    "accessibilityspecialist": ["Production","QC"],
+    "accessibilityqcoperator": ["Production","QC"],
+    "epubconversionoperator": ["Production"],
+}
+
+# Who may delete a BOD job (Admin always may). Normalised role names.
+BOD_DELETE_ROLES: list[str] = ["accessibilityspecialistmanager"]
+# Who may enable, change or turn off Fastrack (Admin always may). Normalised role names.
+BOD_FASTRACK_ROLES: list[str] = ["accessibilityspecialistmanager", "teamleadaccessibility"]
