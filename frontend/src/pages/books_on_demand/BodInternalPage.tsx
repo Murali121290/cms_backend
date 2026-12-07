@@ -21,7 +21,9 @@ import {
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
   const navigate = useNavigate()
-  const { isAdmin, isManager } = useRBAC()
+  const { isAdmin, isManager, hasRole } = useRBAC()
+  // Delete is allowed for Admins and Accessibility Specialist Managers
+  const canDeleteBodJob = isAdmin || hasRole('Accessibility Specialist Manager')
   const viewer = useSessionStore(s => s.viewer)
 
   const [jobs, setJobs] = useState<any[]>([])
@@ -2894,7 +2896,7 @@ export function BodInternalPage() {
                               >
                                 <History size={15} />
                               </button>
-                              {isAdmin && (
+                              {canDeleteBodJob && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); setShowDeleteModal(job.id); }}
                                   className="p-1 text-muted hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded transition-colors"
@@ -2961,7 +2963,7 @@ export function BodInternalPage() {
                               >
                                 <History size={15} />
                               </button>
-                              {isAdmin && (
+                              {canDeleteBodJob && (
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteCsvPending(item.id)}
@@ -3105,7 +3107,7 @@ export function BodInternalPage() {
                         >
                           <Download size={15} />
                         </button>
-                        {isAdmin && (
+                        {canDeleteBodJob && (
                           <button
                             onClick={(e) => { e.stopPropagation(); setShowDeleteModal(job.id); }}
                             className="p-1.5 text-muted hover:text-red-500 hover:bg-red-50 rounded transition-colors"
