@@ -100,7 +100,7 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
 
     # Pattern to match Arabic page numbers, ranges, note references, and trailing figure/table/box suffixes
     # e.g. '157–8', '155', '238n129', '40–1', '631t', '129f', '573b', '631–633t'
-    PAGE_REF_PAT = re.compile(r'^(\d+)(?:[–\-](\d+))?(?:n(\d+)|(?!(?:st|nd|rd|th|s)$)[a-zA-Z]{1,2})?[,;]?$')
+    PAGE_REF_PAT = re.compile(r'^(\d+)(?:[a-zA-Z]{1,2})?(?:[–\-](\d+))?(?:n(\d+)|(?!(?:st|nd|rd|th|s)$)[a-zA-Z]{1,2})?[,;]?$')
     # Pattern to match lowercase Roman numeral page references, ranges, and note references
     # e.g. 'viii', 'x', 'xi', 'xii', 'vii–viii', 'xn1'
     ROMAN_REF_PAT = re.compile(r'^([ivxlcdm]+)(?:[–\-]([ivxlcdm]+|\d+))?(?:n(\d+))?[,;]?$')
@@ -121,12 +121,12 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
         max_y = max(w[3] for w in words)
 
         for i, w in enumerate(words):
-            raw_token = w[4].rstrip('.,;:!?')
+            raw_token = re.sub(r'[\u200b-\u200f\u202a-\u202e\ufeff]', '', w[4]).strip().rstrip('.,;:!?')
 
             # Check if this word ends with a trailing hyphen indicating a broken page range across lines (e.g. "373-" + "374," or "vii-" + "viii,")
             word_rect = fitz.Rect(w[:4])
             if raw_token.endswith(('-', '–')) and i + 1 < len(words):
-                next_raw = words[i + 1][4].rstrip('.,;:!?')
+                next_raw = re.sub(r'[\u200b-\u200f\u202a-\u202e\ufeff]', '', words[i + 1][4]).strip().rstrip('.,;:!?')
                 if re.match(r'^\d+(?:n\d+|(?!(?:st|nd|rd|th|s)$)[a-zA-Z]{1,2})?$', next_raw) or STRICT_ROMAN_PAT.match(next_raw):
                     raw_token = raw_token.rstrip('-–') + '-' + next_raw
                     word_rect = word_rect | fitz.Rect(words[i + 1][:4])
@@ -169,7 +169,7 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
             term_words = []
             for prev_idx in range(max(0, i - 1), max(-1, i - 12), -1):
                 prev_w = words[prev_idx]
-                prev_txt = prev_w[4].strip()
+                prev_txt = re.sub(r'[\u200b-\u200f\u202a-\u202e\ufeff]', '', prev_w[4]).strip()
                 prev_core = prev_txt.rstrip('.,;:!?')
                 # Stop if we hit previous page number (Arabic or Roman) or another entry line
                 if (

@@ -400,8 +400,8 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                 if len(author_raw) < 2:
                     continue
 
-                # Search matching rect on the page
-                quads = page.search_for(part[:30])
+                # Search matching rect on the page (exclude trailing page locator like ", p. 4")
+                quads = page.search_for(part_core[:30])
                 cite_rect = quads[0] if quads else None
 
                 # Prefer references in the same chapter or nearest following reference section
@@ -425,6 +425,8 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                     "locator": locator,
                     "page": page_num,
                     "rect": cite_rect,
+                "rects": quads or [],
+                    "rects": quads or [],
                     "matched_ref": matched_ref,
                     "match_type": match_type,
                     "def_page": matched_ref["page"] if matched_ref else None,
@@ -453,6 +455,7 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                 "locator": None,
                 "page": page_num,
                 "rect": cite_rect,
+                "rects": quads or [],
                 "matched_ref": matched_ref,
                 "match_type": match_type,
                 "def_page": matched_ref["page"] if matched_ref else None,
@@ -479,14 +482,15 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                 target_page_idx = c["def_page"] - 1
                 target_rect = c["matched_ref"]["rect"]
 
-                # Add link from in-text citation -> Reference definition
-                link_annot = {
-                    "kind": pymupdf.LINK_GOTO,
-                    "from": c["rect"],
-                    "page": target_page_idx,
-                    "to": pymupdf.Point(target_rect.x0, target_rect.y0)
-                }
-                src_page.insert_link(link_annot)
+                # Add link(s) from in-text citation -> Reference definition (handles multi-line wrapped citations)
+                for r_box in (c.get("rects") or [c["rect"]]):
+                    link_annot = {
+                        "kind": pymupdf.LINK_GOTO,
+                        "from": r_box,
+                        "page": target_page_idx,
+                        "to": pymupdf.Point(target_rect.x0, target_rect.y0)
+                    }
+                    src_page.insert_link(link_annot)
                 c["is_linked"] = True
                 linked_count += 1
 

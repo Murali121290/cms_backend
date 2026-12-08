@@ -219,13 +219,41 @@ def find_glossary_terms_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict
         existing_links = page.get_links()
 
         blocks = [b for b in page.get_text('dict')['blocks'] if b['type'] == 0]
-        content_blocks = [b for b in blocks if not (b['bbox'][1] < 45 or b['bbox'][1] > 740)]
+        p_h = page.rect.height
+        content_blocks = [b for b in blocks if not (b['bbox'][3] < min(55.0, p_h * 0.08) or b['bbox'][1] > max(p_h - 50.0, p_h * 0.92))]
+
+        # Determine dominant body font size on this page
+        size_counts: dict[float, int] = {}
+        for b in content_blocks:
+            for l in b.get('lines', []):
+                for s in l.get('spans', []):
+                    txt_s = s.get('text', '').strip()
+                    if txt_s:
+                        sz = round(s.get('size', 0.0), 1)
+                        size_counts[sz] = size_counts.get(sz, 0) + len(txt_s)
+        body_size = max(size_counts, key=size_counts.get) if size_counts else 10.0
 
         for b in content_blocks:
             lines = b.get('lines', [])
             for l_idx, l in enumerate(lines):
+                lb = l.get('bbox', [0, 0, 0, 0])
+                if lb[3] < min(55.0, p_h * 0.08) or lb[1] > max(p_h - 50.0, p_h * 0.92):
+                    continue
                 spans = l.get('spans', [])
+                non_empty_spans = [sp for sp in spans if sp.get('text', '').strip()]
+                line_all_bold = bool(non_empty_spans) and all(
+                    'bold' in sp.get('font', '').lower()
+                    or 'heavy' in sp.get('font', '').lower()
+                    or 'black' in sp.get('font', '').lower()
+                    or (sp.get('flags', 0) & 16)
+                    for sp in non_empty_spans
+                )
+                line_word_count = len(" ".join(sp.get('text', '') for sp in non_empty_spans).split())
+                if line_all_bold and line_word_count <= 8:
+                    continue
                 for s_idx, s in enumerate(spans):
+                    if round(s.get('size', 0.0), 1) >= body_size + 1.5:
+                        continue
                     font = s.get('font', '').lower()
                     is_bold = 'bold' in font or 'heavy' in font or 'black' in font or (s.get('flags', 0) & 16)
                     if not is_bold:
