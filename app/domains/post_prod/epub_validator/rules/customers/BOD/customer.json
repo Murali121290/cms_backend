@@ -1,4 +1,9 @@
 {
+  "file_classification": {
+    "front_matter_pattern": "^[A-Z]_",
+    "chapter_pattern": "^[0-9]+_",
+    "check_back_matter_for_numbered": true
+  },
   "rules": [
     {
       "id": "STRUCT001",
@@ -1017,19 +1022,19 @@
       "enabled": true,
       "rule_config": {
         "expected_alt_by_language": {
-          "de": "Coverabbildung des Buches “{title}”",
-          "en": "Cover image of the book “{title}”",
-          "da": "Forsidebillede af bogen “{title}”",
-          "fi": "Kirjan “{title}”",
-          "fr": "Image de couverture du livre “{title}”",
-          "sv": "Omslagsbild av boken “{title}”",
-          "no": "Forsidebilde av boken “{title}”",
-          "es": "Imagen de portada del libro “{title}”",
-          "it": "Immagine di copertina del libro “{title}”",
-          "pt": "Imagem da capa do livro “{title}”",
-          "nl": "Coverafbeelding van het boek “{title}”",
-          "ca": "Imatge de la coberta del llibre “{title}”",
-          "va": "Imatge de la coberta del llibre “{title}”"
+          "de": "Coverabbildung des Buches „{title}“",
+          "en": "Cover image of the book \"{title}\"",
+          "da": "Forsidebillede af bogen „{title}“",
+          "fi": "Kirjan „{title}“ kansikuva",
+          "fr": "Image de couverture du livre „{title}“",
+          "sv": "Omslagsbild av boken „{title}“",
+          "no": "Forsidebilde av boken „{title}“",
+          "es": "Imagen de portada del libro „{title}“",
+          "it": "Immagine di copertina del libro „{title}\"",
+          "pt": "Imagem da capa do livro „{title}\"",
+          "nl": "Coverafbeelding van het boek „{title}\"",
+          "ca": "Imatge de la coberta del llibre „{title}\"",
+          "va": "matge de la coberta del llibre „{title}\""
         }
       },
       "category": "Image Check"
@@ -1062,19 +1067,19 @@
       "enabled": true,
       "rule_config": {
         "expected_alt_by_language": {
-          "de": "Portraitfoto von “{author}”",
-          "da": "Portrætbillede af “{author}”",
-          "fi": "kansikuva Kirjailijakuva “{author}”",
-          "fr": "Photo de l‘auteur “{author}”",
-          "sv": "Porträttfoto av “{author}”",
-          "no": "Portrettbilde av “{author}”",
-          "es": "Foto del autor “{author}”",
-          "en": "Portrait photo of “{author}”",
-          "it": "Foto ritratto di “{author}”",
-          "pt": "Fotografia de retrato de “{author}”",
-          "nl": "Portretfoto van “{author}”",
-          "ca": "Fotografia de retrat de “{author}”",
-          "va": "Fotografia de retrat de “{author}”"
+          "de": "Portraitfoto von „{author}“",
+          "da": "Portrætbillede af „{author}“",
+          "fi": "Kirjailijakuva „{author}“",
+          "fr": "Photo de l‘auteur „{author}“",
+          "sv": "Porträttfoto av „{author}“",
+          "no": "Portrettbilde av „{author}“",
+          "es": "Foto del autor „{author}“",
+          "en": "Portrait photo of \"{author}\"",
+          "it": "Foto ritratto di „{author}\"",
+          "pt": "Fotografia de retrato de „{author}\"",
+          "nl": "Portretfoto van „{author}\"",
+          "ca": "Fotografia de retrat de „{author}\"",
+          "va": "Fotografia de retrat de „{author}\""
         }
       },
       "category": "Image Check"

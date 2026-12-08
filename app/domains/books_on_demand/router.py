@@ -1260,6 +1260,37 @@ def update_job_hold_support(
     }
 
 
+def _sync_hold_status(job, hold_history: list, full_name: str, now_iso: str, reason: str) -> None:
+    """
+    Keep the job status in step with its open holds: Hold while any hold/support ticket (including a query
+    sent to the customer) is open, Active once none are. Only Active and Hold jobs are changed.
+    """
+    if job.status not in ("Active", "Hold"):
+        return
+    still_held = any(r.get("status") == "Open" and r.get("type") in ("Hold", "Support") for r in hold_history)
+    old_status = job.status
+    if still_held and old_status == "Active":
+        new_status = "Hold"
+    elif not still_held and old_status == "Hold":
+        new_status = "Active"
+    else:
+        return
+    job.status = new_status
+    due_history = list(job.due_date_history) if job.due_date_history else []
+    due_history.append({
+        "field": "Status",
+        "old_status": old_status,
+        "new_status": new_status,
+        "reason": reason,
+        "action": "Resolve" if new_status == "Active" else "Report Hold",
+        "changed_by": full_name,
+        "timestamp": now_iso,
+        "changes": [{"field": "Status", "old": old_status, "new": new_status}],
+    })
+    job.due_date_history = due_history
+    flag_modified(job, "due_date_history")
+
+
 @router.put("/jobs/{job_id}/queries/{record_id}/resolve")
 def resolve_job_query(
     job_id: int,
@@ -1290,7 +1321,7 @@ def resolve_job_query(
     if record.get("status") != "Open":
         raise HTTPException(status_code=400, detail="Query is already resolved")
     if record.get("sent_to_customer") and not raw_reply:
-        raise HTTPException(status_code=400, detail="Enter the customer's reply before resolving this query.")
+        raise HTTPException(status_code=400, detail="Enter the customer's reply before closing this query.")
     desc = raw_reply or "Resolved (no notes)"
 
     fn = (getattr(current_user, "first_name", None) or "").strip()
@@ -1308,6 +1339,7 @@ def resolve_job_query(
 
     job.hold_support_history = hold_history
     flag_modified(job, "hold_support_history")
+    _sync_hold_status(job, hold_history, full_name, now_iso, desc)
     db.commit()
     db.refresh(job)
 
@@ -1357,6 +1389,7 @@ def unresolve_job_query(
 
     job.hold_support_history = hold_history
     flag_modified(job, "hold_support_history")
+    _sync_hold_status(job, hold_history, full_name, now_iso, "Query reopened")
     db.commit()
     db.refresh(job)
 
@@ -3068,6 +3101,7 @@ def create_job(
             break
 
     from app.domains.books_on_demand.tasks import (
+        _apply_version_from_filename,
         _find_matching_isbn_for_pdf,
         _sync_csv_metadata_to_job,
     )
@@ -3112,6 +3146,7 @@ def create_job(
         matched_isbn=matched_isbn,
         override_language=False,
     )
+    _apply_version_from_filename(new_job, file.filename)
     db.add(new_job)
     db.commit()
     db.refresh(new_job)

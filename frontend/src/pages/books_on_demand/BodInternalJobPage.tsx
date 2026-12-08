@@ -649,7 +649,7 @@ export function BodInternalJobPage() {
     try {
       setIsResolvingQuery(true)
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/resolve`, new FormData())
-      toast.success(`${record.query_key} resolved`)
+      toast.success(`${record.query_key} closed`)
       await fetchJob()
     } catch (err: any) {
       console.error('Failed to resolve query:', err)
@@ -690,7 +690,7 @@ export function BodInternalJobPage() {
   const submitResolveReply = async (record: any) => {
     const text = resolveReplyText.trim()
     if (!text) {
-      toast.error("Enter the customer's reply before resolving.")
+      toast.error("Enter the customer's reply before closing.")
       return
     }
     try {
@@ -700,7 +700,7 @@ export function BodInternalJobPage() {
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/resolve`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
-      toast.success(`${record.query_key} resolved`)
+      toast.success(`${record.query_key} closed`)
       setResolveReplyQueryId(null)
       setResolveReplyText('')
       await fetchJob()
@@ -717,7 +717,7 @@ export function BodInternalJobPage() {
     try {
       setIsResolvingQuery(true)
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/unresolve`, new FormData())
-      toast.success(`${record.query_key} set back to unresolved`)
+      toast.success(`${record.query_key} reopened`)
       await fetchJob()
     } catch (err: any) {
       console.error('Failed to unresolve query:', err)
@@ -919,6 +919,17 @@ export function BodInternalJobPage() {
             </Button>
           )}
 
+          {!isCompleted && job.current_stage_name === 'Job Analysis' && openAutoQueryCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowQueriesModal(true)}
+              title="View and resolve the auto queries"
+              className="h-9 px-3.5 text-xs font-semibold rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap"
+            >
+              Preflight · {summaryCounts.hold} on Hold
+            </button>
+          )}
+
           {!isCompleted && job.current_stage_name === 'Job Analysis' && (
             <Button
               variant="primary"
@@ -933,16 +944,6 @@ export function BodInternalJobPage() {
             </Button>
           )}
 
-          {!isCompleted && job.current_stage_name === 'Job Analysis' && openAutoQueryCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowQueriesModal(true)}
-              title="View and resolve the auto queries"
-              className="h-9 px-3.5 text-xs font-semibold rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap"
-            >
-              {summaryCounts.query} {summaryCounts.query === 1 ? 'Query' : 'Queries'} · {summaryCounts.hold} on Hold
-            </button>
-          )}
 
           {!isCompleted && job.current_stage_name === 'Job Analysis' && sentToCustomerCount > 0 && (
             <Button
@@ -2111,7 +2112,7 @@ export function BodInternalJobPage() {
                                       title={record.finding ? 'Send this finding to the customer' : 'Save your finding first'}
                                       className="text-xs font-semibold px-3 py-1.5 rounded-md border border-sky-400 text-sky-800 dark:text-sky-200 bg-[#E0F2FE] hover:bg-sky-100 dark:bg-sky-950/60 inline-flex items-center gap-1 disabled:opacity-50"
                                     >
-                                      <HelpCircle size={13} /> Ask Customer
+                                      <HelpCircle size={13} /> Query Customer
                                     </button>
                                   )}
                                   <button
@@ -2753,9 +2754,9 @@ export function BodInternalJobPage() {
         const visibleRows = queryRows.filter((r: any) => matchesFilter(r, queryPopupFilter))
         const summaryCards: Array<{ key: 'all' | 'notSent' | 'waiting' | 'resolved'; label: string; hint: string; count: number; idle: string; active: string }> = [
           { key: 'all', label: 'All queries', hint: 'Everything on this job', count: queryRows.length, idle: 'bg-background border-border text-text hover:bg-accent', active: 'bg-slate-700 text-white border-slate-700' },
-          { key: 'notSent', label: 'Not sent', hint: 'Open, not yet sent to the customer', count: popupCounts.notSent, idle: 'bg-background border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40', active: 'bg-amber-600 text-white border-amber-600' },
+          { key: 'notSent', label: 'Open', hint: 'Open, not yet sent to the customer', count: popupCounts.notSent, idle: 'bg-background border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40', active: 'bg-amber-600 text-white border-amber-600' },
           { key: 'waiting', label: 'Waiting on customer', hint: 'Sent and still open. Blocks the job', count: popupCounts.waiting, idle: 'bg-background border-sky-400 text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-950/40', active: 'bg-sky-600 text-white border-sky-600' },
-          { key: 'resolved', label: 'Resolved', hint: 'Closed, with notes', count: popupCounts.resolved, idle: 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40', active: 'bg-emerald-600 text-white border-emerald-600' },
+          { key: 'resolved', label: 'Closed', hint: 'Closed, with notes', count: popupCounts.resolved, idle: 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40', active: 'bg-emerald-600 text-white border-emerald-600' },
         ]
         const busy = isResolvingQuery || isSubmittingAskCustomer
         // Titles and default customer messages come from the backend query catalog (config.BOD_QUERY_CATALOG)
@@ -2767,7 +2768,7 @@ export function BodInternalJobPage() {
               <div className="px-6 py-4 border-b border-border flex justify-between items-center rounded-t-xl">
                 <h2 className="text-lg font-bold flex items-center gap-2 text-amber-700 dark:text-amber-300 m-0">
                   <HelpCircle size={20} />
-                  Auto Queries
+                  Preflight Queries
                   <span className="text-xs font-semibold text-muted">({openAutoQueryCount} open)</span>
                 </h2>
                 <button
@@ -2816,13 +2817,13 @@ export function BodInternalJobPage() {
                     onClick={() => setShowAllResolvedNotes(!showAllResolvedNotes)}
                     aria-pressed={showAllResolvedNotes}
                     disabled={popupCounts.resolved === 0}
-                    title="Show or hide the resolution notes of every resolved query"
+                    title="Show or hide the closing notes of every closed query"
                     className={`text-[11px] font-semibold px-3 py-1.5 rounded-md border transition-all disabled:opacity-40 ${showAllResolvedNotes
                       ? 'bg-emerald-600 text-white border-emerald-600'
                       : 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
                       }`}
                   >
-                    {showAllResolvedNotes ? 'Hide resolved notes' : 'Show resolved notes'}
+                    {showAllResolvedNotes ? 'Hide closed notes' : 'Show closed notes'}
                   </button>
                 </div>
               </div>
@@ -2863,7 +2864,7 @@ export function BodInternalJobPage() {
                                     title={hasResolutionNotes(record) ? 'Show the resolution notes' : 'No resolution notes'}
                                     className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 inline-flex items-center gap-1"
                                   >
-                                    ✓ Resolved {expandedResolvedQueryId === record.id ? '▴' : '▾'}
+                                    ✓ Closed {expandedResolvedQueryId === record.id ? '▴' : '▾'}
                                   </button>
                                   <div>
                                     <button
@@ -2872,7 +2873,7 @@ export function BodInternalJobPage() {
                                       onClick={() => unresolveQuery(record)}
                                       className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border text-text hover:bg-accent inline-flex items-center gap-1 disabled:opacity-50"
                                     >
-                                      <RotateCcw size={13} /> Unresolve
+                                      <RotateCcw size={13} /> Reopen
                                     </button>
                                   </div>
                                 </div>
@@ -2893,7 +2894,7 @@ export function BodInternalJobPage() {
                                       onClick={() => { setResolveReplyQueryId(record.id); setResolveReplyText('') }}
                                       className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 disabled:opacity-50"
                                     >
-                                      <CheckCircle size={13} /> Resolve
+                                      <CheckCircle size={13} /> Close
                                     </button>
                                   </div>
                                 </div>
@@ -2905,7 +2906,7 @@ export function BodInternalJobPage() {
                                     onClick={() => { setAskCustomerQueryId(record.id); setAskCustomerMessage(record.finding || catalog[record.query_key]?.customer_message || '') }}
                                     className="text-xs font-semibold px-3 py-1.5 rounded-md border border-sky-400 text-sky-800 dark:text-sky-200 bg-[#E0F2FE] hover:bg-sky-100 dark:bg-sky-950/60 inline-flex items-center gap-1 disabled:opacity-50"
                                   >
-                                    <HelpCircle size={13} /> Ask Customer
+                                    <HelpCircle size={13} /> Query Customer
                                   </button>
                                   <button
                                     type="button"
@@ -2913,7 +2914,7 @@ export function BodInternalJobPage() {
                                     onClick={() => quickResolveQuery(record)}
                                     className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 disabled:opacity-50"
                                   >
-                                    <CheckCircle size={13} /> Resolve
+                                    <CheckCircle size={13} /> Close
                                   </button>
                                 </div>
                               )}
@@ -2941,13 +2942,13 @@ export function BodInternalJobPage() {
                               <td colSpan={4} className="py-3">
                                 <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 rounded-lg p-3 space-y-1">
                                   <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">
-                                    {record.sent_to_customer ? 'Customer reply' : 'Resolution notes'}
+                                    {record.sent_to_customer ? 'Customer reply' : 'Closing notes'}
                                   </p>
                                   <p className="text-xs text-text m-0 leading-relaxed break-words whitespace-pre-wrap">
                                     {record.resolution_notes}
                                   </p>
                                   <p className="text-[11px] text-muted m-0">
-                                    Resolved by {record.resolved_by || 'Unknown'}{record.resolved_at ? ` · ${formatDateTime(record.resolved_at)}` : ''}
+                                    Closed by {record.resolved_by || 'Unknown'}{record.resolved_at ? ` · ${formatDateTime(record.resolved_at)}` : ''}
                                   </p>
                                 </div>
                               </td>
@@ -2959,7 +2960,7 @@ export function BodInternalJobPage() {
                               <td colSpan={4} className="py-3">
                                 <div className="space-y-2 bg-accent/30 rounded-lg p-3">
                                   <label className="text-[11px] font-bold uppercase tracking-wider text-muted block">
-                                    Customer reply (reason for resolving)
+                                    Customer reply (reason for closing)
                                   </label>
                                   <textarea
                                     rows={3}
@@ -2984,7 +2985,7 @@ export function BodInternalJobPage() {
                                       onClick={() => submitResolveReply(record)}
                                       className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
                                     >
-                                      {isResolvingQuery ? 'Saving...' : 'Save resolve'}
+                                      {isResolvingQuery ? 'Saving...' : 'Save and close'}
                                     </button>
                                   </div>
                                 </div>

@@ -486,6 +486,28 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
         except Exception:
             pass
 
+    # Table-of-contents (nav) link text per file name: each file's name must match its nav entry
+    nav_text_by_file: dict[str, str] = {}
+    nav_order: list[str] = []
+    for root, _dirs, files in os.walk(epub):
+        for nav_name in files:
+            if nav_name.lower() not in ("nav.xhtml", "nav.html", "nav.htm"):
+                continue
+            try:
+                with open(os.path.join(root, nav_name), "r", encoding="utf-8", errors="ignore") as nf:
+                    nav_soup = BeautifulSoup(nf.read(), "html.parser")
+            except Exception:
+                continue
+            for nav_el in nav_soup.find_all("nav"):
+                if nav_el.get("epub:type") != "toc" and nav_el.get("role") != "doc-toc":
+                    continue
+                for a in nav_el.find_all("a"):
+                    href_file = os.path.basename((a.get("href") or "").split("#")[0].strip())
+                    link_text = " ".join(a.get_text(" ", strip=True).split())
+                    if href_file and link_text and href_file not in nav_text_by_file:
+                        nav_text_by_file[href_file] = link_text
+                        nav_order.append(href_file)
+
     # Locate XHTML files inside OEBPS/xhtml or throughout epub
     xhtml_dir = os.path.join(epub, "OEBPS", "xhtml")
     if not os.path.isdir(xhtml_dir):
@@ -510,7 +532,17 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
     else:
         ordered_filenames = sorted(xhtml_map.keys())
 
+    if nav_order:
+        ordered_filenames = [fn for fn in nav_order if fn in xhtml_map] + [
+            fn for fn in ordered_filenames if fn not in nav_order
+        ]
+
     expected_chapter_num = 1
+    prev_chapter_file = None
+    prev_chapter_num = None
+    spine_set = set(spine_files)
+    # Front matter letters found in the book (letter -> [(filename, rel_path)]), checked for A, B, C... order below
+    fm_files_by_letter: dict[str, list[tuple[str, str]]] = {}
     for filename in ordered_filenames:
         # Ignore nav.xhtml as it is a structural navigation document
         if filename.lower() in ("nav.xhtml", "nav.html", "toc.xhtml"):
@@ -519,18 +551,9 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
         full_item_path, rel_path = xhtml_map[filename]
         stem, _ = os.path.splitext(filename)
 
-        # Read <title> from XHTML file
-        doc_title = ""
-        try:
-            with open(full_item_path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
-            soup = BeautifulSoup(content, "html.parser")
-            title_tag = soup.find("title")
-            if title_tag:
-                doc_title = title_tag.get_text(strip=True)
-        except Exception:
-            pass
-
+        # The name must match this file's entry in the table of contents (nav), not the <title> tag.
+        # Files that are not listed in the nav skip the name-to-title check (numbering still applies).
+        doc_title = nav_text_by_file.get(filename, "")
         expected_slug = title_to_slug(doc_title) if doc_title else ""
 
         # Check if Front Matter pattern: ^[A-Z]_(.+)$
@@ -543,6 +566,7 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
             prefix_letter = fm_match.group(1)
             name_part = fm_match.group(2)
             name_part_lower = name_part.lower()
+            fm_files_by_letter.setdefault(prefix_letter, []).append((filename, rel_path))
 
             # Generic front matter files (e.g. fm, frontmatter) only need to start with an uppercase letter
             if name_part_lower in ("fm", "frontmatter", "front_matter", "front"):
@@ -584,7 +608,7 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
                         "type": "frontmatter_title_mismatch",
                         "message": (
                             f"Front matter file '{filename}' name part '{name_part}' does not match "
-                            f"the document <title> '{doc_title}' (expected slug: '{expected_slug}')."
+                            f"its table of contents entry '{doc_title}' (expected slug: '{expected_slug}')."
                         ),
                         "category": "Error",
                         "file_path": rel_path,
@@ -625,8 +649,14 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
                     "rule_name": "HTML file naming convention",
                     "type": "non_consecutive_chapter_numbering",
                     "message": (
-                        f"Chapter file '{filename}' has number '{num_str}', but expected consecutive number "
-                        f"'{expected_chapter_num:02d}' (expected prefix: '{expected_prefix}')."
+                        (
+                            f"Chapter file '{filename}' is numbered '{num_str}', but the previous chapter "
+                            f"'{prev_chapter_file}' is '{prev_chapter_num}', so this file should be "
+                            f"'{expected_chapter_num:02d}_' (consecutive number)."
+                            if prev_chapter_file else
+                            f"Chapter file '{filename}' is numbered '{num_str}', but it is the first chapter, "
+                            f"so it should be '01_'."
+                        )
                     ),
                     "category": "Error",
                     "file_path": rel_path,
@@ -636,6 +666,8 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
                 })
 
             expected_chapter_num += 1
+            prev_chapter_file = filename
+            prev_chapter_num = num_str
 
             # 2. Title matching check
             if expected_slug:
@@ -647,7 +679,7 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
                         "rule_name": "HTML file naming convention",
                         "type": "chapter_title_mismatch",
                         "message": (
-                            f"Chapter file '{filename}' name part '{name_part}' does not match the document <title> "
+                            f"Chapter file '{filename}' name part '{name_part}' does not match its table of contents entry "
                             f"'{doc_title}' (expected: '{num_str}_{expected_slug}.xhtml')."
                         ),
                         "category": "Error",
@@ -672,5 +704,57 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
                 "snippet": f"Filename: {filename}",
                 "extract": f"Filename: {filename}",
             })
+
+    # Front matter letters must run in sequence from 'A' with no gaps or repeats (A_, B_, C_, D_, E_ ...).
+    # Each issue is attached to the file that breaks the sequence, so it shows on that file's validation view.
+    if fm_files_by_letter:
+        max_letter = max(fm_files_by_letter.keys())
+        prev_letter_file = None
+        for code in range(ord("A"), ord(max_letter) + 1):
+            letter = chr(code)
+            files_for_letter = fm_files_by_letter.get(letter, [])
+            if not files_for_letter:
+                next_entry = next(
+                    (fm_files_by_letter[chr(c)][0] for c in range(code + 1, ord(max_letter) + 1)
+                     if chr(c) in fm_files_by_letter),
+                    None,
+                )
+                if prev_letter_file is None:
+                    message = (
+                        f"Front matter sequence must start with 'A_': 'A' is missing, but later files "
+                        f"use letters up to '{max_letter}'. Add a file named 'A_<name>.xhtml' or rename the file that should be 'A'."
+                    )
+                else:
+                    message = (
+                        f"Front matter sequence broken: '{letter}' is missing. "
+                        f"'{prev_letter_file}' is followed by '{next_entry[0]}'. "
+                        f"Add a file named '{letter}_<name>.xhtml' or rename the file that should be '{letter}'."
+                    )
+                attach_fn, attach_rel = next_entry
+                issues.append({
+                    "rule_name": "HTML file naming convention",
+                    "type": "front_matter_letter_missing",
+                    "message": message,
+                    "category": "Error",
+                    "file_path": attach_rel,
+                    "line_number": 1,
+                    "snippet": f"Filename: {attach_fn}, missing front matter letter: {letter}",
+                    "extract": f"Filename: {attach_fn}, missing front matter letter: {letter}",
+                })
+                continue
+            if len(files_for_letter) > 1:
+                dup_fn, dup_rel = files_for_letter[1]
+                names = ", ".join(f"'{fn}'" for fn, _ in files_for_letter)
+                issues.append({
+                    "rule_name": "HTML file naming convention",
+                    "type": "front_matter_letter_duplicate",
+                    "message": f"Front matter letter '{letter}' is used more than once: {names}. Each front matter letter must be used once.",
+                    "category": "Error",
+                    "file_path": dup_rel,
+                    "line_number": 1,
+                    "snippet": f"Filename: {dup_fn}",
+                    "extract": f"Filename: {dup_fn}",
+                })
+            prev_letter_file = files_for_letter[0][0]
 
     return {"issues_count": len(issues), "issues": issues}

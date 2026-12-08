@@ -419,6 +419,13 @@ def _build_bod_email_row_values(idx: int, r: dict, report_date_str: str) -> dict
     }
 
 
+def _bod_cc_emails() -> Optional[list]:
+    """CC recipients for BOD receipt/acknowledgement emails, from BOD_CC_EMAILS (comma-separated)."""
+    raw = getattr(get_settings(), "BOD_CC_EMAILS", "") or ""
+    cc = [e.strip() for e in raw.split(",") if e.strip()]
+    return cc or None
+
+
 def _send_bod_receipt_table_email(
     *,
     manager_email: str,
@@ -698,7 +705,7 @@ def _send_bod_receipt_table_email(
     except Exception as exc:
         logger.error(f"Failed to generate Excel attachment for {header_title}: {exc}")
 
-    send_email(manager_email, subject, text_body, html_body, attachments=attachments)
+    send_email(manager_email, subject, text_body, html_body, cc_emails=_bod_cc_emails(), attachments=attachments)
 
 
 def send_bod_daily_receipt_summary_email(
