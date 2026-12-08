@@ -618,8 +618,6 @@ def validate_cover_alt_tag(file_details, rule_config=None):
         expected_by_lang = config_dict.get("expected_alt_by_language", {})
 
         lang_entry = expected_by_lang.get(lang_key) or expected_by_lang.get(lang_code)
-        if not lang_entry and "en" in expected_by_lang:
-            lang_entry = expected_by_lang["en"]
 
         template = None
         if lang_entry:
@@ -628,12 +626,18 @@ def validate_cover_alt_tag(file_details, rule_config=None):
             elif isinstance(lang_entry, str):
                 template = lang_entry
 
-        # Fallback templates if not defined in config
+        # No template in the customer config for this language: report it, do not guess one
         if not template:
-            if lang_key == "de":
-                template = "Coverabbildung des Buches “{title}”"
-            else:
-                template = "Cover image of the book “{title}”"
+            issues.append({
+                "type": "cover_alt_template_missing",
+                "message": f"No expected cover alt text is configured for language '{lang_key}' "
+                           f"(expected_alt_by_language in the BOD customer config).",
+                "category": "Error",
+                "file_path": rel_path,
+                "line_number": line_num,
+                "href": src,
+            })
+            return {"issues_count": len(issues), "issues": issues}
 
         if book_title:
             # If the actual alt text includes a subtitle after ':' (e.g. "Schattensaga: Between Worlds"),
@@ -644,11 +648,10 @@ def validate_cover_alt_tag(file_details, rule_config=None):
             if m:
                 inner = m.group(2)
                 if ":" in inner:
-                    parts = inner.split(":", 1)
-                    main_in_alt = parts[0].strip()
-                    sub_in_alt = parts[1].strip()
+                    # Keep the subtitle already in the alt, with the book's main title
+                    sub_in_alt = inner.split(":", 1)[1].strip()
                     clean_main_book = book_title.split(":")[0].strip()
-                    if clean_main_book.lower() in main_in_alt.lower() or main_in_alt.lower() in clean_main_book.lower():
+                    if sub_in_alt:
                         title_to_use = f"{clean_main_book}: {sub_in_alt}"
 
             expected_alt = template.replace("{title}", title_to_use)
@@ -659,13 +662,28 @@ def validate_cover_alt_tag(file_details, rule_config=None):
                 cleaned = s.replace("“", '"').replace("”", '"').replace("„", '"').replace("«", '"').replace("»", '"')
                 return " ".join(cleaned.split())
 
-            actual_norm = normalize_quotes_and_ws(alt)
-            expected_norm = normalize_quotes_and_ws(expected_alt)
+            # Quotation marks must match the expected ones exactly (e.g. „…“ for German).
+            # Only runs of whitespace are normalised.
+            def collapse_ws(s: str) -> str:
+                return " ".join(s.split())
 
-            if actual_norm != expected_norm:
+            if collapse_ws(alt) != collapse_ws(expected_alt):
+                quotes_only = normalize_quotes_and_ws(alt) == normalize_quotes_and_ws(expected_alt)
+                if quotes_only:
+                    issue_type = "cover_alt_quote_mismatch"
+                    message = (
+                        f"Cover image alt text uses the wrong quotation marks for '{lang_key}'. "
+                        f"Expected: '{expected_alt}'. Found: '{alt}'."
+                    )
+                else:
+                    issue_type = "cover_alt_mismatch"
+                    message = (
+                        f"Cover image alt text does not match expected format based on language ('{lang_key}'). "
+                        f"Expected: '{expected_alt}'. Found: '{alt}'."
+                    )
                 issues.append({
-                    "type": "cover_alt_mismatch",
-                    "message": f"Cover image alt text does not match expected format based on language ('{lang_key}'). Expected: '{expected_alt}'. Found: '{alt}'.",
+                    "type": issue_type,
+                    "message": message,
                     "category": "Error",
                     "file_path": rel_path,
                     "line_number": line_num,
