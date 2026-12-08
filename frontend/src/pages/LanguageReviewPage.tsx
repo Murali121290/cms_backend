@@ -384,11 +384,6 @@ export function LanguageReviewPage() {
   // analyze round-trips. Mirrors the ``initJobInFlightFor`` sentinel
   // used by the mount-time analyze.
   const closeFlowInFlight = useRef(false)
-  // Elapsed-time ticker for the modal's progress copy. Counts up from
-  // zero every second while the close flow is actively saving or
-  // analyzing; reset to null between runs so the modal reads "0s" on
-  // the next click, not a stale reading.
-  const [closeFlowElapsedMs, setCloseFlowElapsedMs] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   // Three-phase loading message driven by the analyze endpoint's
   // behaviour: the POST both checks the cache and (on miss) runs the
@@ -893,29 +888,8 @@ export function LanguageReviewPage() {
     reviewAbortRef.current = null
     setCloseFlow('idle')
     setCloseFlowError(null)
-    setCloseFlowElapsedMs(null)
     setCloseFlowReviewResults([])
   }, [])
-
-  // Drive the elapsed-time copy on the loading modal. Mounts a 1-Hz
-  // interval only during the actively-running phases so a long spell
-  // check (cache-miss cold run) never feels like a hang.
-  useEffect(() => {
-    const isRunning =
-      closeFlow === 'saving'
-      || closeFlow === 'reviewing-saving'
-      || closeFlow === 'reviewing-running'
-    if (!isRunning) {
-      setCloseFlowElapsedMs(null)
-      return
-    }
-    const start = performance.now()
-    setCloseFlowElapsedMs(0)
-    const handle = window.setInterval(() => {
-      setCloseFlowElapsedMs(Math.round(performance.now() - start))
-    }, 1000)
-    return () => window.clearInterval(handle)
-  }, [closeFlow])
 
   // Load Rule Profiles for CE Support
   const loadRulesConfig = useCallback(async () => {
@@ -3594,32 +3568,60 @@ export function LanguageReviewPage() {
                       How would you like to close this file? Review Findings runs Spell Check and shows the results here, in this dialog, without touching the side panel. Close Without Review saves your edits and returns to the chapter without running Spell Check.
                     </p>
                   )}
-                  {(closeFlow === 'saving' || closeFlow === 'reviewing-saving') && (
-                    <>
-                      <p>Persisting your latest edits so Spell Check analyses the saved content.</p>
-                      {closeFlowElapsedMs !== null && (
-                        <p
-                          data-testid="close-flow-elapsed"
-                          className="mt-2 text-[11px] font-mono text-slate-500"
-                        >
-                          Elapsed: {(closeFlowElapsedMs / 1000).toFixed(0)}s
-                        </p>
-                      )}
-                    </>
+                  {closeFlow === 'saving' && (
+                    // Close Without Review path — the user explicitly
+                    // chose to skip Spell Check. The message must not
+                    // mention Spell Check or analysis (user feedback:
+                    // "do NOT show the 'so Spell Check analyses…' message");
+                    // this flow calls editorRef.save() and then navigates
+                    // away, nothing else.
+                    <p>Saving your latest edits before closing.</p>
+                  )}
+                  {closeFlow === 'reviewing-saving' && (
+                    // Review Findings path — the save is a prerequisite
+                    // of the spell-check-only POST so the backend keys
+                    // its cache on the latest DOCX bytes. Honest copy.
+                    <p>Persisting your latest edits so Spell Check analyses the saved content.</p>
                   )}
                   {closeFlow === 'reviewing-running' && (
                     <>
-                      <p>
-                        Checking spelling across the document. The engine is the same one the Spell Check tab uses, and prior results for this document are reused when the content hasn't changed.
+                      {/* Caption first, then the bar, per the brief:
+                          the spelling engine does not stream progress
+                          — it either hits the content-hash cache
+                          (returns in <100ms) or runs the full doc
+                          pass to completion. An indeterminate bar is
+                          honest about that: it tells the user work is
+                          happening without pretending to know the
+                          percentage. */}
+                      <p
+                        data-testid="close-flow-running-caption"
+                        className="font-medium text-slate-700"
+                      >
+                        Running Spell Check…
                       </p>
-                      {closeFlowElapsedMs !== null && (
-                        <p
-                          data-testid="close-flow-elapsed"
-                          className="mt-2 text-[11px] font-mono text-slate-500"
-                        >
-                          Elapsed: {(closeFlowElapsedMs / 1000).toFixed(0)}s
-                        </p>
-                      )}
+                      <div
+                        role="progressbar"
+                        aria-label="Spell Check progress"
+                        aria-busy="true"
+                        data-testid="close-flow-progress"
+                        className="mt-3 w-full h-1.5 rounded bg-slate-200 overflow-hidden relative"
+                      >
+                        {/* The sliding chunk is styled with inline
+                            keyframes below so Tailwind JIT doesn't
+                            need a config entry just for this one
+                            animation. */}
+                        <span className="cf-indeterminate-bar absolute top-0 left-0 h-full w-1/3 rounded bg-sky-500" />
+                      </div>
+                      <style>{`
+                        @keyframes cf-indeterminate {
+                          0%   { transform: translateX(-100%); }
+                          50%  { transform: translateX(150%); }
+                          100% { transform: translateX(300%); }
+                        }
+                        .cf-indeterminate-bar {
+                          animation: cf-indeterminate 1.6s cubic-bezier(.65,0,.35,1) infinite;
+                        }
+                      `}</style>
                     </>
                   )}
                   {closeFlow === 'reviewing-results' && (
