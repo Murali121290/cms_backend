@@ -495,6 +495,7 @@ def upload_chapter_files(
                         existing_file = db.query(models.File).filter(
                             models.File.project_id == project_id,
                             models.File.chapter_id == chapter_id,
+                            func.lower(models.File.category) == member_category.lower(),
                             func.lower(models.File.filename) == fname.lower(),
                         ).first()
 
@@ -589,6 +590,7 @@ def upload_chapter_files(
             existing_file = db.query(models.File).filter(
                 models.File.project_id == project_id,
                 models.File.chapter_id == chapter_id,
+                func.lower(models.File.category) == file_category.lower(),
                 func.lower(models.File.filename) == upload.filename.lower(),
             ).first()
 

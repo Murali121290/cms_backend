@@ -1,4 +1,5 @@
 import api from './client'
+import type { PlanEmailDraft } from './stageDetails'
 
 export interface Chapter {
   id: number
@@ -56,6 +57,19 @@ export interface ChapterZipSkippedItem {
 export interface ChapterZipUploadResponse {
   created: Chapter[]
   skipped: ChapterZipSkippedItem[]
+  /** Art uploads: number of Art plan rows created (absent on older servers). */
+  plan_rows_created?: number
+  /** Art uploads: whether the "New Art batch" email was queued. */
+  email_queued?: boolean
+  /** Plan email drafts awaiting approval (never sent automatically). */
+  email_drafts?: PlanEmailDraft[]
+}
+
+/** Extra fields the Art upload endpoints return. */
+export interface ArtPlanResult {
+  plan_rows_created?: number
+  email_queued?: boolean
+  email_drafts?: PlanEmailDraft[]
 }
 
 export const chaptersApi = {
@@ -85,7 +99,7 @@ export const chaptersApi = {
     formData.append('number', number)
     formData.append('file', file)
     if (allowRevision) formData.append('allow_revision', 'true')
-    return api.post<Chapter>(`/projects/${projectId}/chapters/create-with-manuscript`, formData, {
+    return api.post<Chapter & { email_drafts?: PlanEmailDraft[] }>(`/projects/${projectId}/chapters/create-with-manuscript`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
@@ -100,20 +114,22 @@ export const chaptersApi = {
     }).then(r => r.data)
   },
 
-  createArtChapter: (projectId: number, number: string, file: File) => {
+  createArtChapter: (projectId: number, number: string, file: File, sendEmail?: boolean) => {
     const formData = new FormData()
     formData.append('number', number)
     formData.append('file', file)
-    return api.post<Chapter>(`/projects/${projectId}/chapters/create-with-art`, formData, {
+    if (sendEmail !== undefined) formData.append('send_email', sendEmail ? 'true' : 'false')
+    return api.post<Chapter & ArtPlanResult>(`/projects/${projectId}/chapters/create-with-art`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
 
-  createArtChaptersFromZip: (projectId: number, file: File, workflowName?: string, allowRevision?: boolean) => {
+  createArtChaptersFromZip: (projectId: number, file: File, workflowName?: string, allowRevision?: boolean, sendEmail?: boolean) => {
     const formData = new FormData()
     formData.append('file', file)
     if (workflowName) formData.append('workflow_name', workflowName)
     if (allowRevision) formData.append('allow_revision', 'true')
+    if (sendEmail !== undefined) formData.append('send_email', sendEmail ? 'true' : 'false')
     return api.post<ChapterZipUploadResponse>(`/projects/${projectId}/chapters/create-with-art-zip`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
@@ -155,7 +171,10 @@ export const chaptersApi = {
       stage_owner: string | null
       stages_initialized: string[]
       approval_mail_queued: boolean
+      email_drafts?: PlanEmailDraft[]
       category: string
+      folder_id: number | null
+      folder_name: string | null
       input_count: number
       final_edited_count: number
       schedule: { stage_name: string; start_date: string | null; due_date: string | null }

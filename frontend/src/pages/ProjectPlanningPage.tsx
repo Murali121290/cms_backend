@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { ArrowLeft, CheckCircle2, Layers, Calendar, Flag, AlertTriangle, Edit3, X, History, Sliders } from 'lucide-react'
 import { projectsApi } from '@/api/projects'
+import apiClient from '@/api/client'
 import type { Project } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
 import type { Chapter } from '@/api/chapters'
@@ -13,6 +14,7 @@ import { toast } from '@/store/useToastStore'
 import { FullPageSpinner, Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/Button'
 import { stageDetailsApi, type StageHistoryEntry, type PlanningEmailPreview } from '@/api/stageDetails'
+import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUsersStore } from '@/stores/usersStore'
@@ -622,7 +624,7 @@ export function ProjectPlanningPage() {
       const projectCode = proj.code || proj.project_code || ''
 
       // Ensure WMS chapter_details are in sync with CMS chapters
-      await import('@/api/client').then(m => m.default.post(`/projects/${id}/sync-chapters`)).catch(() => undefined)
+      await apiClient.post(`/projects/${id}/sync-chapters`).catch(() => undefined)
 
       const [chsRaw, masters, stageDetails, calData] = await Promise.all([
         chaptersApi.getByProject(projectCode)
@@ -632,7 +634,7 @@ export function ProjectPlanningPage() {
         projectCode
           ? stageDetailsApi.listByProject(projectCode).catch(() => [])
           : Promise.resolve([]),
-        import('@/api/client').then(m => m.default.get<CalendarData>('/calendar/holidays')).then(r => r.data).catch(() => ({ holidays: [], overrides: [] })),
+        apiClient.get<CalendarData>('/calendar/holidays').then(r => r.data).catch(() => ({ holidays: [], overrides: [] })),
       ])
       if (calData) setCalendarData(calData)
 
@@ -1196,7 +1198,7 @@ export function ProjectPlanningPage() {
             }))
         })
         try {
-          await stageDetailsApi.createPlanningRows({
+          const planRes = await stageDetailsApi.createPlanningRows({
             client: project.division_code ?? '',
             project: prjCode,
             workflow: wfName ?? '',
@@ -1207,6 +1209,7 @@ export function ProjectPlanningPage() {
             items,
             notify: sendPlanningEmail,
           })
+          showPlanEmailDrafts(planRes?.email_drafts)
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err)
           console.error('[Planning step 4] stage_detail insert failed:', msg)
@@ -1261,7 +1264,7 @@ export function ProjectPlanningPage() {
             workflow: ch.workflow || wfName || '',
           }))
         })
-        await stageDetailsApi.createPlanningRows({
+        const newPlanRes = await stageDetailsApi.createPlanningRows({
           client: project.division_code ?? '',
           project: prjCode,
           workflow: wfName ?? '',
@@ -1270,6 +1273,7 @@ export function ProjectPlanningPage() {
           changed_by: currentUserFullName || project.project_manager || null,
           items,
         })
+        showPlanEmailDrafts(newPlanRes?.email_drafts)
 
         await Promise.all(unplannedChapters.map(ch => {
           const chSched = getScheduleForChapter(ch)

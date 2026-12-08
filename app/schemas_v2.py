@@ -632,6 +632,8 @@ class FileUploadResponse(BaseModel):
     uploaded: list[UploadResultItem]
     skipped: list[UploadSkippedItem]
     redirect_to: str | None = None
+    # CGRN manuscript upload: plan email drafts (PlanEmailDraft shape) waiting for the user's approval.
+    email_drafts: list[dict] = []
 
 
 class GenerateFigurePdfResponse(BaseModel):
@@ -1402,9 +1404,36 @@ class ChapterZipSkippedItem(BaseModel):
     reason: str
 
 
+class PlanEmailDraft(BaseModel):
+    """A plan email (Project launch / New chapter batch / New Art batch / Plan updated) waiting for the user's
+    approval; sent via POST /api/v1/stage-details/plan-email/send."""
+    kind: str
+    project_code: str
+    chapters: list[str] = []
+    reason: str | None = None
+    subject: str
+    to: list[str] = []
+    cc: list[str] = []
+    html: str = ""
+
+
 class ChapterZipUploadResponse(BaseModel):
     created: list[ChapterInfoResponse]
     skipped: list[ChapterZipSkippedItem]
+    # Art zip: Art plan rows built for the new / revised Art chapters; email_queued is always false now (drafts
+    # are approved by the user first).
+    plan_rows_created: int = 0
+    email_queued: bool = False
+    email_drafts: list[PlanEmailDraft] = []
+    plan_skipped_reason: str | None = None
+
+
+class ChapterWithPlanEmailResponse(ChapterInfoResponse):
+    """create-with-art / create-with-manuscript: the chapter + Art plan result + plan email drafts."""
+    plan_rows_created: int = 0
+    email_queued: bool = False
+    email_drafts: list[PlanEmailDraft] = []
+    plan_skipped_reason: str | None = None
 
 
 CustodyStatus = Literal["unassigned", "in_progress", "returned_for_review", "qa_approved", "transitioned"]
@@ -1478,6 +1507,9 @@ class WorkspaceItem(BaseModel):
     chapter_id: int | None = None
     upcoming_from: str | None = None   # when not live: the stage the chapter is in now
     can_manage: bool | None = None     # per-row override (PM-owned stages: only the project's PM); None = stage's can_manage
+    # Stage owner for this row's client (Stage Management "Owner by client"); None = the stage's default owner
+    client_stage_owner_username: str | None = None
+    client_stage_owner_name: str | None = None
 
 
 class ChapterTaskPerson(BaseModel):

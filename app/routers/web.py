@@ -916,7 +916,7 @@ async def create_project_with_files(
     if not user: return RedirectResponse(url="/login", status_code=302)
 
     try:
-        project_service.create_project_with_initial_files(
+        new_project = project_service.create_project_with_initial_files(
             db,
             code=code,
             title=title,
@@ -933,6 +933,9 @@ async def create_project_with_files(
             status_code=200
         )
 
+    # "Project Created" email (only when configured + enabled in Transition Notifications)
+    from app.domains.workflow.api_v1 import queue_project_created_email
+    queue_project_created_email(None, getattr(new_project, "id", None))
     return RedirectResponse(url="/dashboard", status_code=302)
 
 @router.get("/projects/{project_id}", response_class=HTMLResponse)

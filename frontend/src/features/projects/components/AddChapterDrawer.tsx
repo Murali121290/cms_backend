@@ -10,6 +10,7 @@ import { UploadZone } from "@/components/ui/UploadZone";
 import { useToast } from "@/components/ui/useToast";
 import { createChapter, renameChapter } from "@/api/projects";
 import { uploadChapterFiles } from "@/api/files";
+import { showPlanEmailDrafts } from "@/features/projects/usePlanEmailApproval";
 import { getApiErrorMessage } from "@/api/client";
 import type { ChapterSummary } from "@/types/api";
 
@@ -128,12 +129,13 @@ export function AddChapterDrawer({
 
       // Optional file upload (only available on create)
       if (!isEditing && selectedFile) {
-        await uploadChapterFiles({
+        const uploadRes = await uploadChapterFiles({
           projectId,
           chapterId,
           category: "Manuscript",
           files: [selectedFile],
         });
+        showPlanEmailDrafts(uploadRes.email_drafts);
       }
 
       // Invalidate the chapters list so it refetches

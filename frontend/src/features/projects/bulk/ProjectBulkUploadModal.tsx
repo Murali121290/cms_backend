@@ -6,6 +6,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { toast } from '@/store/useToastStore'
 import { getApiErrorMessage } from '@/api/client'
 import { uploadChapterFiles } from '@/api/files'
+import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 import { ChapterChecklist, type ChecklistChapter } from './ChapterChecklist'
 
 const AVAILABLE_FOLDERS = [
@@ -123,6 +124,7 @@ export function ProjectBulkUploadModal({
           category: selectedFolder,
           files,
         })
+        showPlanEmailDrafts(res.email_drafts)
 
         const upCount = res.uploaded?.length || 0
         const skipCount = res.skipped?.length || 0

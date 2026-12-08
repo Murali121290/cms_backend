@@ -2219,6 +2219,7 @@ def api_v2_project_bootstrap(
     extracted_po_data: str | None = Form(None),
     po_file: UploadFile | None = FastAPIFile(None),
     files: list[UploadFile] | None = FastAPIFile(None),
+    background_tasks: BackgroundTasks = None,
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -2534,6 +2535,10 @@ def api_v2_project_bootstrap(
         if skip_planning
         else f"/projects/{project.id}/planning"
     )
+
+    # "Project Created" email (only when configured + enabled in Transition Notifications)
+    from app.domains.workflow.api_v1 import queue_project_created_email
+    queue_project_created_email(background_tasks, project.id)
 
     return schemas_v2.ProjectBootstrapResponse(
         project=_serialize_project_summary(project),
@@ -4393,22 +4398,17 @@ def api_v2_upload_chapter_files(
 
     proj_obj = upload_result["project"]
     ch_obj = upload_result["chapter"]
+    email_drafts: list[dict] = []
     if (
         category.strip().lower() == "manuscript"
         and upload_result["uploaded"]
         and _is_cgrn_no_schedule_project(proj_obj)
     ):
-        from app.domains.workflow.models import StageDetail as _StageDetail
-        from app.domains.workflow.api_v1 import _send_planning_approved_email
         ch_info = db.query(ChapterInfo).filter(
             ChapterInfo.project == proj_obj.project_code,
             ChapterInfo.chapters == ch_obj.number,
         ).first()
         if ch_info:
-            had_sd = db.query(_StageDetail).filter(
-                _StageDetail.project == proj_obj.project_code,
-                _StageDetail.chapters == ch_info.chapters,
-            ).first() is not None
             _, _, wf_used = _ensure_workflow_stage_details_for_chapter(
                 db,
                 proj_obj,
@@ -4416,14 +4416,9 @@ def api_v2_upload_chapter_files(
                 workflow_name=ch_info.workflow or proj_obj.workflow_name,
                 actor_username=viewer.username,
             )
-            background_tasks.add_task(
-                _send_planning_approved_email,
-                project_code=proj_obj.project_code,
-                workflow_name=wf_used,
-                approval_type="Re-approved" if had_sd else "Approved",
-                operator=viewer.username,
-                chapter_filter=ch_info.chapters,
-            )
+            kind = _record_chapter_batch(db, proj_obj, [ch_info.chapters], operator=viewer.username)
+            email_drafts = _plan_email_drafts(proj_obj, kind, [ch_info.chapters], operator=viewer.username,
+                                              workflow_name=wf_used)
 
     return schemas_v2.FileUploadResponse(
         uploaded=[_serialize_upload_result(item, viewer=viewer) for item in upload_result["uploaded"]],
@@ -4431,6 +4426,7 @@ def api_v2_upload_chapter_files(
         redirect_to=(
             f"/projects/{project_id}/chapter/{chapter_id}?tab={category}&msg=Files+Uploaded+Successfully"
         ),
+        email_drafts=email_drafts,
     )
 
 
@@ -9717,13 +9713,14 @@ def api_v2_bulk_update_status(project: str, payload: BulkUpdateStatusPayload, db
     return {"updated": result.rowcount}
 
 
-@router.post("/projects/{project_id}/chapters/create-with-manuscript", response_model=ChapterInfoResponse)
+@router.post("/projects/{project_id}/chapters/create-with-manuscript", response_model=schemas_v2.ChapterWithPlanEmailResponse)
 def api_v2_create_chapter_with_manuscript(
     project_id: int,
     background_tasks: BackgroundTasks,
     number: str = Form(...),
     file: UploadFile = FastAPIFile(...),
     allow_revision: bool = Form(False),
+    send_email: bool = Form(True),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -9850,8 +9847,8 @@ def api_v2_create_chapter_with_manuscript(
 
     db.commit()
     db.refresh(new_chapter)
+    email_drafts: list[dict] = []
     if upload_result["uploaded"] and _is_cgrn_no_schedule_project(project):
-        from app.domains.workflow.api_v1 import _send_planning_approved_email
         new_chapter.status = "In-progress"
         _, _, wf_used = _ensure_workflow_stage_details_for_chapter(
             db,
@@ -9862,22 +9859,20 @@ def api_v2_create_chapter_with_manuscript(
         )
         db.commit()
         db.refresh(new_chapter)
-        background_tasks.add_task(
-            _send_planning_approved_email,
-            project_code=project.project_code,
-            workflow_name=wf_used,
-            approval_type="Re-approved" if (existing_chapter and allow_revision) else "Approved",
-            operator=viewer.username,
-            chapter_filter=new_chapter.chapters,
-        )
-    return new_chapter
+        kind = _record_chapter_batch(db, project, [new_chapter.chapters], operator=viewer.username)
+        db.refresh(new_chapter)
+        if send_email:
+            email_drafts = _plan_email_drafts(project, kind, [new_chapter.chapters], operator=viewer.username,
+                                              workflow_name=wf_used)
+    return {**ChapterInfoResponse.model_validate(new_chapter).model_dump(mode="json"), "email_drafts": email_drafts}
 
 
-@router.post("/projects/{project_id}/chapters/create-with-art", response_model=ChapterInfoResponse)
+@router.post("/projects/{project_id}/chapters/create-with-art", response_model=schemas_v2.ChapterWithPlanEmailResponse)
 def api_v2_create_chapter_with_art(
     project_id: int,
     number: str = Form(...),
     file: UploadFile = FastAPIFile(...),
+    send_email: bool = Form(True),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -10009,7 +10004,15 @@ def api_v2_create_chapter_with_art(
         db.commit()
         db.refresh(new_chapter)
 
-    return new_chapter
+    # Art auto-plan: Art schedule from the Art track workflow + "New Art batch" draft (sent after approval).
+    from app.domains.workflow.api_v1 import plan_track_workflow
+    art_wf = plan_track_workflow(db, project, "art")
+    rows_created, email_drafts, plan_skip = _art_plan_and_email(
+        db, project, [new_chapter], art_workflow=art_wf, viewer=viewer, send_email=send_email)
+    db.refresh(new_chapter)
+    return {**ChapterInfoResponse.model_validate(new_chapter).model_dump(mode="json"),
+            "plan_rows_created": rows_created, "email_queued": False, "email_drafts": email_drafts,
+            "plan_skipped_reason": plan_skip}
 
 
 @router.post("/projects/{project_id}/chapters/create-with-manuscript-zip", response_model=schemas_v2.ChapterZipUploadResponse)
@@ -10272,6 +10275,106 @@ def _ordered_workflow_stage_names(db: Session, workflow_name: str | None) -> lis
     return ordered
 
 
+def _record_chapter_batch(db: Session, project: Project, chapters: list[str], *, operator: str | None,
+                          label: str | None = None) -> str:
+    """Record new manuscript chapters as the next chapter batch (Batch 1 on the project's first plan) and return
+    the plan email kind to send: "launch" for the first planned chapters, else "chapter_batch". Commits."""
+    from app.domains.workflow import stage_service as _ss
+    first = _ss.is_first_plan(db, project, chapters)
+    try:
+        _ss.record_batch(db, project, "chapter", chapters, label=label, created_by=operator)
+        db.commit()
+    except Exception as e:  # never block the upload on batch bookkeeping
+        db.rollback()
+        logging.getLogger(__name__).warning("Recording chapter batch failed for %s: %s", project.project_code, e)
+    return "launch" if first else "chapter_batch"
+
+
+def _plan_email_drafts(project: Project, kind: str, chapters: list[str] | None, *, operator: str | None,
+                       workflow_name: str | None = None, reason: str | None = None) -> list[dict]:
+    """Draft of the plan email for the approve-&-send popup (nothing is sent here); [] when the template is
+    disabled or there are no recipients."""
+    from app.domains.workflow.api_v1 import plan_email_drafts
+    chs = None if kind in ("launch", "plan_updated") else chapters
+    return plan_email_drafts(project.project_code, [(kind, chs)], reason=reason, operator=operator,
+                             workflow_name=workflow_name)
+
+
+def _plan_art_chapters(db: Session, project: Project, chapters: list, *, art_workflow: str | None,
+                       actor_username: str) -> tuple[int, str | None]:
+    """Build the Art plan rows of new / revised Art chapters with the Art track workflow (SLA from Stage
+    Management, bounded by the project due date). Returns (rows created, skip reason or None)."""
+    from app.domains.workflow.api_v1 import _workflow_exists
+    from app.domains.workflow.models import StageDetail as _SD
+    if not art_workflow or not _workflow_exists(db, art_workflow):
+        logging.getLogger(__name__).warning("Project %s has no Art workflow; Art plan not created.", project.project_code)
+        return 0, "No Art workflow is set for this project; the Art schedule was not created."
+    due_utc = _to_app_utc_datetime(project.due_date, end_of_day=True) if getattr(project, "due_date", None) else None
+    created = 0
+    for ch in chapters:
+        before = db.query(_SD).filter(_SD.project == project.project_code, _SD.chapters == ch.chapters).count()
+        ch.workflow = art_workflow
+        _ensure_workflow_stage_details_for_chapter(db, project, ch, workflow_name=art_workflow, due_utc=due_utc,
+                                                   actor_username=actor_username)
+        after = db.query(_SD).filter(_SD.project == project.project_code, _SD.chapters == ch.chapters).count()
+        created += max(0, after - before)
+        if (ch.status or "") == "Received":
+            ch.status = "In-progress"
+    db.commit()
+    return created, None
+
+
+def _art_plan_and_email(db: Session, project: Project, chapters: list, *, art_workflow: str | None,
+                        viewer, send_email: bool) -> tuple[int, list[dict], str | None]:
+    """Art upload: build the Art schedule, record the Art batch and draft the "New Art batch" mail (sent only
+    after the user approves it). Returns (plan_rows_created, email_drafts, skip reason)."""
+    from app.domains.workflow import stage_service as _ss
+    if not chapters:
+        return 0, [], None
+    try:
+        rows, skip = _plan_art_chapters(db, project, chapters, art_workflow=art_workflow, actor_username=viewer.username)
+    except Exception as e:
+        db.rollback()
+        logging.getLogger(__name__).error("Art plan failed for %s: %s", project.project_code, e, exc_info=True)
+        return 0, [], f"Art schedule could not be created: {e}"
+    if skip:
+        return 0, [], skip
+    labels = [c.chapters for c in chapters]
+    try:
+        _ss.record_batch(db, project, "art", labels, created_by=viewer.username)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logging.getLogger(__name__).warning("Recording Art batch failed for %s: %s", project.project_code, e)
+    drafts = _plan_email_drafts(project, "art_batch", labels, operator=viewer.username) if send_email else []
+    return rows, drafts, None
+
+
+def _plan_dates_snapshot(sd) -> dict:
+    return {
+        "planned_start_date": sd.planned_start_date.isoformat() if sd.planned_start_date else None,
+        "planned_end_date": sd.planned_end_date.isoformat() if sd.planned_end_date else None,
+        "sla": sd.sla,
+    }
+
+
+def _record_plan_date_change(sd, before: dict, actor: str | None, at: datetime) -> None:
+    """History entry (same shape as the Planning page save) when a planned date really moved; read by the
+    "Plan updated" email for old -> new due dates."""
+    after = _plan_dates_snapshot(sd)
+    day = lambda v: (v or "").split("T")[0]  # noqa: E731
+    if day(before["planned_start_date"]) == day(after["planned_start_date"]) and             day(before["planned_end_date"]) == day(after["planned_end_date"]):
+        return
+    history = list(sd.history or [])
+    history.append({"reason": "Due date updated", "changed_at": at.isoformat(), "changed_by": actor or "system",
+                    "before": before, "after": after})
+    sd.history = history
+    try:
+        flag_modified(sd, "history")
+    except Exception:
+        pass
+
+
 def _ensure_workflow_stage_details_for_chapter(
     db: Session,
     project: Project,
@@ -10379,11 +10482,13 @@ def _ensure_workflow_stage_details_for_chapter(
             db.add(sd_row)
         elif idx == 0:
             if explicit_due_update and overall_due is not None:
+                _before = _plan_dates_snapshot(sd_row)
                 sd_row.planned_end_date = overall_due
                 if sd_row.planned_start_date:
                     sd_s = sd_row.planned_start_date if sd_row.planned_start_date.tzinfo else sd_row.planned_start_date.replace(tzinfo=_tz.utc)
                     if overall_due < sd_s:
                         sd_row.planned_start_date = overall_due
+                _record_plan_date_change(sd_row, _before, actor_username, now_utc)
             if clean_assignee is not None:
                 before_c = _custody.effective_custody(sd_row)
                 sd_row.assignee_name = clean_assignee
@@ -10403,11 +10508,13 @@ def _ensure_workflow_stage_details_for_chapter(
             if clean_qa is not None:
                 sd_row.qa_assignee = clean_qa
         elif is_last and explicit_due_update and overall_due is not None:
+            _before = _plan_dates_snapshot(sd_row)
             sd_row.planned_end_date = overall_due
             if sd_row.planned_start_date:
                 sd_s = sd_row.planned_start_date if sd_row.planned_start_date.tzinfo else sd_row.planned_start_date.replace(tzinfo=_tz.utc)
                 if overall_due < sd_s:
                     sd_row.planned_start_date = overall_due
+            _record_plan_date_change(sd_row, _before, actor_username, now_utc)
 
         created_or_loaded.append(sd_row)
         cur_start = st_end
@@ -10416,6 +10523,46 @@ def _ensure_workflow_stage_details_for_chapter(
     for r in created_or_loaded:
         db.refresh(r)
     return created_or_loaded[0], created_or_loaded, resolved_wf
+
+
+_WEEKLY_BATCH_FOLDER_NAMES = {
+    "Manuscript": "Inputs",
+    "Misc": "Edited Files",
+}
+
+
+def _get_or_create_chapter_folder(
+    db: Session,
+    *,
+    project_id: int,
+    chapter_id: int,
+    category: str,
+    name: str,
+    actor_user_id: int | None = None,
+) -> models.ChapterFolder:
+    """Return an existing top-level ChapterFolder (case-insensitive) or create it."""
+    norm_cat = file_service.normalize_category(category)
+    existing = db.query(models.ChapterFolder).filter(
+        models.ChapterFolder.project_id == project_id,
+        models.ChapterFolder.chapter_id == chapter_id,
+        func.lower(models.ChapterFolder.category) == norm_cat.lower(),
+        models.ChapterFolder.parent_id.is_(None),
+        func.lower(models.ChapterFolder.name) == name.lower(),
+    ).first()
+    if existing:
+        return existing
+    folder = models.ChapterFolder(
+        project_id=project_id,
+        chapter_id=chapter_id,
+        category=norm_cat,
+        parent_id=None,
+        name=name,
+        created_by_id=actor_user_id,
+    )
+    db.add(folder)
+    db.commit()
+    db.refresh(folder)
+    return folder
 
 
 @router.post("/projects/{project_id}/chapters/weekly-batch")
@@ -10598,7 +10745,18 @@ def api_v2_create_weekly_batch_chapter(
                 skipped_items.append({"filename": fname, "code": "UNSUPPORTED_TYPE", "message": "Only .docx or .zip files are supported."})
 
         uploaded_records = []
+        target_folder = None
         if staged_uploads:
+            folder_name = _WEEKLY_BATCH_FOLDER_NAMES.get(target_category)
+            if folder_name:
+                target_folder = _get_or_create_chapter_folder(
+                    db,
+                    project_id=project_id,
+                    chapter_id=chapter.id,
+                    category=target_category,
+                    name=folder_name,
+                    actor_user_id=viewer.id,
+                )
             up_res = file_service.upload_chapter_files(
                 db,
                 project_id=project_id,
@@ -10607,6 +10765,7 @@ def api_v2_create_weekly_batch_chapter(
                 files=staged_uploads,
                 actor_user_id=viewer.id,
                 upload_dir=file_service.UPLOAD_DIR,
+                folder_id=target_folder.id if target_folder else None,
             )
             uploaded_records = [_serialize_upload_result(item, viewer=viewer) for item in up_res["uploaded"]]
             skipped_items.extend(up_res["skipped"])
@@ -10667,17 +10826,15 @@ def api_v2_create_weekly_batch_chapter(
     final_edited_count = db.query(models.File).filter(models.File.chapter_id == chapter.id, models.File.category == "Misc").count()
 
     approval_mail_queued = False
-    if target_category == "Manuscript" and send_approval_mail and (uploaded_records or created_new_chapter):
-        from app.domains.workflow.api_v1 import _send_planning_approved_email
-        background_tasks.add_task(
-            _send_planning_approved_email,
-            project_code=project.project_code,
-            workflow_name=resolved_wf,
-            approval_type="Approved" if created_new_chapter else "Re-approved",
-            operator=viewer.username,
-            chapter_filter=norm_label,
-        )
-        approval_mail_queued = True
+    email_drafts: list[dict] = []
+    if target_category == "Manuscript" and (uploaded_records or created_new_chapter):
+        kind = _record_chapter_batch(db, project, [norm_label], operator=viewer.username, label=norm_label)
+        db.refresh(chapter)
+        db.refresh(sd)
+        if send_approval_mail:
+            email_drafts = _plan_email_drafts(project, kind, [norm_label], operator=viewer.username,
+                                              workflow_name=resolved_wf)
+            # Nothing is queued any more: the mail goes out only after the user approves the draft.
 
     return {
         "status": "ok",
@@ -10687,7 +10844,10 @@ def api_v2_create_weekly_batch_chapter(
         "stage_owner": stage_owner.username if stage_owner else None,
         "stages_initialized": [r.stage_name for r in all_sds],
         "approval_mail_queued": approval_mail_queued,
+        "email_drafts": email_drafts,
         "category": target_category,
+        "folder_id": target_folder.id if target_folder else None,
+        "folder_name": target_folder.name if target_folder else None,
         "input_count": input_count,
         "final_edited_count": final_edited_count,
         "schedule": {
@@ -10743,22 +10903,36 @@ def api_v2_send_plan_approval_email(
                 db, project, ch, workflow_name=ch.workflow or wf_used, actor_username=viewer.username
             )
 
-    from app.domains.workflow.api_v1 import _send_planning_approved_email
-    background_tasks.add_task(
-        _send_planning_approved_email,
-        project_code=project.project_code,
-        workflow_name=wf_used,
-        approval_type="Re-approved" if reason else "Approved",
-        reason=reason or None,
-        operator=viewer.username,
-        chapter_filter=ch_label or None,
-    )
+    # A picked chapter -> "New chapter batch" (its batch; recorded if new), else the "Project launch" mail.
+    from app.domains.workflow import stage_service as _ss
+    if ch_label:
+        track = _ss.chapter_track(ch_label)
+        kind = "art_batch" if track == "art" else "chapter_batch"
+        try:
+            _ss.record_batch(db, project, "art" if track == "art" else "chapter", [ch_label], created_by=viewer.username)
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            logging.getLogger(__name__).warning("Recording batch failed for %s: %s", project.project_code, e)
+    else:
+        kind = "launch"
+        try:
+            _ss.record_launch_batches(db, project, created_by=viewer.username)
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            logging.getLogger(__name__).warning("Recording launch batches failed for %s: %s", project.project_code, e)
+    email_drafts = _plan_email_drafts(project, kind, [ch_label] if ch_label else None,
+                                      operator=viewer.username, workflow_name=wf_used, reason=reason or None)
     return {
         "status": "ok",
         "project_code": project.project_code,
         "workflow_name": wf_used,
         "chapter_filter": ch_label or None,
-        "message": "Plan approval notification queued for workflow stage owners.",
+        "kind": kind,
+        "email_drafts": email_drafts,
+        "message": ("Email draft ready for approval" if email_drafts
+                    else "No plan email (disabled in Transition Notifications, or no recipients)."),
     }
 
 
@@ -11015,6 +11189,7 @@ def api_v2_create_chapters_with_art_zip(
     file: UploadFile = FastAPIFile(...),
     workflow_name: str | None = Form(None),
     allow_revision: bool = Form(False),
+    send_email: bool = Form(True),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -11227,9 +11402,21 @@ def api_v2_create_chapters_with_art_zip(
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
+    # Art auto-plan for the new / revised Art chapters + "New Art batch" draft (sent after approval).
+    from app.domains.workflow.api_v1 import plan_track_workflow
+    art_wf = plan_track_workflow(db, project, "art")
+    rows_created, email_drafts, plan_skip = _art_plan_and_email(
+        db, project, created, art_workflow=art_wf, viewer=viewer, send_email=send_email)
+    for ch in created:
+        db.refresh(ch)
+
     return schemas_v2.ChapterZipUploadResponse(
         created=created,
         skipped=[schemas_v2.ChapterZipSkippedItem(**item) for item in skipped],
+        plan_rows_created=rows_created,
+        email_queued=False,
+        email_drafts=email_drafts,
+        plan_skipped_reason=plan_skip,
     )
 
 
@@ -11611,33 +11798,28 @@ def _get_stage_notification_config(client_name: str, stage_name: str, workflow_n
 
     return None
 
-def _extract_stage_owner_recipients(stage_cfg: Optional[dict], db=None) -> tuple[list[str], Optional[str], Optional[str], Optional[str]]:
-    """Returns (emails_list, lead_email, group_email, lead_name)."""
-    if not stage_cfg:
+def _extract_stage_owner_recipients(db, stage_name: Optional[str],
+                                    project_code: Optional[str] = None,
+                                    client: Optional[str] = None) -> tuple[list[str], Optional[str], Optional[str], Optional[str]]:
+    """Returns (emails_list, lead_email, group_email, lead_username) for a stage.
+
+    Owner + group email come from Stage Management only (StageMaster.client_owners for the project's client,
+    else owner_username, + group_email via stage_service.stage_recipients); the stage_owner_* / stage_owner_mode
+    keys of the client's transition JSON are ignored. "Project's PM" stages resolve to the project's PM
+    (+ hybrid PM). `client` (a client code) is only the fallback when the project has no client code."""
+    if not db or not stage_name:
         return [], None, None, None
-    mode = stage_cfg.get("stage_owner_mode", "both") or "both"
-    user_email = (stage_cfg.get("stage_owner_email") or "").strip()
-    group_email = (stage_cfg.get("stage_group_email") or "").strip()
-    user_name = (stage_cfg.get("stage_owner_username") or "").strip()
-
-    if db and user_name:
-        try:
-            from app.domains.auth.models import User
-            from sqlalchemy import select, or_
-            user_rec = db.execute(
-                select(User).where(User.username == user_name)
-            ).scalars().first()
-            if user_rec and user_rec.email:
-                user_email = user_rec.email.strip()
-        except Exception:
-            pass
-
-    emails = []
-    if mode in ("both", "user_only") and user_email:
-        emails.append(user_email)
-    if mode in ("both", "group_only") and group_email:
+    from app.domains.workflow import stage_service as _ss
+    try:
+        owner_emails, group_email = _ss.stage_recipients(db, stage_name, project_code, client)
+        owner = _ss.stage_owner_user(db, stage_name, project_code, client)
+    except Exception as e:
+        logging.getLogger(__name__).warning("Could not resolve stage owner recipients for %r: %s", stage_name, e)
+        return [], None, None, None
+    emails = list(owner_emails)
+    if group_email and group_email.lower() not in {e.lower() for e in emails}:
         emails.append(group_email)
-    return emails, (user_email or None), (group_email or None), (user_name or None)
+    return emails, (owner_emails[0] if owner_emails else None), group_email, (owner.username if owner else None)
 
 def _resolve_placeholders(text: str, chapter, project, client, current_stage: str, next_stage: str, extra_placeholders: Optional[dict] = None) -> str:
     import re
@@ -12151,13 +12333,16 @@ def _resolve_transition_extra_vars(
 
     wf_name = workflow_name or getattr(project, "workflow_name", None) or getattr(chapter, "workflow_name", None)
 
-    # Next Stage Owner and Group DL
-    next_stage_cfg = _get_stage_notification_config(client_identifier, next_stage, workflow_name=wf_name, db=db)
-    next_emails, next_lead_email, next_group_email, next_lead_username = _extract_stage_owner_recipients(next_stage_cfg, db=db)
-
-    # Current Stage Owner and Group DL
-    curr_stage_cfg = _get_stage_notification_config(client_identifier, current_stage, workflow_name=wf_name, db=db)
-    curr_emails, curr_lead_email, curr_group_email, curr_lead_username = _extract_stage_owner_recipients(curr_stage_cfg, db=db)
+    # Stage owner + group email of the next / current stage: from Stage Management, not the client's JSON.
+    # Per-client owner ("Owner by client"): the project's client code wins; the chapter's client / the
+    # identifier this mail is configured for are only fallbacks when the project has none.
+    proj_code_for_owner = getattr(project, "project_code", None) or getattr(chapter, "project", None)
+    client_for_owner = (getattr(project, "division_code", None) or getattr(chapter, "client", None)
+                        or client_identifier or None)
+    next_emails, next_lead_email, next_group_email, next_lead_username = _extract_stage_owner_recipients(
+        db, next_stage, proj_code_for_owner, client_for_owner)
+    curr_emails, curr_lead_email, curr_group_email, curr_lead_username = _extract_stage_owner_recipients(
+        db, current_stage, proj_code_for_owner, client_for_owner)
 
     # Resolve Project Manager & Hybrid Project Manager
     pm_email = None
@@ -13611,13 +13796,21 @@ def api_v2_chapter_bulk_download(
                 if version_entry and version_entry.path and os.path.exists(version_entry.path):
                     found_path = version_entry.path
 
-            # 2. Search File table by project & chapter & filename
+            # 2. Search File table by project & chapter & filename (scoped by subfolder category when known)
             if not found_path and chapter:
-                file_rec = db.query(models.File).filter(
+                base_fq = db.query(models.File).filter(
                     models.File.project_id == project.id,
                     models.File.chapter_id == chapter.id,
-                    models.File.filename == fname
-                ).first()
+                    models.File.filename == fname,
+                )
+                file_rec = None
+                if sub:
+                    norm_sub = file_service.normalize_category(sub)
+                    file_rec = base_fq.filter(
+                        func.lower(models.File.category) == norm_sub.lower()
+                    ).first()
+                if not file_rec:
+                    file_rec = base_fq.first()
                 if file_rec and file_rec.path:
                     cand = file_rec.path if os.path.isabs(file_rec.path) else os.path.join(file_service.UPLOAD_DIR, file_rec.path)
                     if os.path.exists(cand):

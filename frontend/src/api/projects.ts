@@ -1,4 +1,5 @@
 import api from './client'
+import type { PlanEmailDraft } from './stageDetails'
 import {
   ProjectsListResponse,
   ProjectDetailResponse,
@@ -301,8 +302,8 @@ export const projectsApi = {
   sendPlanApprovalEmail: async (
     projectId: number,
     payload?: { chapter_label?: string | null; reason?: string | null },
-  ): Promise<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string }> => {
-    const r = await api.post<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string }>(
+  ): Promise<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string; email_drafts?: PlanEmailDraft[] }> => {
+    const r = await api.post<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string; email_drafts?: PlanEmailDraft[] }>(
       `/projects/${projectId}/send-plan-approval-email`,
       payload ?? {},
     )

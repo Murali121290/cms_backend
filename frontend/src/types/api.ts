@@ -371,6 +371,8 @@ export interface FileUploadResponse {
   uploaded: UploadResultItem[];
   skipped: UploadSkippedItem[];
   redirect_to: string | null;
+  /** Plan email drafts awaiting approval (e.g. CGRN manuscript upload). */
+  email_drafts?: import("@/api/stageDetails").PlanEmailDraft[];
 }
 
 export interface VersionRecord {

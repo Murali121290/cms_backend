@@ -111,6 +111,131 @@ def owner_is_project_pm(stage: Optional[StageMaster]) -> bool:
     return bool(stage) and _owner_key(stage.owner_designation) in PM_OWNER_ROLES
 
 
+# StageMaster.owner_username value meaning "the PM mapped on each project" (Stage Management: "Project's PM (per project)").
+PROJECT_PM_OWNER = "__project_pm__"
+
+
+def client_code_key(code: Optional[str]) -> str:
+    """Client codes (customer_access / projects.division_code / clients.division / StageMaster.client_owners keys)
+    are matched case- and space-insensitively: "CGRN 001" == "cgrn001"."""
+    return "".join(str(code or "").split()).lower()
+
+
+def stage_client_owners(stage: Optional[StageMaster]) -> dict[str, str]:
+    """StageMaster.client_owners as a clean {client_code: username} dict (JSON text tolerated)."""
+    raw = getattr(stage, "client_owners", None) if stage else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = None
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k).strip(): str(v).strip() for k, v in raw.items()
+            if k and v and str(k).strip() and str(v).strip()}
+
+
+def stage_client_owner(stage: Optional[StageMaster], client_code: Optional[str]) -> Optional[str]:
+    """Username owning this stage for the given client (Stage Management "Owner by client"), or None."""
+    key = client_code_key(client_code)
+    if not key:
+        return None
+    for code, username in stage_client_owners(stage).items():
+        if client_code_key(code) == key:
+            return username
+    return None
+
+
+def project_client_code(db: Session, project_code: Optional[str], client: Optional[str] = None) -> Optional[str]:
+    """The project's client code: projects.division_code, else its Client row's division, else `client`
+    (e.g. StageDetail.client)."""
+    if project_code:
+        from app.domains.projects.models import Project
+        proj = db.query(Project).filter(Project.project_code == project_code).first()
+        if proj:
+            code = (proj.division_code or "").strip()
+            if code:
+                return code
+            if proj.client_id:
+                from app.domains.clients.models import Client
+                row = db.get(Client, proj.client_id)
+                code = (getattr(row, "division", None) or "").strip() if row else ""
+                if code:
+                    return code
+    return (client or "").strip() or None
+
+
+def stage_owner_username(stage: Optional[StageMaster], client_code: Optional[str] = None) -> Optional[str]:
+    """The named stage owner set in Stage Management (a username or PROJECT_PM_OWNER), or None when not set.
+    With a client code, that client's owner ("Owner by client") wins over the default owner."""
+    if client_code:
+        per_client = stage_client_owner(stage, client_code)
+        if per_client:
+            return per_client
+    value = (getattr(stage, "owner_username", None) or "").strip() if stage else ""
+    return value or None
+
+
+def owner_per_project(stage: Optional[StageMaster]) -> bool:
+    """True when the stage's owner is the project's PM: the named owner is the PM sentinel, or (no named owner)
+    the owner role is a PM role."""
+    named = stage_owner_username(stage)
+    if named:
+        return named == PROJECT_PM_OWNER
+    return owner_is_project_pm(stage)
+
+
+def backfill_stage_owner_usernames(conn) -> int:
+    """One-time fill of stage_master.owner_username from the owner role (alembic 0088 / startup DDL):
+    PM-role stages -> PROJECT_PM_OWNER; exactly one active user whose Role matches owner_designation -> that
+    username; otherwise left empty (shown as "Not set"). Only touches rows whose owner_username is empty.
+    `conn` is a SQLAlchemy Connection or Session. Returns the number of stages filled."""
+    from sqlalchemy import text
+
+    stages = conn.execute(text(
+        "SELECT id, owner_designation FROM stage_master WHERE owner_username IS NULL OR owner_username = ''"
+    )).fetchall()
+    if not stages:
+        return 0
+    users = conn.execute(text("SELECT username, role FROM users WHERE active_status = :t"), {"t": True}).fetchall()
+    by_role: dict[str, list[str]] = {}
+    for username, role in users:
+        key = _owner_key(role)
+        if key and username:
+            by_role.setdefault(key, []).append(username)
+    filled = 0
+    for stage_id, designation in stages:
+        key = _owner_key(designation)
+        if not key:
+            continue
+        if key in PM_OWNER_ROLES:
+            value = PROJECT_PM_OWNER
+        else:
+            matches = by_role.get(key, [])
+            if len(matches) != 1:
+                continue
+            value = matches[0]
+        conn.execute(text("UPDATE stage_master SET owner_username = :v WHERE id = :id"), {"v": value, "id": stage_id})
+        filled += 1
+    return filled
+
+
+def is_named_stage_owner(db: Session, stage: Optional[StageMaster], user: Optional[User],
+                         project_code: Optional[str], client: Optional[str] = None) -> bool:
+    """The user is the stage owner picked in Stage Management (or the project's PM for a "Project's PM" stage).
+    For a client listed under "Owner by client" that client's owner is the stage owner; the default owner
+    owns every other client."""
+    if not stage or not user or not user.username:
+        return False
+    client_code = project_client_code(db, project_code, client) if stage_client_owners(stage) else None
+    named = stage_owner_username(stage, client_code)
+    if not named:
+        return False
+    if named == PROJECT_PM_OWNER:
+        return is_user_project_pm(db, user, project_code)
+    return named == user.username
+
+
 def get_stage(db: Session, stage_name: Optional[str]) -> Optional[StageMaster]:
     if not stage_name:
         return None
@@ -154,11 +279,16 @@ def restricted_to_own_projects(stage: Optional[StageMaster], user: Optional[User
     return bool(user) and owner_is_project_pm(stage) and stage_owner_matches(stage, user) and not _is_admin_role(user)
 
 
-def can_manage_row(db: Session, user: Optional[User], stage_name: str, project_code: Optional[str]) -> bool:
+def can_manage_row(db: Session, user: Optional[User], stage_name: str, project_code: Optional[str],
+                   client: Optional[str] = None) -> bool:
     """can_manage_stage for one chapter: on a per-project stage a PM manages only their own projects' chapters."""
     if not user:
         return False
     stage = get_stage(db, stage_name)
+    # The named stage owner (Stage Management; the client's owner for that client's rows) receives the stage
+    # emails, so they may act on the stage's rows too.
+    if is_named_stage_owner(db, stage, user, project_code, client):
+        return True
     if restricted_to_own_projects(stage, user):
         return is_user_project_pm(db, user, project_code)
     return can_manage_stage(db, user, stage_name)
@@ -266,7 +396,8 @@ def can_view_chapter(db: Session, user: Optional[User], chapter) -> bool:
         return False
     if sees_all_chapters(user) or chapter.current_assignee_name == user.username:
         return True
-    return bool(chapter.stage_name) and can_manage_row(db, user, chapter.stage_name, chapter.project)
+    return bool(chapter.stage_name) and can_manage_row(db, user, chapter.stage_name, chapter.project,
+                                                       getattr(chapter, "client", None))
 
 
 def _is_admin_role(user: User) -> bool:

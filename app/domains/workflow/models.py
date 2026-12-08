@@ -84,7 +84,11 @@ class StageMaster(Base):
     description      = Column(Text, nullable=True)
     owner_designation = Column(String(100), nullable=True)                          # e.g., "Team Lead - LE"
     group_email      = Column(String(255), nullable=True)                           # team distribution list for hand-off emails
-    sla_level1       = Column(Integer,           nullable=True)                        # SLA in days for Level 1
+    # Named stage owner (username) who receives every stage email; "__project_pm__" = the project's PM (alembic 0088)
+    owner_username   = Column(String(100), nullable=True)
+    # Stage owner per client {client_code: username}; overrides owner_username for that client's projects (alembic 0089)
+    client_owners    = Column(JSON, nullable=False, default=dict, server_default="{}")
+    sla_level1     = Column(Integer,           nullable=True)                        # SLA in days for Level 1
     sla_level2       = Column(Integer,           nullable=True)                        # SLA in days for Level 2
     sla_level3       = Column(Integer,           nullable=True)                        # SLA in days for Level 3
     pages_level1     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 1

@@ -49,6 +49,8 @@ class WorkspaceContext:
         self._pm_names: dict[str, str] = {}            # username -> first name
         self._project_ids: dict[str, int] = {}         # project code -> Project.id (for links to the chapter page)
         self._stage_rows: dict[str, Optional[StageMaster]] = {}  # stage name -> StageMaster (hand-back checklist)
+        self._project_client_code: dict[str, str] = {}  # project code -> client code (division_code / clients.division)
+        self._client_owner_users: dict[str, Optional[User]] = {}  # username -> active User (Stage "Owner by client")
         # Per-project stages where the viewer may act only on their own projects (see access.can_manage_row).
         self.viewer: Optional[User] = None
         self.own_projects_only: set[str] = set()
@@ -59,9 +61,30 @@ class WorkspaceContext:
 
     def row_can_manage(self, sd: StageDetail) -> Optional[bool]:
         """False/True only where the stage-level answer doesn't hold for this row; None = use the stage's can_manage."""
-        if self.viewer is None or sd.stage_name not in self.own_projects_only:
+        if self.viewer is None:
+            return None
+        # The stage owner picked for this row's client (Stage Management "Owner by client") manages its rows.
+        if self.client_owner_username(sd) == self.viewer.username:
+            return True
+        if sd.stage_name not in self.own_projects_only:
             return None
         return self._project_pm.get(sd.project) == self.viewer.username
+
+    def row_client_code(self, sd: StageDetail) -> Optional[str]:
+        return self._project_client_code.get(sd.project) or (sd.client or "").strip() or None
+
+    def client_owner_username(self, sd: StageDetail) -> Optional[str]:
+        """Active owner of this row's stage for the row's client (StageMaster.client_owners), else None."""
+        stage = self._stage_rows.get(sd.stage_name) if sd.stage_name in self._stage_rows else access.get_stage(self.db, sd.stage_name)
+        if not stage or not access.stage_client_owners(stage):
+            return None
+        name = access.stage_client_owner(stage, self.row_client_code(sd))
+        if not name:
+            return None
+        if name not in self._client_owner_users:
+            self._client_owner_users[name] = self.db.query(User).filter(
+                User.username == name, User.active_status == True).first()  # noqa: E712
+        return name if self._client_owner_users[name] else None
 
     def preload(self, rows: Iterable[StageDetail]) -> None:
         rows = list(rows)
@@ -81,9 +104,14 @@ class WorkspaceContext:
             from app.domains.projects.models import Project
             projs = self.db.query(Project).filter(Project.project_code.in_(projects)).all()
             client_ids = {p.client_id for p in projs if p.client_id}
-            companies = {c.id: c.company for c in self.db.query(Client).filter(Client.id.in_(client_ids)).all()} if client_ids else {}
+            client_rows = self.db.query(Client).filter(Client.id.in_(client_ids)).all() if client_ids else []
+            companies = {c.id: c.company for c in client_rows}
+            divisions = {c.id: (c.division or "").strip() for c in client_rows}
             for p in projs:
                 self._project_ids[p.project_code] = p.id
+                code = (p.division_code or "").strip() or divisions.get(p.client_id) or ""
+                if code:
+                    self._project_client_code[p.project_code] = code
                 if p.project_title:
                     self._project_title[p.project_code] = p.project_title.strip()
                 name = companies.get(p.client_id) or p.client_name
@@ -131,6 +159,7 @@ class WorkspaceContext:
 
     def item(self, sd: StageDetail) -> dict:
         meta = self.meta(sd)
+        client_owner = self.client_owner_username(sd)
         delayed = bool(sd.delayed) if sd.stage_status == "Completed" else stage_service.is_past_due(sd, self.today)
         delay_days = 0
         if delayed:
@@ -185,6 +214,9 @@ class WorkspaceContext:
             "live": self.is_live(sd),
             "upcoming_from": None if self.is_live(sd) else meta.get("current_stage"),
             "can_manage": self.row_can_manage(sd),
+            # Stage owner for this row's client (Stage Management "Owner by client"); None = the stage's owner
+            "client_stage_owner_username": client_owner,
+            "client_stage_owner_name": _display_name(self._client_owner_users.get(client_owner)) if client_owner else None,
         }
 
     def is_live(self, sd: StageDetail) -> bool:
@@ -289,7 +321,7 @@ def _stage_infos(db: Session, stages: list[StageMaster], stage_names: set[str], 
     out = []
     owner_cache: dict[str, Optional[User]] = {}
     for st in sorted((s for s in stages if s.stage_name in stage_names), key=lambda s: s.id or 0):
-        per_project = access.owner_is_project_pm(st)
+        per_project = access.owner_per_project(st)
         # Per-project stages (owner = a PM role) have no single owner: each chapter's owner is its project's PM.
         owner = None if per_project else owner_cache.setdefault(st.stage_name, stage_service.resolve_stage_owner_by_designation(db, st.stage_name))
         out.append({

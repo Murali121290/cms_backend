@@ -25,9 +25,9 @@
  */
 import { useEffect, useMemo } from 'react'
 import { useQueries } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
 import { CheckCircle2, AlertCircle, Loader2, X, FileText } from 'lucide-react'
 import apiClient from '@/api/client'
+import { navigateApp } from '@/routes/navigate'
 import { uiPaths } from '@/utils/appPaths'
 import {
   useBackgroundSpellCheckStore,
@@ -224,7 +224,6 @@ export function BackgroundSpellCheckOverlay() {
   // every render, which would otherwise infinite-loop in StrictMode.
   const jobs = useBackgroundSpellCheckStore((s) => s.jobs)
   const dismissJob = useBackgroundSpellCheckStore((s) => s.dismissJob)
-  const navigate = useNavigate()
 
   const visible = useMemo(() => {
     return Object.values(jobs)
@@ -237,10 +236,10 @@ export function BackgroundSpellCheckOverlay() {
 
   const onReview = (job: BackgroundSpellCheckJob) => {
     if (job.projectId == null || job.chapterId == null) return
-    navigate(
-      uiPaths.languageReview(job.projectId, job.chapterId, job.fileId) +
-        '?tab=typo',
-    )
+    // Mounted beside <RouterProvider> (not inside it), so useNavigate() is not available here:
+    // use the registered router navigation bridge to avoid an import cycle with @/routes.
+    const to = uiPaths.languageReview(job.projectId, job.chapterId, job.fileId) + '?tab=typo'
+    navigateApp(to)
     dismissJob(job.bgToken)
   }
 

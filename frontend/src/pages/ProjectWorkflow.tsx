@@ -24,6 +24,8 @@ import { toast } from '@/store/useToastStore'
 import { FullPageSpinner, Spinner } from '@/components/ui/Spinner'
 import { uiPaths } from '@/utils/appPaths'
 import { RowLink } from '@/components/projects/ProjectListExtras'
+import { ArtPlanEmailOption, artPlanToastMessage } from '@/components/projects/ArtPlanEmailOption'
+import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 import { useStylesheetsQuery } from '@/features/stylesheets/useStylesheetsQuery'
 import { ProjectInfoModal } from './ProjectInfoModal'
 import { ProjectBookMapModal } from './ProjectBookMapModal'
@@ -1146,6 +1148,7 @@ export function ProjectWorkflow() {
   const [weeklyAssignee, setWeeklyAssignee] = useState('')
   const [weeklyFiles, setWeeklyFiles] = useState<File[]>([])
   const [weeklySendApprovalMail, setWeeklySendApprovalMail] = useState(true)
+  const [artSendEmail, setArtSendEmail] = useState(true)
   const [sendingPlanApprovalMail, setSendingPlanApprovalMail] = useState(false)
   const [weeklyFileCounts, setWeeklyFileCounts] = useState<Record<string, { input: number; edited: number }>>({})
 
@@ -1613,6 +1616,7 @@ export function ProjectWorkflow() {
     setWeeklyAssignee('')
     setWeeklyFiles([])
     setWeeklySendApprovalMail(true)
+    setArtSendEmail(true)
     setIsAddChapterOpen(true)
   }
 
@@ -1622,6 +1626,7 @@ export function ProjectWorkflow() {
     try {
       const res = await projectsApi.sendPlanApprovalEmail(id)
       toast.success(res.message || 'Plan approval email queued for stage owners.')
+      showPlanEmailDrafts(res.email_drafts)
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Failed to trigger plan approval email'))
     } finally {
@@ -1730,8 +1735,10 @@ export function ProjectWorkflow() {
         void loadWeeklyFileCounts()
         setIsAddChapterOpen(false)
         const catLabel = weeklyCategory === 'Misc' ? 'Final Edited' : 'Input'
+        const folderNote = res.folder_name ? ` into "${res.folder_name}" folder` : ''
         const mailNote = res.approval_mail_queued ? ' — Plan Approval mail queued for stage owners.' : '.'
-        toast.success(`Week ${res.chapter.chapters} saved (${res.uploaded.length} ${catLabel} file${res.uploaded.length === 1 ? '' : 's'} loaded)${mailNote}`)
+        toast.success(`Week ${res.chapter.chapters} saved (${res.uploaded.length} ${catLabel} file${res.uploaded.length === 1 ? '' : 's'} loaded${folderNote})${mailNote}`)
+        showPlanEmailDrafts(res.email_drafts)
       } catch (err) {
         setAddChapterError(getApiErrorMessage(err, 'Failed to create weekly batch'))
       } finally {
@@ -1783,7 +1790,7 @@ export function ProjectWorkflow() {
       }
 
       if (activeTab === 'art') {
-        const result = await chaptersApi.createArtChaptersFromZip(id, newChapterFile, selectedTrackWf || activeWorkflowName, allowRevision)
+        const result = await chaptersApi.createArtChaptersFromZip(id, newChapterFile, selectedTrackWf || activeWorkflowName, allowRevision, artSendEmail)
         const refreshed = await chaptersApi.getByProject(project?.code || project?.project_code || '')
         setChapters(refreshed)
         setIsAddChapterOpen(false)
@@ -1800,6 +1807,12 @@ export function ProjectWorkflow() {
             toast.error(`0 Art chapters created — ${result.skipped.length} file(s) skipped`)
           }
         }
+        const artPlanNote = artPlanToastMessage(result.created.length, result)
+        if (artPlanNote) {
+          if (artPlanNote.variant === 'success') toast.success(artPlanNote.message)
+          else toast.info(artPlanNote.message)
+        }
+        showPlanEmailDrafts(result.email_drafts)
         if (result.created.length > 0 && (project?.status === 'Active' || project?.status === 'Completed')) {
           navigate(`/projects/${id}/planning`)
         }
@@ -1823,6 +1836,7 @@ export function ProjectWorkflow() {
           toast.error(`0 chapters created — ${result.skipped.length} file(s) skipped`)
         }
       }
+      showPlanEmailDrafts(result.email_drafts)
       if (result.created.length > 0 && (project?.status === 'Active' || project?.status === 'Completed')) {
         navigate(`/projects/${id}/planning`)
       }
@@ -3214,7 +3228,9 @@ export function ProjectWorkflow() {
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-medium text-muted">
-                    {weeklyCategory === 'Misc' ? 'Final Edited DOCX Files (or ZIP)' : 'Input DOCX Files (10–15 articles expected)'}
+                    {weeklyCategory === 'Misc'
+                      ? 'Final Edited DOCX Files → Edited Files folder (or ZIP)'
+                      : 'Input DOCX Files → Inputs folder (10–15 articles expected)'}
                   </label>
                   {weeklyFiles.length > 0 && (
                     <button
@@ -3233,10 +3249,10 @@ export function ProjectWorkflow() {
                   isUploading={addingChapter}
                   label={
                     weeklyFiles.length > 0
-                      ? `${weeklyFiles.length} article file(s) staged`
+                      ? `${weeklyFiles.length} article file(s) staged → ${weeklyCategory === 'Misc' ? 'Edited Files' : 'Inputs'} folder`
                       : weeklyCategory === 'Misc'
-                        ? 'Drag & drop final edited .docx files (or .zip) here'
-                        : 'Drag & drop 10–15 .docx input files (or .zip) here'
+                        ? 'Drag & drop final edited .docx files (or .zip) → uploads to Edited Files folder'
+                        : 'Drag & drop 10–15 .docx input files (or .zip) → uploads to Inputs folder'
                   }
                 />
                 {weeklyFiles.length > 0 && (
@@ -3260,7 +3276,7 @@ export function ProjectWorkflow() {
                     disabled={addingChapter}
                     className="h-4 w-4 rounded border-border text-primary"
                   />
-                  Send Plan Approval mail to workflow Stage Owner(s) &amp; PM
+                  Email the team (New chapter batch)
                 </label>
               )}
             </>
@@ -3303,6 +3319,16 @@ export function ProjectWorkflow() {
                     </span>
                   </label>
                 </div>
+              )}
+
+              {activeTab === 'art' && (
+                <ArtPlanEmailOption
+                  projectCode={project?.code || project?.project_code || ''}
+                  workflow={selectedTrackWf || activeWorkflowName || undefined}
+                  checked={artSendEmail}
+                  onChange={setArtSendEmail}
+                  disabled={addingChapter}
+                />
               )}
             </>
           )}

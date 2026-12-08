@@ -7,6 +7,7 @@ import {
 import apiClient, { getApiErrorMessage } from '@/api/client'
 import { toast } from '@/store/useToastStore'
 import { fileTypeIcon } from '@/config/fileManagerConfig'
+import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -142,7 +143,7 @@ export function BulkUploadModal({
       }
 
       try {
-        await apiClient.post(url, fd, {
+        const uploadRes = await apiClient.post(url, fd, {
           headers: { 'Content-Type': 'multipart/form-data' },
           onUploadProgress: (ev) => {
             const pct = ev.total ? Math.round((ev.loaded / ev.total) * 100) : 0
@@ -151,6 +152,7 @@ export function BulkUploadModal({
             ))
           },
         })
+        showPlanEmailDrafts(uploadRes?.data)
         setFiles(prev => prev.map(f =>
           f.id === uf.id ? { ...f, status: 'success', progress: 100 } : f
         ))

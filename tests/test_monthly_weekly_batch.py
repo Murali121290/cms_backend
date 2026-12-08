@@ -280,8 +280,8 @@ def test_monthly_weekly_batch_end_to_end(
     assert r_dl.status_code == 200, r_dl.text
     with zipfile.ZipFile(io.BytesIO(r_dl.content), "r") as zf:
         names = {n.replace("\\", "/") for n in zf.namelist()}
-        assert "Manuscript/5_C26_111001_CopyEditS4C.docx" in names
-        assert "Manuscript/5_C26_111099_CopyEditS4C.docx" in names
+        assert "Manuscript/Inputs/5_C26_111001_CopyEditS4C.docx" in names
+        assert "Manuscript/Inputs/5_C26_111099_CopyEditS4C.docx" in names
 
     # 7. Auto-calculated Copyediting/LE schedule (+4 days Friday) when due_date omitted on Monday batch "16-Nov-26"
     from app.domains.workflow import stage_service as _stage_service
@@ -445,6 +445,17 @@ def test_cgrn_multistage_plan_approval_mail_on_mss_upload(
     db_session.commit()
     db_session.refresh(cgrn)
 
+    # Recipients come from Stage Management (named owner + group email), and the mail is sent only when
+    # "Planning Approved" is configured in Transition Notifications.
+    from app.domains.workflow.models import StageTransitionConfig
+    for sname, owner, group in [("Job Initiation", "__project_pm__", None), ("CGRN-TE", "2188", None),
+                                ("CGRN-LE", "2059", "le2@s4carlisle.com")]:
+        db_session.execute(text("UPDATE stage_master SET owner_username = :o, group_email = :g WHERE stage_name = :n"),
+                           {"o": owner, "g": group, "n": sname})
+    db_session.add(StageTransitionConfig(client_code="CGRN 001", stages_config={
+        "Planning Approved": {"enabled": True, "to": ["{workflow_stage_owners}"], "cc": ["{project_manager_email}"]}}))
+    db_session.commit()
+
     pm_client = auth_cookie_client(pm)
 
     boot = pm_client.post(
@@ -476,12 +487,18 @@ def test_cgrn_multistage_plan_approval_mail_on_mss_upload(
     assert r_up.status_code == 200, r_up.text
     up_data = r_up.json()
     assert up_data["stages_initialized"] == ["Job Initiation", "CGRN-TE", "CGRN-LE", "Delivery"]
-    assert up_data["approval_mail_queued"] is True
+    assert up_data["approval_mail_queued"] is False  # a draft is ready; nothing is sent until approved
 
     db_session.expire_all()
     sds = db_session.query(StageDetail).filter_by(project="CGRN_Dec_190701", chapters="07-Dec-26").order_by(StageDetail.stage_level.asc()).all()
     assert [s.stage_name for s in sds] == ["Job Initiation", "CGRN-TE", "CGRN-LE", "Delivery"]
 
+    assert captured_mails == []
+    drafts = up_data["email_drafts"]
+    assert len(drafts) == 1 and drafts[0]["kind"] == "launch"
+    r_send = pm_client.post("/api/v1/stage-details/plan-email/send", json={
+        "project_code": drafts[0]["project_code"], "kind": drafts[0]["kind"], "chapters": drafts[0]["chapters"]})
+    assert r_send.status_code == 200, r_send.text
     assert len(captured_mails) == 1
     mail = captured_mails[0]
     for addr in ("pm_cgrn01@s4carlisle.com", "rajkumarr@s4carlisle.com", "shalomkumars@s4carlisle.com", "le2@s4carlisle.com"):
@@ -505,5 +522,137 @@ def test_cgrn_multistage_plan_approval_mail_on_mss_upload(
         json={"chapter_label": "07-Dec-26", "reason": "Schedule updated"},
     )
     assert r_man.status_code == 200, r_man.text
+    assert len(captured_mails) == 1  # draft only
+    d = r_man.json()["email_drafts"][0]
+    assert d["kind"] == "chapter_batch"
+    pm_client.post("/api/v1/stage-details/plan-email/send", json={
+        "project_code": d["project_code"], "kind": d["kind"], "chapters": d["chapters"], "reason": d["reason"]})
     assert len(captured_mails) == 2
     assert "Re-approved" in captured_mails[1]["subject"] or "Schedule updated" in captured_mails[1]["html"]
+
+
+def test_weekly_batch_auto_folders_inputs_and_edited_files(auth_cookie_client, db_session, tmp_path, docx_factory, temp_upload_root, monkeypatch):
+    monkeypatch.setattr("app.domains.workflow.api_v1._send_planning_approved_email", lambda *a, **kw: None)
+    env = _setup_weekly_env(db_session, docx_factory, tmp_path)
+    pm_client = auth_cookie_client(env["pm"])
+
+    boot = pm_client.post(
+        "/api/v2/projects/bootstrap",
+        data={
+            "code": "CGRN_Dec_202608",
+            "title": "December 2026 Weekly Batch",
+            "client_id": str(env["client_rec"].id),
+            "client_name": "Common Ground",
+            "workflow_name": "Language Editing Only",
+            "project_manager": "pm_cgrn",
+            "skip_planning": "true",
+        },
+    )
+    assert boot.status_code == 200, boot.text
+    project_id = boot.json()["project"]["id"]
+
+    in1 = tmp_path / "in1.docx"
+    in2 = tmp_path / "in2.docx"
+    ed1 = tmp_path / "ed1.docx"
+    ed2 = tmp_path / "ed2.docx"
+    docx_factory(in1, ["Original input article 8001"])
+    docx_factory(in2, ["Original input article 8002"])
+    docx_factory(ed1, ["Final edited article 8001"])
+    docx_factory(ed2, ["Final edited article 8002"])
+    in1_bytes = in1.read_bytes()
+    ed1_bytes = ed1.read_bytes()
+
+    # 1. Upload batch input files for "08-Dec-2026" -> creates "Inputs" folder under Manuscript
+    r_in = pm_client.post(
+        f"/api/v2/projects/{project_id}/chapters/weekly-batch",
+        data={"week_label": "08-Dec-2026"},
+        files=[
+            ("files", ("5_C26_8001.docx", in1_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+            ("files", ("5_C26_8002.docx", in2.read_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+        ],
+    )
+    assert r_in.status_code == 200, r_in.text
+    in_data = r_in.json()
+    assert in_data["chapter"]["chapters"] == "08-Dec-2026"
+    assert in_data["folder_name"] == "Inputs"
+    assert in_data["folder_id"] is not None
+    assert in_data["input_count"] == 2
+    assert in_data["final_edited_count"] == 0
+    assert in_data["schedule"]["due_date"].startswith("2026-12-12")
+    inputs_folder_id = in_data["folder_id"]
+
+    db_session.expire_all()
+    inputs_folder = db_session.get(models.ChapterFolder, inputs_folder_id)
+    assert inputs_folder is not None
+    assert inputs_folder.name == "Inputs"
+    assert inputs_folder.category == "Manuscript"
+    assert inputs_folder.parent_id is None
+
+    ch_id = in_data["chapter"]["id"]
+    ms_files = db_session.query(models.File).filter_by(chapter_id=ch_id, category="Manuscript").all()
+    assert len(ms_files) == 2
+    assert all(f.folder_id == inputs_folder_id for f in ms_files)
+
+    # 2. Upload final edited files for "08-Dec-2026" using the SAME filenames -> creates "Edited Files" under Misc
+    #    and must NOT overwrite or move files out of Manuscript/Inputs
+    r_ed = pm_client.post(
+        f"/api/v2/projects/{project_id}/chapters/weekly-batch",
+        data={"week_label": "08-Dec-2026", "category": "Misc"},
+        files=[
+            ("files", ("5_C26_8001.docx", ed1_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+            ("files", ("5_C26_8002.docx", ed2.read_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+        ],
+    )
+    assert r_ed.status_code == 200, r_ed.text
+    ed_data = r_ed.json()
+    assert ed_data["folder_name"] == "Edited Files"
+    assert ed_data["folder_id"] is not None
+    assert ed_data["folder_id"] != inputs_folder_id
+    assert ed_data["input_count"] == 2
+    assert ed_data["final_edited_count"] == 2
+    edited_folder_id = ed_data["folder_id"]
+
+    db_session.expire_all()
+    edited_folder = db_session.get(models.ChapterFolder, edited_folder_id)
+    assert edited_folder is not None
+    assert edited_folder.name == "Edited Files"
+    assert edited_folder.category == "Misc"
+
+    ms_after = db_session.query(models.File).filter_by(chapter_id=ch_id, category="Manuscript").all()
+    misc_after = db_session.query(models.File).filter_by(chapter_id=ch_id, category="Misc").all()
+    assert len(ms_after) == 2
+    assert len(misc_after) == 2
+    assert all(f.folder_id == inputs_folder_id for f in ms_after)
+    assert all(f.folder_id == edited_folder_id for f in misc_after)
+
+    # 3. Uploading another input file reuses existing "Inputs" folder instead of creating a duplicate
+    in3 = tmp_path / "in3.docx"
+    docx_factory(in3, ["Original input article 8003"])
+    r_in2 = pm_client.post(
+        f"/api/v2/projects/{project_id}/chapters/weekly-batch",
+        data={"week_label": "08-Dec-2026", "category": "Manuscript"},
+        files=[("files", ("5_C26_8003.docx", in3.read_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))],
+    )
+    assert r_in2.status_code == 200, r_in2.text
+    assert r_in2.json()["folder_id"] == inputs_folder_id
+    assert r_in2.json()["input_count"] == 3
+    assert db_session.query(models.ChapterFolder).filter_by(chapter_id=ch_id, category="Manuscript").count() == 1
+
+    # 4. Bulk download selects both same-named files cleanly in their respective virtual sub-folders
+    dl_resp = pm_client.post(
+        f"/api/v2/uploads/{project_id}/chapter/08-Dec-2026/bulk-download",
+        json={
+            "files": [
+                {"subfolder": "Manuscript", "file_name": "5_C26_8001.docx"},
+                {"subfolder": "Misc", "file_name": "5_C26_8001.docx"},
+            ]
+        },
+    )
+    assert dl_resp.status_code == 200, dl_resp.text
+    with zipfile.ZipFile(io.BytesIO(dl_resp.content)) as zf:
+        names = set(zf.namelist())
+        assert "Manuscript/Inputs/5_C26_8001.docx" in names
+        assert "Misc/Edited Files/5_C26_8001.docx" in names
+        assert zf.read("Manuscript/Inputs/5_C26_8001.docx") == in1_bytes
+        assert zf.read("Misc/Edited Files/5_C26_8001.docx") == ed1_bytes
+
