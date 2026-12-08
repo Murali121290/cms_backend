@@ -138,6 +138,15 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
         chapter_num = _page_to_chapter(page_idx, chapter_page_ranges)
         ref_y_limit = ref_section_start_y.get(page_idx)
 
+        fig_rects = [fitz.Rect(img["bbox"]) for img in page.get_image_info(xrefs=False) if img.get("bbox")]
+        try:
+            for d in page.get_drawings():
+                dr = fitz.Rect(d["rect"])
+                if dr.width > 40 and dr.height > 40:
+                    fig_rects.append(dr)
+        except Exception:
+            pass
+
         page_blocks = page.get_text("dict")["blocks"]
         for block in page_blocks:
             if block["type"] != 0:
@@ -145,6 +154,8 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
             for line in block.get("lines", []):
                 if ref_y_limit is not None and line.get("bbox", [0, 0, 0, 0])[1] >= ref_y_limit:
                     continue
+                line_normal_y0s = [s["bbox"][1] for s in line.get("spans", []) if s.get("size", 10.0) >= 8.0 and s.get("text", "").strip()]
+                line_top_y0 = min(line_normal_y0s) if line_normal_y0s else None
                 # (a) Check superscript spans (single digit or comma/hyphen separated like "1,2", "3-5")
                 for span in line.get("spans", []):
                     flags = span.get("flags", 0)
@@ -153,6 +164,11 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
 
                     if is_superscript and re.match(r'^\d+(?:[,\-–;]\d+)*$', text):
                         r = fitz.Rect(span["bbox"])
+                        # Skip numbers inside images/vector figures or subscripts (e.g. S_10, S_11)
+                        if any((r & fr).get_area() > 0 for fr in fig_rects):
+                            continue
+                        if line_top_y0 is not None and not (flags & 1) and r.y0 > line_top_y0 + 2.0:
+                            continue
                         span_len = max(1, len(text))
                         for num_m in re.finditer(r'\d+', text):
                             note_num = int(num_m.group(0))

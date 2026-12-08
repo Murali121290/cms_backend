@@ -1658,7 +1658,7 @@ def find_title_on_page(page, title):
         for r in sorted_rects[1:]:
             gap = r.y0 - clusters[-1][-1].y1
             y0_diff = r.y0 - clusters[-1][-1].y0
-            if -20 <= gap <= 20 and y0_diff >= 0 and r.x0 <= clusters[-1][-1].x1 + 30:
+            if -25 <= gap <= 25 and y0_diff >= 0 and r.x0 <= clusters[-1][-1].x1 + 30:
                 clusters[-1].append(r)
             else:
                 clusters.append([r])
@@ -2020,7 +2020,7 @@ def find_subheading_on_page(page, title: str):
         for score, r, is_stand, size in scored[1:]:
             if score < best_score - 4.0 or size < best_size - 1.5:
                 continue
-            same_line = abs(r.y0 - cand.y0) < 8 and (abs(r.x0 - cand.x1) < 30 or abs(cand.x0 - r.x1) < 30)
+            same_line = abs(r.y0 - cand.y0) < 8 and (abs(r.x0 - cand.x1) < 50 or abs(cand.x0 - r.x1) < 50)
             vertical_dist = r.y0 - cand.y1
             wrap_line = -15 <= vertical_dist < 25 and (abs(r.x0 - cand.x0) < 100 or abs(r.x1 - cand.x1) < 100)
             if same_line or wrap_line:
@@ -2047,6 +2047,23 @@ def find_subheading_on_page(page, title: str):
 
     if cand is not None and cand.height > 140.0:
         cand = fitz.Rect(cand.x0, cand.y0, cand.x1, min(cand.y1, cand.y0 + 120.0))
+
+    if cand:
+        m_num_pref = re.match(r'^(\d+(?:\.\d+)*)\s+(.+)$', norm_title)
+        if m_num_pref:
+            num_str, rest_t = m_num_pref.group(1), m_num_pref.group(2).strip()
+            # 1. If cand only matched the title text, include separated number to the left
+            left_clip = fitz.Rect(max(0.0, cand.x0 - 60.0), cand.y0 - 4.0, cand.x0, cand.y1 + 4.0)
+            for rn in page.search_for(num_str, clip=left_clip):
+                if abs(rn.y0 - cand.y0) <= 10.0:
+                    cand |= rn
+                    break
+            # 2. If cand only matched the number, include separated title text to the right
+            if cand.width < 30.0:
+                right_clip = fitz.Rect(cand.x1, cand.y0 - 4.0, min(page.rect.width, cand.x1 + 260.0), cand.y1 + 45.0)
+                first_w = rest_t.split()[0] if rest_t.split() else rest_t
+                for rt in page.search_for(rest_t[:25], clip=right_clip) or page.search_for(first_w, clip=right_clip):
+                    cand |= rt
 
     return cand
 
