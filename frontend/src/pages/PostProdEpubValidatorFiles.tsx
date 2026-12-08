@@ -462,7 +462,6 @@ export function PostProdEpubValidatorFiles() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [folderName]);
 
-
   useEffect(() => {
     if (isAceRunning) {
       setAceElapsed(0);
@@ -547,7 +546,6 @@ export function PostProdEpubValidatorFiles() {
       if (pollRef.current) clearInterval(pollRef.current);
     }
   };
-
 
   // ── Per-file validation ─────────────────────────────────────────────────────
   const [validatingFiles, setValidatingFiles] = useState<Set<string>>(new Set());
@@ -653,7 +651,6 @@ export function PostProdEpubValidatorFiles() {
       }
       map.set(name, agg);
     }
-
 
     return map;
   }, [validationData]);
@@ -825,7 +822,6 @@ export function PostProdEpubValidatorFiles() {
       }
     }
 
-
     return matching;
   }, [selectedRuleFilter, validationData]);
 
@@ -964,7 +960,19 @@ export function PostProdEpubValidatorFiles() {
 
   const [isCompletingBod, setIsCompletingBod] = useState(false);
   const [showBodCompleteModal, setShowBodCompleteModal] = useState(false);
-  const [manualVerified, setManualVerified] = useState(false);
+  // Stage 6 checklist and the stepped modal (checks 1-5 first, then Next -> manual checklist)
+  const MANUAL_CHECKS_LIST: { title: string; description: string }[] = [
+    { title: 'Cover Page', description: '' },
+    { title: 'OPF Metadata Validation', description: 'Verify all OPF metadata is present and accurate' },
+    { title: 'Navigation and TOC Validation', description: 'Verify the navigation links and TOC linking (Check in Reader)' },
+    { title: 'Frontmatter alignment', description: 'Check the alignment and formatting of all frontmatter elements' },
+    { title: 'Copyright Validation', description: 'Verify all copyright information is accurate and present as per Language' },
+  ]
+  const MANUAL_CHECK_LABELS = MANUAL_CHECKS_LIST.map(c => c.title)
+  const [manualChecks, setManualChecks] = useState<boolean[]>(MANUAL_CHECK_LABELS.map(() => false))
+  const [modalStep, setModalStep] = useState<'checks' | 'manual'>('checks')
+  const manualVerified = manualChecks.every(Boolean)
+  const manualCheckedCount = manualChecks.filter(Boolean).length
   const [qcReadiness, setQcReadiness] = useState<any>(null);
   const [isCheckingQc, setIsCheckingQc] = useState(false);
   const [revealedStage, setRevealedStage] = useState<number>(0);
@@ -985,11 +993,16 @@ export function PostProdEpubValidatorFiles() {
   const canCompleteBodStage = bodStage === 'Production' || bodStage === 'QC';
   const isCheckQcOnly = Boolean(bodStage && !canCompleteBodStage);
 
+  const automaticPassed = ['epubcheck', 'ace', 'customised_check', 'output_epub', 'css_comparison'].every(
+    (k) => qcReadiness?.stages?.[k]?.status === 'passed'
+  )
+
   // Trigger sequential stage evaluation when modal opens
   useEffect(() => {
     if (!showBodCompleteModal) {
       setRevealedStage(0);
-      setManualVerified(false);
+      setManualChecks(MANUAL_CHECK_LABELS.map(() => false));
+      setModalStep('checks');
       setQcReadiness(null);
       setIsCheckingQc(false);
       return;
@@ -1194,7 +1207,6 @@ export function PostProdEpubValidatorFiles() {
     );
   };
 
-
   return (
     <>
       <AnimatePresence>
@@ -1309,14 +1321,14 @@ export function PostProdEpubValidatorFiles() {
         {showBodCompleteModal && (canCompleteBodStage || isCheckQcOnly) && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
             <motion.div
-              className="bg-card rounded-2xl shadow-2xl border border-border w-full max-w-lg overflow-hidden"
+              className="bg-card rounded-2xl shadow-2xl border border-border w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden"
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
               transition={{ duration: 0.18 }}
             >
-              <div className="p-6">
-                <div className="flex items-center gap-3 pb-4 border-b border-border/60">
+              <div className="p-6 flex flex-col min-h-0 flex-1">
+                <div className="flex items-center gap-3 pb-4 border-b border-border/60 shrink-0">
                   <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                     <CheckCircle2 className="w-5 h-5" />
                   </div>
@@ -1336,11 +1348,13 @@ export function PostProdEpubValidatorFiles() {
                   </div>
                 </div>
 
+                <div className="flex-1 min-h-0 overflow-y-auto pr-1">
                 <div className="my-5">
                   <p className="text-xs text-foreground font-medium mb-3">
                     Ensure all stages pass verification before advancing:
                   </p>
 
+                  {modalStep === 'checks' && (
                   <div className="space-y-2.5 bg-background/60 border border-border/60 rounded-xl p-3.5">
                     {/* ── Stage 1: EPUBCheck Validation ── */}
                     <div className="p-2.5 rounded-lg border bg-card/60 border-border/40 transition-all">
@@ -1522,62 +1536,127 @@ export function PostProdEpubValidatorFiles() {
                       )}
                     </div>
 
-                    {/* ── Stage 5: Manual Verification ── */}
+                    {/* ── Stage 5: CSS Comparison ── */}
                     <div className="p-2.5 rounded-lg border bg-card/60 border-border/40 transition-all">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2.5 text-xs text-foreground">
-                          <div className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0 border ${manualVerified
-                              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                          <div className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0 border ${revealedStage < 5
+                              ? 'bg-muted text-muted-foreground border-border'
+                              : qcReadiness?.stages?.css_comparison?.status === 'passed'
+                                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                                : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
                             }`}>
                             5
                           </div>
                           <span className="font-semibold">Stage 5:</span>
-                          <span className="text-foreground">Manual Verification</span>
+                          <span className="text-foreground">CSS Comparison</span>
                         </div>
-                        {manualVerified ? (
+                        {revealedStage < 5 ? (
+                          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                            {revealedStage === 4 ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                                <span>Checking CSS report...</span>
+                              </>
+                            ) : (
+                              <span>Waiting...</span>
+                            )}
+                          </div>
+                        ) : qcReadiness?.stages?.css_comparison?.status === 'passed' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                            <CheckCircle2 className="w-3 h-3" /> Confirmed
+                            <CheckCircle2 className="w-3 h-3" /> Report found
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-                            Pending confirmation
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
+                            <XCircle className="w-3 h-3" /> Run CSS check
                           </span>
                         )}
                       </div>
-                      <div className="mt-2 ml-7.5 flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          id="manual-verify-check"
-                          checked={manualVerified}
-                          onChange={(e) => setManualVerified(e.target.checked)}
-                          className="rounded border-border text-emerald-600 focus:ring-emerald-500 cursor-pointer h-3.5 w-3.5"
+                      {revealedStage >= 5 && qcReadiness?.stages?.css_comparison && (
+                        <p className={`text-[11px] mt-1.5 ml-7.5 ${qcReadiness.stages.css_comparison.status === 'passed' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}>
+                          {qcReadiness.stages.css_comparison.message}
+                        </p>
+                      )}
+                    </div>
+
+                  </div>
+                  )}
+
+                  {modalStep === 'manual' && (
+                  <div className="space-y-2.5 bg-background/60 border border-border/60 rounded-xl p-3.5">
+                    {/* ── Stage 6: Manual Verification checklist ── */}
+                    <div className="p-3 rounded-lg border bg-card/60 border-border/40">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 text-xs text-foreground">
+                          <div className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0 border ${manualVerified
+                              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                            }`}>6</div>
+                          <span className="font-semibold">Stage 6:</span>
+                          <span className="text-foreground">Manual Verification</span>
+                        </div>
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border ${manualVerified
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                            : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                          }`}>
+                          {manualVerified ? <><CheckCircle2 className="w-3 h-3" /> Confirmed</> : `${manualCheckedCount} of ${MANUAL_CHECK_LABELS.length} checked`}
+                        </span>
+                      </div>
+
+                      <div className="mt-3 h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-300"
+                          style={{ width: `${(manualCheckedCount / MANUAL_CHECK_LABELS.length) * 100}%` }}
                         />
-                        <label htmlFor="manual-verify-check" className="text-[11px] text-foreground cursor-pointer select-none">
-                          I have performed manual verification and visual checks.
-                        </label>
+                      </div>
+
+                      <div className="mt-3 space-y-1.5">
+                        {MANUAL_CHECKS_LIST.map(({ title, description }, i) => (
+                          <label
+                            key={title}
+                            className={`flex items-center gap-2.5 px-2.5 py-2 rounded-md border cursor-pointer transition-colors ${manualChecks[i]
+                                ? 'bg-emerald-500/5 border-emerald-500/30'
+                                : 'bg-background/40 border-border/50 hover:bg-muted/40'
+                              }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={manualChecks[i]}
+                              onChange={(e) => setManualChecks(prev => prev.map((v, j) => (j === i ? e.target.checked : v)))}
+                              className="rounded border-border text-emerald-600 focus:ring-emerald-500 cursor-pointer h-3.5 w-3.5"
+                            />
+                            <span className="flex flex-col select-none">
+                              <span className={`text-[11px] font-medium ${manualChecks[i] ? 'text-foreground' : 'text-muted-foreground'}`}>
+                                {title}
+                              </span>
+                              {description && (
+                                <span className="text-[10px] text-muted-foreground mt-0.5">{description}</span>
+                              )}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+
+                      <div className="mt-2.5 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setManualChecks(MANUAL_CHECK_LABELS.map(() => true))}
+                          disabled={manualVerified}
+                          className="text-[11px] text-primary hover:underline disabled:opacity-40 disabled:no-underline disabled:cursor-not-allowed"
+                        >
+                          Tick all
+                        </button>
                       </div>
                     </div>
                   </div>
+                  )}
 
-                  <p className="text-[11px] text-muted-foreground mt-3 italic">
-                    {isCheckQcOnly ? (
-                      <>
-                        Clicking &quot;Verified &amp; Back to BOD&quot; will{' '}
-                        {bodStage === 'Ready to Dispatch'
-                          ? 'sync latest validated reports & EPUB to the BOD folder and '
-                          : ''}
-                        return to the BOD internal page without moving to the next stage or dispatching.
-                      </>
-                    ) : (
-                      <>
-                        Clicking &quot;{isProductionStage ? 'Yes, Complete Production' : 'Yes, Complete QC'}&quot; will save validated reports &amp; EPUB to BOD folder, create backup, and move the job to <span className="font-semibold text-emerald-600 dark:text-emerald-400">{isProductionStage ? 'QC' : 'Ready to Dispatch'}</span>.
-                      </>
-                    )}
-                  </p>
                 </div>
 
-                <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-border/60">
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-border/60 shrink-0">
                   <Button
                     variant="ghost"
                     size="sm"
@@ -1585,6 +1664,26 @@ export function PostProdEpubValidatorFiles() {
                     disabled={isCompletingBod}
                   >
                     Cancel
+                  </Button>
+                  {modalStep === 'checks' ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="text-white font-semibold bg-emerald-600 hover:bg-emerald-700"
+                      onClick={() => setModalStep('manual')}
+                      disabled={!automaticPassed || isCheckingQc}
+                    >
+                      Next: Manual verification
+                    </Button>
+                  ) : (
+                  <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setModalStep('checks')}
+                    disabled={isCompletingBod}
+                  >
+                    Back
                   </Button>
                   <Button
                     variant="primary"
@@ -1605,6 +1704,8 @@ export function PostProdEpubValidatorFiles() {
                       ? (isCheckQcOnly ? 'Returning to BOD…' : (isProductionStage ? 'Completing Production…' : 'Completing QC…'))
                       : (isCheckQcOnly ? 'Verified & Back to BOD' : (isProductionStage ? 'Yes, Complete Production' : 'Yes, Complete QC'))}
                   </Button>
+                  </>
+                  )}
                 </div>
               </div>
             </motion.div>

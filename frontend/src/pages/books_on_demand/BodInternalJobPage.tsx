@@ -7,7 +7,7 @@ import { usersApi } from '@/api/users'
 import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
 import { toast } from '@/store/useToastStore'
-import api from '@/api/client'
+import api, { getApiErrorMessage } from '@/api/client'
 import { formatDateTime as fmtUtcDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/utils/dateUtils'
 import {
   calculateDefaultBodDueDate,
@@ -16,6 +16,17 @@ import {
 } from './bodTimelineUtils'
 import { useUsersStore } from '@/stores/usersStore'
 import { useSessionStore } from '@/stores/sessionStore'
+
+// Hold & support record type for default queries raised when a job leaves Job Analysis (matches backend config)
+const BOD_AUTO_QUERY_TYPE = 'Query'
+
+// Query number from a default query key (Q15 -> 15); null for other tickets.
+// Keyed on query_key, so a query that was sent to the customer (now type Hold) keeps its place.
+const bodQueryNumber = (record: any): number | null => {
+  if (!record?.query_key) return null
+  const n = parseInt(String(record.query_key).replace(/\D/g, ''), 10)
+  return Number.isNaN(n) ? null : n
+}
 
 export const BOD_LANGUAGES = [
   'English',
@@ -45,11 +56,37 @@ export function BodInternalJobPage() {
   const [users, setUsers] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [isAdvancing, setIsAdvancing] = useState(false)
+  const [isEmailingCustomer, setIsEmailingCustomer] = useState(false)
+  // Team's finding per query (typed before Ask Customer), keyed by query id
+  const [findingDrafts, setFindingDrafts] = useState<Record<string, string>>({})
+  const [isSavingFinding, setIsSavingFinding] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [isUploadingCover, setIsUploadingCover] = useState(false)
   const [isOpeningValidator, setIsOpeningValidator] = useState(false)
   const [activeTab, setActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files' | 'status' | 'reopen'>('stage')
-  const [holdSupportFilter, setHoldSupportFilter] = useState<'all' | 'Hold' | 'Support'>('all')
+  const [holdSupportFilter, setHoldSupportFilter] = useState<'all' | 'Hold' | 'Support' | 'Query'>('all')
+  const [holdStatusFilter, setHoldStatusFilter] = useState<'all' | 'Open' | 'Resolved'>('all')
+  // Auto-raised BOD queries: which one is being resolved and its resolution notes
+  const [resolvingQueryId, setResolvingQueryId] = useState<string | null>(null)
+  const [queryResolutionText, setQueryResolutionText] = useState('')
+  const [isResolvingQuery, setIsResolvingQuery] = useState(false)
+  // Open-queries popup: visibility, the row in Ask Customer mode, and its message to the customer
+  const [showQueriesModal, setShowQueriesModal] = useState(false)
+  // Popup summary filter: which group of queries the table shows
+  // Summary card filter: one group at a time
+  const [queryPopupFilter, setQueryPopupFilter] = useState<'all' | 'notSent' | 'waiting' | 'resolved'>('all')
+  const [askCustomerQueryId, setAskCustomerQueryId] = useState<string | null>(null)
+  const [askCustomerMessage, setAskCustomerMessage] = useState('')
+  // Popup rows: which sent query shows its message, and which query is being resolved with the customer's reply
+  const [expandedSentQueryId, setExpandedSentQueryId] = useState<string | null>(null)
+  const [expandedResolvedQueryId, setExpandedResolvedQueryId] = useState<string | null>(null)
+  // Popup: show the notes of every resolved query at once
+  const [showAllResolvedNotes, setShowAllResolvedNotes] = useState(false)
+  // Popup: show the message sent to the customer for every sent query at once
+  const [showAllSentMessages, setShowAllSentMessages] = useState(false)
+  const [resolveReplyQueryId, setResolveReplyQueryId] = useState<string | null>(null)
+  const [resolveReplyText, setResolveReplyText] = useState('')
+  const [isSubmittingAskCustomer, setIsSubmittingAskCustomer] = useState(false)
   const [aceFile, setAceFile] = useState<File | null>(null)
   const [epubcheckFile, setEpubcheckFile] = useState<File | null>(null)
   const [isUploadingReports, setIsUploadingReports] = useState(false)
@@ -135,7 +172,7 @@ export function BodInternalJobPage() {
         })
       } catch (err: any) {
         console.error("Failed to upload reports", err)
-        toast.error(err.response?.data?.detail || "Failed to upload QC reports.")
+        toast.error(getApiErrorMessage(err, "Failed to upload QC reports."))
         setIsAdvancing(false)
         return // Stop execution if validation or upload fails
       } finally {
@@ -149,7 +186,7 @@ export function BodInternalJobPage() {
       setShowQCModal(false)
       navigate('/bod/internal')
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to advance stage")
+      toast.error(getApiErrorMessage(err, "Failed to advance stage"))
     } finally {
       setIsAdvancing(false)
     }
@@ -167,7 +204,7 @@ export function BodInternalJobPage() {
       toast.success("Job dispatched successfully and uploaded to FTP!")
       fetchJob()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to dispatch job to FTP")
+      toast.error(getApiErrorMessage(err, "Failed to dispatch job to FTP"))
     } finally {
       setIsDispatching(false)
     }
@@ -188,7 +225,7 @@ export function BodInternalJobPage() {
       navigate(`/post-production/epub-validator/${projectId}?from=bod&bodJobId=${job.id}`)
     } catch (err: any) {
       console.error("Failed to sync to EPUB Validator", err)
-      toast.error(err.response?.data?.detail || "Failed to open in EPUB Validator")
+      toast.error(getApiErrorMessage(err, "Failed to open in EPUB Validator"))
     } finally {
       setIsOpeningValidator(false)
     }
@@ -202,7 +239,7 @@ export function BodInternalJobPage() {
       toast.success("Job moved to Job Analysis stage")
       fetchJob()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to proceed to Job Analysis")
+      toast.error(getApiErrorMessage(err, "Failed to proceed to Job Analysis"))
     } finally {
       setIsAdvancing(false)
     }
@@ -216,7 +253,7 @@ export function BodInternalJobPage() {
       toast.success("Job moved to Production stage")
       navigate('/bod/internal')
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to proceed to Production")
+      toast.error(getApiErrorMessage(err, "Failed to proceed to Production"))
       setIsAdvancing(false)
     }
   }
@@ -237,6 +274,7 @@ export function BodInternalJobPage() {
   const [isSavingAnalysis, setIsSavingAnalysis] = useState(false)
   const [analysisPages, setAnalysisPages] = useState<number | string>('')
   const [analysisEisbn, setAnalysisEisbn] = useState<string>('')
+  const [analysisTitle, setAnalysisTitle] = useState<string>('')
   const [analysisType, setAnalysisType] = useState<string>('Text PDF')
   const [analysisLanguage, setAnalysisLanguage] = useState<string>('English')
   const [analysisDueDate, setAnalysisDueDate] = useState<string>('')
@@ -250,6 +288,7 @@ export function BodInternalJobPage() {
     if (!job) return
     setAnalysisPages(job.pdf_page_count ?? '')
     setAnalysisEisbn(job.eisbn || '')
+    setAnalysisTitle(job.title || '')
     setAnalysisType(job.pdf_type || 'Text PDF')
     setAnalysisLanguage(job.pdf_language || 'English')
     const dStr = job.due_date ? formatLocalYmd(job.due_date) : ''
@@ -272,6 +311,7 @@ export function BodInternalJobPage() {
       await api.put(`/bod/jobs/${job.id}/analysis`, {
         pdf_page_count: isNaN(pageCountNum as any) ? null : pageCountNum,
         eisbn: analysisEisbn.trim() || null,
+        title: analysisTitle.trim() || null,
         pdf_type: analysisType,
         pdf_language: analysisLanguage,
         due_date: formattedDueDate,
@@ -281,7 +321,7 @@ export function BodInternalJobPage() {
       setIsEditingAnalysis(false)
       fetchJob()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to update job analysis")
+      toast.error(getApiErrorMessage(err, "Failed to update job analysis"))
     } finally {
       setIsSavingAnalysis(false)
     }
@@ -302,7 +342,7 @@ export function BodInternalJobPage() {
       toast.success("Cover image uploaded successfully")
       fetchJob()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to upload cover image")
+      toast.error(getApiErrorMessage(err, "Failed to upload cover image"))
     } finally {
       setIsUploadingCover(false)
       if (e.target) e.target.value = ''
@@ -342,7 +382,7 @@ export function BodInternalJobPage() {
       toast.success("EPUB uploaded successfully! You can now open EPUB Validator to inspect and complete production.")
       fetchJob()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to upload EPUB")
+      toast.error(getApiErrorMessage(err, "Failed to upload EPUB"))
     } finally {
       setIsUploading(false)
       if (e.target) e.target.value = ''
@@ -376,12 +416,12 @@ export function BodInternalJobPage() {
         try {
           const text = await err.response.data.text()
           const parsed = JSON.parse(text)
-          if (parsed?.detail) errMsg = parsed.detail
+          if (parsed?.detail) errMsg = typeof parsed.detail === "string" ? parsed.detail : errMsg
         } catch {
           // keep default
         }
       } else if (err?.response?.data?.detail) {
-        errMsg = err.response.data.detail
+        errMsg = getApiErrorMessage(err, errMsg)
       }
       toast.error(errMsg)
     } finally {
@@ -522,9 +562,168 @@ export function BodInternalJobPage() {
       navigate('/bod/internal')
     } catch (err: any) {
       console.error('Failed to update job status:', err)
-      toast.error(err.response?.data?.detail || 'Failed to update job status')
+      toast.error(getApiErrorMessage(err, 'Failed to update job status'))
     } finally {
       setIsSubmittingHoldSupport(false)
+    }
+  }
+
+  const saveQueryFinding = async (record: any) => {
+    const text = (findingDrafts[record.id] ?? '').trim()
+    if (!text) return
+    try {
+      setIsSavingFinding(true)
+      const formData = new FormData()
+      formData.append('finding', text)
+      await api.put(`/bod/jobs/${job.id}/queries/${record.id}/finding`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      })
+      toast.success('Finding saved')
+      setFindingDrafts(prev => {
+        const next = { ...prev }
+        delete next[record.id]
+        return next
+      })
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to save finding:', err)
+      toast.error(getApiErrorMessage(err, 'Failed to save finding'))
+    } finally {
+      setIsSavingFinding(false)
+    }
+  }
+
+  const emailCustomerQueries = async () => {
+    try {
+      setIsEmailingCustomer(true)
+      const { data } = await api.post(`/bod/jobs/${job.id}/email-customer-queries`)
+      toast.success(`Emailed ${data.query_count} query(ies) to ${data.emailed_to}`)
+    } catch (err: any) {
+      console.error('Failed to email customer queries:', err)
+      toast.error(getApiErrorMessage(err, 'Failed to email customer queries'))
+    } finally {
+      setIsEmailingCustomer(false)
+    }
+  }
+
+  const handleResolveQuery = async (recordId: string) => {
+    if (!queryResolutionText.trim()) {
+      toast.error('Please enter resolution notes.')
+      return
+    }
+    try {
+      setIsResolvingQuery(true)
+      const formData = new FormData()
+      formData.append('description', queryResolutionText.trim())
+      await api.put(`/bod/jobs/${job.id}/queries/${recordId}/resolve`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      })
+      toast.success('Query resolved')
+      setResolvingQueryId(null)
+      setQueryResolutionText('')
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to resolve query:', err)
+      toast.error(getApiErrorMessage(err, 'Failed to resolve query'))
+    } finally {
+      setIsResolvingQuery(false)
+    }
+  }
+
+  const handleAskCustomerQuery = async (record: any) => {
+    try {
+      setIsResolvingQuery(true)
+      await api.put(`/bod/jobs/${job.id}/queries/${record.id}/ask-customer`)
+      toast.success('Query sent to customer. Job is on Hold.')
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to send query to customer:', err)
+      toast.error(getApiErrorMessage(err, 'Failed to send query to customer'))
+    } finally {
+      setIsResolvingQuery(false)
+    }
+  }
+
+  // Resolve from the popup: no reason needed
+  const quickResolveQuery = async (record: any) => {
+    try {
+      setIsResolvingQuery(true)
+      await api.put(`/bod/jobs/${job.id}/queries/${record.id}/resolve`, new FormData())
+      toast.success(`${record.query_key} resolved`)
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to resolve query:', err)
+      toast.error(getApiErrorMessage(err, 'Failed to resolve query'))
+    } finally {
+      setIsResolvingQuery(false)
+    }
+  }
+
+  // Ask Customer from the popup: save the message as the finding, then send it to the customer
+  const submitAskCustomer = async (record: any) => {
+    const text = askCustomerMessage.trim()
+    if (!text) {
+      toast.error('Please enter the message for the customer.')
+      return
+    }
+    try {
+      setIsSubmittingAskCustomer(true)
+      const formData = new FormData()
+      formData.append('finding', text)
+      await api.put(`/bod/jobs/${job.id}/queries/${record.id}/finding`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      })
+      await api.put(`/bod/jobs/${job.id}/queries/${record.id}/ask-customer`)
+      toast.success('Query sent to customer. Job is on Hold.')
+      setAskCustomerQueryId(null)
+      setAskCustomerMessage('')
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to send query to customer:', err)
+      toast.error(getApiErrorMessage(err, 'Failed to send query to customer'))
+    } finally {
+      setIsSubmittingAskCustomer(false)
+    }
+  }
+
+  // Sent-to-customer query resolved with the customer's reply (stored as the resolution notes)
+  const submitResolveReply = async (record: any) => {
+    const text = resolveReplyText.trim()
+    if (!text) {
+      toast.error("Enter the customer's reply before resolving.")
+      return
+    }
+    try {
+      setIsResolvingQuery(true)
+      const formData = new FormData()
+      formData.append('description', text)
+      await api.put(`/bod/jobs/${job.id}/queries/${record.id}/resolve`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      })
+      toast.success(`${record.query_key} resolved`)
+      setResolveReplyQueryId(null)
+      setResolveReplyText('')
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to resolve query:', err)
+      toast.error(getApiErrorMessage(err, 'Failed to resolve query'))
+    } finally {
+      setIsResolvingQuery(false)
+    }
+  }
+
+  // Set a resolved query back to unresolved (it stays sent to the customer if it was sent)
+  const unresolveQuery = async (record: any) => {
+    try {
+      setIsResolvingQuery(true)
+      await api.put(`/bod/jobs/${job.id}/queries/${record.id}/unresolve`, new FormData())
+      toast.success(`${record.query_key} set back to unresolved`)
+      await fetchJob()
+    } catch (err: any) {
+      console.error('Failed to unresolve query:', err)
+      toast.error(getApiErrorMessage(err, 'Failed to unresolve query'))
+    } finally {
+      setIsResolvingQuery(false)
     }
   }
 
@@ -553,7 +752,7 @@ export function BodInternalJobPage() {
       navigate('/bod/internal')
     } catch (err: any) {
       console.error('Failed to reopen job:', err)
-      toast.error(err.response?.data?.detail || 'Failed to reopen job')
+      toast.error(getApiErrorMessage(err, 'Failed to reopen job'))
     } finally {
       setIsSubmittingReopen(false)
     }
@@ -579,6 +778,24 @@ export function BodInternalJobPage() {
   }
 
   const isCompleted = job.status === 'Completed'
+  // Default BOD queries must all be resolved before the job can leave Job Analysis
+  const openAutoQueryCount = (job.hold_support_history || []).filter(
+    (r: any) => r.query_key && r.status === 'Open'
+  ).length
+  // Open queries that were moved to the customer (these are emailed to BOD_CUSTOMER_EMAIL)
+  const sentToCustomerCount = (job.hold_support_history || []).filter(
+    (r: any) => r.sent_to_customer && r.status === 'Open'
+  ).length
+  // Summary counts, same meaning as the Hold & Support tab chips (shown under the query button and in the popup)
+  const bodHistory: any[] = job.hold_support_history || []
+  const summaryCounts = {
+    unresolved: bodHistory.filter((h: any) => h.status === 'Open').length,
+    resolved: bodHistory.filter((h: any) => h.status === 'Resolved').length,
+    // Open queries only: a resolved query is not counted
+    query: bodHistory.filter((h: any) => h.type === BOD_AUTO_QUERY_TYPE && h.status === 'Open').length,
+    // Unresolved queries that were sent to the customer (resolved ones are not counted)
+    hold: bodHistory.filter((h: any) => h.type === 'Hold' && h.status === 'Open').length,
+  }
   const canUploadEpub = !isCompleted && (job.current_stage_name === 'Production' || job.current_stage_name === 'QC')
 
   const getUserDisplayName = (username: string | null | undefined) => {
@@ -707,11 +924,35 @@ export function BodInternalJobPage() {
               variant="primary"
               size="sm"
               onClick={proceedToProduction}
-              disabled={isAdvancing}
+              disabled={isAdvancing || openAutoQueryCount > 0}
+              title={openAutoQueryCount > 0 ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first` : undefined}
               className="h-9 px-3.5 font-semibold"
               rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
             >
               {isAdvancing ? 'Proceeding...' : 'Proceed to Production'}
+            </Button>
+          )}
+
+          {!isCompleted && job.current_stage_name === 'Job Analysis' && openAutoQueryCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowQueriesModal(true)}
+              title="View and resolve the auto queries"
+              className="h-9 px-3.5 text-xs font-semibold rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap"
+            >
+              {summaryCounts.query} {summaryCounts.query === 1 ? 'Query' : 'Queries'} · {summaryCounts.hold} on Hold
+            </button>
+          )}
+
+          {!isCompleted && job.current_stage_name === 'Job Analysis' && sentToCustomerCount > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={emailCustomerQueries}
+              disabled={isEmailingCustomer}
+              className="h-9 px-3.5 font-semibold"
+            >
+              {isEmailingCustomer ? 'Emailing...' : `Email Customer (${sentToCustomerCount})`}
             </Button>
           )}
 
@@ -915,16 +1156,6 @@ export function BodInternalJobPage() {
                 </p>
               </div>
             </div>
-
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={proceedToJobAnalysis}
-              disabled={isAdvancing}
-              rightIcon={!isAdvancing ? <ArrowRight size={13} /> : undefined}
-            >
-              {isAdvancing ? 'Moving...' : 'Move to Job Analysis'}
-            </Button>
           </div>
         </div>
       )}
@@ -945,7 +1176,7 @@ export function BodInternalJobPage() {
                   </span>
                 </div>
                 <p className="text-xs text-muted m-0 mt-0.5">
-                  Review and update document specifications (eISBN, Pages, Type, Language, Due Date). Due date is computed from the date moved to Job Analysis.
+                  Review and update document specifications (eISBN, Title, Pages, Type, Language, Due Date). Due date is computed from the date moved to Job Analysis.
                 </p>
               </div>
             </div>
@@ -969,11 +1200,18 @@ export function BodInternalJobPage() {
           </div>
 
           {!isEditingAnalysis ? (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 pt-4">
               <div className="bg-background/70 border border-border/60 rounded-lg p-3">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</span>
                 <p className="text-base font-bold text-text mt-1 m-0 truncate" title={job.eisbn || ''}>
                   {job.eisbn || <span className="text-muted font-normal italic">Not set</span>}
+                </p>
+              </div>
+
+              <div className="bg-background/70 border border-border/60 rounded-lg p-3 col-span-2 sm:col-span-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Title</span>
+                <p className="text-base font-bold text-text mt-1 m-0 line-clamp-2" title={job.title || ''}>
+                  {job.title || <span className="text-muted font-normal italic">Not set</span>}
                 </p>
               </div>
 
@@ -1020,7 +1258,7 @@ export function BodInternalJobPage() {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 pt-4">
               <div className="space-y-1">
                 <label className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</label>
                 <input
@@ -1028,6 +1266,17 @@ export function BodInternalJobPage() {
                   value={analysisEisbn}
                   onChange={(e) => setAnalysisEisbn(e.target.value)}
                   placeholder="e.g. 9783696305819"
+                  className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-xs text-text focus:outline-none focus:border-primary transition-colors"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-muted">Title</label>
+                <input
+                  type="text"
+                  value={analysisTitle}
+                  onChange={(e) => setAnalysisTitle(e.target.value)}
+                  placeholder="Book title"
                   className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-xs text-text focus:outline-none focus:border-primary transition-colors"
                 />
               </div>
@@ -1616,6 +1865,39 @@ export function BodInternalJobPage() {
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          onClick={() => setHoldStatusFilter(holdStatusFilter === 'Open' ? 'all' : 'Open')}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdStatusFilter === 'Open'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs ring-1 ring-amber-400'
+                            : 'bg-background border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                            }`}
+                          title={holdStatusFilter === 'Open' ? 'Click to show all statuses' : 'Click to show only unresolved'}
+                        >
+                          Unresolved {job.hold_support_history.filter((h: any) => h.status === 'Open').length > 0 && `(${job.hold_support_history.filter((h: any) => h.status === 'Open').length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHoldStatusFilter(holdStatusFilter === 'Resolved' ? 'all' : 'Resolved')}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdStatusFilter === 'Resolved'
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs ring-1 ring-emerald-400'
+                            : 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                            }`}
+                          title={holdStatusFilter === 'Resolved' ? 'Click to show all statuses' : 'Click to show only resolved'}
+                        >
+                          Resolved {job.hold_support_history.filter((h: any) => h.status === 'Resolved').length > 0 && `(${job.hold_support_history.filter((h: any) => h.status === 'Resolved').length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHoldSupportFilter(holdSupportFilter === 'Query' ? 'all' : 'Query')}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdSupportFilter === 'Query'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs ring-1 ring-amber-400'
+                            : 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-200 hover:bg-amber-200'
+                            }`}
+                          title={holdSupportFilter === 'Query' ? 'Click to show all tickets' : 'Click to filter default queries only'}
+                        >
+                          Query {job.hold_support_history.filter((h: any) => h.type === BOD_AUTO_QUERY_TYPE && h.status === 'Open').length > 0 && `(${job.hold_support_history.filter((h: any) => h.type === BOD_AUTO_QUERY_TYPE && h.status === 'Open').length})`}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setHoldSupportFilter(holdSupportFilter === 'Hold' ? 'all' : 'Hold')}
                           className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${holdSupportFilter === 'Hold'
                             ? 'bg-sky-600 text-white border-sky-600 shadow-xs ring-1 ring-sky-400'
@@ -1623,7 +1905,7 @@ export function BodInternalJobPage() {
                             }`}
                           title={holdSupportFilter === 'Hold' ? 'Click to show both Hold and Support' : 'Click to filter Hold only'}
                         >
-                          Hold {job.hold_support_history.filter((h: any) => h.type === 'Hold').length > 0 && `(${job.hold_support_history.filter((h: any) => h.type === 'Hold').length})`}
+                          Hold {job.hold_support_history.filter((h: any) => h.type === 'Hold' && h.status === 'Open').length > 0 && `(${job.hold_support_history.filter((h: any) => h.type === 'Hold' && h.status === 'Open').length})`}
                         </button>
                         <button
                           type="button"
@@ -1640,17 +1922,30 @@ export function BodInternalJobPage() {
                     </div>
                     {[...job.hold_support_history]
                       .filter((record: any) => holdSupportFilter === 'all' || record.type === holdSupportFilter)
+                      .filter((record: any) => holdStatusFilter === 'all' || record.status === holdStatusFilter)
                       .reverse()
+                      // Default queries first, in query order (Q8, Q9 … Q15); other tickets keep newest-first
+                      .sort((a: any, b: any) => {
+                        const qa = bodQueryNumber(a)
+                        const qb = bodQueryNumber(b)
+                        if (qa !== null && qb !== null) return qa - qb
+                        if (qa !== null) return -1
+                        if (qb !== null) return 1
+                        return 0
+                      })
                       .map((record: any, idx: number) => {
                         const isOpen = record.status === 'Open'
                         const isHold = record.type === 'Hold'
                         const isSupport = record.type === 'Support'
+                        const isQuery = record.type === BOD_AUTO_QUERY_TYPE
 
                         return (
                           <div
                             key={record.id || idx}
                             className={`bg-background border rounded-lg p-3.5 space-y-3 ${isOpen
-                              ? isHold
+                              ? isQuery
+                                ? 'border-amber-400 ring-1 ring-amber-300/40'
+                                : isHold
                                 ? 'border-sky-400 ring-1 ring-sky-300/40'
                                 : 'border-blue-400 ring-1 ring-blue-300/40'
                               : 'border-border'
@@ -1659,7 +1954,9 @@ export function BodInternalJobPage() {
                             {/* Header */}
                             <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
                               <div className="flex items-center gap-2">
-                                <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isHold
+                                <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isQuery
+                                  ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-200'
+                                  : isHold
                                   ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
                                   : isSupport
                                     ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
@@ -1685,6 +1982,11 @@ export function BodInternalJobPage() {
                               <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
                                 {record.query_reason}
                               </p>
+                              {record.customer_question && (
+                                <p className="text-xs text-text leading-relaxed bg-sky-500/10 p-2.5 rounded border border-sky-400/40 m-0 break-words font-sans">
+                                  <strong className="text-sky-800 dark:text-sky-300">Query:</strong> {record.customer_question}
+                                </p>
+                              )}
                               <p className="text-[10px] text-muted m-0 pt-0.5">
                                 Reported by <strong className="text-text/90">{record.created_by || 'Unknown'}</strong> at stage "{record.stage_at_hold || job.current_stage_name}" • {formatDateTime(record.created_at)}
                               </p>
@@ -1736,6 +2038,93 @@ export function BodInternalJobPage() {
                               </div>
                             )}
 
+                            {record.sent_to_customer && (
+                              <p className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 m-0 flex items-center gap-1">
+                                <HelpCircle size={12} /> Sent to customer{record.customer_ticket_id ? ` (ticket ${record.customer_ticket_id})` : ''}{record.sent_to_customer_at ? ` • ${formatDateTime(record.sent_to_customer_at)}` : ''}
+                              </p>
+                            )}
+
+                            {/* Team finding for this query: this is what the customer sees on Ask Customer */}
+                            {isQuery && isOpen && !record.sent_to_customer && (
+                              <div className="space-y-1.5 pt-1 border-t border-border/40">
+                                <label className="text-[11px] font-bold uppercase tracking-wider text-muted block">
+                                  Your finding {record.finding ? <span className="normal-case font-semibold text-emerald-600 dark:text-emerald-400">(saved)</span> : null}
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={findingDrafts[record.id] ?? record.finding ?? ''}
+                                  onChange={(e) => setFindingDrafts(prev => ({ ...prev, [record.id]: e.target.value }))}
+                                  placeholder="Type what you found for this query..."
+                                  disabled={isSavingFinding}
+                                  className="w-full p-2.5 bg-card border border-border rounded-lg text-xs text-text placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 resize-y"
+                                />
+                                <div className="flex justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => saveQueryFinding(record)}
+                                    disabled={isSavingFinding || !(findingDrafts[record.id] ?? '').trim()}
+                                    className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border text-text hover:bg-accent disabled:opacity-50"
+                                  >
+                                    {isSavingFinding ? 'Saving...' : 'Save finding'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Per-query resolve (auto-raised BOD queries) */}
+                            {isQuery && isOpen && (
+                              resolvingQueryId === record.id ? (
+                                <div className="space-y-2 pt-1 border-t border-border/40">
+                                  <textarea
+                                    value={queryResolutionText}
+                                    onChange={(e) => setQueryResolutionText(e.target.value)}
+                                    placeholder="How was this checked / resolved? (Mandatory)"
+                                    rows={3}
+                                    className="w-full p-2.5 bg-background border border-border rounded-lg text-xs text-text placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary resize-y"
+                                  />
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => { setResolvingQueryId(null); setQueryResolutionText('') }}
+                                      disabled={isResolvingQuery}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border text-muted hover:bg-accent"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResolveQuery(record.id)}
+                                      disabled={isResolvingQuery || !queryResolutionText.trim()}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      {isResolvingQuery ? 'Saving...' : 'Confirm Resolve'}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex justify-end items-center gap-2 pt-1 border-t border-border/40">
+                                  {!record.sent_to_customer && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAskCustomerQuery(record)}
+                                      disabled={isResolvingQuery || !record.finding}
+                                      title={record.finding ? 'Send this finding to the customer' : 'Save your finding first'}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md border border-sky-400 text-sky-800 dark:text-sky-200 bg-[#E0F2FE] hover:bg-sky-100 dark:bg-sky-950/60 inline-flex items-center gap-1 disabled:opacity-50"
+                                    >
+                                      <HelpCircle size={13} /> Ask Customer
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => { setResolvingQueryId(record.id); setQueryResolutionText('') }}
+                                    className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1"
+                                  >
+                                    <CheckCircle size={13} /> Resolve
+                                  </button>
+                                </div>
+                              )
+                            )}
+
                             {/* Resolution Details */}
                             {record.status === 'Resolved' && (
                               <div className="space-y-1 bg-emerald-500/5 p-2.5 rounded border border-emerald-500/20">
@@ -1784,7 +2173,7 @@ export function BodInternalJobPage() {
                 ) : null}
 
                 {/* 2. Timeline fallback / Status transitions */}
-                {job.due_date_history && Array.isArray(job.due_date_history) && job.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
+                {/* {job.due_date_history && Array.isArray(job.due_date_history) && job.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
                   <div className="space-y-2 pt-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted block">
                       Status Change Activity Log
@@ -1846,7 +2235,7 @@ export function BodInternalJobPage() {
                         )
                       })}
                   </div>
-                )}
+                )} */}
               </div>
             )}
 
@@ -2329,6 +2718,326 @@ export function BodInternalJobPage() {
           </div>
         </div>
       )}
+
+      {/* Auto Queries popup: every default query for this job, with Ask Customer / Resolve per open query */}
+      {showQueriesModal && (() => {
+        const queryRows = (job.hold_support_history || [])
+          .filter((r: any) => r.query_key)
+          .sort((a: any, b: any) => (bodQueryNumber(a) ?? 0) - (bodQueryNumber(b) ?? 0))
+        const closeQueriesModal = () => {
+          setShowQueriesModal(false)
+          setAskCustomerQueryId(null)
+          setAskCustomerMessage('')
+          setQueryPopupFilter('all')
+          setExpandedSentQueryId(null)
+          setExpandedResolvedQueryId(null)
+          setShowAllResolvedNotes(false)
+          setShowAllSentMessages(false)
+          setResolveReplyQueryId(null)
+          setResolveReplyText('')
+        }
+        // Three groups that add up to the total: not sent, waiting on the customer, resolved
+        const popupCounts = {
+          notSent: queryRows.filter((r: any) => r.type === BOD_AUTO_QUERY_TYPE && r.status === 'Open').length,
+          waiting: queryRows.filter((r: any) => r.type === 'Hold' && r.status === 'Open').length,
+          resolved: queryRows.filter((r: any) => r.status === 'Resolved').length,
+        }
+        // A resolved query only has notes to show if the team or customer wrote something
+        const hasResolutionNotes = (r: any) => !!r.resolution_notes && r.resolution_notes !== 'Resolved (no notes)'
+        const matchesFilter = (r: any, f: 'all' | 'notSent' | 'waiting' | 'resolved') => {
+          if (f === 'notSent') return r.type === BOD_AUTO_QUERY_TYPE && r.status === 'Open'
+          if (f === 'waiting') return r.type === 'Hold' && r.status === 'Open'
+          if (f === 'resolved') return r.status === 'Resolved'
+          return true
+        }
+        const visibleRows = queryRows.filter((r: any) => matchesFilter(r, queryPopupFilter))
+        const summaryCards: Array<{ key: 'all' | 'notSent' | 'waiting' | 'resolved'; label: string; hint: string; count: number; idle: string; active: string }> = [
+          { key: 'all', label: 'All queries', hint: 'Everything on this job', count: queryRows.length, idle: 'bg-background border-border text-text hover:bg-accent', active: 'bg-slate-700 text-white border-slate-700' },
+          { key: 'notSent', label: 'Not sent', hint: 'Open, not yet sent to the customer', count: popupCounts.notSent, idle: 'bg-background border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40', active: 'bg-amber-600 text-white border-amber-600' },
+          { key: 'waiting', label: 'Waiting on customer', hint: 'Sent and still open. Blocks the job', count: popupCounts.waiting, idle: 'bg-background border-sky-400 text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-950/40', active: 'bg-sky-600 text-white border-sky-600' },
+          { key: 'resolved', label: 'Resolved', hint: 'Closed, with notes', count: popupCounts.resolved, idle: 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40', active: 'bg-emerald-600 text-white border-emerald-600' },
+        ]
+        const busy = isResolvingQuery || isSubmittingAskCustomer
+        // Titles and default customer messages come from the backend query catalog (config.BOD_QUERY_CATALOG)
+        const catalog: Record<string, { title: string; customer_message: string }> = job.query_catalog || {}
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={closeQueriesModal} />
+            <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-5xl h-[85vh] flex flex-col border border-border">
+              <div className="px-6 py-4 border-b border-border flex justify-between items-center rounded-t-xl">
+                <h2 className="text-lg font-bold flex items-center gap-2 text-amber-700 dark:text-amber-300 m-0">
+                  <HelpCircle size={20} />
+                  Auto Queries
+                  <span className="text-xs font-semibold text-muted">({openAutoQueryCount} open)</span>
+                </h2>
+                <button
+                  onClick={closeQueriesModal}
+                  className="text-muted hover:text-text transition-colors p-1 rounded-md"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Summary filters: the groups add up to the total. Click one to filter; click again to clear */}
+              <div className="px-6 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {summaryCards.map((card) => {
+                    const active = queryPopupFilter === card.key
+                    return (
+                      <button
+                        key={card.key}
+                        type="button"
+                        onClick={() => setQueryPopupFilter(active ? 'all' : card.key)}
+                        aria-pressed={active}
+                        title={card.hint}
+                        className={`text-[11px] font-semibold px-3 py-1.5 rounded-md border whitespace-nowrap transition-all ${active ? card.active : card.idle}`}
+                      >
+                        {card.label} <span className="ml-1 font-bold">{card.count}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllSentMessages(!showAllSentMessages)}
+                    aria-pressed={showAllSentMessages}
+                    disabled={!queryRows.some((r: any) => r.sent_to_customer)}
+                    title="Show or hide the message sent to the customer for every sent query"
+                    className={`text-[11px] font-semibold px-3 py-1.5 rounded-md border transition-all disabled:opacity-40 ${showAllSentMessages
+                      ? 'bg-sky-600 text-white border-sky-600'
+                      : 'bg-background border-sky-400 text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-950/40'
+                      }`}
+                  >
+                    {showAllSentMessages ? 'Hide sent messages' : 'Show sent messages'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllResolvedNotes(!showAllResolvedNotes)}
+                    aria-pressed={showAllResolvedNotes}
+                    disabled={popupCounts.resolved === 0}
+                    title="Show or hide the resolution notes of every resolved query"
+                    className={`text-[11px] font-semibold px-3 py-1.5 rounded-md border transition-all disabled:opacity-40 ${showAllResolvedNotes
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                      }`}
+                  >
+                    {showAllResolvedNotes ? 'Hide resolved notes' : 'Show resolved notes'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-auto px-6 pb-6">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-border text-[11px] uppercase tracking-wider text-muted">
+                      <th className="sticky top-0 z-10 bg-card border-b border-border py-2 pr-3 font-bold">Query ID</th>
+                      <th className="sticky top-0 z-10 bg-card border-b border-border py-2 pr-3 font-bold">Query Title</th>
+                      <th className="sticky top-0 z-10 bg-card border-b border-border py-2 pr-3 font-bold">Auto Query Check Statement</th>
+                      <th className="sticky top-0 z-10 bg-card border-b border-border py-2 font-bold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleRows.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="py-6 text-center text-muted">No queries in this group.</td>
+                      </tr>
+                    )}
+                    {visibleRows.map((record: any) => {
+                      const isOpen = record.status === 'Open'
+                      const isSent = !!record.sent_to_customer
+                      const isAsking = askCustomerQueryId === record.id
+                      return (
+                        <React.Fragment key={record.id}>
+                          <tr className="border-b border-border/50 align-top">
+                            <td className="py-3 pr-3 font-mono font-bold text-text whitespace-nowrap">{record.query_key}</td>
+                            <td className="py-3 pr-3 text-text font-semibold">{catalog[record.query_key]?.title || record.query_key}</td>
+                            <td className="py-3 pr-3 text-muted leading-relaxed">{record.query_reason}</td>
+                            <td className="py-3 min-w-[260px]">
+                              {!isOpen ? (
+                                <div className="flex items-center gap-2 whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedResolvedQueryId(expandedResolvedQueryId === record.id ? null : record.id)}
+                                    disabled={!hasResolutionNotes(record)}
+                                    title={hasResolutionNotes(record) ? 'Show the resolution notes' : 'No resolution notes'}
+                                    className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 inline-flex items-center gap-1"
+                                  >
+                                    ✓ Resolved {expandedResolvedQueryId === record.id ? '▴' : '▾'}
+                                  </button>
+                                  <div>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => unresolveQuery(record)}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border text-text hover:bg-accent inline-flex items-center gap-1 disabled:opacity-50"
+                                    >
+                                      <RotateCcw size={13} /> Unresolve
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : isSent ? (
+                                <div className="flex items-center gap-2 whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedSentQueryId(expandedSentQueryId === record.id ? null : record.id)}
+                                    title="Show the message sent to the customer"
+                                    className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-200 hover:bg-sky-200 dark:hover:bg-sky-950 inline-flex items-center gap-1"
+                                  >
+                                    Sent to customer {expandedSentQueryId === record.id ? '▴' : '▾'}
+                                  </button>
+                                  <div>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => { setResolveReplyQueryId(record.id); setResolveReplyText('') }}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 disabled:opacity-50"
+                                    >
+                                      <CheckCircle size={13} /> Resolve
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-2 whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => { setAskCustomerQueryId(record.id); setAskCustomerMessage(record.finding || catalog[record.query_key]?.customer_message || '') }}
+                                    className="text-xs font-semibold px-3 py-1.5 rounded-md border border-sky-400 text-sky-800 dark:text-sky-200 bg-[#E0F2FE] hover:bg-sky-100 dark:bg-sky-950/60 inline-flex items-center gap-1 disabled:opacity-50"
+                                  >
+                                    <HelpCircle size={13} /> Ask Customer
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => quickResolveQuery(record)}
+                                    className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 disabled:opacity-50"
+                                  >
+                                    <CheckCircle size={13} /> Resolve
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+
+                          {isSent && (showAllSentMessages || expandedSentQueryId === record.id) && (
+                            <tr className="border-b border-border/50">
+                              <td colSpan={4} className="py-3">
+                                <div className="bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900 rounded-lg p-3 space-y-1">
+                                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">Message sent to customer</p>
+                                  <p className="text-xs text-text m-0 leading-relaxed break-words">
+                                    {record.customer_question || record.finding || catalog[record.query_key]?.customer_message || ''}
+                                  </p>
+                                  {record.sent_to_customer_at && (
+                                    <p className="text-[11px] text-muted m-0">Sent {formatDateTime(record.sent_to_customer_at)}</p>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+
+                          {!isOpen && hasResolutionNotes(record) && (showAllResolvedNotes || expandedResolvedQueryId === record.id) && (
+                            <tr className="border-b border-border/50">
+                              <td colSpan={4} className="py-3">
+                                <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 rounded-lg p-3 space-y-1">
+                                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">
+                                    {record.sent_to_customer ? 'Customer reply' : 'Resolution notes'}
+                                  </p>
+                                  <p className="text-xs text-text m-0 leading-relaxed break-words whitespace-pre-wrap">
+                                    {record.resolution_notes}
+                                  </p>
+                                  <p className="text-[11px] text-muted m-0">
+                                    Resolved by {record.resolved_by || 'Unknown'}{record.resolved_at ? ` · ${formatDateTime(record.resolved_at)}` : ''}
+                                  </p>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+
+                          {resolveReplyQueryId === record.id && (
+                            <tr className="border-b border-border/50">
+                              <td colSpan={4} className="py-3">
+                                <div className="space-y-2 bg-accent/30 rounded-lg p-3">
+                                  <label className="text-[11px] font-bold uppercase tracking-wider text-muted block">
+                                    Customer reply (reason for resolving)
+                                  </label>
+                                  <textarea
+                                    rows={3}
+                                    value={resolveReplyText}
+                                    onChange={(e) => setResolveReplyText(e.target.value)}
+                                    disabled={isResolvingQuery}
+                                    placeholder="Type the reason the customer gave..."
+                                    className="w-full p-2.5 bg-card border border-border rounded-lg text-xs text-text placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 resize-y"
+                                  />
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isResolvingQuery}
+                                      onClick={() => { setResolveReplyQueryId(null); setResolveReplyText('') }}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border text-muted hover:bg-accent"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isResolvingQuery || !resolveReplyText.trim()}
+                                      onClick={() => submitResolveReply(record)}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      {isResolvingQuery ? 'Saving...' : 'Save resolve'}
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+
+                          {isAsking && (
+                            <tr className="border-b border-border/50">
+                              <td colSpan={4} className="py-3">
+                                <div className="space-y-2 bg-accent/30 rounded-lg p-3">
+                                  <label className="text-[11px] font-bold uppercase tracking-wider text-muted block">
+                                    Customer message (default query message, edit if needed)
+                                  </label>
+                                  <textarea
+                                    rows={3}
+                                    value={askCustomerMessage}
+                                    onChange={(e) => setAskCustomerMessage(e.target.value)}
+                                    disabled={isSubmittingAskCustomer}
+                                    className="w-full p-2.5 bg-card border border-border rounded-lg text-xs text-text focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 resize-y"
+                                  />
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isSubmittingAskCustomer}
+                                      onClick={() => { setAskCustomerQueryId(null); setAskCustomerMessage('') }}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border text-muted hover:bg-accent"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isSubmittingAskCustomer || !askCustomerMessage.trim()}
+                                      onClick={() => submitAskCustomer(record)}
+                                      className="text-xs font-semibold px-3 py-1.5 rounded-md bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50"
+                                    >
+                                      {isSubmittingAskCustomer ? 'Saving...' : 'Save'}
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* Reopen Job Modal */}
       {showReopenModal && (
