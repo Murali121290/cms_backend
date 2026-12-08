@@ -6,6 +6,7 @@ import { useSidebarStore } from '@/store/useSidebarStore'
 import { useAutoLogout } from '@/hooks/useAutoLogout'
 import { useRBAC } from '@/hooks/useRBAC'
 import { Modal } from '@/components/ui/Modal'
+import { BackgroundSpellCheckRoot } from '@/features/language_edit/BackgroundSpellCheckOverlay'
 
 const VIEW_RE = /^\/clients\/\d+\/projects\/\d+\/chapters\/\d+\/view(\/.*)?$/
 
@@ -41,6 +42,11 @@ export function AppLayout() {
     return (
       <div className="h-screen overflow-hidden bg-background">
         <Outlet />
+        {/* Background Spell Check overlay lives inside the Router
+            context (needs ``useNavigate``) but outside every route so
+            a job enqueued on one page keeps updating its card while
+            the reviewer navigates away. */}
+        <BackgroundSpellCheckRoot />
       </div>
     )
   }
@@ -66,6 +72,9 @@ export function AppLayout() {
           Your session will expire in 5 minutes due to inactivity. Would you like to extend your session and stay logged in?
         </p>
       </Modal>
+      {/* Same background overlay in the standard layout — the user
+          might click Review Findings while on a non-editor page. */}
+      <BackgroundSpellCheckRoot />
     </div>
   )
 }

@@ -1489,6 +1489,361 @@ def _bg_redis_client():
     )
 
 
+# ─── Spell-Check-Only endpoint ──────────────────────────────────────
+#
+# Powers the Language Review close dialog's "Review Findings" button.
+# The dialog's intent is to let the reviewer pass the file to the
+# spelling pipeline ONLY — grammar / sentence / abbreviations / term
+# highlights / hyphenation rules are all skipped, and the right panel
+# shows only typo findings. The full ``/analyze`` endpoint remains
+# the mount-time entry point and is untouched.
+#
+# The pipeline matches the Spell Check tab's path exactly: same
+# ``spell_check.spell_check_paragraph`` call, same whitelist builder,
+# same document-wide dedupe cache, same MW circuit breaker. The only
+# differences from the full analyze are:
+#   * ``engine.analyze`` is NOT called → no rule findings
+#   * ``find_term_matches`` is NOT called → no term highlights
+#   * abbreviation document-state is NOT built → cold start saves
+#     the ~97s build_document_state call on large manuscripts
+#   * basic_grammar document-state is NOT built
+#
+# Cache key uses a distinct ``rules_hash`` marker so the spell-only
+# result does not shadow a full analyze (and vice versa) — both can
+# live in the DB simultaneously, keyed by (file, content, rules_hash).
+
+
+_SPELL_ONLY_RULES_MARKER = "spell_only:v1"
+
+
+def _spell_only_rules_hash(
+    document_variant: str,
+    variant_to_canonical: dict,
+    term_list_ids: Iterable,
+) -> str:
+    """Rules-hash for the spell-only pipeline. The analyze cache keys
+    on ``(file_id, content_hash, rules_hash)``; this marker keeps the
+    spell-only pool separate from the full-analyze pool so one does
+    not accidentally serve the other's rows."""
+    import hashlib as _hashlib
+    import json as _json
+    blob = _json.dumps(
+        {
+            "mode": _SPELL_ONLY_RULES_MARKER,
+            "document_variant": document_variant,
+            "variant_to_canonical": variant_to_canonical,
+            "term_list_ids": sorted(set(term_list_ids)),
+        },
+        sort_keys=True,
+        default=str,
+    )
+    return _hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+@router.post("/files/{file_id}/language-edit/spell-check-only")
+def start_spell_check_only(
+    file_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Run only the pyspellchecker + Merriam-Webster typo pass against
+    the file and persist the resulting typo findings. Returns the same
+    response envelope as ``/analyze`` so the frontend reuses its
+    findings-fetch path, but ``rule_findings`` / ``term_matches`` are
+    always zero.
+
+    Caching is honoured — a second call for the same
+    (file, content_hash, spell_rules_hash) returns the existing job
+    row instead of re-running the spell-check pass."""
+    import datetime as _dt
+    import uuid as _uuid
+
+    _require_language_user(current_user)
+    file_record = db.query(models.File).filter(models.File.id == file_id).first()
+    if not file_record:
+        raise HTTPException(status_code=404, detail=f"File ID {file_id} not found.")
+    wf_access.ensure_can_write_file(db, current_user, file_record)
+
+    _resolved_source = _resolve_file_path(file_record.path or "")
+    if not _resolved_source:
+        raise HTTPException(status_code=400, detail="Target file does not exist on disk.")
+    if not file_record.filename.endswith(".docx"):
+        raise HTTPException(
+            status_code=400,
+            detail="Spell check is only supported for .docx files.",
+        )
+
+    project_rules_cfg = get_project_language_rules(db, project_id=file_record.project_id)
+    document_variant = project_rules_cfg.get("document_variant") or "en-GB"
+    variant_to_canonical = project_rules_cfg.get("variant_to_canonical", {}) or {}
+
+    # Compiled term lists feed the spell-check whitelist (project
+    # terms are never typos). We don't EMIT term-match findings here;
+    # the list contents just prevent false-positive typo findings on
+    # client glossary vocabulary.
+    from app.processing.language_editing.term_matcher import build_matcher_for_project
+    compiled_term_lists = build_matcher_for_project(db, project_id=file_record.project_id)
+
+    _assigned_term_list_ids: set = set()
+    try:
+        from app.domains.term_lists.models import ProjectTermList
+        _assigned_term_list_ids = {
+            pt.term_list_id for pt in
+            db.query(ProjectTermList)
+              .filter(ProjectTermList.project_id == file_record.project_id)
+              .all()
+        }
+    except Exception:
+        logger.exception("spell_check_only: term list resolution failed; continuing without.")
+
+    t_total = time.perf_counter()
+    try:
+        content_hash = _sha256_of_file(_resolved_source)
+    except OSError as exc:
+        logger.error("spell_check_only: hash failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to read target DOCX file.")
+    rules_hash = _spell_only_rules_hash(
+        document_variant, variant_to_canonical, _assigned_term_list_ids,
+    )
+
+    _acquire_file_analysis_lock(db, file_record.id)
+
+    cached = (
+        db.query(LanguageEditJob)
+        .filter(
+            LanguageEditJob.file_id == file_record.id,
+            LanguageEditJob.content_hash == content_hash,
+            LanguageEditJob.rules_hash == rules_hash,
+            LanguageEditJob.status.in_(("in_review", "completed")),
+        )
+        .order_by(LanguageEditJob.created_at.desc())
+        .first()
+    )
+    if cached is not None:
+        logger.info(
+            "langedit spell-only file=%s job=%s cache=hit total=%.2fs",
+            file_record.id, cached.job_id, time.perf_counter() - t_total,
+        )
+        return _cached_job_response(
+            db, cached, file_record, compiled_term_lists,
+            spell_check.SpellChecker is not None,
+        )
+
+    # Build the spell-check whitelist. Mirrors the sync endpoint's
+    # inputs exactly so the two pipelines agree about what counts as
+    # a typo. If a word is suppressed by the full analyze, it must be
+    # suppressed here too.
+    try:
+        from app.processing.manuscript_core.data.uk_us_pairs import UK_US_PAIRS  # type: ignore
+    except Exception:
+        UK_US_PAIRS = []  # type: ignore
+    term_vocab: list[str] = []
+    for cl in compiled_term_lists:
+        lookup = getattr(cl, "term_lookup", None)
+        if isinstance(lookup, dict):
+            term_vocab.extend(lookup.keys())
+
+    custom_dict_words = custom_dict.load_all_custom_dicts()
+
+    from app.processing.language_editing import medical_terms as _medical_terms
+    try:
+        medical_whitelist = _medical_terms.preferred_terms()
+    except Exception as exc:
+        logger.warning("spell_check_only: medical whitelist unavailable: %s", exc)
+        medical_whitelist = frozenset()
+
+    from app.processing.language_editing import uk_us_spelling as _uk_us
+    try:
+        uk_us_whitelist = _uk_us.preferred_terms_for(document_variant)
+        uk_us_common = _uk_us._common_spellings_lc()
+        uk_us_protected = _uk_us.protected_phrases()
+    except Exception as exc:
+        logger.warning("spell_check_only: uk_us whitelist unavailable: %s", exc)
+        uk_us_whitelist = frozenset()
+        uk_us_common = frozenset()
+        uk_us_protected = []
+
+    spell_whitelist = spell_check.build_whitelist(
+        variant_to_canonical=variant_to_canonical,
+        uk_us_pairs=UK_US_PAIRS,
+        term_vocabulary=term_vocab,
+        extras=(
+            list(custom_dict_words)
+            + list(medical_whitelist)
+            + list(uk_us_whitelist)
+            + list(uk_us_common)
+            + uk_us_protected
+        ),
+    )
+
+    spell_checker = spell_check.get_spell_checker(custom_dict_words)
+    if spell_checker is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Spell checker library is not available on this server.",
+        )
+
+    try:
+        doc_obj, paragraphs = docx_io.read_paragraphs(_resolved_source)
+    except Exception as exc:
+        logger.error("spell_check_only: failed to read DOCX at %s: %s", _resolved_source, exc)
+        raise HTTPException(status_code=500, detail="Failed to read target DOCX file.")
+    try:
+        para_roles = docx_io.classify_paragraphs(doc_obj)
+    except Exception as exc:
+        logger.warning("spell_check_only: classify_paragraphs failed: %s", exc)
+        para_roles = {}
+
+    dash_profile = project_rules_cfg.get("dash_profile") or "all"
+
+    job_uuid = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d%H%M%S_") + str(_uuid.uuid4())[:8]
+    job = LanguageEditJob(
+        job_id=job_uuid,
+        file_id=file_record.id,
+        project_id=file_record.project_id,
+        status="in_review",
+        total_findings=0,
+        content_hash=content_hash,
+        rules_hash=rules_hash,
+    )
+    db.add(job)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        winner = (
+            db.query(LanguageEditJob)
+            .filter(
+                LanguageEditJob.file_id == file_record.id,
+                LanguageEditJob.content_hash == content_hash,
+                LanguageEditJob.rules_hash == rules_hash,
+            )
+            .order_by(LanguageEditJob.created_at.desc())
+            .first()
+        )
+        if winner is not None:
+            return _cached_job_response(
+                db, winner, file_record, compiled_term_lists,
+                spell_check.SpellChecker is not None,
+            )
+        raise
+
+    _EXCLUDED_ROLES = {"heading", "title", "reference", "caption", "extract"}
+    _EXCLUDED_REGION_FLAGS = (
+        "in_table", "in_figure", "in_abstract", "in_epigraph", "in_src",
+        "in_extract", "in_references",
+    )
+
+    def _is_excluded_paragraph(idx: int) -> bool:
+        roles = (para_roles or {}).get(idx) or {}
+        if roles.get("role") in _EXCLUDED_ROLES:
+            return True
+        return any(roles.get(flag) for flag in _EXCLUDED_REGION_FLAGS)
+
+    _doc_spell_cache = spell_check.new_document_cache()
+    typo_count = 0
+    findings_to_insert: list[LanguageEditFinding] = []
+    _t_loop = time.perf_counter()
+
+    # Inner import matches the sync endpoint's convention — these two
+    # modules are only needed on an actual engine pass, so we don't
+    # pay the import cost for cache-hit callers.
+    from app.processing.language_editing import hyphen_dash as _hyphen_dash
+
+    for para_idx, text in paragraphs:
+        if _is_excluded_paragraph(para_idx):
+            continue
+        # Protected spans: workbook-protected shapes (COVID-19, DOIs,
+        # ISBNs, gene symbols) plus quoted-text runs. Same calls the
+        # full analyze makes so the two pipelines agree on which spans
+        # to skip.
+        try:
+            protected_spans = _hyphen_dash.build_protected_spans(
+                text, dash_profile=dash_profile,
+            )
+        except Exception:
+            protected_spans = []
+        try:
+            quoted_spans = engine.build_quoted_text_spans(text)
+            if quoted_spans:
+                merged = sorted(list(protected_spans) + quoted_spans)
+                dedup: list[tuple[int, int]] = []
+                for s, e in merged:
+                    if dedup and s <= dedup[-1][1]:
+                        dedup[-1] = (dedup[-1][0], max(dedup[-1][1], e))
+                    else:
+                        dedup.append((s, e))
+                protected_spans = dedup
+        except Exception:
+            logger.exception(
+                "spell_check_only: quoted-text spans failed for para %s", para_idx,
+            )
+
+        for ty in spell_check.spell_check_paragraph(
+            text, spell_checker,
+            whitelist=spell_whitelist,
+            exclude_spans=[],  # no rule findings in this mode → no spans to dedup against
+            protected_spans=protected_spans,
+            doc_cache=_doc_spell_cache,
+        ):
+            if engine.is_identity_suggestion(ty.original, ty.suggestion):
+                continue
+            typo_count += 1
+            findings_to_insert.append(LanguageEditFinding(
+                job_id=job_uuid,
+                file_id=file_record.id,
+                para_index=para_idx,
+                start_offset=ty.start,
+                end_offset=ty.end,
+                rule_id=ty.rule_id,
+                category="typo",
+                severity=ty.severity,
+                original_text=ty.original,
+                suggestion=ty.suggestion,
+                message=ty.message,
+                autofixable=False,
+                status="pending",
+                source="typo",
+                alt_suggestions=list(getattr(ty, "alt_suggestions", []) or []) or None,
+            ))
+
+    if findings_to_insert:
+        db.bulk_save_objects(findings_to_insert)
+
+    _spell_stats = _doc_spell_cache.get("stats", {}) or {}
+    logger.info(
+        "langedit spell-only file=%s job=%s paragraphs=%d typo_findings=%d "
+        "unique_unknown=%d candidates_calls=%d mw_verify_calls=%d loop=%.2fs",
+        file_record.id, job_uuid, len(paragraphs), typo_count,
+        len(_spell_stats.get("unique_unknown_words", set()) or set()),
+        _spell_stats.get("candidates_calls", 0),
+        _spell_stats.get("mw_verify_calls", 0),
+        time.perf_counter() - _t_loop,
+    )
+
+    job.total_findings = typo_count
+    db.commit()
+
+    logger.info(
+        "langedit spell-only file=%s job=%s cache=miss paragraphs=%d typos=%d total=%.2fs",
+        file_record.id, job_uuid, len(paragraphs), typo_count,
+        time.perf_counter() - t_total,
+    )
+
+    return {
+        "ok": True,
+        "cached": False,
+        "job_id": job_uuid,
+        "total_findings": typo_count,
+        "rule_findings": 0,
+        "term_matches": 0,
+        "typo_matches": typo_count,
+        "spell_check_available": True,
+        "term_lists_applied": [],
+        "file_name": file_record.filename,
+    }
+
+
 @router.post("/files/{file_id}/language-edit/enqueue-analyze")
 def enqueue_language_edit_analysis(
     file_id: int,

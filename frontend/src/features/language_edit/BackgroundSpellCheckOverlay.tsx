@@ -236,11 +236,18 @@ export function BackgroundSpellCheckOverlay() {
   if (visible.length === 0) return null
 
   const onReview = (job: BackgroundSpellCheckJob) => {
-    if (job.projectId == null || job.chapterId == null) return
-    navigate(
-      uiPaths.languageReview(job.projectId, job.chapterId, job.fileId) +
-        '?tab=typo',
-    )
+    // Stale localStorage entries (pre-chapter-id persistence) can have
+    // null projectId/chapterId. Fall back to the chapter-detail route
+    // rather than silently doing nothing, which previously left the
+    // user confused ("I clicked Review Findings and nothing happened").
+    if (job.projectId == null) {
+      dismissJob(job.bgToken)
+      return
+    }
+    const url = job.chapterId != null
+      ? uiPaths.languageReview(job.projectId, job.chapterId, job.fileId) + '?tab=typo'
+      : uiPaths.chapterDetail(job.projectId, 0)
+    navigate(url)
     dismissJob(job.bgToken)
   }
 

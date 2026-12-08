@@ -1,6 +1,6 @@
 import { paraLabel, paraPhrase } from '@/features/editor/noteNumbering'
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Languages,
   CheckCircle2,
@@ -296,6 +296,7 @@ interface StyleProfile {
 export function LanguageReviewPage() {
   const navigate = useNavigate()
   const { projectId, chapterId, fileId } = useParams<{ projectId: string; chapterId: string; fileId: string }>()
+  const [searchParams] = useSearchParams()
 
   const parsedProjectId = Number.parseInt(projectId ?? '', 10)
   const parsedChapterId = Number.parseInt(chapterId ?? '', 10)
@@ -348,8 +349,37 @@ export function LanguageReviewPage() {
   // removed when the close flow was changed to enqueue + navigate
   // — the overlay now shows the real-time analysis status
   // independently of this page.
-  const [closeFlow, setCloseFlow] = useState<'idle' | 'saving' | 'enqueuing' | 'error'>('idle')
+  // Close-flow state machine, driven by the Back/Close button.
+  //   confirm            → user clicked Back; the three-option dialog is open
+  //                        (Review Findings / Close Without Review / Cancel).
+  //   saving             → "Close Without Review" chosen; persisting dirty
+  //                        content before navigate.
+  //   error              → save failed on the Close-Without-Review path; dialog
+  //                        shows the failure + Return to Editor.
+  //   reviewing-saving   → "Review Findings" chosen, editor is dirty; persisting
+  //                        before Spell Check runs.
+  //   reviewing-running  → spell-check-only POST + findings GET in flight.
+  //   reviewing-results  → done; the popup lists the typo findings inline. The
+  //                        side panel is NEVER touched — the main findings pool
+  //                        / chip counts / activeRightTab all stay as they were.
+  //   reviewing-error    → spell-check-only failed; popup shows the failure +
+  //                        Return to Editor.
+  //   idle               → nothing happening; the dialog is closed.
+  const [closeFlow, setCloseFlow] = useState<
+    | 'idle'
+    | 'confirm'
+    | 'saving'
+    | 'error'
+    | 'reviewing-saving'
+    | 'reviewing-running'
+    | 'reviewing-results'
+    | 'reviewing-error'
+  >('idle')
   const [closeFlowError, setCloseFlowError] = useState<string | null>(null)
+  // Typo findings rendered inside the popup during ``reviewing-results``.
+  // Lives separate from the page's ``findings`` state so the Review
+  // Findings action never contaminates the side panel.
+  const [closeFlowReviewResults, setCloseFlowReviewResults] = useState<Finding[]>([])
   // Prevents a double-click on the Close button from firing two save /
   // analyze round-trips. Mirrors the ``initJobInFlightFor`` sentinel
   // used by the mount-time analyze.
@@ -503,13 +533,29 @@ export function LanguageReviewPage() {
   // flicker and backend work. Keyed by fileId so navigating to a
   // different file still re-analyzes.
   const initJobInFlightFor = useRef<number | null>(null)
+  // Signal to abort the in-flight analyze/findings fetch so the
+  // Cancel button on the loading overlay actually stops the work
+  // instead of letting it finish silently in the background. Replaced
+  // on every ``initJob`` so a fresh click gets its own controller.
+  const initJobAbortRef = useRef<AbortController | null>(null)
+  // Error surface for the loading overlay — a hard failure in the
+  // mount-time analyze now renders an actionable panel (Retry / Back
+  // to Chapter) in place of a silent toast + empty spinner.
+  const [initJobError, setInitJobError] = useState<string | null>(null)
 
   // Initialize analysis job
   const initJob = useCallback(async () => {
     if (!parsedFileId) return
     if (initJobInFlightFor.current === parsedFileId) return
     initJobInFlightFor.current = parsedFileId
+
+    // Fresh abort controller per invocation. The Cancel button on
+    // the loading overlay calls ``abort()`` on this ref.
+    const controller = new AbortController()
+    initJobAbortRef.current = controller
+
     setLoading(true)
+    setInitJobError(null)
     setLoadingMessage('Checking Language Editing results…')
 
     // Cache lookups resolve in <~100ms; if the POST is still pending
@@ -536,11 +582,16 @@ export function LanguageReviewPage() {
         } catch (err: any) {
           console.error('Save failed before analyze:', err)
           toast.error('Failed to save editor changes. Analysis aborted — please save manually and retry.')
+          setInitJobError('Could not save your unsaved changes before analysis. Save manually from the toolbar and retry.')
           return
         }
       }
 
-      const res = await apiClient.post(`/files/${parsedFileId}/language-edit/analyze`)
+      const res = await apiClient.post(
+        `/files/${parsedFileId}/language-edit/analyze`,
+        undefined,
+        { signal: controller.signal },
+      )
       clearTimeout(analyzeFallbackTimer)
 
       // The analyze response carries ``cached: boolean``. A cache hit
@@ -560,7 +611,10 @@ export function LanguageReviewPage() {
 
       const jobId = res.data.job_id
       if (res.data.file_name) setFileName(res.data.file_name)
-      const findingsRes = await apiClient.get(`/language-edit/jobs/${jobId}/findings`)
+      const findingsRes = await apiClient.get(
+        `/language-edit/jobs/${jobId}/findings`,
+        { signal: controller.signal },
+      )
       setJob(findingsRes.data.job)
       const fetchedFindings: Finding[] = findingsRes.data.findings || []
       setFindings(fetchedFindings)
@@ -575,16 +629,53 @@ export function LanguageReviewPage() {
       }
       setEditedInputs(editsMap)
     } catch (err: any) {
+      // Cancel button fired ``controller.abort()`` — this is NOT an
+      // error, the user asked to stop. Clean up silently so no toast
+      // and no error panel appear; the Cancel handler itself drives
+      // the navigation.
+      const isAbort =
+        err?.name === 'CanceledError'
+        || err?.name === 'AbortError'
+        || err?.code === 'ERR_CANCELED'
+      if (isAbort) {
+        console.info('Language Edit analysis canceled by user.')
+        return
+      }
       console.error('Failed to run Language Edit analysis:', err)
-      toast.error(err?.response?.data?.detail || 'Failed to run Language Edit analysis.')
+      const detail =
+        err?.response?.data?.detail
+        || err?.message
+        || 'Failed to run Language Edit analysis.'
+      setInitJobError(detail)
+      toast.error(detail)
     } finally {
       clearTimeout(analyzeFallbackTimer)
       setLoading(false)
       // Clear the in-flight sentinel so a legitimate re-trigger (e.g.
       // user navigates away and back) can run again.
       initJobInFlightFor.current = null
+      if (initJobAbortRef.current === controller) {
+        initJobAbortRef.current = null
+      }
     }
   }, [parsedFileId])
+
+  // Cancel the in-flight mount-time analyze and navigate back to the
+  // parent context. Exposed to the loading overlay Cancel button.
+  // Preserves unsaved content: the handler never calls ``save()``, it
+  // only aborts the analyze POST / findings GET. The user is returned
+  // to the chapter screen; re-opening the file re-runs analyze.
+  const cancelInitJob = useCallback(() => {
+    initJobAbortRef.current?.abort()
+    initJobInFlightFor.current = null
+    setLoading(false)
+    setInitJobError(null)
+    navigate(
+      journal
+        ? journal.backHref
+        : uiPaths.chapterDetail(parsedProjectId, parsedChapterId),
+    )
+  }, [navigate, journal, parsedProjectId, parsedChapterId])
 
   // Auto-spell-check on Close ---------------------------------------
   //
@@ -660,12 +751,112 @@ export function LanguageReviewPage() {
   //     can finish their session even if the broker is down); a
   //     toast tells them the background check didn't start.
   //   * Duplicate clicks are swallowed via ``closeFlowInFlight``.
-  const handleCloseRequest = useCallback(async () => {
+  // Clicking the Back button opens the three-option confirmation
+  // dialog. The dialog itself does NO network work; each option has
+  // its own handler below. This replaces the earlier
+  // "save + enqueue + navigate immediately" auto-flow, which bypassed
+  // the confirmation entirely and made the editor feel like it
+  // exited unexpectedly.
+  const handleCloseRequest = useCallback(() => {
+    if (closeFlowInFlight.current) return
+    setCloseFlow('confirm')
+  }, [])
+
+  // Abort controller for the spell-check-only request chain. Owned
+  // by the close-flow popup and NOT shared with the mount-time
+  // ``initJob`` — the two paths must not cancel each other.
+  const reviewAbortRef = useRef<AbortController | null>(null)
+
+  // Review Findings — runs ONLY the pyspellchecker + MW pass (the
+  // same engine the Spell Check tab uses) and renders the resulting
+  // typo findings INSIDE THE CONFIRMATION POPUP. The page's side
+  // panel is never touched: ``findings``, ``activeRightTab``,
+  // ``selectedFindingId`` stay exactly as they were. The reviewer
+  // leaves the popup with Close Without Review (save + navigate)
+  // or Return to Editor (dismiss).
+  const handleCloseFlowReview = useCallback(async () => {
+    if (!parsedFileId) return
+    // Guard against a second click while we're already fetching —
+    // ``reviewAbortRef.current`` being non-null means the previous
+    // click is still running; don't start a parallel pass.
+    if (reviewAbortRef.current) return
+
+    const controller = new AbortController()
+    reviewAbortRef.current = controller
+    setCloseFlowError(null)
+
+    try {
+      if (editorRef.current?.getDirty?.()) {
+        setCloseFlow('reviewing-saving')
+        try {
+          await editorRef.current.save()
+        } catch (err: any) {
+          console.error('Save failed before spell-check-only:', err)
+          setCloseFlowError(
+            err?.response?.data?.detail
+              || err?.message
+              || 'Could not save your changes before Spell Check ran.',
+          )
+          setCloseFlow('reviewing-error')
+          return
+        }
+      }
+
+      setCloseFlow('reviewing-running')
+      const res = await apiClient.post(
+        `/files/${parsedFileId}/language-edit/spell-check-only`,
+        undefined,
+        { signal: controller.signal },
+      )
+      const jobId = res.data?.job_id
+      if (!jobId) throw new Error('Spell check did not return a job id.')
+
+      const findingsRes = await apiClient.get(
+        `/language-edit/jobs/${jobId}/findings`,
+        { signal: controller.signal },
+      )
+      const fetched: Finding[] = findingsRes.data.findings || []
+      // Belt-and-suspenders: the endpoint already emits only typo
+      // rows, but we filter here too so a future backend change
+      // can't accidentally leak other categories into the popup.
+      const typoOnly = fetched.filter((f) => f.category === 'typo')
+      setCloseFlowReviewResults(typoOnly)
+      setCloseFlow('reviewing-results')
+    } catch (err: any) {
+      const isAbort =
+        err?.name === 'CanceledError'
+        || err?.name === 'AbortError'
+        || err?.code === 'ERR_CANCELED'
+      if (isAbort) {
+        console.info('Spell-check-only canceled.')
+        setCloseFlow('idle')
+        return
+      }
+      console.error('Spell-check-only failed:', err)
+      setCloseFlowError(
+        err?.response?.data?.detail
+          || err?.message
+          || 'Could not run Spell Check.',
+      )
+      setCloseFlow('reviewing-error')
+    } finally {
+      if (reviewAbortRef.current === controller) {
+        reviewAbortRef.current = null
+      }
+    }
+  }, [parsedFileId])
+
+  // Close Without Review — persist the latest edits (cache keys on
+  // DOCX bytes; losing them would show stale findings next time) and
+  // navigate away WITHOUT running Spell Check. Save failure keeps the
+  // user on the editor with an error banner — their edits are never
+  // lost.
+  const handleCloseFlowSkipReview = useCallback(async () => {
     if (closeFlowInFlight.current) return
     closeFlowInFlight.current = true
 
-    const phaseTimings: Record<string, number> = {}
     const t0 = performance.now()
+    const phaseTimings: Record<string, number> = {}
     try {
       const dirty = !!editorRef.current?.getDirty?.()
       if (dirty) {
@@ -685,67 +876,36 @@ export function LanguageReviewPage() {
         }
         phaseTimings.save_ms = Math.round(performance.now() - tSave)
       }
-
-      // Enqueue the background spell check. Returns in a few hundred
-      // milliseconds regardless of document size — the long work
-      // happens in the Celery worker, and the overlay polls the
-      // status endpoint while the reviewer continues their session.
-      if (parsedFileId) {
-        setCloseFlow('enqueuing')
-        const tEnq = performance.now()
-        try {
-          const res = await apiClient.post(
-            `/files/${parsedFileId}/language-edit/enqueue-analyze`,
-          )
-          phaseTimings.enqueue_ms = Math.round(performance.now() - tEnq)
-          const data = res.data || {}
-          if (data.bg_token) {
-            addBackgroundJob({
-              bgToken: data.bg_token,
-              fileId: data.file_id,
-              projectId: data.project_id ?? null,
-              chapterId: data.chapter_id ?? null,
-              fileName: data.file_name,
-              status: data.status ?? 'queued',
-              queuedAt: data.queued_at ?? new Date().toISOString(),
-            })
-          }
-        } catch (enqErr: any) {
-          // Enqueue failed (broker down, 503, etc.) — not fatal for
-          // the close flow per requirement "Do not block file
-          // closing because the spelling API is unavailable".
-          console.error('Enqueue background spell check failed:', enqErr)
-          toast.warning(
-            'Spell check could not be queued — your file has been closed. You can re-open it to run a manual analysis.',
-          )
-        }
-      }
-
       setCloseFlow('idle')
       navigateAwayFromEditor()
     } finally {
       closeFlowInFlight.current = false
       phaseTimings.total_ms = Math.round(performance.now() - t0)
-      // One line per close attempt. ``save_ms`` and ``enqueue_ms``
-      // are the two possible attribution candidates. Total should
-      // now be a few seconds on a dirty Jensen chapter (save is the
-      // dominant cost), down from "several minutes" under the
-      // blocking flow.
       console.info('[close-flow] timings', phaseTimings)
     }
-  }, [parsedFileId, addBackgroundJob, navigateAwayFromEditor])
+  }, [navigateAwayFromEditor])
 
   const returnToEditorFromCloseFlow = useCallback(() => {
+    // Abort the spell-check-only request if one is in flight — the
+    // reviewer asked to go back to the editor, no point finishing a
+    // request whose results we won't show.
+    reviewAbortRef.current?.abort()
+    reviewAbortRef.current = null
     setCloseFlow('idle')
     setCloseFlowError(null)
     setCloseFlowElapsedMs(null)
+    setCloseFlowReviewResults([])
   }, [])
 
   // Drive the elapsed-time copy on the loading modal. Mounts a 1-Hz
-  // interval only while the save is actively running. Enqueue is
-  // typically <500 ms so it doesn't need a ticker.
+  // interval only during the actively-running phases so a long spell
+  // check (cache-miss cold run) never feels like a hang.
   useEffect(() => {
-    if (closeFlow !== 'saving') {
+    const isRunning =
+      closeFlow === 'saving'
+      || closeFlow === 'reviewing-saving'
+      || closeFlow === 'reviewing-running'
+    if (!isRunning) {
       setCloseFlowElapsedMs(null)
       return
     }
@@ -777,6 +937,28 @@ export function LanguageReviewPage() {
     initJob()
     loadRulesConfig()
   }, [initJob, loadRulesConfig])
+
+  // ``?tab=typo`` deep link — the background-spell-check overlay's
+  // Review Findings action navigates here with this query string. Set
+  // it on mount so the user lands directly on the Spell Check chip
+  // instead of the default "All" view. Only honoured once on initial
+  // mount so a user's manual chip click isn't overwritten by a stale
+  // URL param.
+  const _tabQueryHandled = useRef(false)
+  useEffect(() => {
+    if (_tabQueryHandled.current) return
+    const tab = searchParams.get('tab')
+    if (!tab) return
+    const ALLOWED = new Set([
+      'all', 'grammar', 'spelling', 'sentence', 'bias', 'typo',
+      'hyphenation', 'abbreviations', 'medical_terms', 'comments',
+      'rules', 'ignored',
+    ])
+    if (ALLOWED.has(tab)) {
+      setActiveRightTab(tab as any)
+      _tabQueryHandled.current = true
+    }
+  }, [searchParams])
 
   // Scroll active finding card into view when selectedFindingId changes
   useEffect(() => {
@@ -3123,7 +3305,7 @@ export function LanguageReviewPage() {
           <button
             onClick={handleCloseRequest}
             data-testid="language-review-close-button"
-            disabled={closeFlow === 'saving' || closeFlow === 'enqueuing'}
+            disabled={closeFlow === 'saving' || closeFlow === 'reviewing-saving'}
             className="p-2 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
             title={journal ? journal.backLabel : 'Back to Chapter'}
           >
@@ -3355,7 +3537,14 @@ export function LanguageReviewPage() {
                 // the user may lose nothing visible by returning
                 // during analyze / results / error, so the backdrop
                 // acts as "Return to editor" there.
-                if (e.target === e.currentTarget && closeFlow !== 'saving') {
+                // Only block cancel-via-backdrop during an in-flight
+                // save (the user would lose the save ack). During all
+                // other states the backdrop acts as "Return to editor".
+                if (
+                  e.target === e.currentTarget
+                  && closeFlow !== 'saving'
+                  && closeFlow !== 'reviewing-saving'
+                ) {
                   returnToEditorFromCloseFlow()
                 }
               }}
@@ -3364,37 +3553,64 @@ export function LanguageReviewPage() {
               aria-label="Spell Check on close"
               data-testid="close-flow-modal"
             >
-              <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col">
-                {/* Header strip — colour follows the current state. The
-                    normal close path is saving → enqueuing (<1s) →
-                    navigate-away, so this modal is only visible for a
-                    few seconds (save phase) or on save/enqueue errors.
-                    Longer-running analysis is now tracked by the
-                    background notification overlay instead. */}
+              <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[85vh]">
+                {/* Header. Icon + title track the current state. */}
                 <div
                   className={`px-5 py-3.5 border-b flex items-center gap-2 ${
-                    closeFlow === 'error'
+                    closeFlow === 'error' || closeFlow === 'reviewing-error'
                       ? 'bg-gradient-to-r from-rose-50 to-amber-50 border-rose-200'
-                      : 'bg-gradient-to-r from-slate-50 to-sky-50 border-slate-200'
+                      : closeFlow === 'reviewing-results'
+                        ? 'bg-gradient-to-r from-emerald-50 to-sky-50 border-emerald-200'
+                        : 'bg-gradient-to-r from-slate-50 to-sky-50 border-slate-200'
                   }`}
                 >
-                  {closeFlow === 'error' ? (
+                  {closeFlow === 'error' || closeFlow === 'reviewing-error' ? (
                     <AlertTriangle className="w-4 h-4 text-rose-600" />
-                  ) : (
+                  ) : closeFlow === 'reviewing-results' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  ) : (closeFlow === 'saving' || closeFlow === 'reviewing-saving' || closeFlow === 'reviewing-running') ? (
                     <Loader2 className="w-4 h-4 text-sky-600 animate-spin" />
+                  ) : (
+                    <FileText className="w-4 h-4 text-sky-600" />
                   )}
-                  <h2 className="text-sm font-bold text-slate-900">
+                  <h2 className="text-sm font-bold text-slate-900" data-testid="close-flow-title">
+                    {closeFlow === 'confirm' && 'Close Language Editor'}
                     {closeFlow === 'saving' && 'Saving your changes…'}
-                    {closeFlow === 'enqueuing' && 'Queuing Spell Check…'}
                     {closeFlow === 'error' && 'Could not save your changes'}
+                    {closeFlow === 'reviewing-saving' && 'Saving your changes…'}
+                    {closeFlow === 'reviewing-running' && 'Running Spell Check…'}
+                    {closeFlow === 'reviewing-results' && (
+                      `Spell Check Completed — ${closeFlowReviewResults.length} ${
+                        closeFlowReviewResults.length === 1 ? 'finding' : 'findings'
+                      }`
+                    )}
+                    {closeFlow === 'reviewing-error' && 'Spell Check failed'}
                   </h2>
                 </div>
 
-                <div className="px-5 py-4 text-sm text-slate-700">
-                  {closeFlow === 'saving' && (
+                <div className="px-5 py-4 text-sm text-slate-700 overflow-y-auto">
+                  {closeFlow === 'confirm' && (
+                    <p>
+                      How would you like to close this file? Review Findings runs Spell Check and shows the results here, in this dialog, without touching the side panel. Close Without Review saves your edits and returns to the chapter without running Spell Check.
+                    </p>
+                  )}
+                  {(closeFlow === 'saving' || closeFlow === 'reviewing-saving') && (
+                    <>
+                      <p>Persisting your latest edits so Spell Check analyses the saved content.</p>
+                      {closeFlowElapsedMs !== null && (
+                        <p
+                          data-testid="close-flow-elapsed"
+                          className="mt-2 text-[11px] font-mono text-slate-500"
+                        >
+                          Elapsed: {(closeFlowElapsedMs / 1000).toFixed(0)}s
+                        </p>
+                      )}
+                    </>
+                  )}
+                  {closeFlow === 'reviewing-running' && (
                     <>
                       <p>
-                        Persisting your latest edits before closing so the background Spell Check analyses the saved content.
+                        Checking spelling across the document. The engine is the same one the Spell Check tab uses, and prior results for this document are reused when the content hasn't changed.
                       </p>
                       {closeFlowElapsedMs !== null && (
                         <p
@@ -3406,15 +3622,64 @@ export function LanguageReviewPage() {
                       )}
                     </>
                   )}
-                  {closeFlow === 'enqueuing' && (
-                    <p>
-                      Queuing the background Spell Check — you'll be closing in a moment.
-                    </p>
+                  {closeFlow === 'reviewing-results' && (
+                    closeFlowReviewResults.length === 0 ? (
+                      <div
+                        data-testid="close-flow-no-findings"
+                        className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-3 py-2"
+                      >
+                        No spelling issues found in the current content.
+                      </div>
+                    ) : (
+                      <ul
+                        data-testid="close-flow-findings-list"
+                        className="divide-y divide-slate-100 border border-slate-200 rounded overflow-hidden"
+                      >
+                        {closeFlowReviewResults.map((f) => (
+                          <li
+                            key={f.id}
+                            data-testid="close-flow-finding-item"
+                            className="px-3 py-2 flex items-start gap-3 text-xs"
+                          >
+                            <span className="min-w-[1.5rem] text-slate-400 font-mono shrink-0 pt-0.5">
+                              ¶{f.para_index + 1}
+                            </span>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex flex-wrap items-baseline gap-x-2">
+                                <span className="font-semibold text-rose-600 line-through">
+                                  {f.original_text}
+                                </span>
+                                {f.suggestion && f.suggestion !== f.original_text && (
+                                  <>
+                                    <span className="text-slate-400">→</span>
+                                    <span className="font-semibold text-emerald-700">
+                                      {f.suggestion}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              {f.alt_suggestions && f.alt_suggestions.length > 0 && (
+                                <div className="mt-0.5 text-[10.5px] text-slate-500">
+                                  alt: {f.alt_suggestions.slice(0, 3).join(', ')}
+                                </div>
+                              )}
+                              {f.message && (
+                                <div className="mt-0.5 text-[10.5px] text-slate-500 leading-snug">
+                                  {f.message}
+                                </div>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )
                   )}
-                  {closeFlow === 'error' && (
+                  {(closeFlow === 'error' || closeFlow === 'reviewing-error') && (
                     <div className="space-y-2">
                       <p className="text-sm">
-                        Your edits are still in the editor. Try Save from the toolbar, then close again.
+                        {closeFlow === 'reviewing-error'
+                          ? 'Spell Check did not finish, but your edits are safe.'
+                          : 'Your edits are still in the editor. Try Save from the toolbar, then close again.'}
                       </p>
                       {closeFlowError && (
                         <p className="text-xs font-mono text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-1">
@@ -3426,11 +3691,69 @@ export function LanguageReviewPage() {
                 </div>
 
                 <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
-                  {closeFlow === 'error' && (
+                  {closeFlow === 'confirm' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={returnToEditorFromCloseFlow}
+                        data-testid="close-flow-cancel"
+                        className="px-3 py-1.5 text-xs font-semibold text-slate-700 rounded border border-slate-300 bg-white hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCloseFlowSkipReview}
+                        data-testid="close-flow-close-without-review"
+                        className="px-3 py-1.5 text-xs font-semibold text-slate-700 rounded border border-slate-300 bg-white hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        Close Without Review
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCloseFlowReview}
+                        data-testid="close-flow-review"
+                        className="px-3 py-1.5 text-xs font-semibold text-white rounded border border-sky-500 bg-sky-600 hover:bg-sky-700 transition-colors cursor-pointer"
+                      >
+                        Review Findings
+                      </button>
+                    </>
+                  )}
+                  {closeFlow === 'reviewing-running' && (
                     <button
                       type="button"
                       onClick={returnToEditorFromCloseFlow}
-                      data-testid="close-flow-cancel"
+                      data-testid="close-flow-cancel-review"
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 rounded border border-slate-300 bg-white hover:bg-slate-100 transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  {closeFlow === 'reviewing-results' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={returnToEditorFromCloseFlow}
+                        data-testid="close-flow-return"
+                        className="px-3 py-1.5 text-xs font-semibold text-slate-700 rounded border border-slate-300 bg-white hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        Return to Editor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCloseFlowSkipReview}
+                        data-testid="close-flow-close-after-review"
+                        className="px-3 py-1.5 text-xs font-semibold text-white rounded border border-slate-500 bg-slate-600 hover:bg-slate-700 transition-colors cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </>
+                  )}
+                  {(closeFlow === 'error' || closeFlow === 'reviewing-error') && (
+                    <button
+                      type="button"
+                      onClick={returnToEditorFromCloseFlow}
+                      data-testid="close-flow-return"
                       className="px-3 py-1.5 text-xs font-semibold text-slate-700 rounded border border-slate-300 bg-white hover:bg-slate-100 transition-colors cursor-pointer"
                     >
                       Return to Editor
@@ -3757,6 +4080,35 @@ export function LanguageReviewPage() {
                   >
                     <Loader2 className="animate-spin text-violet-600" size={20} />
                     <span className="font-medium">{loadingMessage}</span>
+                  </div>
+                ) : initJobError ? (
+                  <div
+                    data-testid="findings-error"
+                    className="py-12 flex flex-col items-center gap-3 text-center text-slate-600 text-xs"
+                  >
+                    <AlertTriangle className="text-rose-500" size={22} />
+                    <div className="text-sm font-bold text-slate-800">
+                      Could not load findings
+                    </div>
+                    <div className="max-w-xs leading-relaxed text-slate-500">
+                      {initJobError}
+                    </div>
+                    <div className="mt-2 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => { setInitJobError(null); initJob() }}
+                        className="px-3 py-1 text-[11px] font-semibold text-white bg-sky-600 hover:bg-sky-700 border border-sky-500 rounded transition-colors cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelInitJob}
+                        className="px-3 py-1 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded transition-colors cursor-pointer"
+                      >
+                        Back to Chapter
+                      </button>
+                    </div>
                   </div>
                 ) : activeCategoryFindings.length === 0 ? (
                   <div className="py-12 text-center text-slate-400 text-xs">

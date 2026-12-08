@@ -1361,6 +1361,21 @@ def save_xhtml_delta_and_convert(
 
     Returns: {"status": str, "file_id": int}
     """
+    # ── SAVE PROFILE ─────────────────────────────────────────────────
+    # Emit a structured log line per phase so a slow save shows up as
+    # one bucket in ``docker compose logs backend | grep save.profile``.
+    # Grep key: ``save.profile file=<id> phase=<name> ms=<int>``.
+    import time as _time
+    _save_t0 = _time.perf_counter()
+    _phase_log: list[tuple[str, int]] = []
+
+    def _phase(name: str, started_at: float) -> None:
+        dt_ms = int((_time.perf_counter() - started_at) * 1000)
+        _phase_log.append((name, dt_ms))
+        logger.info("save.profile file=%s phase=%s ms=%d", file_id, name, dt_ms)
+
+    _t = _time.perf_counter()
+
     resolved = resolve_processed_target(db, file_id=file_id)
     file_record = resolved["file_record"]
     processed_path = resolved["processed_path"]
@@ -1370,12 +1385,25 @@ def save_xhtml_delta_and_convert(
     if not os.path.exists(source_path):
         raise HTTPException(status_code=404, detail="Processed DOCX file not found")
 
+    try:
+        _docx_bytes = os.path.getsize(source_path)
+    except OSError:
+        _docx_bytes = -1
+    logger.info(
+        "save.profile file=%s phase=begin payload_bytes=%d docx_bytes=%d",
+        file_id, len(html_content or ""), _docx_bytes,
+    )
+    _phase("resolve_target", _t)
+
     # Get user id for archiving
+    _t = _time.perf_counter()
     from app.domains.auth.models import User
     user_record = db.query(User).filter(User.username == username).first()
     user_id = user_record.id if user_record else None
+    _phase("lookup_user", _t)
 
     # 1. Archive the existing/old file before modifying it on disk
+    _t = _time.perf_counter()
     from app.domains.files import version_service
     base_path = os.path.dirname(source_path)
     try:
@@ -1388,12 +1416,14 @@ def save_xhtml_delta_and_convert(
     except Exception as e:
         logger.error(f"Failed to archive existing file: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to archive the file: {str(e)}")
+    _phase("archive_existing_file", _t)
 
     xhtml_path = _get_xhtml_path(source_path)
 
     try:
         os.makedirs(os.path.dirname(xhtml_path), exist_ok=True)
         # Ensure docx-styles block is preserved in cached XHTML so style colors are never lost across saves
+        _t = _time.perf_counter()
         cached_html = html_content
         if '<style class="docx-styles"' not in cached_html:
             try:
@@ -1406,21 +1436,34 @@ def save_xhtml_delta_and_convert(
                     cached_html = f"{style_block}{cached_html}"
             except Exception as se:
                 logger.warning(f"Could not inject docx-styles into saved XHTML cache: {se}")
+        _phase("inject_docx_styles", _t)
 
+        _t = _time.perf_counter()
         with open(xhtml_path, "w", encoding="utf-8") as f:
             f.write(cached_html)
+        _phase("write_xhtml_cache", _t)
 
         # Every CMS comment (Word originals, page comments, replies, deleted ones):
         # the engine writes comments.xml / commentsExtended.xml / people.xml from
         # them and keeps each comment's Word id stable across saves.
+        _t = _time.perf_counter()
+        _comment_records = comment_records_for_save(db, file_id)
+        _phase("fetch_comment_records", _t)
+
+        _t = _time.perf_counter()
         engine = XhtmlToDocxDeltaEngine()
         engine.convert(
             xhtml_path,
             source_path,
             username=username,
-            comment_records=comment_records_for_save(db, file_id),
+            comment_records=_comment_records,
         )
+        _phase("xhtml_to_docx_delta_engine", _t)
+
+        _t = _time.perf_counter()
         persist_comment_ids(db, file_id, getattr(engine, "comment_assignments", {}) or {})
+        _phase("persist_comment_ids", _t)
+
         logger.info(f"Delta-patched DOCX version {file_record.version + 1} in-place: {source_path}")
 
         # Update the mtime of xhtml_path to match or be newer than source_path's mtime to ensure cache hit on reload
@@ -1431,12 +1474,15 @@ def save_xhtml_delta_and_convert(
             logger.warning(f"Failed to update XHTML cache mtime: {utime_err}")
 
         # 3. Update the existing file record version and timestamp in-place
+        _t = _time.perf_counter()
         from app.utils.timezone import now_ist_naive
         file_record.version += 1
         file_record.uploaded_at = now_ist_naive()
         db.commit()
+        _phase("db_commit_version_bump", _t)
 
         # Invalidate cache for the file
+        _t = _time.perf_counter()
         from app.domains.processing.technical_editor_service import RESULTS_DIR
         cache_path = RESULTS_DIR / f"{file_id}_scan.json"
         if cache_path.exists():
@@ -1444,6 +1490,14 @@ def save_xhtml_delta_and_convert(
                 cache_path.unlink()
             except Exception:
                 pass
+        _phase("cache_invalidate", _t)
+
+        _total_ms = int((_time.perf_counter() - _save_t0) * 1000)
+        logger.info(
+            "save.profile file=%s phase=total ms=%d breakdown=%s",
+            file_id, _total_ms,
+            ",".join(f"{n}:{ms}" for n, ms in _phase_log),
+        )
 
         return {"status": "ok", "file_id": file_record.id,
                 "note_events": getattr(engine, "note_events", []) or []}
