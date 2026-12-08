@@ -887,6 +887,48 @@ export function LanguageReviewPage() {
     }
   }, [navigateAwayFromEditor])
 
+  // F7 keyboard shortcut — triggers the same Spell Check flow as the
+  // close dialog's Review Findings button. Works on Windows and
+  // macOS: ``e.code === "F7"`` matches the physical function key
+  // regardless of layout; Mac users whose keyboard settings require
+  // Fn+F7 to generate the F7 code will have their OS translate the
+  // combo before the browser sees it, so no special handling is
+  // needed here. Modifier-free only — F7 by itself.
+  //
+  // Duplicate-trigger protection:
+  //   * Ignored while the modal is already running a spell check
+  //     (``reviewing-saving`` / ``reviewing-running``).
+  //   * ``handleCloseFlowReview`` has its own ``reviewAbortRef``
+  //     guard, so even racing keydowns through the state check
+  //     collapse to a single network request.
+  useEffect(() => {
+    if (!parsedFileId) return
+    const handler = (e: KeyboardEvent) => {
+      // Match the physical F7 key (``e.code``) and the logical key
+      // (``e.key``) so both standard and media-key-remapped Macs
+      // work. Reject any modifier combination so this doesn't
+      // collide with browser / OS shortcuts (Shift+F7, Ctrl+F7,
+      // etc.) that users may have bound separately.
+      if (e.code !== 'F7' && e.key !== 'F7') return
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+      if (
+        closeFlow === 'reviewing-saving'
+        || closeFlow === 'reviewing-running'
+      ) {
+        e.preventDefault()
+        return
+      }
+      e.preventDefault()
+      e.stopPropagation()
+      handleCloseFlowReview()
+    }
+    // ``capture: true`` so we see the event before TipTap / anything
+    // else can swallow it. Removed on unmount so navigation away
+    // doesn't leak the listener.
+    window.addEventListener('keydown', handler, true)
+    return () => window.removeEventListener('keydown', handler, true)
+  }, [parsedFileId, closeFlow, handleCloseFlowReview])
+
   const returnToEditorFromCloseFlow = useCallback(() => {
     // Abort the spell-check-only request if one is in flight — the
     // reviewer asked to go back to the editor, no point finishing a
