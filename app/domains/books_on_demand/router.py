@@ -49,6 +49,7 @@ from app.domains.books_on_demand.config import (
     BOD_ROLE_STAGE_ACCESS,
     BOD_AUTO_QUERY_STAGE,
     BOD_AUTO_QUERY_TYPE,
+    BOD_QUERY_CATALOG,
 )
 
 router = APIRouter()
@@ -456,6 +457,7 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "reopen_history": job.reopen_history or [],
         "file_history": job.file_history or [],
         "hold_support_history": job.hold_support_history or [],
+        "query_catalog": BOD_QUERY_CATALOG,
         "epubcheck_report_filepath": job.epubcheck_report_filepath,
         "epubcheck_report_filename": os.path.basename(job.epubcheck_report_filepath) if job.epubcheck_report_filepath else None,
         "css_report_filepath": (resolved_css := _resolve_bod_css_report_path(job, None, settings, sync_to_bod=False)),
@@ -1262,28 +1264,34 @@ def update_job_hold_support(
 def resolve_job_query(
     job_id: int,
     record_id: str,
-    description: str = Form(...),
+    description: str = Form(""),
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_from_cookie)
 ):
-    """Resolve one auto-raised BOD query (Job Analysis defaults). Other queries and the job status are untouched."""
+    """Resolve one auto-raised BOD query (Job Analysis defaults). Other queries and the job status are untouched.
+    Resolution notes are optional; without them the query is recorded as resolved with no notes."""
     job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    desc = (description or "").strip()
-    if not desc:
-        raise HTTPException(status_code=400, detail="Resolution notes are required.")
+    raw_reply = (description or "").strip()
 
     hold_history = list(job.hold_support_history or [])
+    # Default queries, whether still open or already sent to the customer (sent ones are type Hold)
     record = next(
-        (r for r in hold_history if r.get("id") == record_id and r.get("type") == BOD_AUTO_QUERY_TYPE),
+        (
+            r for r in hold_history
+            if r.get("id") == record_id and r.get("query_key") and r.get("type") in (BOD_AUTO_QUERY_TYPE, "Hold")
+        ),
         None,
     )
     if not record:
         raise HTTPException(status_code=404, detail="Query not found")
     if record.get("status") != "Open":
         raise HTTPException(status_code=400, detail="Query is already resolved")
+    if record.get("sent_to_customer") and not raw_reply:
+        raise HTTPException(status_code=400, detail="Enter the customer's reply before resolving this query.")
+    desc = raw_reply or "Resolved (no notes)"
 
     fn = (getattr(current_user, "first_name", None) or "").strip()
     ln = (getattr(current_user, "last_name", None) or "").strip()
@@ -1297,6 +1305,55 @@ def resolve_job_query(
     record["resolution_notes"] = desc
     record["resolved_by"] = full_name
     record["resolved_at"] = now_iso
+
+    job.hold_support_history = hold_history
+    flag_modified(job, "hold_support_history")
+    db.commit()
+    db.refresh(job)
+
+    return {
+        "status": "success",
+        "job_id": job.id,
+        "record_id": record_id,
+        "hold_support_history": job.hold_support_history,
+    }
+
+
+@router.put("/jobs/{job_id}/queries/{record_id}/unresolve")
+def unresolve_job_query(
+    job_id: int,
+    record_id: str,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Set a resolved default query back to unresolved. A query sent to the customer stays sent."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    hold_history = list(job.hold_support_history or [])
+    record = next(
+        (r for r in hold_history if r.get("id") == record_id and r.get("query_key")),
+        None,
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Query not found")
+    if record.get("status") != "Resolved":
+        raise HTTPException(status_code=400, detail="Query is not resolved")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    record["status"] = "Open"
+    record["unresolved_by"] = full_name
+    record["unresolved_at"] = datetime.now(timezone.utc).isoformat()
+    record["resolution_notes"] = None
+    record["resolved_by"] = None
+    record["resolved_at"] = None
 
     job.hold_support_history = hold_history
     flag_modified(job, "hold_support_history")
@@ -1434,7 +1491,8 @@ def email_customer_queries(
         raise HTTPException(status_code=404, detail="Job not found")
 
     queries = [
-        r for r in (job.hold_support_history or [])
+        {"query_reason": r.get("query_reason"), "finding": r.get("customer_question")}
+        for r in (job.hold_support_history or [])
         if r.get("sent_to_customer") and r.get("status") == "Open"
     ]
     if not queries:
@@ -1445,6 +1503,42 @@ def email_customer_queries(
         raise HTTPException(status_code=502, detail="Email could not be sent. Check the SMTP settings and try again.")
 
     return {"status": "success", "emailed_to": customer_email, "query_count": len(queries)}
+
+
+@router.put("/jobs/{job_id}/queries/{record_id}/finding")
+def save_query_finding(
+    job_id: int,
+    record_id: str,
+    finding: str = Form(...),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Save the team's finding for one open query. The finding is what gets sent to the customer."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    text = (finding or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Finding is required.")
+
+    hold_history = list(job.hold_support_history or [])
+    record = next(
+        (r for r in hold_history if r.get("id") == record_id and r.get("type") == BOD_AUTO_QUERY_TYPE),
+        None,
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Query not found")
+    if record.get("status") != "Open" or record.get("sent_to_customer"):
+        raise HTTPException(status_code=400, detail="Finding can only be changed on an open query that has not been sent")
+
+    record["finding"] = text
+    record["finding_saved_at"] = datetime.now(timezone.utc).isoformat()
+    job.hold_support_history = hold_history
+    flag_modified(job, "hold_support_history")
+    db.commit()
+    db.refresh(job)
+    return {"status": "success", "job_id": job.id, "hold_support_history": job.hold_support_history}
 
 
 @router.put("/jobs/{job_id}/queries/{record_id}/ask-customer")
@@ -1473,6 +1567,9 @@ def ask_customer_about_query(
         raise HTTPException(status_code=400, detail="Query is already resolved")
     if record.get("sent_to_customer"):
         raise HTTPException(status_code=400, detail="Query has already been sent to the customer")
+    finding = (record.get("finding") or "").strip()
+    if not finding:
+        raise HTTPException(status_code=400, detail="Save your finding for this query before asking the customer.")
 
     fn = (getattr(current_user, "first_name", None) or "").strip()
     ln = (getattr(current_user, "last_name", None) or "").strip()
@@ -1486,6 +1583,7 @@ def ask_customer_about_query(
 
     # Convert the query into a Hold ticket in place
     record["type"] = "Hold"
+    record["customer_question"] = finding
     record["sent_to_customer"] = True
     record["sent_to_customer_at"] = now_iso
     record["customer_ticket_id"] = None

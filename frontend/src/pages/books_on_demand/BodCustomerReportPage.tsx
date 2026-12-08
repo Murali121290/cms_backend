@@ -2127,7 +2127,12 @@ export function BodCustomerReportPage() {
                       </div>
 
                       <div className="text-xs text-text whitespace-pre-wrap bg-card p-3 rounded border border-border/60 leading-relaxed">
-                        {ticket.query_reason || 'Waiting for customer clarification.'}
+                        <div>{ticket.query_reason || 'Waiting for customer clarification.'}</div>
+                        {ticket.customer_question && (
+                          <div className="mt-2 pt-2 border-t border-sky-200 dark:border-sky-800">
+                            <strong className="text-sky-800 dark:text-sky-300">Query:</strong> {ticket.customer_question}
+                          </div>
+                        )}
                       </div>
 
                       {ticket.attachments && ticket.attachments.length > 0 && (

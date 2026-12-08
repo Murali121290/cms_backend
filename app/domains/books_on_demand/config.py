@@ -191,3 +191,64 @@ BOD_PRODUCTION_STAGE = "Production"
 BOD_PRODUCTION_CONDITIONAL_QUERIES: list[tuple[str, str, str]] = [
     ("Q1", "Cover image is missing. Please check the cover file is available.", "cover"),
 ]
+
+# Query catalog: the title shown in the team's query list, and the default message sent to the customer
+# when the query is raised (the team can edit it before Ask Customer). Keyed by query ID.
+BOD_QUERY_CATALOG: dict[str, dict[str, str]] = {
+    "Q1": {
+        "title": "Cover Image",
+        "customer_message": "Please provide the cover image for this title.",
+    },
+    "Q2": {
+        "title": "PDF File Integrity",
+        "customer_message": "Please review the PDF file and confirm whether it is opening correctly at your end.",
+    },
+    "Q4": {
+        "title": "Language Details",
+        "customer_message": "Please confirm the language of this title.",
+    },
+    "Q5": {
+        "title": "eISBN Details",
+        "customer_message": "Please confirm the eISBN for this title.",
+    },
+    "Q6": {
+        "title": "Book Title",
+        "customer_message": "Please confirm the book title.",
+    },
+    "Q7": {
+        "title": "PDF Text Verification",
+        "customer_message": "Please confirm whether the PDF is intended to be image-based or if a text-based PDF can be provided.",
+    },
+    "Q8": {
+        "title": "Programming Code in EPUB",
+        "customer_message": "Please confirm whether the identified programming code requires any special handling during EPUB conversion.",
+    },
+    "Q9": {
+        "title": "Interactive Content",
+        "customer_message": "Please confirm whether this title contains interactive content that should be included in the EPUB.",
+    },
+    "Q10": {
+        "title": "Sheet Notes",
+        "customer_message": "Please confirm whether the sheet notes should be included in the EPUB.",
+    },
+    "Q11": {
+        "title": "Image-Based Content",
+        "customer_message": "Please confirm whether this title is intended to be image-based or heavily illustrated, which may not be suitable for e-book production.",
+    },
+    "Q12": {
+        "title": "Text Extraction",
+        "customer_message": "Please confirm whether a new input file can be provided, or whether an e-book should not be produced.",
+    },
+    "Q13": {
+        "title": "Print-Only References",
+        "customer_message": "Please confirm whether references to print-only material (such as CDs) can be removed from the EPUB.",
+    },
+    "Q14": {
+        "title": "Formulas",
+        "customer_message": "Please confirm whether the mathematical or structural formulas require special handling in the EPUB.",
+    },
+    "Q15": {
+        "title": "Complex Tables",
+        "customer_message": "Please confirm whether tables with more than 5 columns can be reformatted for the EPUB.",
+    },
+}

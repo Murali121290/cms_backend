@@ -774,28 +774,45 @@ def send_bod_csv_fetch_acknowledgement_email(
 
 
 def send_bod_customer_queries_email(customer_email: str, project_name: str, queries: list[dict]) -> bool:
-    """Email the customer the queries the team has raised for a BOD job. Returns True if the send succeeded."""
+    """
+    Email the customer the queries for a BOD job. Each item has 'query_reason' (the check) and 'finding'
+    (the team's finding). Returns True if the send succeeded.
+    """
     subject = f"Books on Demand - Queries for your review [{project_name}]"
-    lines = [f"{idx}. {q.get('query_reason') or ''}" for idx, q in enumerate(queries, start=1)]
+    blocks = []
+    for idx, q in enumerate(queries, start=1):
+        query_text = str(q.get("query_reason") or "")
+        finding = str(q.get("finding") or "").strip()
+        block = f"{idx}. {query_text}"
+        if finding:
+            block += f"\n   Query: {finding}"
+        blocks.append(block)
     text_body = (
         "Hello,\n\n"
-        "Please review the following queries for your Books on Demand project and reply to each.\n\n"
+        "Please review the following queries for your Books on Demand project and reply to each one in Inkflow.\n\n"
         f"Project: {project_name}\n\n"
-        + "\n\n".join(lines)
+        + "\n\n".join(blocks)
         + "\n\nBest regards,\nS4Carlisle Inkflow Automated System\n"
     )
-    items_html = "".join(
-        '<li style="margin-bottom: 10px;">' + str(q.get("query_reason") or "").replace("<", "&lt;") + "</li>"
-        for q in queries
-    )
+
+    def _esc(value: str) -> str:
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    items_html = ""
+    for q in queries:
+        query_text = _esc(str(q.get("query_reason") or ""))
+        finding = _esc(str(q.get("finding") or "").strip())
+        finding_html = f'<div style="margin-top: 4px;"><strong>Query:</strong> {finding}</div>' if finding else ""
+        items_html += f'<li style="margin-bottom: 12px;"><div>{query_text}</div>{finding_html}</li>'
+
     html_body = f"""
     <html>
       <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 20px;">
         <h2 style="color: #2c3e50;">Queries for your review</h2>
         <p>Hello,</p>
-        <p>Please review the following queries for your Books on Demand project and reply to each.</p>
+        <p>Please review the following queries for your Books on Demand project and reply to each one in Inkflow.</p>
         <div style="background-color: #f8f9fa; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0;">
-            <p style="margin: 0 0 10px 0;"><strong>Project:</strong> {project_name}</p>
+            <p style="margin: 0 0 10px 0;"><strong>Project:</strong> {_esc(project_name)}</p>
             <ol style="margin: 0; padding-left: 20px;">{items_html}</ol>
         </div>
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
