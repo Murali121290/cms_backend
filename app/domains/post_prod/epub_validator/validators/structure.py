@@ -541,6 +541,8 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
     prev_chapter_file = None
     prev_chapter_num = None
     spine_set = set(spine_files)
+    # Front matter letters found in the book (letter -> [(filename, rel_path)]), checked for A, B, C... order below
+    fm_files_by_letter: dict[str, list[tuple[str, str]]] = {}
     for filename in ordered_filenames:
         # Ignore nav.xhtml as it is a structural navigation document
         if filename.lower() in ("nav.xhtml", "nav.html", "toc.xhtml"):
@@ -564,6 +566,7 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
             prefix_letter = fm_match.group(1)
             name_part = fm_match.group(2)
             name_part_lower = name_part.lower()
+            fm_files_by_letter.setdefault(prefix_letter, []).append((filename, rel_path))
 
             # Generic front matter files (e.g. fm, frontmatter) only need to start with an uppercase letter
             if name_part_lower in ("fm", "frontmatter", "front_matter", "front"):
@@ -701,5 +704,57 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
                 "snippet": f"Filename: {filename}",
                 "extract": f"Filename: {filename}",
             })
+
+    # Front matter letters must run in sequence from 'A' with no gaps or repeats (A_, B_, C_, D_, E_ ...).
+    # Each issue is attached to the file that breaks the sequence, so it shows on that file's validation view.
+    if fm_files_by_letter:
+        max_letter = max(fm_files_by_letter.keys())
+        prev_letter_file = None
+        for code in range(ord("A"), ord(max_letter) + 1):
+            letter = chr(code)
+            files_for_letter = fm_files_by_letter.get(letter, [])
+            if not files_for_letter:
+                next_entry = next(
+                    (fm_files_by_letter[chr(c)][0] for c in range(code + 1, ord(max_letter) + 1)
+                     if chr(c) in fm_files_by_letter),
+                    None,
+                )
+                if prev_letter_file is None:
+                    message = (
+                        f"Front matter sequence must start with 'A_': 'A' is missing, but later files "
+                        f"use letters up to '{max_letter}'. Add a file named 'A_<name>.xhtml' or rename the file that should be 'A'."
+                    )
+                else:
+                    message = (
+                        f"Front matter sequence broken: '{letter}' is missing. "
+                        f"'{prev_letter_file}' is followed by '{next_entry[0]}'. "
+                        f"Add a file named '{letter}_<name>.xhtml' or rename the file that should be '{letter}'."
+                    )
+                attach_fn, attach_rel = next_entry
+                issues.append({
+                    "rule_name": "HTML file naming convention",
+                    "type": "front_matter_letter_missing",
+                    "message": message,
+                    "category": "Error",
+                    "file_path": attach_rel,
+                    "line_number": 1,
+                    "snippet": f"Filename: {attach_fn}, missing front matter letter: {letter}",
+                    "extract": f"Filename: {attach_fn}, missing front matter letter: {letter}",
+                })
+                continue
+            if len(files_for_letter) > 1:
+                dup_fn, dup_rel = files_for_letter[1]
+                names = ", ".join(f"'{fn}'" for fn, _ in files_for_letter)
+                issues.append({
+                    "rule_name": "HTML file naming convention",
+                    "type": "front_matter_letter_duplicate",
+                    "message": f"Front matter letter '{letter}' is used more than once: {names}. Each front matter letter must be used once.",
+                    "category": "Error",
+                    "file_path": dup_rel,
+                    "line_number": 1,
+                    "snippet": f"Filename: {dup_fn}",
+                    "extract": f"Filename: {dup_fn}",
+                })
+            prev_letter_file = files_for_letter[0][0]
 
     return {"issues_count": len(issues), "issues": issues}
