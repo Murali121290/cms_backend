@@ -442,6 +442,33 @@ async def render_pdf_page_endpoint(folder_name: str, page: int = Query(1)):
 class SaveMappingsRequest(BaseModel):
     mappings: dict
 
+def _customer_file_category(file_name: str, customer_cfg: dict, heuristics: list) -> str | None:
+    """
+    Customer-specific file classification (BOD). Returns a category, or None to fall back to the general rules.
+    - Front Matter: base name matches front_matter_pattern (e.g. "A_...").
+    - Chapters: base name matches chapter_pattern (e.g. "01_...").
+      If check_back_matter_for_numbered is set and the name contains a Back Matter keyword for the book's
+      language, it is Back Matter instead.
+    """
+    import re
+    cfg = (customer_cfg or {}).get("file_classification") or {}
+    base_name = os.path.basename(file_name or "")
+    if not cfg or not base_name:
+        return None
+    front = cfg.get("front_matter_pattern")
+    chapter = cfg.get("chapter_pattern")
+    if front and re.match(front, base_name):
+        return "Front Matter"
+    if chapter and re.match(chapter, base_name):
+        if cfg.get("check_back_matter_for_numbered"):
+            lowered = base_name.lower()
+            for heuristic in heuristics:
+                if heuristic.get("category") == "Back Matter" and any(p in lowered for p in heuristic.get("patterns", [])):
+                    return "Back Matter"
+        return "Chapters"
+    return None
+
+
 @router.get("/projects/{folder_name}/mappings")
 def get_file_mappings(folder_name: str, db: Session = Depends(get_db)):
     project = ev_projects_db.get_project_by_folder(db, folder_name)
@@ -503,6 +530,9 @@ def get_file_mappings(folder_name: str, db: Session = Depends(get_db)):
     else:
         heuristics = classification.get("heuristics", [])
 
+    customer_code = project.client_code or project.client
+    from .engine import loader as _loader
+    customer_cfg = _loader.load_customer_config(customer_code) if customer_code else {}
     files = get_extract_files(folder_name)
     mappings = {}
     for f in files.get("files", []):
@@ -513,6 +543,10 @@ def get_file_mappings(folder_name: str, db: Session = Depends(get_db)):
         if name == 'nav.xhtml' or name == 'nav.html' or name == 'nav.htm' or name == 'nav' or path.endswith('/nav.xhtml'):
             continue
 
+        bod_category = _customer_file_category(f.get("file_name", ""), customer_cfg, heuristics)
+        if bod_category:
+            mappings[f.get("file_name")] = bod_category
+            continue
         matched_category = "Not found"
         for heuristic in heuristics:
             if any(pattern in name for pattern in heuristic.get("patterns", [])):
