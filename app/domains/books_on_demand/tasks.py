@@ -449,6 +449,24 @@ def _sync_csv_metadata_to_job(
     return changed
 
 
+def _apply_version_from_filename(job, pdf_filename: str | None) -> None:
+    """
+    Fill job.version from the PDF file name when the job has no version yet.
+    Name format: {ISBN}_{version}_... (e.g. 9783605093493_1_1_C.pdf -> version '1').
+    A CSV version, if already set, is kept.
+    """
+    if (getattr(job, "version", None) or "").strip():
+        return
+    stem = os.path.basename((pdf_filename or "").strip()).rsplit(".", 1)[0]
+    parts = stem.split("_")
+    if len(parts) < 2:
+        return
+    isbn_digits = "".join(ch for ch in parts[0] if ch.isdigit())
+    version = parts[1].strip()
+    if len(isbn_digits) in (10, 13) and version.isdigit():
+        job.version = version
+
+
 def _find_matching_isbn_for_pdf(db, pdf_filename: str) -> tuple[str | None, BodCsvEntry | None]:
     """
     Checks if a PDF matches any stored BodCsvEntry in the database.
@@ -1121,6 +1139,7 @@ def watch_ftp_for_new_pdfs():
                         matched_isbn=matched_isbn,
                         override_language=False,
                     )
+                    _apply_version_from_filename(new_job, pdf_name)
                     if pdf_is_empty:
                         _open_zero_kb_hold(new_job, now_iso)
                     db.add(new_job)

@@ -3101,6 +3101,7 @@ def create_job(
             break
 
     from app.domains.books_on_demand.tasks import (
+        _apply_version_from_filename,
         _find_matching_isbn_for_pdf,
         _sync_csv_metadata_to_job,
     )
@@ -3145,6 +3146,7 @@ def create_job(
         matched_isbn=matched_isbn,
         override_language=False,
     )
+    _apply_version_from_filename(new_job, file.filename)
     db.add(new_job)
     db.commit()
     db.refresh(new_job)
