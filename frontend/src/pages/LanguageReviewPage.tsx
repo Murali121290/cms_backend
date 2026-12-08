@@ -352,10 +352,6 @@ export function LanguageReviewPage() {
   // Close-flow state machine, driven by the Back/Close button.
   //   confirm            → user clicked Back; the three-option dialog is open
   //                        (Review Findings / Close Without Review / Cancel).
-  //   saving             → "Close Without Review" chosen; persisting dirty
-  //                        content before navigate.
-  //   error              → save failed on the Close-Without-Review path; dialog
-  //                        shows the failure + Return to Editor.
   //   reviewing-saving   → "Review Findings" chosen, editor is dirty; persisting
   //                        before Spell Check runs.
   //   reviewing-running  → spell-check-only POST + findings GET in flight.
@@ -365,11 +361,13 @@ export function LanguageReviewPage() {
   //   reviewing-error    → spell-check-only failed; popup shows the failure +
   //                        Return to Editor.
   //   idle               → nothing happening; the dialog is closed.
+  //
+  // "Close Without Review" does NOT have its own state — the handler
+  // dismisses the modal immediately on click and runs the save
+  // silently in the background, surfacing a failure via toast.
   const [closeFlow, setCloseFlow] = useState<
     | 'idle'
     | 'confirm'
-    | 'saving'
-    | 'error'
     | 'reviewing-saving'
     | 'reviewing-running'
     | 'reviewing-results'
@@ -841,37 +839,46 @@ export function LanguageReviewPage() {
     }
   }, [parsedFileId])
 
-  // Close Without Review — persist the latest edits (cache keys on
-  // DOCX bytes; losing them would show stale findings next time) and
-  // navigate away WITHOUT running Spell Check. Save failure keeps the
-  // user on the editor with an error banner — their edits are never
-  // lost.
+  // Close Without Review — direct exit. Save the latest edits
+  // (dirty-only) through the normal save mechanism, then navigate
+  // away. No Spell Check, no analyze call, no "Saving your changes…"
+  // modal, no additional popup. closeFlowInFlight gates the Back
+  // toolbar button so a double-click during the in-flight save
+  // can't re-open the confirm dialog.
+  //
+  // Error handling: if save fails we DO NOT navigate (that would
+  // silently drop unsaved content). The user is left on the editor
+  // with their dirty content still in TipTap, and a toast surfaces
+  // the failure — the toolbar Save can be retried.
   const handleCloseFlowSkipReview = useCallback(async () => {
     if (closeFlowInFlight.current) return
     closeFlowInFlight.current = true
+
+    // Dismiss the confirmation dialog immediately — per the spec,
+    // no additional popup or loading modal should appear while the
+    // save is in flight. Save runs silently in the background.
+    setCloseFlow('idle')
+    setCloseFlowError(null)
 
     const t0 = performance.now()
     const phaseTimings: Record<string, number> = {}
     try {
       const dirty = !!editorRef.current?.getDirty?.()
       if (dirty) {
-        setCloseFlow('saving')
         const tSave = performance.now()
         try {
           await editorRef.current!.save()
         } catch (saveErr: any) {
-          console.error('Save failed on close:', saveErr)
-          setCloseFlowError(
+          console.error('Save failed on Close Without Review:', saveErr)
+          toast.error(
             saveErr?.response?.data?.detail
               || saveErr?.message
               || 'Could not save your changes. Your edits are still in the editor.',
           )
-          setCloseFlow('error')
-          return
+          return  // stay on the editor — unsaved content is preserved
         }
         phaseTimings.save_ms = Math.round(performance.now() - tSave)
       }
-      setCloseFlow('idle')
       navigateAwayFromEditor()
     } finally {
       closeFlowInFlight.current = false
@@ -3279,7 +3286,7 @@ export function LanguageReviewPage() {
           <button
             onClick={handleCloseRequest}
             data-testid="language-review-close-button"
-            disabled={closeFlow === 'saving' || closeFlow === 'reviewing-saving'}
+            disabled={closeFlow === 'reviewing-saving'}
             className="p-2 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
             title={journal ? journal.backLabel : 'Back to Chapter'}
           >
@@ -3507,16 +3514,11 @@ export function LanguageReviewPage() {
             <div
               className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm"
               onClick={(e) => {
-                // Only an in-flight save blocks cancel-via-backdrop —
-                // the user may lose nothing visible by returning
-                // during analyze / results / error, so the backdrop
-                // acts as "Return to editor" there.
                 // Only block cancel-via-backdrop during an in-flight
                 // save (the user would lose the save ack). During all
                 // other states the backdrop acts as "Return to editor".
                 if (
                   e.target === e.currentTarget
-                  && closeFlow !== 'saving'
                   && closeFlow !== 'reviewing-saving'
                 ) {
                   returnToEditorFromCloseFlow()
@@ -3531,26 +3533,24 @@ export function LanguageReviewPage() {
                 {/* Header. Icon + title track the current state. */}
                 <div
                   className={`px-5 py-3.5 border-b flex items-center gap-2 ${
-                    closeFlow === 'error' || closeFlow === 'reviewing-error'
+                    closeFlow === 'reviewing-error'
                       ? 'bg-gradient-to-r from-rose-50 to-amber-50 border-rose-200'
                       : closeFlow === 'reviewing-results'
                         ? 'bg-gradient-to-r from-emerald-50 to-sky-50 border-emerald-200'
                         : 'bg-gradient-to-r from-slate-50 to-sky-50 border-slate-200'
                   }`}
                 >
-                  {closeFlow === 'error' || closeFlow === 'reviewing-error' ? (
+                  {closeFlow === 'reviewing-error' ? (
                     <AlertTriangle className="w-4 h-4 text-rose-600" />
                   ) : closeFlow === 'reviewing-results' ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  ) : (closeFlow === 'saving' || closeFlow === 'reviewing-saving' || closeFlow === 'reviewing-running') ? (
+                  ) : (closeFlow === 'reviewing-saving' || closeFlow === 'reviewing-running') ? (
                     <Loader2 className="w-4 h-4 text-sky-600 animate-spin" />
                   ) : (
                     <FileText className="w-4 h-4 text-sky-600" />
                   )}
                   <h2 className="text-sm font-bold text-slate-900" data-testid="close-flow-title">
                     {closeFlow === 'confirm' && 'Close Language Editor'}
-                    {closeFlow === 'saving' && 'Saving your changes…'}
-                    {closeFlow === 'error' && 'Could not save your changes'}
                     {closeFlow === 'reviewing-saving' && 'Saving your changes…'}
                     {closeFlow === 'reviewing-running' && 'Running Spell Check…'}
                     {closeFlow === 'reviewing-results' && (
@@ -3568,19 +3568,10 @@ export function LanguageReviewPage() {
                       How would you like to close this file? Review Findings runs Spell Check and shows the results here, in this dialog, without touching the side panel. Close Without Review saves your edits and returns to the chapter without running Spell Check.
                     </p>
                   )}
-                  {closeFlow === 'saving' && (
-                    // Close Without Review path — the user explicitly
-                    // chose to skip Spell Check. The message must not
-                    // mention Spell Check or analysis (user feedback:
-                    // "do NOT show the 'so Spell Check analyses…' message");
-                    // this flow calls editorRef.save() and then navigates
-                    // away, nothing else.
-                    <p>Saving your latest edits before closing.</p>
-                  )}
                   {closeFlow === 'reviewing-saving' && (
                     // Review Findings path — the save is a prerequisite
                     // of the spell-check-only POST so the backend keys
-                    // its cache on the latest DOCX bytes. Honest copy.
+                    // its cache on the latest DOCX bytes.
                     <p>Persisting your latest edits so Spell Check analyses the saved content.</p>
                   )}
                   {closeFlow === 'reviewing-running' && (
@@ -3676,12 +3667,10 @@ export function LanguageReviewPage() {
                       </ul>
                     )
                   )}
-                  {(closeFlow === 'error' || closeFlow === 'reviewing-error') && (
+                  {closeFlow === 'reviewing-error' && (
                     <div className="space-y-2">
                       <p className="text-sm">
-                        {closeFlow === 'reviewing-error'
-                          ? 'Spell Check did not finish, but your edits are safe.'
-                          : 'Your edits are still in the editor. Try Save from the toolbar, then close again.'}
+                        Spell Check did not finish, but your edits are safe.
                       </p>
                       {closeFlowError && (
                         <p className="text-xs font-mono text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-1">
@@ -3751,7 +3740,7 @@ export function LanguageReviewPage() {
                       </button>
                     </>
                   )}
-                  {(closeFlow === 'error' || closeFlow === 'reviewing-error') && (
+                  {closeFlow === 'reviewing-error' && (
                     <button
                       type="button"
                       onClick={returnToEditorFromCloseFlow}
