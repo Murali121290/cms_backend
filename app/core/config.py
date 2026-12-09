@@ -124,6 +124,7 @@ class Settings(BaseSettings):
     BOD_FTP_PORT: int = 21
     BOD_FTP_TIMEOUT: int = 15
     BOD_FTP_WATCH_ENABLED: bool = True
+    BOD_FTP_WATCH_CRON_MINUTES: str = "5,15,25,35,45,55"
     BOD_FTP_USE_TLS: bool = True
     BOD_FTP_PASSIVE: bool = True
     BOD_FTP_SSL_VERIFY: bool = False
@@ -131,8 +132,10 @@ class Settings(BaseSettings):
     BOD_FTP_USERNAME: str = ""
     BOD_FTP_PASSWORD: str = ""
     BOD_FTP_BASE_PATH: str = "Input"
+    BOD_FTP_DAILY_SUBDIR_FORMAT: str = "frontlist_%Y_%m_%d"
     BOD_FTP_PRODUCTION_PATH: Optional[str] = None
     BOD_FTP_DELIVERY_PATH: str = "Delivery"
+    BOD_FTP_DELIVERY_SUBDIR_FORMAT: str = "dispatch_%Y_%m_%d"
     BOD_MANAGER_EMAIL: str = ""
     BOD_CUSTOMER_EMAIL: str = ""
     # Comma-separated CC list for the BOD daily receipt summary and CSV acknowledgement emails

@@ -2526,6 +2526,11 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
     delivery_dir = settings.BOD_FTP_DELIVERY_PATH
     if not delivery_dir:
         return False, "BOD_FTP_DELIVERY_PATH is missing from environment configuration."
+    delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+    if delivery_subdir_fmt:
+        from app.domains.books_on_demand.config import BOD_TIMEZONE
+        today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+        delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
 
     try:
         zip_filepath, zip_filename = _build_dispatch_zip(job, settings, db=db)
