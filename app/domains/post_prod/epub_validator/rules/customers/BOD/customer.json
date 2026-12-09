@@ -1270,7 +1270,7 @@
       ],
       "enabled": true,
       "rule_config": {
-        "expected_rights_pattern": "^©\\s*\\d{4}\\s+\\S+"
+        "expected_rights_pattern": "^(?:Copyright\\s+)?©\\s*\\d{4}\\s+\\S+"
       },
       "category": "Metadata Check"
     },
