@@ -1256,7 +1256,8 @@
       ],
       "enabled": true,
       "rule_config": {
-        "expected_publisher": "Books on Demand"
+        "expected_publisher": "Books on Demand",
+        "use_bod_db": true
       },
       "category": "Metadata Check"
     },
