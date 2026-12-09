@@ -148,6 +148,15 @@ def send_email(
         return False
 
 
+def _format_bod_subject(subject: str) -> str:
+    """Prefix BOD email subjects with '[Testing] ' when ENVIRONMENT is not 'production'."""
+    import os
+    env = os.getenv("ENVIRONMENT", "development").strip().lower()
+    if env != "production" and not subject.startswith("[Testing]"):
+        return f"[Testing] {subject}"
+    return subject
+
+
 def send_bod_new_job_email(
     manager_email: str,
     project_name: str,
@@ -158,7 +167,7 @@ def send_bod_new_job_email(
     fastrack_note: str = None,
     pdf_zero_kb: bool = False,
 ):
-    subject = f"Books on Demand - Action Required: New Project Ingested [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Action Required: New Project Ingested [{project_name}]")
 
     # The PDF is 0 KB: the job is put on Hold in Add job until a corrected PDF is uploaded
     zero_kb_line_txt = ""
@@ -232,7 +241,7 @@ S4Carlisle Inkflow Automated System
 
 
 def send_bod_qc_ready_email(manager_email: str, project_name: str, epub_filename: str):
-    subject = f"Books on Demand - Action Required: Project Ready for QC [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Action Required: Project Ready for QC [{project_name}]")
     
     text_body = f"""Hello,
 
@@ -271,7 +280,7 @@ S4Carlisle Inkflow Automated System
 
 
 def send_bod_job_completed_email(manager_email: str, project_name: str, epub_filename: str):
-    subject = f"Books on Demand - Project Completed [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Project Completed [{project_name}]")
     
     text_body = f"""Hello,
 
@@ -310,7 +319,7 @@ S4Carlisle Inkflow Automated System
 
 
 def send_bod_ready_to_dispatch_email(manager_email: str, project_name: str, epub_filename: str):
-    subject = f"Books on Demand - Ready to Dispatch [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Ready to Dispatch [{project_name}]")
     
     text_body = f"""Hello,
 
@@ -356,7 +365,7 @@ def send_bod_fastrack_alert_email(
     expected_date: str,
     due_date: Optional[str] = None
 ):
-    subject = f"Books on Demand - Action Required: Project Marked as Fastrack [{project_name or pdf_filename}]"
+    subject = _format_bod_subject(f"Books on Demand - Action Required: Project Marked as Fastrack [{project_name or pdf_filename}]")
     
     text_body = f"""Hello,
 
@@ -705,7 +714,7 @@ def _send_bod_receipt_table_email(
     except Exception as exc:
         logger.error(f"Failed to generate Excel attachment for {header_title}: {exc}")
 
-    send_email(manager_email, subject, text_body, html_body, cc_emails=_bod_cc_emails(), attachments=attachments)
+    send_email(manager_email, _format_bod_subject(subject), text_body, html_body, cc_emails=_bod_cc_emails(), attachments=attachments)
 
 
 def send_bod_daily_receipt_summary_email(
@@ -785,7 +794,7 @@ def send_bod_customer_queries_email(customer_email: str, project_name: str, quer
     Email the customer the queries for a BOD job. Each item has 'query_reason' (the check) and 'finding'
     (the team's finding). Returns True if the send succeeded.
     """
-    subject = f"Books on Demand - Queries for your review [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Queries for your review [{project_name}]")
     blocks = []
     for idx, q in enumerate(queries, start=1):
         query_text = str(q.get("query_reason") or "")
