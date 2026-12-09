@@ -14,6 +14,20 @@ type ExtrasProject = Pick<
 
 const stop = (e: MouseEvent) => e.stopPropagation()
 
+/** True for a project created with "Manuscript Analysis first" (file_details.ma_first.enabled). */
+export function isMaFirstProject(project: { file_details?: Record<string, unknown> | null }): boolean {
+  const ma = project.file_details?.ma_first as { enabled?: boolean } | undefined
+  return !!ma?.enabled
+}
+
+/**
+ * A project still in Planning normally can't be opened (no approved schedule yet). A "Manuscript Analysis first"
+ * project is the exception: its project page holds the Project Input card the MA team works from.
+ */
+export function blockedByPlanning(project: { status?: string | null; file_details?: Record<string, unknown> | null }): boolean {
+  return project.status === 'Planning' && !isMaFirstProject(project)
+}
+
 export const HISTORY_TOOLTIP = 'Number of times the due date was changed — click for details'
 export const PAGES_TOOLTIP =
   'Est. = estimated pages entered at project setup · act. = actual pages (when recorded) · ' +

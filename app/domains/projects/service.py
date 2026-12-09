@@ -118,12 +118,33 @@ def create_project_with_initial_files(
     upload_dir: str,
     uploaded_by_id: int | None = None,
     skip_planning: bool = False,
+    ma_first: bool = False,
 ):
     valid_uploads = [upload for upload in files or [] if upload.filename]
     if chapter_count is None or chapter_count <= 0:
         chapter_count = len(valid_uploads)
 
     initial_status = "Active" if skip_planning else "Planning"
+
+    if ma_first:
+        new_project = ProjectCreate(
+            title=title,
+            code=code,
+            xml_standard=xml_standard,
+        )
+        db_project = create_project(db, new_project, status=initial_status)
+        db_project.chapter_count = 0
+        if client_name:
+            db_project.client_name = client_name
+        db.commit()
+        db.refresh(db_project)
+
+        client_folder = client_name or "unknown"
+        base_path = f"{upload_dir}/{client_folder}/{code}"
+        os.makedirs(base_path, exist_ok=True)
+        create_predefined_project_folders(base_path)
+        os.makedirs(os.path.join(base_path, "Inputs"), exist_ok=True)
+        return db_project
 
     if not valid_uploads:
         new_project = ProjectCreate(

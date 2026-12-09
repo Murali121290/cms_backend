@@ -1,5 +1,5 @@
 from datetime import datetime, timezone, timedelta
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
@@ -48,6 +48,8 @@ class WorkspaceContext:
         self._client_by_code: dict[str, str] = {}      # client division code -> company name
         self._pm_names: dict[str, str] = {}            # username -> first name
         self._project_ids: dict[str, int] = {}         # project code -> Project.id (for links to the chapter page)
+        self._project_objs: dict[str, Any] = {}        # project code -> Project ORM (for skipped_stages & ma_first)
+        self._inputs_substatus: dict[tuple[str, str], str] = {}
         self._stage_rows: dict[str, Optional[StageMaster]] = {}  # stage name -> StageMaster (hand-back checklist)
         self._project_client_code: dict[str, str] = {}  # project code -> client code (division_code / clients.division)
         self._client_owner_users: dict[str, Optional[User]] = {}  # username -> active User (Stage "Owner by client")
@@ -109,6 +111,7 @@ class WorkspaceContext:
             divisions = {c.id: (c.division or "").strip() for c in client_rows}
             for p in projs:
                 self._project_ids[p.project_code] = p.id
+                self._project_objs[p.project_code] = p
                 code = (p.division_code or "").strip() or divisions.get(p.client_id) or ""
                 if code:
                     self._project_client_code[p.project_code] = code
@@ -137,6 +140,39 @@ class WorkspaceContext:
                 self._stage_rows[st.stage_name] = st
             for s in stage_names:
                 self._stage_rows.setdefault(s, None)
+        # Precompute MA substatus for any Inputs / Inputs B* rows
+        intake_rows = [r for r in rows if stage_service.chapter_track(r.chapters) == "intake"]
+        if intake_rows:
+            from app import models as _models
+            from app.services import ma_intake
+            intake_ch_ids = {
+                meta["chapter_id"]
+                for r in intake_rows
+                for meta in [
+                    self._chapter_meta.get((r.project, r.chapters))
+                    or self._chapter_meta.get((r.project, "Inputs"))
+                ]
+                if meta and meta.get("chapter_id")
+            }
+            files_by_ch: dict[int, list] = {}
+            if intake_ch_ids:
+                for f in self.db.query(_models.File).filter(
+                    _models.File.chapter_id.in_(intake_ch_ids),
+                    _models.File.category == "Input",
+                ).all():
+                    files_by_ch.setdefault(f.chapter_id, []).append(f)
+            for r in intake_rows:
+                proj = self._project_objs.get(r.project)
+                meta = (
+                    self._chapter_meta.get((r.project, r.chapters))
+                    or self._chapter_meta.get((r.project, "Inputs"))
+                    or {}
+                )
+                cid = meta.get("chapter_id")
+                if proj:
+                    self._inputs_substatus[(r.project, r.chapters)] = ma_intake.inputs_substatus_label(
+                        proj, r.chapters, files_by_ch.get(cid, [])
+                    )
         workflows = {r.workflow for r in rows if r.workflow} - self._loaded_workflows
         if workflows:
             for wf in self.db.query(WorkflowMaster).filter(WorkflowMaster.workflow_name.in_(workflows)).all():
@@ -155,7 +191,10 @@ class WorkspaceContext:
         return self._pm_names.get(u, u) if u else None
 
     def meta(self, sd: StageDetail) -> dict:
-        return self._chapter_meta.get((sd.project, sd.chapters), {"manuscript_pages": 0, "ce_pages": 0, "project_manager_name": "-"})
+        found = self._chapter_meta.get((sd.project, sd.chapters))
+        if not found and stage_service.chapter_track(sd.chapters) == "intake":
+            found = self._chapter_meta.get((sd.project, "Inputs"))
+        return found or {"manuscript_pages": 0, "ce_pages": 0, "project_manager_name": "-"}
 
     def item(self, sd: StageDetail) -> dict:
         meta = self.meta(sd)
@@ -193,7 +232,10 @@ class WorkspaceContext:
             "assignee_name": sd.assignee_name,
             "qa_assignee": sd.qa_assignee,
             "workflow": sd.workflow,
-            "next_stage": self._next_stage.get((sd.workflow, sd.stage_name)),
+            "next_stage": stage_service.next_stage_name(
+                self.db, sd.workflow, sd.stage_name, project_code=sd.project, chapter=sd.chapters
+            ) if sd.workflow else self._next_stage.get((sd.workflow, sd.stage_name)),
+            "ma_substatus": self._inputs_substatus.get((sd.project, sd.chapters)),
             "custody_status": custody.effective_custody(sd),
             "priority": sd.priority or "Normal",
             "assigned_by": sd.assigned_by,
@@ -221,6 +263,8 @@ class WorkspaceContext:
 
     def is_live(self, sd: StageDetail) -> bool:
         meta = self._chapter_meta.get((sd.project, sd.chapters))
+        if not meta and stage_service.chapter_track(sd.chapters) == "intake":
+            meta = self._chapter_meta.get((sd.project, "Inputs"))
         return stage_service.is_live(sd, {(sd.project, sd.chapters): meta["current_stage"]} if meta else {})
 
     def stats(self, details: list[StageDetail]) -> dict:
@@ -380,7 +424,7 @@ def _pipeline(db: Session, ctx: WorkspaceContext, viewer: User, stages: list[Sta
     # Eligibility is by Role only (User Management "Role" vs Stage Management "Roles"), never designation.
     for u in q.all():
         role = (u.role or "").strip().lower()
-        if u.username in holders or (role and (role in wanted_roles or role == "admin") and u.active_status is not False):
+        if u.username in holders or (role and role in wanted_roles and u.active_status is not False):
             candidates.setdefault(u.username, u)
 
     people = []
@@ -394,8 +438,8 @@ def _pipeline(db: Session, ctx: WorkspaceContext, viewer: User, stages: list[Sta
             "username": u.username,
             "display_name": _display_name(u),
             "role": u.role or u.designation,
-            # Admin role is eligible for every stage; everyone else by the stage's Roles.
-            "stage_names": sorted(n for n, roles in roles_by_stage.items() if role in roles or role == "admin"),
+            # Eligible only for stages whose Stage Management Roles list the person's Role (Admin included).
+            "stage_names": sorted(n for n, roles in roles_by_stage.items() if role in roles),
             "open_count": len(open_rows),
             "open_pages": sum(ctx.meta(r)["manuscript_pages"] for r in open_rows),
             "completed_count": sum(1 for r in mine if r.stage_status == "Completed"),

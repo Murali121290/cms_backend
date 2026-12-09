@@ -104,12 +104,21 @@ export const chaptersApi = {
     }).then(r => r.data)
   },
 
-  createManuscriptChaptersFromZip: (projectId: number, file: File, workflowName?: string, allowRevision?: boolean) => {
+  createManuscriptChaptersFromZip: (
+    projectId: number,
+    file: File,
+    workflowName?: string,
+    allowRevision?: boolean,
+    maFirst?: boolean,
+    maDue?: string,
+  ) => {
     const formData = new FormData()
     formData.append('file', file)
     if (workflowName) formData.append('workflow_name', workflowName)
     if (allowRevision) formData.append('allow_revision', 'true')
-    return api.post<ChapterZipUploadResponse>(`/projects/${projectId}/chapters/create-with-manuscript-zip`, formData, {
+    if (maFirst) formData.append('ma_first', 'true')
+    if (maFirst && maDue) formData.append('ma_due', maDue)
+    return api.post<ChapterZipUploadResponse & { ma_batch?: number; chapter?: Chapter }>(`/projects/${projectId}/chapters/create-with-manuscript-zip`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
@@ -124,13 +133,23 @@ export const chaptersApi = {
     }).then(r => r.data)
   },
 
-  createArtChaptersFromZip: (projectId: number, file: File, workflowName?: string, allowRevision?: boolean, sendEmail?: boolean) => {
+  createArtChaptersFromZip: (
+    projectId: number,
+    file: File,
+    workflowName?: string,
+    allowRevision?: boolean,
+    sendEmail?: boolean,
+    maFirst?: boolean,
+    maDue?: string,
+  ) => {
     const formData = new FormData()
     formData.append('file', file)
     if (workflowName) formData.append('workflow_name', workflowName)
     if (allowRevision) formData.append('allow_revision', 'true')
     if (sendEmail !== undefined) formData.append('send_email', sendEmail ? 'true' : 'false')
-    return api.post<ChapterZipUploadResponse>(`/projects/${projectId}/chapters/create-with-art-zip`, formData, {
+    if (maFirst) formData.append('ma_first', 'true')
+    if (maFirst && maDue) formData.append('ma_due', maDue)
+    return api.post<ChapterZipUploadResponse & { ma_batch?: number; chapter?: Chapter }>(`/projects/${projectId}/chapters/create-with-art-zip`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
@@ -146,6 +165,8 @@ export const chaptersApi = {
       qa_assignee?: string | null
       workflow_name?: string | null
       send_approval_mail?: boolean
+      ma_first?: boolean
+      ma_due?: string | null
       files: File[]
     },
   ) => {
@@ -160,6 +181,8 @@ export const chaptersApi = {
     if (payload.send_approval_mail !== undefined) {
       formData.append('send_approval_mail', payload.send_approval_mail ? 'true' : 'false')
     }
+    if (payload.ma_first) formData.append('ma_first', 'true')
+    if (payload.ma_first && payload.ma_due) formData.append('ma_due', payload.ma_due)
     for (const f of payload.files) {
       formData.append('files', f)
     }

@@ -1,11 +1,14 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { batchLabel } from '@/utils/batchLabel'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, Layers, Calendar, Flag, AlertTriangle, Edit3, X, History, Sliders } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, Layers, Calendar, Flag, AlertTriangle, Edit3, X, History, Sliders, Lock, ChevronDown, ChevronRight } from 'lucide-react'
 import { projectsApi } from '@/api/projects'
 import apiClient from '@/api/client'
 import type { Project } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
 import type { Chapter } from '@/api/chapters'
+import { inputsApi, type MaInputsPayload } from '@/api/inputs'
+import { WorkflowTrackConfigurator, type TrackKey } from '@/components/projects/WorkflowTrackConfigurator'
 import { workflowsApi } from '@/api/workflows'
 import type { WorkflowStage } from '@/api/workflows'
 import { stagesApi } from '@/api/stages'
@@ -39,6 +42,11 @@ function getUserFullName(u?: { first_name?: string | null; last_name?: string | 
 // (see create_project_with_initial_files), not real manuscript chapters — they shouldn't
 // take up rows in the per-chapter planning/scheduling grid.
 const VIRTUAL_CHAPTER_NAMES = new Set(['Design', 'CE support'])
+
+function isInputsChapterName(name: string | null | undefined): boolean {
+  const low = (name || '').trim().toLowerCase()
+  return low === 'inputs' || /^inputs\s+b\d+$/i.test(low)
+}
 
 function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
   const byName = new Map(stages.map(s => [s.stage_name, s]))
@@ -611,6 +619,23 @@ export function ProjectPlanningPage() {
   const [emailPreview, setEmailPreview] = useState<PlanningEmailPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
 
+  // MA-first Step A state (choose workflows & stages after MA completes)
+  const [allWorkflowStages, setAllWorkflowStages] = useState<WorkflowStage[]>([])
+  const [maInputsData, setMaInputsData] = useState<MaInputsPayload | null>(null)
+  const [stepADesignEnabled, setStepADesignEnabled] = useState(false)
+  const [stepADesignWf, setStepADesignWf] = useState('')
+  const [stepAMsEnabled, setStepAMsEnabled] = useState(true)
+  const [stepAMsWf, setStepAMsWf] = useState('')
+  const [stepAArtEnabled, setStepAArtEnabled] = useState(false)
+  const [stepAArtWf, setStepAArtWf] = useState('')
+  const [stepASkipped, setStepASkipped] = useState<Record<TrackKey, string[]>>({
+    design: ['Manuscript Analysis'],
+    manuscript: ['Manuscript Analysis'],
+    art: ['Manuscript Analysis'],
+  })
+  const [stepAExpanded, setStepAExpanded] = useState(true)
+  const [applyingWorkflows, setApplyingWorkflows] = useState(false)
+
   const loadPlanningData = useCallback(async (opts?: { silent?: boolean }) => {
     if (!id) return
     if (!opts?.silent) setLoading(true)
@@ -626,22 +651,58 @@ export function ProjectPlanningPage() {
       // Ensure WMS chapter_details are in sync with CMS chapters
       await apiClient.post(`/projects/${id}/sync-chapters`).catch(() => undefined)
 
-      const [chsRaw, masters, stageDetails, calData] = await Promise.all([
+      const [chsRaw, masters, stageDetails, calData, allWfsRaw] = await Promise.all([
         chaptersApi.getByProject(projectCode)
-          .then(list => list.filter(c => (c.chapters || '').trim().toLowerCase() !== 'ce support'))
+          .then(list => list.filter(c => {
+            const name = (c.chapters || '').trim().toLowerCase()
+            return name !== 'ce support' && !isInputsChapterName(c.chapters)
+          }))
           .catch(() => [] as Chapter[]),
         stagesApi.list().catch(() => [] as Stage[]),
         projectCode
           ? stageDetailsApi.listByProject(projectCode).catch(() => [])
           : Promise.resolve([]),
         apiClient.get<CalendarData>('/calendar/holidays').then(r => r.data).catch(() => ({ holidays: [], overrides: [] })),
+        workflowsApi.getAllStages().catch(() => [] as WorkflowStage[]),
       ])
       if (calData) setCalendarData(calData)
+      setAllWorkflowStages(allWfsRaw || [])
 
-      // Only redirect to mapping if project is still in Planning status AND has no chapters.
+      const fd = (proj.file_details as Record<string, any> | null) || {}
+      const maFirstMeta = fd.ma_first && typeof fd.ma_first === 'object' ? fd.ma_first : null
+      const maEnabled = Boolean(maFirstMeta?.enabled)
+
+      if (maEnabled) {
+        const inp = await inputsApi.get(id).catch(() => null)
+        setMaInputsData(inp)
+        const tw = (fd.track_workflows && typeof fd.track_workflows === 'object' ? fd.track_workflows : {}) as Record<string, string>
+        const hasDesignFiles = Boolean(inp?.files?.some(f => !f.not_needed && f.type === 'Design')) || chsRaw.some(c => c.chapters === 'Design')
+        const hasArtChs = chsRaw.some(c => c.chapters.toLowerCase().includes('art'))
+        const hasMsChs = chsRaw.some(c => c.chapters !== 'Design' && !c.chapters.toLowerCase().includes('art'))
+
+        setStepADesignEnabled(Boolean(tw.design || hasDesignFiles))
+        setStepADesignWf(tw.design || '')
+        setStepAMsEnabled(Boolean(tw.manuscript || hasMsChs || (!tw.design && !tw.art)))
+        setStepAMsWf(tw.manuscript || proj.workflow_name || '')
+        setStepAArtEnabled(Boolean(tw.art || hasArtChs))
+        setStepAArtWf(tw.art || '')
+
+        const ensureMaSkipped = (arr?: string[]) => Array.from(new Set([...(arr || []), 'Manuscript Analysis']))
+        setStepASkipped({
+          design: ensureMaSkipped(initialSkipped.design),
+          manuscript: ensureMaSkipped(initialSkipped.manuscript),
+          art: ensureMaSkipped(initialSkipped.art),
+        })
+        const needsStepA = !proj.workflow_name && chsRaw.some(c => !c.workflow?.trim())
+        setStepAExpanded(needsStepA)
+      } else {
+        setMaInputsData(null)
+      }
+
+      // Only redirect to mapping if project is still in Planning status AND has no chapters AND is not MA-first.
       // If the project is already Active or Completed and chapters were deleted, stay on the planning page.
       const isAlreadyApproved = proj.status === 'Active' || proj.status === 'Completed'
-      if (!isAlreadyApproved && chsRaw.filter(c => c.chapters !== 'Design').length === 0) {
+      if (!isAlreadyApproved && !maEnabled && chsRaw.filter(c => c.chapters !== 'Design').length === 0) {
         navigate(`/projects/${id}/mapping`, { replace: true })
         return
       }
@@ -1546,6 +1607,67 @@ export function ProjectPlanningPage() {
     }
   }
 
+  const maMeta = useMemo(() => {
+    const fd = project?.file_details as Record<string, any> | null | undefined
+    return (fd?.ma_first && typeof fd.ma_first === 'object') ? fd.ma_first as Record<string, any> : null
+  }, [project])
+  const maEnabled = Boolean(maMeta?.enabled)
+  const maRootLocked = Boolean(maEnabled && (maMeta?.step === 'analysis' || maMeta?.step === 'prepare'))
+  const maOpenBatch = useMemo(() => {
+    const batches = (maMeta?.batches || {}) as Record<string, any>
+    return Object.values(batches).find(b => b?.step === 'analysis' || b?.step === 'prepare') || null
+  }, [maMeta])
+
+  const stepAWorkflowMap = useMemo(() => {
+    const m = new Map<string, WorkflowStage[]>()
+    for (const s of allWorkflowStages) {
+      const arr = m.get(s.workflow_name) ?? []
+      arr.push(s)
+      m.set(s.workflow_name, arr)
+    }
+    return m
+  }, [allWorkflowStages])
+
+  const stepAWorkflowNames = useMemo(() => {
+    const div = (project?.division_code || '').trim().toLowerCase()
+    return Array.from(stepAWorkflowMap.entries())
+      .filter(([, stgs]) => {
+        if (stgs[0]?.active_status === false) return false
+        if (!div) return true
+        const divs = stgs.flatMap(s => s.division_codes ?? [])
+        return divs.some(d => d.trim().toLowerCase() === div)
+      })
+      .map(([name]) => name)
+      .sort((a, b) => a.localeCompare(b))
+  }, [stepAWorkflowMap, project?.division_code])
+
+  async function handleApplyWorkflows() {
+    if (!project) return
+    const tracks: { design?: string | null; manuscript?: string | null; art?: string | null } = {}
+    if (stepADesignEnabled && stepADesignWf) tracks.design = stepADesignWf
+    if (stepAMsEnabled && stepAMsWf) tracks.manuscript = stepAMsWf
+    if (stepAArtEnabled && stepAArtWf) tracks.art = stepAArtWf
+    if (!tracks.design && !tracks.manuscript && !tracks.art) {
+      toast.error('Choose at least one track workflow before applying.')
+      return
+    }
+    setApplyingWorkflows(true)
+    try {
+      await projectsApi.applyWorkflows(project.id, {
+        tracks,
+        skipped_stages: stepASkipped,
+      })
+      toast.success('Workflows applied — schedule built below without Manuscript Analysis')
+      setStepAExpanded(false)
+      await loadPlanningData({ silent: true })
+    } catch (err: unknown) {
+      const msg = (err as any)?.response?.data?.detail || 'Failed to apply workflows'
+      toast.error(String(msg))
+    } finally {
+      setApplyingWorkflows(false)
+    }
+  }
+
   if (loading) return <FullPageSpinner />
   if (!project) return (
     <div className="flex items-center justify-center h-64 text-muted text-sm">Project not found</div>
@@ -1727,7 +1849,7 @@ export function ProjectPlanningPage() {
               ) : (
                 <Button
                   onClick={() => handleApprove(chapters)}
-                  disabled={isExceedingDueDate || approving || !finalDue || chapters.length === 0}
+                  disabled={maRootLocked || isExceedingDueDate || approving || !finalDue || chapters.length === 0}
                   isLoading={approving}
                   size="sm"
                   leftIcon={<CheckCircle2 size={14} />}
@@ -1741,6 +1863,159 @@ export function ProjectPlanningPage() {
           )}
         </div>
       </div>
+
+      {/* MA Lock Screen (Planning stays locked while initial MA runs) */}
+      {maRootLocked ? (
+        <div className="p-8 max-w-2xl mx-auto w-full">
+          <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4 text-center">
+            <div className="mx-auto w-11 h-11 rounded-full bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center">
+              <Lock size={20} />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-text">
+                Waiting for Manuscript Analysis {maMeta?.due ? `(due ${maMeta.due})` : ''}
+              </h2>
+              <p className="text-xs text-muted">
+                Planning unlocks automatically once the MA team finishes analysing inputs, renaming files, and creating chapters ({maMeta?.step === 'prepare' ? 'currently in Step ② Prepare' : 'currently in Step ① Analyse'}).
+              </p>
+            </div>
+            <div className="pt-1">
+              <Button size="sm" onClick={() => navigate(`/projects/${project.id}/inputs`)}>
+                View Inputs ①②③
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {maOpenBatch && (
+            <div className="mx-6 mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+              <span className="text-amber-900">
+                <strong>{batchLabel(maOpenBatch.batch_no)}</strong> inputs are currently in Manuscript Analysis
+                {maOpenBatch.due ? ` (due ${maOpenBatch.due})` : ''}. Its new chapters will appear here once MA completes.
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate(`/projects/${project.id}/inputs?batch=${maOpenBatch.batch_no}`)}
+              >
+                View {batchLabel(maOpenBatch.batch_no)} Inputs
+              </Button>
+            </div>
+          )}
+
+          {/* Step A · Choose workflows & stages (after MA completes on MA-first projects) */}
+          {maEnabled && maMeta?.step === 'done' && (
+            <div className="mx-6 mt-4 bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+              <div
+                onClick={() => setStepAExpanded(v => !v)}
+                className="px-5 py-3.5 bg-surface/60 border-b border-border flex flex-wrap items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5">
+                  {stepAExpanded ? <ChevronDown size={16} className="text-muted" /> : <ChevronRight size={16} className="text-muted" />}
+                  <div>
+                    <div className="text-sm font-bold text-text flex items-center gap-2">
+                      Step A · Choose workflows &amp; stages
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        ✓ MA done
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-muted">
+                      {manuscriptChapters.length} manuscript chapter(s), {artChapters.length} art track(s)
+                      {maInputsData?.files ? `, ${maInputsData.files.filter(f => !f.not_needed && f.type === 'Design').length} design file(s)` : ''}
+                      {maInputsData?.format?.name ? ` · Format: ${maInputsData.format.name}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-xs text-muted">
+                  {activeWorkflowName ? `Current: ${activeWorkflowName}` : 'Choose workflows → Apply'}
+                </div>
+              </div>
+
+              {stepAExpanded && (
+                <div className="p-5 space-y-4">
+                  <WorkflowTrackConfigurator
+                    selectedDivisionCode={project.division_code || ''}
+                    workflowNames={stepAWorkflowNames}
+                    designWfEnabled={stepADesignEnabled}
+                    onDesignEnabledChange={setStepADesignEnabled}
+                    designWfName={stepADesignWf}
+                    onDesignWfNameChange={setStepADesignWf}
+                    msWfEnabled={stepAMsEnabled}
+                    onMsEnabledChange={setStepAMsEnabled}
+                    msWfName={stepAMsWf}
+                    onMsWfNameChange={setStepAMsWf}
+                    artWfEnabled={stepAArtEnabled}
+                    onArtEnabledChange={setStepAArtEnabled}
+                    artWfName={stepAArtWf}
+                    onArtWfNameChange={setStepAArtWf}
+                    renderTrackExtras={(track, wfName) => {
+                      const stages = orderStages(stepAWorkflowMap.get(wfName) ?? [])
+                      if (!stages.length) return null
+                      const skipped = new Set(stepASkipped[track] || [])
+                      return (
+                        <div className="pt-2 border-t border-border/60 space-y-1.5">
+                          <div className="text-[11px] font-medium text-muted">
+                            Stages for {track} track (Manuscript Analysis locked as already done):
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {stages.map(st => {
+                              const isMa = st.stage_name.trim().toLowerCase() === 'manuscript analysis'
+                              const checked = !isMa && !skipped.has(st.stage_name)
+                              return (
+                                <label
+                                  key={st.stage_name}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${
+                                    isMa
+                                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800 cursor-not-allowed'
+                                      : checked
+                                        ? 'bg-card border-border text-text cursor-pointer'
+                                        : 'bg-surface border-border text-muted line-through cursor-pointer'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={isMa || alreadyApproved}
+                                    checked={isMa ? true : checked}
+                                    onChange={() => {
+                                      if (isMa) return
+                                      setStepASkipped(prev => {
+                                        const cur = new Set(prev[track] || [])
+                                        if (cur.has(st.stage_name)) cur.delete(st.stage_name)
+                                        else cur.add(st.stage_name)
+                                        cur.add('Manuscript Analysis')
+                                        return { ...prev, [track]: Array.from(cur) }
+                                      })
+                                    }}
+                                    className="rounded border-border text-primary"
+                                  />
+                                  <span>{st.stage_name}</span>
+                                  {isMa && <span className="text-[10px] font-semibold">(Done · skipped)</span>}
+                                </label>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )
+                    }}
+                  />
+
+                  {!alreadyApproved && (
+                    <div className="flex justify-end pt-2">
+                      <Button
+                        size="sm"
+                        disabled={applyingWorkflows}
+                        isLoading={applyingWorkflows}
+                        onClick={handleApplyWorkflows}
+                      >
+                        {applyingWorkflows ? 'Applying…' : 'Apply workflows → build schedule'}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
       {/* Track Selection Tabs */}
       <div className="flex border-b border-border bg-card px-6 py-2 gap-4 flex-shrink-0">
@@ -1861,7 +2136,9 @@ export function ProjectPlanningPage() {
               <div className="sticky left-0 z-30 w-fit min-w-full px-4 pt-4 pb-2 flex items-center justify-between gap-3 bg-amber-50 border-b border-amber-200">
                 <p className="text-xs text-amber-800 flex items-center gap-1.5">
                   <Calendar size={13} />
-                  {unplannedChapters.length} new chapter{unplannedChapters.length !== 1 ? 's' : ''} added after approval — plan and approve below to give them due dates.
+                  <span>
+                    <strong>New batch</strong> · {unplannedChapters.length} new chapter{unplannedChapters.length !== 1 ? 's' : ''} awaiting planning ({unplannedChapters.map(c => c.chapters).join(', ')}) — approve below to launch and send the Batch email draft.
+                  </span>
                 </p>
                 <Button
                   onClick={handleApproveNewChapters}
@@ -1933,6 +2210,8 @@ export function ProjectPlanningPage() {
           </>
         )}
       </div>
+        </>
+      )}
 
       {/* Customize Stages Modal */}
       {isCustomizeStagesOpen && (
@@ -1965,17 +2244,24 @@ export function ProjectPlanningPage() {
 
               <div className="max-h-60 overflow-y-auto space-y-1.5 border border-border rounded-lg p-2.5 bg-surface/50">
                 {(wfStagesMap[activeWorkflowName] ?? []).map((stage, idx) => {
+                  const isMaLocked = maEnabled && stage.stage_name.trim().toLowerCase() === 'manuscript analysis'
                   const currentSkipped = localSkippedStages[activeTab] || []
-                  const isChecked = !currentSkipped.includes(stage.stage_name)
+                  const isChecked = !isMaLocked && !currentSkipped.includes(stage.stage_name)
                   return (
                     <label
                       key={stage.stage_name}
-                      className="flex items-center gap-2.5 p-2 rounded-md hover:bg-card border border-transparent hover:border-border transition-colors cursor-pointer select-none text-xs"
+                      className={`flex items-center gap-2.5 p-2 rounded-md border transition-colors select-none text-xs ${
+                        isMaLocked
+                          ? 'bg-emerald-50/50 border-emerald-200 cursor-not-allowed'
+                          : 'hover:bg-card border-transparent hover:border-border cursor-pointer'
+                      }`}
                     >
                       <input
                         type="checkbox"
-                        checked={isChecked}
+                        checked={isMaLocked ? false : isChecked}
+                        disabled={isMaLocked}
                         onChange={() => {
+                          if (isMaLocked) return
                           const nextSkipped = isChecked
                             ? [...currentSkipped, stage.stage_name]
                             : currentSkipped.filter(s => s !== stage.stage_name)
@@ -1987,8 +2273,8 @@ export function ProjectPlanningPage() {
                         className="rounded border-border text-primary focus:ring-primary/40 h-4 w-4"
                       />
                       <span className="w-5 text-[11px] font-bold text-muted">{idx + 1}.</span>
-                      <span className={`font-medium ${isChecked ? 'text-text' : 'text-muted line-through'}`}>
-                        {stage.stage_name}
+                      <span className={`font-medium ${isMaLocked ? 'text-emerald-800' : isChecked ? 'text-text' : 'text-muted line-through'}`}>
+                        {stage.stage_name}{isMaLocked ? ' (Completed in MA first — skipped)' : ''}
                       </span>
                     </label>
                   )
@@ -2102,7 +2388,7 @@ export function ProjectPlanningPage() {
               </div>
               <p className="text-[11px] text-muted">
                 {sendPlanningEmail
-                  ? 'The email is sent when you confirm the re-approval.'
+                  ? 'After you confirm, the email draft opens so you can check it and choose to send it or not.'
                   : 'No email will be sent for this re-approval.'}
               </p>
             </div>

@@ -59,7 +59,9 @@ export function WorkflowStepper({ status }: { status: CustodyStatus }) {
 
 function waitingText(item: WorkspaceItem, task: ChapterTask, nameOf: (u: string | null | undefined) => string): string {
   if (item.direct_move && item.custody_status !== "transitioned") {
-    return `In stage — ${task.owner_name ?? "the stage owner"} moves it to ${item.next_stage ?? "completion"}.`;
+    return item.assignee_name
+      ? `In stage with ${nameOf(item.assignee_name)} — they move it to ${item.next_stage ?? "completion"} when done.`
+      : `In stage — ${task.owner_name ?? "the stage owner"} assigns it or moves it to ${item.next_stage ?? "completion"}.`;
   }
   switch (item.custody_status) {
     case "unassigned":
@@ -217,7 +219,7 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
           todayKey={todayKey}
           onClose={() => setDialog(null)}
           onSubmit={(body) =>
-            void run(`${chapterOf(item)}: worker ${nameOf(body.assignee)}, QA ${nameOf(body.qa_assignee)}.`, (it) =>
+            void run(`${chapterOf(item)}: worker ${nameOf(body.assignee)}${item.direct_move ? "" : `, QA ${nameOf(body.qa_assignee)}`}.`, (it) =>
               workspaceApi.assign(it.id, { ...body, expected_custody_status: expected }),
             )
           }

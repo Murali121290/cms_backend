@@ -535,6 +535,7 @@ class ProjectBootstrapResponse(BaseModel):
     chapters: list[ChapterSummary]
     ingested_files: list[FileRecord]
     redirect_to: str
+    next: str | None = None
 
 
 class ProjectWorkflowUpdateRequest(BaseModel):
@@ -1426,6 +1427,8 @@ class ChapterZipUploadResponse(BaseModel):
     email_queued: bool = False
     email_drafts: list[PlanEmailDraft] = []
     plan_skipped_reason: str | None = None
+    batch_no: int | None = None
+    inputs_chapter: str | None = None
 
 
 class ChapterWithPlanEmailResponse(ChapterInfoResponse):
@@ -1434,6 +1437,8 @@ class ChapterWithPlanEmailResponse(ChapterInfoResponse):
     email_queued: bool = False
     email_drafts: list[PlanEmailDraft] = []
     plan_skipped_reason: str | None = None
+    batch_no: int | None = None
+    inputs_chapter: str | None = None
 
 
 CustodyStatus = Literal["unassigned", "in_progress", "returned_for_review", "qa_approved", "transitioned"]

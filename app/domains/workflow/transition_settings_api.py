@@ -297,6 +297,15 @@ AVAILABLE_VARIABLES = [
      "sample": "3 new chapters", "category": "Plan Emails"},
     {"key": "{chapter_count}", "label": "Chapters in Batch", "description": "Number of chapters in this batch",
      "sample": "3", "category": "Plan Emails"},
+    {"key": "{batch_name}", "label": "Batch Name", "description": "'Project launch' for the first delivery, else 'Batch 1', 'Batch 2', ...",
+     "sample": "Batch 1", "category": "Plan Emails"},
+    {"key": "{client_short}", "label": "Client Short Name", "description": "Initials of the client name, e.g. WKH for Wolters Kluwer Health",
+     "sample": "WKH", "category": "Plan Emails"},
+    {"key": "{project_title_line}", "label": "Project Title Line",
+     "description": "Code: title, edition. The title is left out when it equals the code",
+     "sample": "Hashemi_190827: MRI: The Basics, 5e", "category": "Plan Emails"},
+    {"key": "{edition_short}", "label": "Edition (short)", "description": "Edition as 5e; empty for a first edition",
+     "sample": "5e", "category": "Plan Emails"},
     {"key": "{project_line}", "label": "Project Line", "description": "Short project line: code, title, client and PM",
      "sample": "{project_line}", "category": "Layout"},
     {"key": "{track_summary}", "label": "Track Summary", "description": "Chips: Batch 1 chapters, Design, Art batch, first / final due",
@@ -403,13 +412,15 @@ class CustomerConfigResponse(BaseModel):
 
 PLANNING_APPROVED_KEY = "Planning Approved"
 PROJECT_CREATED_KEY = "Project Created"
+MA_TRIGGERED_KEY = "Manuscript Analysis Triggered"
+MA_COMPLETED_KEY = "Manuscript Analysis Completed"
 PROJECT_LAUNCH_KEY = "Project Launch"
 CHAPTER_BATCH_KEY = "Chapter Batch Planned"
 ART_BATCH_KEY = "Art Batch Planned"
 PLAN_UPDATED_KEY = "Plan Updated"
 # The three planning emails (+ re-approval) that replace the single "Planning Approved" template.
 PLAN_EVENT_KEYS = (PROJECT_LAUNCH_KEY, CHAPTER_BATCH_KEY, ART_BATCH_KEY, PLAN_UPDATED_KEY)
-EVENT_TEMPLATE_KEYS = (PLANNING_APPROVED_KEY, PROJECT_CREATED_KEY, *PLAN_EVENT_KEYS)
+EVENT_TEMPLATE_KEYS = (PLANNING_APPROVED_KEY, PROJECT_CREATED_KEY, MA_TRIGGERED_KEY, MA_COMPLETED_KEY, *PLAN_EVENT_KEYS)
 
 _MAIL_FOOTER = "Regards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply."
 
@@ -421,7 +432,7 @@ PLAN_EVENT_DEFAULT_ENTRIES: Dict[str, Dict[str, Any]] = {
         "custom_message": "",
         "to": ["{workflow_stage_owners}"],
         "cc": ["{project_manager_email}"],
-        "subject": "New title - {client_name} - {project_code} : {project_title} - Project launch",
+        "subject": "New Title: {client_short} | {project_title_line} | Launch",
         "body": (
             "Hi Team,\n\n"
             "A new project has been created and its plan is approved. Your stages and dates are below.\n"
@@ -481,6 +492,37 @@ PLAN_EVENT_DEFAULT_ENTRIES: Dict[str, Dict[str, Any]] = {
             + _MAIL_FOOTER
         ),
     },
+    MA_TRIGGERED_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{ma_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "{client_name} - {project_code} : {batch_name} - Manuscript Analysis Triggered",
+        "body": (
+            "Hi {ma_owner},\n\n"
+            "Manuscript Analysis has been triggered for {project_code} ({project_title}).\n"
+            "{summary_line}\n\n"
+            "{ma_details_table}\n\n"
+            "Please open Project Input/{batch_folder}/ to analyse, rename, create chapters, and complete the task.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    MA_COMPLETED_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{project_manager_email}"],
+        "cc": ["{ma_stage_owners}"],
+        "subject": "{client_name} - {project_code} : {batch_label}Manuscript Analysis Completed",
+        "body": (
+            "Hi {pm_name},\n\n"
+            "Manuscript Analysis has been completed for {project_code} ({project_title}) — Project Input/{batch_folder}/.\n"
+            "{summary_line}\n\n"
+            "{ma_details_table}\n\n"
+            "{created_chapters_table}\n\n"
+            "Please open the Planning page to choose workflows & stages and approve the schedule.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
 }
 
 
@@ -510,6 +552,19 @@ def _derived_plan_entry(key: str, legacy: Dict[str, Any]) -> Dict[str, Any]:
     return base
 
 
+_OLD_LAUNCH_SUBJECT = "New title - {client_name} - {project_code} : {project_title} - Project launch"
+_OLD_MA_DETAILS_LINES = (
+    "Folder: Project Input/{batch_folder}/\n"
+    "Stage: Manuscript Analysis\n"
+    "Due Date: {ma_due_date}\n"
+    "Files Uploaded: {file_count}\n"
+    "Triggered by (PM): {pm_name}\n"
+)
+_OLD_MA_COMPLETED_LINES = "{created_chapters_table}\n\nCompleted by: {actor}\n"
+_NEW_MA_COMPLETED_LINES = "{ma_details_table}\n\n{created_chapters_table}\n\n"
+_OLD_MA_TRIGGERED_SUBJECT ="{client_name} - {project_code} : Project Input/{batch_folder}/ - Manuscript Analysis Triggered"
+
+
 def migrate_planning_event_templates(db: Session) -> int:
     """One-time (idempotent) upgrade: every stored config holding "Planning Approved" gets the four plan email
     keys with the same enabled state / To / CC. Never overwrites a key that is already stored. Returns the number
@@ -518,14 +573,39 @@ def migrate_planning_event_templates(db: Session) -> int:
     changed = 0
     for rec in db.query(StageTransitionConfig).all():
         cfg = rec.stages_config
-        if not isinstance(cfg, dict) or not isinstance(cfg.get(PLANNING_APPROVED_KEY), dict):
-            continue
-        missing = [k for k in PLAN_EVENT_KEYS if k not in cfg]
-        if not missing:
+        if not isinstance(cfg, dict):
             continue
         new_cfg = dict(cfg)
-        for k in missing:
-            new_cfg[k] = _derived_plan_entry(k, cfg[PLANNING_APPROVED_KEY])
+        dirty = False
+        if isinstance(cfg.get(PLANNING_APPROVED_KEY), dict):
+            for k in [k for k in PLAN_EVENT_KEYS if k not in cfg]:
+                new_cfg[k] = _derived_plan_entry(k, cfg[PLANNING_APPROVED_KEY])
+                dirty = True
+        launch = new_cfg.get(PROJECT_LAUNCH_KEY)
+        # The launch subject moves to the new format only when nobody edited the old default.
+        if isinstance(launch, dict) and (launch.get("subject") or "").strip() == _OLD_LAUNCH_SUBJECT:
+            new_cfg[PROJECT_LAUNCH_KEY] = {**launch, "subject": PLAN_EVENT_DEFAULT_ENTRIES[PROJECT_LAUNCH_KEY]["subject"]}
+            dirty = True
+        trig = new_cfg.get(MA_TRIGGERED_KEY)
+        if isinstance(trig, dict) and (trig.get("subject") or "").strip() == _OLD_MA_TRIGGERED_SUBJECT:
+            new_cfg[MA_TRIGGERED_KEY] = trig = {**trig, "subject": PLAN_EVENT_DEFAULT_ENTRIES[MA_TRIGGERED_KEY]["subject"]}
+            dirty = True
+        # The Folder / Stage / Due Date / Files / Triggered-by lines become one table, wherever they are unedited.
+        if isinstance(trig, dict) and _OLD_MA_DETAILS_LINES in (trig.get("body") or "").replace("\r\n", "\n"):
+            new_cfg[MA_TRIGGERED_KEY] = {
+                **trig,
+                "body": trig["body"].replace("\r\n", "\n").replace(_OLD_MA_DETAILS_LINES, "{ma_details_table}\n"),
+            }
+            dirty = True
+        done = new_cfg.get(MA_COMPLETED_KEY)
+        if isinstance(done, dict) and _OLD_MA_COMPLETED_LINES in (done.get("body") or "").replace("\r\n", "\n"):
+            new_cfg[MA_COMPLETED_KEY] = {
+                **done,
+                "body": done["body"].replace("\r\n", "\n").replace(_OLD_MA_COMPLETED_LINES, _NEW_MA_COMPLETED_LINES),
+            }
+            dirty = True
+        if not dirty:
+            continue
         rec.stages_config = new_cfg
         flag_modified(rec, "stages_config")
         changed += 1
@@ -921,6 +1001,9 @@ def get_customer_transition_config(
     if PROJECT_CREATED_KEY not in stages_data:
         # Listed (disabled) until saved, like "Planning Approved"; not stored, so nothing is sent.
         stages_data[PROJECT_CREATED_KEY] = dict(PROJECT_CREATED_DEFAULT_ENTRY)
+    for ma_key in (MA_TRIGGERED_KEY, MA_COMPLETED_KEY):
+        if ma_key not in stages_data:
+            stages_data[ma_key] = dict(PLAN_EVENT_DEFAULT_ENTRIES[ma_key])
     for key in PLAN_EVENT_KEYS:
         if key not in stages_data:
             # Always listed: inherits "Planning Approved" when that is configured, else the disabled default.
@@ -935,7 +1018,11 @@ def get_customer_transition_config(
     parsed_stages: Dict[str, StageEmailConfig] = {}
     for stage_name, cfg in stages_data.items():
         if isinstance(cfg, dict):
-            owner = owner_view.get(stage_name, empty_owner)
+            owner = owner_view.get(stage_name)
+            if owner is None and stage_name in (MA_TRIGGERED_KEY, MA_COMPLETED_KEY):
+                owner = owner_view.get("Manuscript Analysis", empty_owner)
+            elif owner is None:
+                owner = empty_owner
 
             stage_subject, stage_body = _normalize_template(stage_name, cfg.get("subject", ""), cfg.get("body", ""))
 

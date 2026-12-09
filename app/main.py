@@ -43,6 +43,10 @@ from app.routers import file_locks
 app.include_router(file_locks.router, prefix="/api/v2", tags=["File Locks"])  # download-with-lock, editor sessions
 from app.routers import chapter_folders
 app.include_router(chapter_folders.router, prefix="/api/v2", tags=["Chapter Folders"])  # sub-folders inside chapter categories
+from app.routers import file_naming
+app.include_router(file_naming.router, prefix="/api/v2", tags=["File Naming Formats"])
+from app.routers import ma_inputs
+app.include_router(ma_inputs.router, prefix="/api/v2", tags=["MA Inputs"])
 
 
 @app.on_event("startup")

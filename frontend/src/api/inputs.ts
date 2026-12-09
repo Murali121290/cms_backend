@@ -1,0 +1,210 @@
+import api from './client'
+import type { FileNamingRule } from './fileNaming'
+
+export type MaStep = 'analysis' | 'prepare' | 'done'
+
+export interface MaFileVersion {
+  id: number
+  version_num: number
+  filename: string
+  uploaded_at?: string | null
+}
+
+export interface MaInputFileRow {
+  file_id: number
+  chapter_id: number
+  filename: string
+  original_filename: string
+  version: number
+  versions: MaFileVersion[]
+  status: 'original' | 'updated' | 'new' | string
+  updated_by?: string | null
+  updated_at?: string | null
+  not_needed: boolean
+  type: 'Manuscript' | 'Art' | 'Design' | 'Other'
+  part: string
+  nn: string
+  letter?: string
+  fig?: string
+  article_author?: string
+  article_type?: string
+  doi?: string
+  suggested: string
+  new_name: string
+  edited?: boolean
+  warnings?: string[]
+}
+
+export interface MaUnmatchedStaging {
+  staging_id: string
+  name: string
+}
+
+export interface MaBatchSummary {
+  batch_no: number
+  folder: string
+  chapter: string
+  step: MaStep
+  due?: string | null
+  owner?: string | null
+  assignee?: string | null
+  qa_assignee?: string | null
+  file_count?: number
+  created_chapters?: string[]
+  blocked_by_batch?: number | null
+}
+
+export interface MaAssignablePerson {
+  username: string
+  display_name: string
+  open: number
+  pages: number
+}
+
+export interface MaInputsPayload {
+  project_id: number
+  project_code: string
+  batch: number
+  batch_folder?: string
+  chapter_label: string
+  sd_chapter_label?: string
+  step: MaStep
+  due?: string | null
+  owner?: string | null
+  assignee?: string | null
+  qa_assignee?: string | null
+  blocked_by_batch?: number | null
+  batches?: MaBatchSummary[]
+  ma_first?: Record<string, any>
+  format?: {
+    id: number
+    name: string
+    kind: string
+  } | null
+  rule: FileNamingRule | null
+  files: MaInputFileRow[]
+  errors: string[]
+  warnings: string[]
+  created_chapters?: string[]
+}
+
+export interface MaUploadUpdatedResponse {
+  matched: Array<{
+    uploaded_name: string
+    file_id: number
+    matched_filename: string
+    version: number
+  }>
+  unmatched: MaUnmatchedStaging[]
+}
+
+export interface MaCreateChaptersResponse {
+  created_chapters: string[]
+  ms_chapters: string[]
+  art_chapters: string[]
+  design_files: string[]
+}
+
+export interface MaDraftRowPayload {
+  file_id: number
+  type: string
+  part: string
+  nn: string
+  letter?: string
+  fig?: string
+  new_name: string
+  not_needed: boolean
+  article_author?: string
+  article_type?: string
+  doi?: string
+}
+
+const q = (batch?: number) => (batch && batch > 1 ? `?batch=${batch}` : '')
+
+export const inputsApi = {
+  get: async (projectId: number, batch?: number): Promise<MaInputsPayload> => {
+    const { data } = await api.get<MaInputsPayload>(`/projects/${projectId}/inputs${q(batch)}`)
+    return data
+  },
+
+  downloadUrl: (projectId: number, batch?: number): string => {
+    return `/api/v2/projects/${projectId}/inputs/download${q(batch)}`
+  },
+
+  uploadUpdated: async (projectId: number, files: File[], batch?: number): Promise<MaUploadUpdatedResponse> => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    const { data } = await api.post<MaUploadUpdatedResponse>(
+      `/projects/${projectId}/inputs/upload-updated${q(batch)}`,
+      fd,
+      { headers: { 'Content-Type': 'multipart/form-data' } },
+    )
+    return data
+  },
+
+  resolveUnmatched: async (
+    projectId: number,
+    resolutions: Array<{ name: string; action: 'new' | 'replace'; file_id?: number; staging_id?: string }>,
+    batch?: number,
+  ): Promise<{ resolved: number; added: number; replaced: number }> => {
+    const { data } = await api.post(
+      `/projects/${projectId}/inputs/resolve${q(batch)}`,
+      resolutions,
+    )
+    return data
+  },
+
+  patchFile: async (
+    projectId: number,
+    fileId: number,
+    body: { not_needed: boolean },
+    batch?: number,
+  ): Promise<{ status: string; file_id: number; not_needed: boolean }> => {
+    const { data } = await api.patch(
+      `/projects/${projectId}/inputs/${fileId}${q(batch)}`,
+      body,
+    )
+    return data
+  },
+
+  setStep: async (projectId: number, step: 'analysis' | 'prepare', batch?: number): Promise<{ step: MaStep }> => {
+    const { data } = await api.post(`/projects/${projectId}/inputs/step${q(batch)}`, { step })
+    return data
+  },
+
+  saveDraft: async (projectId: number, rows: MaDraftRowPayload[], batch?: number): Promise<{ saved: number }> => {
+    const { data } = await api.put(`/projects/${projectId}/inputs/draft${q(batch)}`, { rows })
+    return data
+  },
+
+  createChapters: async (
+    projectId: number,
+    rows?: MaDraftRowPayload[],
+    batch?: number,
+  ): Promise<MaCreateChaptersResponse> => {
+    const { data } = await api.post<MaCreateChaptersResponse>(
+      `/projects/${projectId}/inputs/create-chapters${q(batch)}`,
+      rows ? { rows } : {},
+    )
+    return data
+  },
+
+  complete: async (projectId: number, batch?: number): Promise<{ status: string; step: MaStep; batch_no?: number; chapter: string; email_sent?: boolean; notified_to?: string[] }> => {
+    const { data } = await api.post(`/projects/${projectId}/inputs/complete${q(batch)}`, {})
+    return data
+  },
+
+  listAssignable: async (projectId: number): Promise<{ people: MaAssignablePerson[] }> => {
+    const { data } = await api.get<{ people: MaAssignablePerson[] }>(`/projects/${projectId}/inputs/assignable`)
+    return data
+  },
+
+  assign: async (
+    projectId: number,
+    body: { assignee?: string | null; qa_assignee?: string | null },
+    batch?: number,
+  ): Promise<{ batch: number; assignee: string | null; qa_assignee: string | null; batches: MaBatchSummary[] }> => {
+    const { data } = await api.post(`/projects/${projectId}/inputs/assign${q(batch)}`, body)
+    return data
+  },
+}

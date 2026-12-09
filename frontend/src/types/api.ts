@@ -716,6 +716,7 @@ export interface ProjectBootstrapResponse {
   chapters: ChapterSummary[];
   ingested_files: FileRecord[];
   redirect_to: string;
+  next?: string | null;
 }
 
 export interface ActivityEntityRef {

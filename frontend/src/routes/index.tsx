@@ -29,11 +29,13 @@ const HandbackChecklistSettings = lazyPage(() => import('@/pages/settings/Handba
 const RolesManagement = lazyPage(() => import('@/pages/settings/RolesManagement'), 'RolesManagement')
 const WorkflowManagement = lazyPage(() => import('@/pages/settings/WorkflowManagement'), 'WorkflowManagement')
 const QueueManagement = lazyPage(() => import('@/pages/settings/QueueManagement'), 'QueueManagement')
+const FileNamingFormats = lazyPage(() => import('@/pages/settings/FileNamingFormats'), 'FileNamingFormats')
 const StageTransitionNotifications = lazyPage(() => import('@/pages/settings/StageTransitionNotifications'), 'StageTransitionNotifications')
 const Clients = lazyPage(() => import('@/pages/Clients'), 'Clients')
 const ClientProjects = lazyPage(() => import('@/pages/ClientProjects'), 'ClientProjects')
 const CreateProjectPage = lazyPage(() => import('@/pages/CreateProjectPage'), 'CreateProjectPage')
 const ProjectWorkflow = lazyPage(() => import('@/pages/ProjectWorkflow'), 'ProjectWorkflow')
+const MaInputsPage = lazyPage(() => import('@/pages/MaInputsPage'), 'MaInputsPage')
 const ProjectPlanningPage = lazyPage(() => import('@/pages/ProjectPlanningPage'), 'ProjectPlanningPage')
 const FileMappingPage = lazyPage(() => import('@/pages/FileMappingPage'), 'FileMappingPage')
 const ChapterEditorPage = lazyPage(() => import('@/pages/ChapterEditorPage'), 'ChapterEditorPage')
@@ -168,6 +170,10 @@ export const router = createBrowserRouter([
         element: <ProjectWorkflow />,
       },
       {
+        path: 'clients/:clientId/projects/:projectId/inputs',
+        element: <MaInputsPage />,
+      },
+      {
         path: 'clients/:clientId/projects/:projectId/chapters/:chapterId',
         element: <ChapterDetailPage />,
       },
@@ -181,6 +187,7 @@ export const router = createBrowserRouter([
       },
 
       { path: 'projects/:projectId', element: <ProjectWorkflow /> },
+      { path: 'projects/:projectId/inputs', element: <MaInputsPage /> },
       { path: 'projects/:id/mapping', element: <FileMappingPage /> },
       { path: 'projects/:projectId/planning', element: <ProjectPlanningPage /> },
       { path: 'projects/:projectId/chapters/:chapterId', element: <ChapterDetailPage /> },
@@ -273,6 +280,7 @@ export const router = createBrowserRouter([
       { path: 'settings/system', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><Placeholder title="System Settings" /></RoleGuard> },
       { path: 'settings/queues', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><QueueManagement /></RoleGuard> },
       { path: 'settings/term-lists', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><TermLibraryPage /></RoleGuard> },
+      { path: 'settings/file-naming', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><FileNamingFormats /></RoleGuard> },
     ],
   },
 ])

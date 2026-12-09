@@ -73,6 +73,8 @@ export interface WorkspaceItem {
   /** Ids for linking to the chapter folder page (uiPaths.chapterDetail). */
   project_id?: number | null;
   chapter_id?: number | null;
+  /** Sub-status for MA intake rows (e.g. 'Analysis · 3/6 updated', 'Prepare files', 'Done'). */
+  ma_substatus?: string | null;
 }
 
 export interface WorkspaceStats {

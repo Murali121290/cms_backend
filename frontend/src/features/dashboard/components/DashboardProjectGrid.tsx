@@ -1,6 +1,7 @@
 import { BookOpen } from "lucide-react";
 import { Link } from "react-router-dom";
 
+import { blockedByPlanning } from "@/components/projects/ProjectListExtras";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import type { ProjectSummary } from "@/types/api";
 import { uiPaths } from "@/utils/appPaths";
@@ -12,7 +13,8 @@ interface DashboardProjectGridProps {
 function ProjectCard({ project }: { project: ProjectSummary }) {
   // A project still in Planning has no approved schedule yet — send the user to the
   // Planning page to approve it instead of the chapters/workflow page (matches ClientProjects.tsx).
-  const isPlanning = project.status === 'Planning'
+  // A "Manuscript Analysis first" project opens its project page (Project Input card) instead.
+  const isPlanning = blockedByPlanning(project as ProjectSummary & { file_details?: Record<string, unknown> | null })
   return (
     <Link
       to={isPlanning ? `/projects/${project.id}/planning` : uiPaths.projectDetail(project.id)}

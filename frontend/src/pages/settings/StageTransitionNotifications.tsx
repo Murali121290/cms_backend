@@ -60,6 +60,8 @@ const isEventTemplate = (name: string) => (EVENT_TEMPLATE_KEYS as readonly strin
 const EVENT_TEMPLATE_DESCRIPTIONS: Record<string, string> = {
   'Planning Approved': 'Email sent when a project plan is approved.',
   'Project Created': 'Email sent when a project is created.',
+  'Manuscript Analysis Triggered': 'Email sent to Manuscript Analysis owner & team when PM starts a project or batch in Manuscript Analysis.',
+  'Manuscript Analysis Completed': 'Email sent to Project Manager when Manuscript Analysis completes chapter creation & triggers planning.',
   'Project Launch': 'Email sent at the first plan approval (project launch).',
   'Chapter Batch Planned': 'Email sent when a new chapter batch is added and the plan updated (manuscript workflow owners).',
   'Art Batch Planned': 'Email sent when new Art is added and the Art schedule planned (Art workflow owners).',

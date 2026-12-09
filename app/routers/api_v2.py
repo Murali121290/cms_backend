@@ -2164,6 +2164,7 @@ def resolve_track_workflow(
     first_stage = None
     if target_wf:
         from app.domains.workflow.models import WorkflowMaster as _WorkflowMaster
+        from app.domains.workflow import stage_service as _ss
         from sqlalchemy import or_ as _or
         first_stage_row = db.query(_WorkflowMaster).filter(
             _WorkflowMaster.workflow_name == target_wf,
@@ -2171,6 +2172,11 @@ def resolve_track_workflow(
         ).first()
         if first_stage_row:
             first_stage = first_stage_row.stage_name
+            skipped = _ss.project_skipped_stages(db, project.project_code, chapter_number)
+            if first_stage in skipped:
+                first_stage = _ss.next_stage_name(
+                    db, target_wf, first_stage, project_code=project.project_code, chapter=chapter_number
+                )
 
     return target_wf or "", first_stage
 
@@ -2218,6 +2224,9 @@ def api_v2_project_bootstrap(
     art_chapter_count: int | None = Form(None),
     extracted_po_data: str | None = Form(None),
     po_file: UploadFile | None = FastAPIFile(None),
+    zip_file: UploadFile | None = FastAPIFile(None),
+    ma_first: bool = Form(False),
+    ma_due: str | None = Form(None),
     files: list[UploadFile] | None = FastAPIFile(None),
     background_tasks: BackgroundTasks = None,
     db: Session = Depends(database.get_db),
@@ -2262,6 +2271,7 @@ def api_v2_project_bootstrap(
             upload_dir=file_service.UPLOAD_DIR,
             uploaded_by_id=viewer.id,
             skip_planning=skip_planning,
+            ma_first=ma_first,
         )
     except project_service.ProjectBootstrapValidationError as exc:
         logging.error(f"Project bootstrap validation error: {str(exc)}")
@@ -2291,7 +2301,7 @@ def api_v2_project_bootstrap(
         .order_by(models.File.id.asc())
         .all()
     )
-    if workflow_name:
+    if workflow_name and not ma_first:
         project.workflow_name = workflow_name
 
     if client_id is not None:
@@ -2330,12 +2340,16 @@ def api_v2_project_bootstrap(
     track_wfs = parsed_po_data.get("track_workflows", {})
     if not isinstance(track_wfs, dict):
         track_wfs = {}
-    if design_workflow_name:
-        track_wfs["design"] = design_workflow_name
-    if manuscript_workflow_name:
-        track_wfs["manuscript"] = manuscript_workflow_name
-    if art_workflow_name:
-        track_wfs["art"] = art_workflow_name
+    if ma_first:
+        track_wfs = {}
+        project.workflow_name = None
+    else:
+        if design_workflow_name:
+            track_wfs["design"] = design_workflow_name
+        if manuscript_workflow_name:
+            track_wfs["manuscript"] = manuscript_workflow_name
+        if art_workflow_name:
+            track_wfs["art"] = art_workflow_name
     parsed_po_data["track_workflows"] = track_wfs
 
     if skip_planning:
@@ -2410,32 +2424,71 @@ def api_v2_project_bootstrap(
     final_art_wf = art_workflow_name
     final_art_due = parse_dt(art_due_date) or (datetime.combine(project.due_date, datetime.min.time()) if project.due_date else None)
 
-    # 1. Update/Setup Design virtual chapter
-    if design_workflow_name:
-        design_ci = db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code, _ChapterInfo.chapters == "Design").first()
-        if design_ci:
-            design_ci.workflow = final_design_wf or ""
-            design_ci.stage_name = get_first_stage(final_design_wf)
-            design_ci.due_date = final_design_due
+    if ma_first:
+        from app.services import ma_intake
+        all_ma_uploads = ([zip_file] if zip_file and zip_file.filename else []) + [
+            u for u in (files or []) if u and u.filename
+        ]
+        if all_ma_uploads:
+            ma_res = ma_intake.ingest_inputs_for_ma(
+                db,
+                project,
+                uploads=all_ma_uploads,
+                chapter_label="Inputs",
+                chapter_title="Project Input",
+                ma_due_str=ma_due,
+                uploaded_by_id=viewer.id,
+                actor_username=viewer.username,
+                commit=True,
+            )
+            from app.domains.workflow.api_v1 import queue_ma_triggered_email
+            queue_ma_triggered_email(
+                background_tasks,
+                project.id,
+                batch_no=1,
+                file_count=len(ma_res.get("files") or []),
+                ma_due=ma_due,
+                triggered_by=viewer.username,
+            )
         else:
-            db.add(_ChapterInfo(
-                client=project.division_code or "",
-                project=project.code,
-                chapters="Design",
-                chapter_title="Design",
-                workflow=final_design_wf or "",
-                stage_name=get_first_stage(final_design_wf),
-                due_date=final_design_due,
-                status="In-progress",
-                stage_level=1
-            ))
+            fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+            fd["ma_first"] = {
+                "enabled": True,
+                "step": "done",
+                "due": ma_due,
+                "draft": [],
+                "batches": {},
+            }
+            project.file_details = fd
+            db.commit()
+            db.refresh(project)
     else:
-        # Delete Design if disabled
-        for row in db.query(_ChapterInfo).filter(
-            _ChapterInfo.project == project.code,
-            _ChapterInfo.chapters == "Design"
-        ).all():
-            db.delete(row)
+        # 1. Update/Setup Design virtual chapter
+        if design_workflow_name:
+            design_ci = db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code, _ChapterInfo.chapters == "Design").first()
+            if design_ci:
+                design_ci.workflow = final_design_wf or ""
+                design_ci.stage_name = get_first_stage(final_design_wf)
+                design_ci.due_date = final_design_due
+            else:
+                db.add(_ChapterInfo(
+                    client=project.division_code or "",
+                    project=project.code,
+                    chapters="Design",
+                    chapter_title="Design",
+                    workflow=final_design_wf or "",
+                    stage_name=get_first_stage(final_design_wf),
+                    due_date=final_design_due,
+                    status="In-progress",
+                    stage_level=1
+                ))
+        else:
+            # Delete Design if disabled
+            for row in db.query(_ChapterInfo).filter(
+                _ChapterInfo.project == project.code,
+                _ChapterInfo.chapters == "Design"
+            ).all():
+                db.delete(row)
 
     # CE support is an asset folder (stylesheets/rules), not a workflow or planning chapter
     for row in db.query(_ChapterInfo).filter(
@@ -2444,80 +2497,81 @@ def api_v2_project_bootstrap(
     ).all():
         db.delete(row)
 
-    # 2. Update/Setup Manuscript chapters
-    _existing_ci = {
-        ci.chapters for ci in db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code).all()
-    }
-    
-    # Update existing manuscript chapters (numeric ones)
-    for _ch in chapters:
-        if _ch.number:
-            is_new = _ch.number not in _existing_ci
-            if is_new:
-                db.add(_ChapterInfo(
-                    client=project.division_code or "",
-                    project=project.code,
-                    chapters=_ch.number,
-                    chapter_title=_ch.title or f"Chapter {_ch.number}",
-                    workflow=final_ms_wf or "",
-                    status="Received",
-                    complexity_level=getattr(project, "composition", None) or "Medium",
-                    stage_level=1,
-                    stage_name=get_first_stage(final_ms_wf),
-                    due_date=final_ms_due,
-                    published_status="Draft",
-                    priority=getattr(project, "priority", None) or "Normal",
-                    project_manager_name=getattr(project, "project_manager", None) or None,
-                ))
-                _existing_ci.add(_ch.number)
-            else:
-                db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code, _ChapterInfo.chapters == _ch.number).update({
-                    _ChapterInfo.workflow: final_ms_wf or "",
-                    _ChapterInfo.stage_name: get_first_stage(final_ms_wf),
-                    _ChapterInfo.due_date: final_ms_due
-                }, synchronize_session=False)
-
-    # 3. Update/Setup Art chapters
-    if art_workflow_name:
-        # Update all existing Art chapters to the selected workflow
-        db.query(_ChapterInfo).filter(
-            _ChapterInfo.project == project.code,
-            _ChapterInfo.chapters.like("% - Art")
-        ).update({
-            _ChapterInfo.workflow: art_workflow_name,
-            _ChapterInfo.stage_name: get_first_stage(art_workflow_name),
-            _ChapterInfo.due_date: final_art_due
-        }, synchronize_session=False)
-
-        # Create an Art chapter for each manuscript chapter that exists
+    if not ma_first:
+        # 2. Update/Setup Manuscript chapters
+        _existing_ci = {
+            ci.chapters for ci in db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code).all()
+        }
+        
+        # Update existing manuscript chapters (numeric ones)
         for _ch in chapters:
-            if _ch.number and _ch.number.isdigit():
-                art_ch_num = f"Ch {_ch.number.zfill(2)} - Art"
-                if art_ch_num not in _existing_ci:
+            if _ch.number:
+                is_new = _ch.number not in _existing_ci
+                if is_new:
                     db.add(_ChapterInfo(
                         client=project.division_code or "",
                         project=project.code,
-                        chapters=art_ch_num,
-                        chapter_title=f"Chapter {_ch.number.zfill(2)} Art",
-                        workflow=art_workflow_name,
+                        chapters=_ch.number,
+                        chapter_title=_ch.title or f"Chapter {_ch.number}",
+                        workflow=final_ms_wf or "",
                         status="Received",
                         complexity_level=getattr(project, "composition", None) or "Medium",
                         stage_level=1,
-                        stage_name=get_first_stage(art_workflow_name),
-                        due_date=final_art_due,
+                        stage_name=get_first_stage(final_ms_wf),
+                        due_date=final_ms_due,
                         published_status="Draft",
                         priority=getattr(project, "priority", None) or "Normal",
                         project_manager_name=getattr(project, "project_manager", None) or None,
                     ))
-                    _existing_ci.add(art_ch_num)
+                    _existing_ci.add(_ch.number)
+                else:
+                    db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code, _ChapterInfo.chapters == _ch.number).update({
+                        _ChapterInfo.workflow: final_ms_wf or "",
+                        _ChapterInfo.stage_name: get_first_stage(final_ms_wf),
+                        _ChapterInfo.due_date: final_ms_due
+                    }, synchronize_session=False)
 
-    else:
-        # Delete if any exist
-        for row in db.query(_ChapterInfo).filter(
-            _ChapterInfo.project == project.code,
-            _ChapterInfo.chapters.like("Ch % - Art")
-        ).all():
-            db.delete(row)
+        # 3. Update/Setup Art chapters
+        if art_workflow_name:
+            # Update all existing Art chapters to the selected workflow
+            db.query(_ChapterInfo).filter(
+                _ChapterInfo.project == project.code,
+                _ChapterInfo.chapters.like("% - Art")
+            ).update({
+                _ChapterInfo.workflow: art_workflow_name,
+                _ChapterInfo.stage_name: get_first_stage(art_workflow_name),
+                _ChapterInfo.due_date: final_art_due
+            }, synchronize_session=False)
+
+            # Create an Art chapter for each manuscript chapter that exists
+            for _ch in chapters:
+                if _ch.number and _ch.number.isdigit():
+                    art_ch_num = f"Ch {_ch.number.zfill(2)} - Art"
+                    if art_ch_num not in _existing_ci:
+                        db.add(_ChapterInfo(
+                            client=project.division_code or "",
+                            project=project.code,
+                            chapters=art_ch_num,
+                            chapter_title=f"Chapter {_ch.number.zfill(2)} Art",
+                            workflow=art_workflow_name,
+                            status="Received",
+                            complexity_level=getattr(project, "composition", None) or "Medium",
+                            stage_level=1,
+                            stage_name=get_first_stage(art_workflow_name),
+                            due_date=final_art_due,
+                            published_status="Draft",
+                            priority=getattr(project, "priority", None) or "Normal",
+                            project_manager_name=getattr(project, "project_manager", None) or None,
+                        ))
+                        _existing_ci.add(art_ch_num)
+
+        else:
+            # Delete if any exist
+            for row in db.query(_ChapterInfo).filter(
+                _ChapterInfo.project == project.code,
+                _ChapterInfo.chapters.like("Ch % - Art")
+            ).all():
+                db.delete(row)
 
     db.flush()
     chapter_service.sync_project_chapter_count(db, project)
@@ -2529,10 +2583,16 @@ def api_v2_project_bootstrap(
         .order_by(models.Chapter.chapters.asc())
         .all()
     )
+    ingested_files = (
+        db.query(models.File)
+        .filter(models.File.project_id == project.id)
+        .order_by(models.File.id.asc())
+        .all()
+    )
 
     redirect_target = (
         (f"/clients/{project.client_id}/projects/{project.id}" if project.client_id else f"/projects/{project.id}")
-        if skip_planning
+        if (skip_planning or ma_first)
         else f"/projects/{project.id}/planning"
     )
 
@@ -2545,6 +2605,7 @@ def api_v2_project_bootstrap(
         chapters=[_serialize_chapter_summary(chapter) for chapter in chapters],
         ingested_files=[_serialize_file_record(file_record, viewer=viewer) for file_record in ingested_files],
         redirect_to=redirect_target,
+        next="project" if ma_first else None,
     )
 
 
@@ -2691,6 +2752,232 @@ def api_v2_update_project(
         }, synchronize_session=False)
         db.commit()
 
+    return _serialize_project_summary(project)
+
+
+class ApplyWorkflowsRequest(BaseModel):
+    tracks: dict[str, str | None] = {}
+    skipped_stages: dict[str, list[str]] = {}
+
+
+@router.post("/projects/{project_id}/apply-workflows", response_model=schemas_v2.ProjectSummary)
+def api_v2_apply_workflows(
+    project_id: int,
+    payload: ApplyWorkflowsRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Apply Design/Manuscript/Art workflows & skipped_stages on an MA-first project before plan approval."""
+    from datetime import datetime as _dt, timezone as _tz
+    from app.domains.workflow import stage_service as _ss
+    from app.domains.workflow.models import ChapterInfo, StageDetail, WorkflowMaster
+
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+    has_batches = bool(fd.get("batches"))
+    non_intake_sds = [
+        sd for sd in db.query(StageDetail).filter(StageDetail.project == project.project_code).all()
+        if _ss.chapter_track(sd.chapters) != "intake"
+    ]
+    if (project.status or "").strip().lower() not in ("planning", "") or has_batches or non_intake_sds:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Workflows cannot be changed after the plan has been approved.",
+        )
+
+    clean_tracks: dict[str, str] = {}
+    for k in ("design", "manuscript", "art"):
+        v = (payload.tracks.get(k) or "").strip()
+        if v:
+            clean_tracks[k] = v
+
+    ms_wf = clean_tracks.get("manuscript")
+    if not ms_wf:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Manuscript track workflow is required.",
+        )
+
+    div_key = (project.division_code or "").strip().lower()
+    for tkey, wf_name in clean_tracks.items():
+        wf_rows = db.query(WorkflowMaster).filter(WorkflowMaster.workflow_name == wf_name).all()
+        if not wf_rows:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unknown workflow {wf_name!r} for {tkey} track.",
+            )
+        mapped_divs = {
+            str(d).strip().lower()
+            for r in wf_rows
+            for d in (getattr(r, "division_codes", None) or [])
+            if d and str(d).strip()
+        }
+        if div_key and mapped_divs and div_key not in mapped_divs:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Workflow {wf_name!r} is not mapped to client division {project.division_code!r}.",
+            )
+
+    clean_skipped: dict[str, list[str]] = {}
+    for k in ("design", "manuscript", "art"):
+        items = [str(s).strip() for s in (payload.skipped_stages.get(k) or []) if s and str(s).strip()]
+        if k in ("manuscript", "art") and "Manuscript Analysis" not in items:
+            items.append("Manuscript Analysis")
+        if items:
+            clean_skipped[k] = items
+
+    project.workflow_name = ms_wf
+    fd["track_workflows"] = clean_tracks
+    fd["skipped_stages"] = clean_skipped
+
+    now_iso = _dt.now(_tz.utc).isoformat()
+    actor_name = getattr(viewer, "username", "system")
+    hist = list(fd.get("skipped_stages_history") or [])
+    hist.append({
+        "skipped_stages": clean_skipped,
+        "track_workflows": clean_tracks,
+        "changed_by": actor_name,
+        "reason": "Applied workflows on Planning page",
+        "timestamp": now_iso,
+    })
+    fd["skipped_stages_history"] = hist
+
+    wf_hist = list(fd.get("workflow_history") or [])
+    wf_hist.append({
+        "tracks": clean_tracks,
+        "changed_by": actor_name,
+        "timestamp": now_iso,
+    })
+    fd["workflow_history"] = wf_hist
+
+    project.file_details = fd
+    flag_modified(project, "file_details")
+    db.flush()
+
+    client_folder = project.client_name or "unknown"
+    project_code = project.project_code or project.code
+
+    # Design pseudo-chapter: create if design track enabled & move waiting Design files from Inputs
+    design_wf = clean_tracks.get("design")
+    design_ci = db.query(ChapterInfo).filter(ChapterInfo.project == project_code, ChapterInfo.chapters == "Design").first()
+    if design_wf:
+        wf_name, start_stage = resolve_track_workflow(db, project, "Design")
+        if not design_ci:
+            design_ci = ChapterInfo(
+                client=project.division_code or "",
+                project=project_code,
+                chapters="Design",
+                chapter_title="Design",
+                workflow=wf_name,
+                status="In-progress",
+                stage_level=1,
+                stage_name=start_stage,
+                priority=getattr(project, "priority", None) or "Normal",
+                project_manager_name=getattr(project, "project_manager", None),
+            )
+            db.add(design_ci)
+            db.flush()
+        else:
+            design_ci.workflow = wf_name
+            design_ci.stage_name = start_stage
+
+        # Copy any category="Design" files from Inputs into Design (keep original copy inside Project Input)
+        inputs_ids = [
+            c.id for c in db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all()
+            if _ss.chapter_track(c.chapters) == "intake"
+        ]
+        if inputs_ids:
+            waiting_design = db.query(models.File).filter(
+                models.File.project_id == project.id,
+                models.File.chapter_id.in_(inputs_ids),
+                models.File.category == "Design",
+            ).all()
+            for df in waiting_design:
+                dest_dir = os.path.join(file_service.UPLOAD_DIR, client_folder, project_code, "Design", "InDesign")
+                os.makedirs(dest_dir, exist_ok=True)
+                dest_path = os.path.join(dest_dir, df.filename)
+                if df.path and os.path.exists(df.path) and os.path.abspath(df.path) != os.path.abspath(dest_path):
+                    shutil.copy2(df.path, dest_path)
+                existing_design_file = (
+                    db.query(models.File)
+                    .filter(
+                        models.File.project_id == project.id,
+                        models.File.chapter_id == design_ci.id,
+                        models.File.filename == df.filename,
+                    )
+                    .first()
+                )
+                if not existing_design_file:
+                    db.add(models.File(
+                        project_id=project.id,
+                        chapter_id=design_ci.id,
+                        filename=df.filename,
+                        file_type=df.file_type or "indd",
+                        category="Design",
+                        path=dest_path,
+                        version=1,
+                        is_original=False,
+                        folder_id=None,
+                        uploaded_at=now_ist_naive(),
+                        uploaded_by_id=viewer.id,
+                    ))
+                else:
+                    existing_design_file.path = dest_path
+    elif design_ci:
+        has_files = db.query(models.File.id).filter(models.File.chapter_id == design_ci.id).first() is not None
+        if not has_files:
+            db.delete(design_ci)
+
+    # Art track: update existing Art chapters and ensure Ch NN - Art exist if art workflow chosen
+    art_wf = clean_tracks.get("art")
+    all_chapters = db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all()
+    if art_wf:
+        existing_art_labels = {c.chapters for c in all_chapters if _ss.chapter_track(c.chapters) == "art"}
+        if not existing_art_labels:
+            wf_a, st_a = resolve_track_workflow(db, project, "Ch 01 - Art")
+            for c in all_chapters:
+                if c.chapters and c.chapters.isdigit() and int(c.chapters) > 0:
+                    art_label = f"Ch {c.chapters.zfill(2)} - Art"
+                    if art_label not in existing_art_labels:
+                        db.add(ChapterInfo(
+                            client=project.division_code or "",
+                            project=project_code,
+                            chapters=art_label,
+                            chapter_title=f"Chapter {c.chapters.zfill(2)} Art",
+                            workflow=wf_a,
+                            status="Received",
+                            complexity_level=getattr(project, "composition", None) or "Medium",
+                            stage_level=1,
+                            stage_name=st_a,
+                            published_status="Draft",
+                            priority=getattr(project, "priority", None) or "Normal",
+                            project_manager_name=getattr(project, "project_manager", None),
+                        ))
+                        existing_art_labels.add(art_label)
+
+    # Re-resolve workflow & starting stage for every non-intake chapter
+    db.flush()
+    for ch in db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all():
+        trk = _ss.chapter_track(ch.chapters)
+        if trk in ("intake", "support"):
+            continue
+        if trk == "art" and not art_wf:
+            continue
+        if trk == "design" and not design_wf:
+            continue
+        wf_name, start_stage = resolve_track_workflow(db, project, ch.chapters)
+        ch.workflow = wf_name
+        ch.stage_name = start_stage
+
+    db.commit()
+    db.refresh(project)
     return _serialize_project_summary(project)
 
 
@@ -9717,10 +10004,12 @@ def api_v2_bulk_update_status(project: str, payload: BulkUpdateStatusPayload, db
 def api_v2_create_chapter_with_manuscript(
     project_id: int,
     background_tasks: BackgroundTasks,
-    number: str = Form(...),
+    number: str = Form(""),
     file: UploadFile = FastAPIFile(...),
     allow_revision: bool = Form(False),
     send_email: bool = Form(True),
+    ma_first: bool = Form(False),
+    ma_due: str | None = Form(None),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -9731,6 +10020,32 @@ def api_v2_create_chapter_with_manuscript(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    if ma_first:
+        from app.services import ma_intake
+        from app.domains.workflow.api_v1 import queue_ma_triggered_email
+        res = ma_intake.ingest_ma_batch(
+            db, project, uploads=[file], ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username
+        )
+        if send_email:
+            queue_ma_triggered_email(
+                background_tasks,
+                project.id,
+                batch_no=res["batch_no"],
+                file_count=len(res.get("files") or []),
+                ma_due=ma_due,
+                triggered_by=viewer.username,
+            )
+        ci = res["inputs_chapter"]
+        data = ChapterInfoResponse.model_validate(ci).model_dump()
+        data.update({
+            "plan_rows_created": 0,
+            "email_queued": bool(send_email),
+            "email_drafts": [],
+            "batch_no": res["batch_no"],
+            "inputs_chapter": res["chapter_label"],
+        })
+        return data
 
     raw_number = number.strip()
     if not raw_number.isdigit():
@@ -10018,9 +10333,12 @@ def api_v2_create_chapter_with_art(
 @router.post("/projects/{project_id}/chapters/create-with-manuscript-zip", response_model=schemas_v2.ChapterZipUploadResponse)
 def api_v2_create_chapters_with_manuscript_zip(
     project_id: int,
+    background_tasks: BackgroundTasks,
     file: UploadFile = FastAPIFile(...),
     workflow_name: str | None = Form(None),
     allow_revision: bool = Form(False),
+    ma_first: bool = Form(False),
+    ma_due: str | None = Form(None),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -10031,6 +10349,30 @@ def api_v2_create_chapters_with_manuscript_zip(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    if ma_first:
+        from app.services import ma_intake
+        from app.domains.workflow.api_v1 import queue_ma_triggered_email
+        res = ma_intake.ingest_ma_batch(
+            db, project, uploads=[file], ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username
+        )
+        queue_ma_triggered_email(
+            background_tasks,
+            project.id,
+            batch_no=res["batch_no"],
+            file_count=len(res.get("files") or []),
+            ma_due=ma_due,
+            triggered_by=viewer.username,
+        )
+        return {
+            "created": [res["inputs_chapter"]],
+            "skipped": [],
+            "plan_rows_created": 0,
+            "email_queued": True,
+            "email_drafts": [],
+            "batch_no": res["batch_no"],
+            "inputs_chapter": res["chapter_label"],
+        }
 
     if workflow_name and workflow_name.strip():
         file_details = getattr(project, "file_details", None) or {}
@@ -10390,11 +10732,16 @@ def _ensure_workflow_stage_details_for_chapter(
 ):
     """Ensure StageDetail rows exist in topological workflow order for every stage in resolved_wf."""
     from datetime import timedelta as _td, timezone as _tz
-    from app.domains.workflow import custody as _custody
+    from app.domains.workflow import custody as _custody, stage_service as _stage_service
     from app.domains.workflow.models import StageDetail as _StageDetail, StageMaster as _StageMaster
 
     resolved_wf = (workflow_name or "").strip() or chapter.workflow or project.workflow_name or "Language Editing Only"
     ordered_stages = _ordered_workflow_stage_names(db, resolved_wf)
+    skipped_stages = _stage_service.project_skipped_stages(db, project.project_code, chapter.chapters)
+    if skipped_stages:
+        filtered_stages = [s for s in ordered_stages if s not in skipped_stages]
+        if filtered_stages:
+            ordered_stages = filtered_stages
     first_stage = ordered_stages[0]
 
     now_utc = datetime.now(_tz.utc)
@@ -10569,7 +10916,7 @@ def _get_or_create_chapter_folder(
 def api_v2_create_weekly_batch_chapter(
     project_id: int,
     background_tasks: BackgroundTasks,
-    week_label: str = Form(...),
+    week_label: str = Form(""),
     due_date: str | None = Form(None),
     received_date: str | None = Form(None),
     category: str | None = Form("Manuscript"),
@@ -10577,6 +10924,8 @@ def api_v2_create_weekly_batch_chapter(
     qa_assignee: str | None = Form(None),
     workflow_name: str | None = Form(None),
     send_approval_mail: bool = Form(True),
+    ma_first: bool = Form(False),
+    ma_due: str | None = Form(None),
     files: List[UploadFile] = FastAPIFile(default=[]),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
@@ -10591,6 +10940,31 @@ def api_v2_create_weekly_batch_chapter(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    if ma_first:
+        from app.services import ma_intake
+        from app.domains.workflow.api_v1 import queue_ma_triggered_email
+        res = ma_intake.ingest_ma_batch(
+            db, project, uploads=files, ma_due_str=ma_due or due_date, uploaded_by_id=viewer.id, actor_username=viewer.username
+        )
+        if send_approval_mail:
+            queue_ma_triggered_email(
+                background_tasks,
+                project.id,
+                batch_no=res["batch_no"],
+                file_count=len(res.get("files") or []),
+                ma_due=ma_due or due_date,
+                triggered_by=viewer.username,
+            )
+        return {
+            "status": "ok",
+            "chapter": ChapterInfoResponse.model_validate(res["inputs_chapter"]).model_dump(),
+            "batch_no": res["batch_no"],
+            "inputs_chapter": res["chapter_label"],
+            "uploaded_count": len(res["files"]),
+            "email_queued": bool(send_approval_mail),
+            "email_drafts": [],
+        }
 
     norm_label = _normalize_weekly_chapter_label(week_label)
     if not norm_label or norm_label in (".", ".."):
@@ -11186,10 +11560,13 @@ def api_v2_weekly_dispatch_email(
 @router.post("/projects/{project_id}/chapters/create-with-art-zip", response_model=schemas_v2.ChapterZipUploadResponse)
 def api_v2_create_chapters_with_art_zip(
     project_id: int,
+    background_tasks: BackgroundTasks,
     file: UploadFile = FastAPIFile(...),
     workflow_name: str | None = Form(None),
     allow_revision: bool = Form(False),
     send_email: bool = Form(True),
+    ma_first: bool = Form(False),
+    ma_due: str | None = Form(None),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -11200,6 +11577,31 @@ def api_v2_create_chapters_with_art_zip(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
+
+    if ma_first:
+        from app.services import ma_intake
+        from app.domains.workflow.api_v1 import queue_ma_triggered_email
+        res = ma_intake.ingest_ma_batch(
+            db, project, uploads=[file], ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username
+        )
+        if send_email:
+            queue_ma_triggered_email(
+                background_tasks,
+                project.id,
+                batch_no=res["batch_no"],
+                file_count=len(res.get("files") or []),
+                ma_due=ma_due,
+                triggered_by=viewer.username,
+            )
+        return {
+            "created": [res["inputs_chapter"]],
+            "skipped": [],
+            "plan_rows_created": 0,
+            "email_queued": bool(send_email),
+            "email_drafts": [],
+            "batch_no": res["batch_no"],
+            "inputs_chapter": res["chapter_label"],
+        }
 
     if workflow_name and workflow_name.strip():
         file_details = getattr(project, "file_details", None) or {}
@@ -13510,188 +13912,48 @@ def api_v2_finalize_mapping(
     if not os.path.exists(temp_dir):
         return _error_response(status_code=status.HTTP_400_BAD_REQUEST, code="SESSION_EXPIRED", message="Session expired or not found.")
 
-    from app.domains.workflow.models import WorkflowMaster as _WorkflowMaster
-    from sqlalchemy import or_ as _or
-    first_stage = None
-    if project.workflow_name:
-        first_stage_row = db.query(_WorkflowMaster).filter(
-            _WorkflowMaster.workflow_name == project.workflow_name,
-            _or(_WorkflowMaster.previous_stage.is_(None), _WorkflowMaster.previous_stage == "")
-        ).first()
-        if first_stage_row:
-            first_stage = first_stage_row.stage_name
+    from app.services import ma_intake
 
-    def get_or_create_chapter(ch_num: str, ch_title: str):
-        chapter = db.query(models.Chapter).filter(
-            models.Chapter.project == project.project_code,
-            models.Chapter.chapters == ch_num,
-        ).first()
-        if not chapter:
-            wf_name, start_stage = resolve_track_workflow(db, project, ch_num)
-            chapter = models.Chapter(
-                client=project.division_code or "",
-                project=project.project_code,
-                chapters=ch_num,
-                chapter_title=ch_title,
-                workflow=wf_name,
-                status="Received",
-                complexity_level=getattr(project, "composition", None) or "Medium",
-                stage_level=1,
-                stage_name=start_stage,
-                published_status="Draft",
-                priority=getattr(project, "priority", None) or "Normal",
-            )
-            db.add(chapter)
-            db.commit()
-            db.refresh(chapter)
-        return chapter
+    def _row_part_and_nn(m):
+        if m.category == "Front Matter":
+            return "FM", ""
+        if m.category == "Back Matter":
+            return "BM", ""
+        if m.category == "Book" or m.chapter_number == "00":
+            return "Complete Book", "00"
+        if m.category == "Appendix":
+            return "Appendix", str(m.chapter_number or "A")
+        return "CH", str(m.chapter_number or "")
 
-    # Check if this mapping contains a Book manuscript (00)
-    has_book_mapping = any(
-        m.chapter_number == "00" or m.category == "Book"
-        for m in request.mappings
-        if m.file_type == "Manuscript"
-    )
-
-    created_count = 0
+    mapping_rows = []
     for mapping in request.mappings:
         if mapping.category == "Not Found" or not mapping.chapter_number:
             continue
-
-        ch_num = mapping.chapter_number
-        if mapping.file_type == "Art":
-            if ch_num == "00" or has_book_mapping:
-                ch_num = "Book 00 - Art"
-            elif ch_num and ch_num.isdigit():
-                ch_num = f"Ch {ch_num.zfill(2)} - Art"
-            
-        if ch_num == "FM":
-            ch_title = "Front matter"
-        elif ch_num == "BM":
-            ch_title = "Back matter"
-        elif ch_num == "Book 00 - Art":
-            ch_title = "Book 00 Art"
-        elif ch_num.endswith(" - Art"):
-            digits = ch_num.replace("Ch ", "").replace(" - Art", "")
-            ch_title = f"Chapter {digits} Art"
-        else:
-            ch_title = os.path.splitext(mapping.original_filename)[0]
-
-        chapter = get_or_create_chapter(ch_num, ch_title)
-        
-        # move file
         src_path = os.path.join(temp_dir, mapping.original_filename)
         if not os.path.exists(src_path):
             continue
-            
-        file_cat = "Manuscript"
-        if mapping.file_type == "Art": file_cat = "Art"
-        elif mapping.file_type == "XML": file_cat = "XML"
-        elif mapping.file_type == "InDesign": file_cat = "Design"
+        part, nn_val = _row_part_and_nn(mapping)
+        mapping_rows.append({
+            "src_path": src_path,
+            "filename": os.path.basename(mapping.original_filename),
+            "new_name": os.path.basename(mapping.original_filename),
+            "type": mapping.file_type,
+            "part": part,
+            "nn": nn_val,
+            "letter": nn_val if part == "Appendix" else "",
+            "file_type": mapping.file_type.lower(),
+        })
 
-        client_folder = project.client_name or "unknown"
-        dest_dir = os.path.join(file_service.UPLOAD_DIR, client_folder, project.code, ch_num, file_cat)
-        os.makedirs(dest_dir, exist_ok=True)
-        fname = os.path.basename(mapping.original_filename)
-        dest_path = os.path.join(dest_dir, fname)
-        shutil.copy2(src_path, dest_path)
-        
-        db_file = models.File(
-            project_id=project.id,
-            chapter_id=chapter.id,
-            filename=fname,
-            file_type=mapping.file_type.lower(),
-            category=file_cat,
-            path=dest_path,
-            version=1,
-            uploaded_at=now_ist_naive(),
-            uploaded_by_id=viewer.id,
-        )
-        db.add(db_file)
-        created_count += 1
-        
+    res = ma_intake.create_chapters_from_files(
+        db,
+        project,
+        mapping_rows,
+        viewer_id=viewer.id,
+        upload_dir=file_service.UPLOAD_DIR,
+        source_mode="finalize_mapping",
+    )
     db.commit()
-
-    # Sync: ensure every CMS chapter has a matching WMS ChapterInfo record
-    from app.domains.workflow.models import ChapterInfo as _ChapterInfo
-    all_cms_chapters = db.query(models.Chapter).filter(models.Chapter.project == project.project_code).all()
-    existing_ci_nums = {
-        ci.chapters for ci in db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code).all()
-    }
-    for _ch in all_cms_chapters:
-        if _ch.chapters and _ch.chapters.strip().lower() != "ce support" and _ch.chapters not in existing_ci_nums:
-            wf_name, start_stage = resolve_track_workflow(db, project, _ch.chapters)
-            db.add(_ChapterInfo(
-                client=project.division_code or "",
-                project=project.code,
-                chapters=_ch.chapters,
-                chapter_title=_ch.chapter_title or f"Chapter {_ch.chapters}",
-                workflow=_ch.workflow or wf_name,
-                status="Received",
-                complexity_level=getattr(project, "composition", None) or "Medium",
-                stage_level=1,
-                stage_name=_ch.stage_name or start_stage or first_stage,
-                published_status="Draft",
-                priority=getattr(project, "priority", None) or "Normal",
-                project_manager_name=getattr(project, "project_manager", None) or None,
-            ))
-            existing_ci_nums.add(_ch.chapters)
-    db.flush()
-    total_chapters = chapter_service.sync_project_chapter_count(db, project)
-    db.commit()
-
-    # Extract word count and manuscript pages from docx files
-    try:
-        import docx
-        from lxml import etree as ET
-        
-        chapter_docx_map = {}
-        for mapping in request.mappings:
-            if mapping.category == "Not Found" or not mapping.chapter_number:
-                continue
-            if mapping.file_type == "Manuscript" and mapping.original_filename.lower().endswith(".docx"):
-                ch_num = mapping.chapter_number
-                if ch_num not in chapter_docx_map:
-                    chapter_docx_map[ch_num] = []
-                client_folder = project.client_name or "unknown"
-                dest_path = os.path.join(file_service.UPLOAD_DIR, client_folder, project.code, ch_num, "Manuscript", os.path.basename(mapping.original_filename))
-                chapter_docx_map[ch_num].append(dest_path)
-        
-        if chapter_docx_map:
-            NS = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
-            ci_records = db.query(_ChapterInfo).filter(_ChapterInfo.project == project.code).all()
-            ci_dict = {ci.chapters: ci for ci in ci_records if ci.chapters}
-            
-            for chapter_no_str, docx_paths in chapter_docx_map.items():
-                ci_record = ci_dict.get(chapter_no_str)
-                if ci_record:
-                    total_word_count = 0
-                    total_pages = 0
-                    for docx_path in docx_paths:
-                        if not os.path.exists(docx_path):
-                            continue
-                        try:
-                            doc = docx.Document(docx_path)
-                            total_word_count += sum(len(p.text.split()) for p in doc.paragraphs)
-                        except Exception as e:
-                            pass
-                        try:
-                            with zipfile.ZipFile(docx_path) as z:
-                                if "docProps/app.xml" in z.namelist():
-                                    with z.open("docProps/app.xml") as f:
-                                        tree = ET.parse(f)
-                                        pages_el = tree.find(f"{{{NS}}}Pages")
-                                        if pages_el is not None and pages_el.text:
-                                            total_pages += int(pages_el.text)
-                        except Exception as e:
-                            pass
-                    if total_word_count >= 0 and docx_paths:
-                        ci_record.word_count = (ci_record.word_count or 0) + total_word_count
-                    if total_pages >= 0 and docx_paths:
-                        ci_record.manuscript_pages = (ci_record.manuscript_pages or 0) + total_pages
-            db.commit()
-    except Exception as e:
-        pass
+    total_chapters = res["created_chapters"]
 
     shutil.rmtree(temp_dir, ignore_errors=True)
 
