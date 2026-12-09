@@ -695,7 +695,7 @@
     },
     {
       "id": "BOD-COPY-007",
-      "name": "Copyright 13-digit ISBN check",
+      "name": "Copyright 13-digit eISBN check",
       "target_path": "OEBPS/xhtml",
       "file_name_pattern": [
         "*impressum*.xhtml",
