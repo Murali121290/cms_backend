@@ -1390,9 +1390,9 @@ def _send_fetched_csv_acknowledgements(
     fetched_csv_batches: list[tuple[str, list[dict]]],
 ):
     """Send an acknowledgement summary email for each CSV fetched in the current poll."""
-    manager_email = getattr(settings, "BOD_MANAGER_EMAIL", None)
-    if not manager_email:
-        logger.warning("BOD_MANAGER_EMAIL is not configured. Skipping CSV fetch acknowledgement email.")
+    customer_email = getattr(settings, "BOD_CUSTOMER_EMAIL", None)
+    if not customer_email:
+        logger.warning("BOD_CUSTOMER_EMAIL is not configured. Skipping CSV fetch acknowledgement email.")
         return
 
     kolkata_tz = BOD_TIMEZONE
@@ -1457,10 +1457,10 @@ def _send_fetched_csv_acknowledgements(
             db.commit()
 
             logger.info(
-                f"Sending BOD CSV fetch acknowledgement for '{csv_name}' to {manager_email} ({len(ack_rows)} rows)..."
+                f"Sending BOD CSV fetch acknowledgement for '{csv_name}' to {customer_email} ({len(ack_rows)} rows)..."
             )
             send_bod_csv_fetch_acknowledgement_email(
-                manager_email=manager_email,
+                manager_email=customer_email,
                 csv_filename=csv_name,
                 report_date_str=display_date,
                 summary_rows=ack_rows,
