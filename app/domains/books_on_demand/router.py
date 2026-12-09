@@ -1513,11 +1513,11 @@ def email_customer_queries(
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_from_cookie)
 ):
-    """Email the customer every open query that was moved to the customer (BOD_CUSTOMER_EMAIL)."""
+    """Email the manager every open query that was moved to the customer (BOD_MANAGER_EMAIL)."""
     settings = get_settings()
-    customer_email = (getattr(settings, "BOD_CUSTOMER_EMAIL", "") or "").strip()
-    if not customer_email:
-        raise HTTPException(status_code=400, detail="BOD_CUSTOMER_EMAIL is not set in the environment.")
+    manager_email = (getattr(settings, "BOD_MANAGER_EMAIL", "") or "").strip()
+    if not manager_email:
+        raise HTTPException(status_code=400, detail="BOD_MANAGER_EMAIL is not set in the environment.")
 
     job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
     if not job:
@@ -1532,10 +1532,10 @@ def email_customer_queries(
         raise HTTPException(status_code=400, detail="No queries have been moved to the customer.")
 
     project_name = job.project_name or job.pdf_filename or str(job.id)
-    if not send_bod_customer_queries_email(customer_email, project_name, queries):
+    if not send_bod_customer_queries_email(manager_email, project_name, queries):
         raise HTTPException(status_code=502, detail="Email could not be sent. Check the SMTP settings and try again.")
 
-    return {"status": "success", "emailed_to": customer_email, "query_count": len(queries)}
+    return {"status": "success", "emailed_to": manager_email, "query_count": len(queries)}
 
 
 @router.put("/jobs/{job_id}/queries/{record_id}/finding")
