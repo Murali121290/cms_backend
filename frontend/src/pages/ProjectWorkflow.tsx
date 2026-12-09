@@ -1,14 +1,16 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { batchLabel } from '@/utils/batchLabel'
 import { useQuery } from '@tanstack/react-query'
-import { useParams, useNavigate, useLocation } from 'react-router-dom'
+import { Link, useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
   ArrowLeft, ChevronRight,
   Calendar, Clock, Zap, BookOpen, AlertCircle, CheckCircle2, AlertTriangle,
   RotateCcw, Layers, User, BookMarked, Info, Edit2, Plus, Bookmark, Search, Trash2,
-  Download, Upload, Mail
+  Download, Upload, Mail, FolderOpen, Lock
 } from 'lucide-react'
 import { ViewSwitcher } from '@/components/ui/ViewSwitcher'
 import { useViewMode } from '@/hooks/useViewMode'
+import { inputsApi, type MaBatchSummary } from '@/api/inputs'
 import { projectsApi } from '@/api/projects'
 import type { Project } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
@@ -23,6 +25,9 @@ import type { Stage } from '@/api/stages'
 import { toast } from '@/store/useToastStore'
 import { FullPageSpinner, Spinner } from '@/components/ui/Spinner'
 import { uiPaths } from '@/utils/appPaths'
+import { RowLink } from '@/components/projects/ProjectListExtras'
+import { ArtPlanEmailOption, artPlanToastMessage } from '@/components/projects/ArtPlanEmailOption'
+import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 import { useStylesheetsQuery } from '@/features/stylesheets/useStylesheetsQuery'
 import { ProjectInfoModal } from './ProjectInfoModal'
 import { ProjectBookMapModal } from './ProjectBookMapModal'
@@ -186,7 +191,10 @@ function formatDate(d: string | null | undefined): string {
   return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
-function statusMeta(status: string): { cls: string; label: string } {
+function statusMeta(status: string, workflow?: string | null): { cls: string; label: string } {
+  if ((status === 'Received' || !status) && !workflow?.trim()) {
+    return { cls: 'bg-indigo-50 text-indigo-700 border border-indigo-200', label: 'Awaiting planning' }
+  }
   switch (status) {
     case 'complete': return { cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200', label: 'Complete' }
     case 'In-progress': return { cls: 'bg-amber-50  text-amber-700  border border-amber-200', label: 'In Progress' }
@@ -194,6 +202,21 @@ function statusMeta(status: string): { cls: string; label: string } {
     case 'In-query': return { cls: 'bg-blue-50   text-blue-700   border border-blue-200', label: 'In-query' }
     default: return { cls: 'bg-gray-50   text-gray-600   border border-gray-200', label: status }
   }
+}
+
+function isInputsChapterName(name: string | null | undefined): boolean {
+  const low = (name || '').trim().toLowerCase()
+  return low === 'inputs' || /^inputs\s+b\d+$/i.test(low)
+}
+
+function inputsBatchNumber(name: string | null | undefined): number | undefined {
+  const m = /^inputs\s+b(\d+)$/i.exec((name || '').trim())
+  return m ? Number(m[1]) : undefined
+}
+
+function inputsChapterDisplayLabel(name: string): string {
+  const b = inputsBatchNumber(name)
+  return b && b > 1 ? `Inputs · ${batchLabel(b)}` : 'Inputs (whole project)'
 }
 
 function cardBorderCls(ch: Chapter, plannedDueDates?: Map<string, StageInfo>): string {
@@ -248,7 +271,7 @@ function normalizeRole(role: string): string {
 // same rule. Stages with no roles mapped impose no restriction (fail open).
 function isRoleAllowedForStage(userRole: string, stageName: string | null | undefined, stageRolesMap: Map<string, string[]>): boolean {
   if (!userRole) return false
-  if (normalizeRole(userRole) === 'admin') return true // Admin role: every stage
+  // No Admin exception: only roles listed for the stage in Stage Management (list "Admin" there to allow it).
   if (!stageName) return true
   const stageRoles = stageRolesMap.get(stageName)
   if (!stageRoles || stageRoles.length === 0) return true
@@ -634,7 +657,7 @@ interface ChapterCardProps {
 function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove, stageOwnerName, isWeeklyProject, weeklyCounts, onUploadEdited, onDispatch }: ChapterCardProps) {
   const [updating, setUpdating] = useState(false)
 
-  const status = statusMeta(chapter.status)
+  const status = statusMeta(chapter.status, chapter.workflow)
   const { due: effectiveDue, delayed } = getEffectiveDue(chapter, plannedDueDates)
 
   // Compute delayed stages for this chapter (only previous completed stages and current active stage)
@@ -1029,6 +1052,195 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
   )
 }
 
+// ── Unified Single Project Input Card (nested batch1/, batch2/, ...; excluded from counts) ───
+
+function buildProjectInputBatches(
+  maMeta: Record<string, any> | null,
+  inputsChapters: Chapter[],
+): MaBatchSummary[] {
+  const rawBatches = (maMeta?.batches && typeof maMeta.batches === 'object') ? maMeta.batches as Record<string, any> : {}
+  const keys = new Set<number>()
+  for (const k of Object.keys(rawBatches)) {
+    const n = Number(k)
+    if (Number.isFinite(n) && n >= 1) keys.add(n)
+  }
+  for (const ic of inputsChapters) {
+    keys.add(inputsBatchNumber(ic.chapters) ?? 1)
+  }
+  if (keys.size === 0 && maMeta?.enabled) keys.add(1)
+  const nums = Array.from(keys).sort((a, b) => a - b)
+  const out: MaBatchSummary[] = []
+  let prevDone = true
+  let prevNo: number | null = null
+  for (const n of nums) {
+    const raw = rawBatches[String(n)] || (n === 1 ? maMeta : null) || {}
+    const icMatch = inputsChapters.find(c => (inputsBatchNumber(c.chapters) ?? 1) === n)
+    const step = (raw.step || (icMatch?.status === 'complete' ? 'done' : 'analysis')) as MaBatchSummary['step']
+    out.push({
+      batch_no: n,
+      folder: raw.folder || `batch${n}`,
+      chapter: raw.chapter || (n === 1 ? 'Inputs' : `Inputs B${n}`),
+      step,
+      due: raw.due ?? (icMatch?.due_date ? String(icMatch.due_date).split('T')[0] : null),
+      owner: raw.owner ?? null,
+      assignee: (raw.assignee !== undefined ? raw.assignee : raw.owner) ?? icMatch?.current_assignee_name ?? null,
+      qa_assignee: raw.qa_assignee ?? null,
+      created_chapters: Array.isArray(raw.created_chapters) ? raw.created_chapters : [],
+      blocked_by_batch: (n > 1 && !prevDone) ? prevNo : null,
+    })
+    prevDone = step === 'done'
+    prevNo = n
+  }
+  return out
+}
+
+function ProjectInputCard({
+  batches,
+  users,
+  stageRolesMap,
+  baseInputsHref,
+  folderHref,
+  onAssignBatch,
+  hasRenames,
+}: {
+  batches: MaBatchSummary[]
+  users: AppUser[]
+  stageRolesMap: Map<string, string[]>
+  baseInputsHref: string
+  folderHref: string | null
+  onAssignBatch: (batchNo: number, assignee: string) => Promise<void>
+  hasRenames: boolean
+}) {
+  const [assigningBatch, setAssigningBatch] = useState<number | null>(null)
+  const navigate = useNavigate()
+  const activeCount = batches.filter(b => b.step !== 'done').length
+  const allDone = batches.length > 0 && activeCount === 0
+  const hasCopies = batches.some(b => (b.created_chapters?.length ?? 0) > 0 || b.step === 'done')
+  const firstOpen = batches.find(b => b.step !== 'done') ?? batches[0]
+  const defaultHref = firstOpen && firstOpen.batch_no > 1 ? `${baseInputsHref}?batch=${firstOpen.batch_no}` : baseInputsHref
+
+  return (
+    <div
+      className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md border-l-4 ${
+        allDone ? 'border-l-emerald-500' : 'border-l-primary'
+      }`}
+    >
+      <div className="px-4 pt-3.5 pb-2.5">
+        <div className="flex items-start justify-between gap-2 mb-1">
+          <div className="min-w-0 flex-1 cursor-pointer" onClick={() => navigate(defaultHref)}>
+            <p className="text-xs font-bold text-primary uppercase tracking-wide hover:underline">
+              PROJECT INPUT (1 FOLDER)
+            </p>
+            <p className="text-sm font-medium text-text mt-0.5 leading-snug">
+              {batches.map(b => batchLabel(b.batch_no)).join(', ')}
+            </p>
+          </div>
+          <div className="flex flex-col items-end gap-1 flex-shrink-0">
+            <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-primary/10 text-primary">
+              Manuscript Analysis
+            </span>
+            <span
+              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                allDone
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border border-amber-200'
+              }`}
+            >
+              {allDone ? '✓ All done' : `${activeCount} active`}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="px-4 pb-3 space-y-1.5 flex-1">
+        {batches.map(b => {
+          const isDone = b.step === 'done'
+          const href = b.batch_no > 1 ? `${baseInputsHref}?batch=${b.batch_no}` : baseInputsHref
+          return (
+            <div
+              key={b.batch_no}
+              className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface/60 px-2.5 py-1.5 text-xs"
+            >
+              <Link to={href} className="inline-flex items-center gap-1.5 font-semibold text-text hover:text-primary min-w-0">
+                <FolderOpen size={13} className="text-amber-500 flex-shrink-0" />
+                <span className="truncate" title={`Project Input/${b.folder}/`}>{batchLabel(b.batch_no)}</span>
+              </Link>
+              <span
+                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${
+                  isDone
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : b.blocked_by_batch
+                      ? 'bg-slate-100 text-slate-700 border-slate-300'
+                      : b.step === 'prepare'
+                        ? 'bg-blue-50 text-blue-700 border-blue-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-200'
+                }`}
+              >
+                {isDone ? (
+                  '✓ Done'
+                ) : b.blocked_by_batch ? (
+                  <span className="inline-flex items-center gap-1">
+                    <Lock size={9} /> Waiting for batch{b.blocked_by_batch}
+                  </span>
+                ) : b.step === 'prepare' ? (
+                  '② Prepare'
+                ) : (
+                  '① Analysis'
+                )}
+              </span>
+              <div className="w-28 flex-shrink-0" onClick={e => e.stopPropagation()}>
+                <AssigneeSelect
+                  widthCls="w-full"
+                  value={b.assignee ?? null}
+                  users={users}
+                  disabled={isDone || assigningBatch === b.batch_no}
+                  updating={assigningBatch === b.batch_no}
+                  stageName="Manuscript Analysis"
+                  stageRolesMap={stageRolesMap}
+                  onChange={async val => {
+                    setAssigningBatch(b.batch_no)
+                    try {
+                      await onAssignBatch(b.batch_no, val)
+                    } finally {
+                      setAssigningBatch(null)
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          )
+        })}
+
+        {(hasCopies || hasRenames) && (
+          <div className="pt-1 flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+              Copy kept in Project Input ✓
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="px-4 py-2.5 border-t border-border flex items-center justify-between gap-2 flex-wrap bg-surface/30 rounded-b-xl">
+        <Link
+          to={defaultHref}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary text-white hover:bg-primary/90 text-[11px] font-medium"
+        >
+          <FolderOpen size={12} />
+          Open Project Input ({batches.length})
+        </Link>
+        {folderHref && (
+          <Link
+            to={folderHref}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent text-text text-[11px] font-medium"
+          >
+            Inputs/Manuscript Tools
+          </Link>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // ── Main Page ──────────────────────────────────────────────────────────────────
 
 
@@ -1145,6 +1357,10 @@ export function ProjectWorkflow() {
   const [weeklyAssignee, setWeeklyAssignee] = useState('')
   const [weeklyFiles, setWeeklyFiles] = useState<File[]>([])
   const [weeklySendApprovalMail, setWeeklySendApprovalMail] = useState(true)
+  const [artSendEmail, setArtSendEmail] = useState(true)
+  const [maStage, setMaStage] = useState<Stage | null>(null)
+  const [batchMaFirst, setBatchMaFirst] = useState(false)
+  const [batchMaDue, setBatchMaDue] = useState(() => addDaysIso(getRecentMondayIso(), 2))
   const [sendingPlanApprovalMail, setSendingPlanApprovalMail] = useState(false)
   const [weeklyFileCounts, setWeeklyFileCounts] = useState<Record<string, { input: number; edited: number }>>({})
 
@@ -1196,6 +1412,8 @@ export function ProjectWorkflow() {
         setChapters(chs)
         setAllStageDetails(details || [])
         setStageRolesMap(new Map((allStages || []).map(s => [s.stage_name, s.roles])))
+        const foundMa = (allStages || []).find(s => s.stage_name.toLowerCase() === 'manuscript analysis' && s.active_status !== false) ?? null
+        setMaStage(foundMa)
 
         // Fetch all system workflows to allow track workflow selection
         const allSystemWfs = await workflowsApi.getAllStages().catch(() => [] as WorkflowStage[])
@@ -1239,16 +1457,44 @@ export function ProjectWorkflow() {
       .finally(() => setLoading(false))
   }, [id])
 
-  // Partition chapters into Design, Manuscripts, and Art tracks
+  // Partition chapters into Design, Manuscripts, Art tracks, and Inputs intake folders
+  const inputsChapters = useMemo(() => chapters
+    .filter(c => isInputsChapterName(c.chapters))
+    .sort((a, b) => (inputsBatchNumber(a.chapters) ?? 1) - (inputsBatchNumber(b.chapters) ?? 1)), [chapters])
   const designChapters = useMemo(() => chapters
     .filter(c => c.chapters === 'Design')
     .sort(sortChapters), [chapters])
   const manuscriptChapters = useMemo(() => chapters
-    .filter(c => c.chapters !== 'Design' && c.chapters.trim().toLowerCase() !== 'ce support' && !c.chapters.toLowerCase().includes('art'))
+    .filter(c => c.chapters !== 'Design' && c.chapters.trim().toLowerCase() !== 'ce support' && !c.chapters.toLowerCase().includes('art') && !isInputsChapterName(c.chapters))
     .sort(sortChapters), [chapters])
   const artChapters = useMemo(() => chapters
-    .filter(c => c.chapters.toLowerCase().includes('art'))
+    .filter(c => c.chapters.toLowerCase().includes('art') && !isInputsChapterName(c.chapters))
     .sort(sortChapters), [chapters])
+
+  const maMeta = useMemo(() => {
+    const fd = project?.file_details as Record<string, any> | null | undefined
+    return (fd?.ma_first && typeof fd.ma_first === 'object') ? fd.ma_first as Record<string, any> : null
+  }, [project])
+  const maFirstEnabled = Boolean(maMeta?.enabled || inputsChapters.length > 0)
+  const maRenamesList = useMemo(() => {
+    const fd = project?.file_details as Record<string, any> | null | undefined
+    const mr = fd?.ma_renames as Record<string, { original?: string; previous?: string; final?: string }> | undefined
+    return mr ? Object.values(mr) : []
+  }, [project])
+  const plannedStageChapters = useMemo(
+    () => new Set((allStageDetails || []).filter((d: any) => !isInputsChapterName(d.chapters)).map((d: any) => d.chapters)),
+    [allStageDetails],
+  )
+  const hasAwaitingWorkflow = useMemo(
+    () => [...manuscriptChapters, ...artChapters].some(c => !c.workflow?.trim()),
+    [manuscriptChapters, artChapters],
+  )
+  const hasPendingSchedule = useMemo(
+    () => project?.status === 'Planning' && [...manuscriptChapters, ...artChapters].some(
+      c => Boolean(c.workflow?.trim()) && !plannedStageChapters.has(c.chapters),
+    ),
+    [project?.status, manuscriptChapters, artChapters, plannedStageChapters],
+  )
 
   // Check if project has a complete book manuscript (00)
   const isBookProject = useMemo(() => manuscriptChapters.some(c => c.chapters === '00'), [manuscriptChapters])
@@ -1386,6 +1632,43 @@ export function ProjectWorkflow() {
     return { direct: n('direct'), unassigned: n('unassigned'), in_progress: n('in_progress'), returned_for_review: n('returned_for_review'), qa_approved: n('qa_approved') }
   }, [activeChapters, filterStage, custodyOf])
   const [moveRequest, setMoveRequest] = useState<{ action: 'move_next'; nonce: number } | null>(null)
+
+  const reloadProjectSnapshot = useCallback(async () => {
+    if (!id) return
+    const response = await projectsApi.getById(id)
+    const p = response.project as unknown as Project
+    setProject(p)
+    const projectCode = p.code || p.project_code || ''
+    if (projectCode) {
+      const chs = await chaptersApi.getByProject(projectCode).catch(() => [] as Chapter[])
+      setChapters(chs)
+    }
+    void tasksQuery.refetch()
+  }, [id, tasksQuery])
+
+  const projectInputBatches = useMemo(
+    () => buildProjectInputBatches(maMeta, inputsChapters),
+    [maMeta, inputsChapters],
+  )
+  const baseInputsHref = clientId ? `/clients/${clientId}/projects/${id}/inputs` : `/projects/${id}/inputs`
+  const primaryInputsChapter = inputsChapters[0] ?? null
+  const primaryInputsFolderHref = primaryInputsChapter
+    ? uiPaths.clientChapter(clientId, id, cmsChapterIdMap.get(primaryInputsChapter.chapters) ?? primaryInputsChapter.id)
+    : null
+  const showProjectInputCard = activeTab === 'manuscript' && !filterStatus && !filterCustody && (
+    !filterStage || filterStage.toLowerCase() === 'manuscript analysis'
+  ) && (projectInputBatches.length > 0 || inputsChapters.length > 0)
+
+  const handleAssignInputBatch = useCallback(async (batchNo: number, assignee: string) => {
+    if (!id) return
+    try {
+      await inputsApi.assign(id, { assignee: assignee || null }, batchNo)
+      toast.success(assignee ? `${batchLabel(batchNo)} assigned to ${assignee}` : `Unassigned ${batchLabel(batchNo)}`)
+      await reloadProjectSnapshot()
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to assign Manuscript Analysis batch'))
+    }
+  }, [id, reloadProjectSnapshot])
 
   const filtered = useMemo(() => activeChapters
     .filter(ch => {
@@ -1612,6 +1895,10 @@ export function ProjectWorkflow() {
     setWeeklyAssignee('')
     setWeeklyFiles([])
     setWeeklySendApprovalMail(true)
+    setArtSendEmail(true)
+    setBatchMaFirst(Boolean(maFirstEnabled && maStage))
+    const todayStr = new Date().toISOString().slice(0, 10)
+    setBatchMaDue(addDaysIso(todayStr, maStage?.sla_level1 ?? 2))
     setIsAddChapterOpen(true)
   }
 
@@ -1621,6 +1908,7 @@ export function ProjectWorkflow() {
     try {
       const res = await projectsApi.sendPlanApprovalEmail(id)
       toast.success(res.message || 'Plan approval email queued for stage owners.')
+      showPlanEmailDrafts(res.email_drafts)
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Failed to trigger plan approval email'))
     } finally {
@@ -1704,6 +1992,8 @@ export function ProjectWorkflow() {
           assignee: weeklyAssignee || null,
           workflow_name: selectedTrackWf || activeWorkflowName || null,
           send_approval_mail: weeklyCategory === 'Manuscript' ? weeklySendApprovalMail : false,
+          ma_first: weeklyCategory === 'Manuscript' && batchMaFirst && Boolean(maStage),
+          ma_due: weeklyCategory === 'Manuscript' && batchMaFirst ? batchMaDue : null,
           files: weeklyFiles,
         })
         const projectCode = project?.code || project?.project_code || ''
@@ -1729,8 +2019,14 @@ export function ProjectWorkflow() {
         void loadWeeklyFileCounts()
         setIsAddChapterOpen(false)
         const catLabel = weeklyCategory === 'Misc' ? 'Final Edited' : 'Input'
+        const folderNote = res.folder_name ? ` into "${res.folder_name}" folder` : ''
         const mailNote = res.approval_mail_queued ? ' — Plan Approval mail queued for stage owners.' : '.'
-        toast.success(`Week ${res.chapter.chapters} saved (${res.uploaded.length} ${catLabel} file${res.uploaded.length === 1 ? '' : 's'} loaded)${mailNote}`)
+        toast.success(
+          (res as any).ma_batch
+            ? `Weekly batch sent to Manuscript Analysis (${res.chapter?.chapters || 'Inputs'})`
+            : `Week ${res.chapter.chapters} saved (${res.uploaded.length} ${catLabel} file${res.uploaded.length === 1 ? '' : 's'} loaded${folderNote})${mailNote}`,
+        )
+        showPlanEmailDrafts(res.email_drafts)
       } catch (err) {
         setAddChapterError(getApiErrorMessage(err, 'Failed to create weekly batch'))
       } finally {
@@ -1782,10 +2078,23 @@ export function ProjectWorkflow() {
       }
 
       if (activeTab === 'art') {
-        const result = await chaptersApi.createArtChaptersFromZip(id, newChapterFile, selectedTrackWf || activeWorkflowName, allowRevision)
+        const result = await chaptersApi.createArtChaptersFromZip(
+          id,
+          newChapterFile,
+          selectedTrackWf || activeWorkflowName,
+          allowRevision,
+          artSendEmail,
+          batchMaFirst && Boolean(maStage),
+          batchMaFirst ? batchMaDue : undefined,
+        )
         const refreshed = await chaptersApi.getByProject(project?.code || project?.project_code || '')
         setChapters(refreshed)
         setIsAddChapterOpen(false)
+
+        if ((result as any).ma_batch) {
+          toast.success(`Art batch sent to Manuscript Analysis (${(result as any).chapter?.chapters || 'Inputs'})`)
+          return
+        }
 
         if (result.created.length > 0 && result.skipped.length > 0) {
           toast.success(`${result.created.length} Art chapter(s) processed, ${result.skipped.length} chapter(s) skipped`)
@@ -1799,16 +2108,34 @@ export function ProjectWorkflow() {
             toast.error(`0 Art chapters created — ${result.skipped.length} file(s) skipped`)
           }
         }
+        const artPlanNote = artPlanToastMessage(result.created.length, result)
+        if (artPlanNote) {
+          if (artPlanNote.variant === 'success') toast.success(artPlanNote.message)
+          else toast.info(artPlanNote.message)
+        }
+        showPlanEmailDrafts(result.email_drafts)
         if (result.created.length > 0 && (project?.status === 'Active' || project?.status === 'Completed')) {
           navigate(`/projects/${id}/planning`)
         }
         return
       }
 
-      const result = await chaptersApi.createManuscriptChaptersFromZip(id, newChapterFile, selectedTrackWf || activeWorkflowName, allowRevision)
+      const result = await chaptersApi.createManuscriptChaptersFromZip(
+        id,
+        newChapterFile,
+        selectedTrackWf || activeWorkflowName,
+        allowRevision,
+        batchMaFirst && Boolean(maStage),
+        batchMaFirst ? batchMaDue : undefined,
+      )
       const refreshed = await chaptersApi.getByProject(project?.code || project?.project_code || '')
       setChapters(refreshed)
       setIsAddChapterOpen(false)
+
+      if ((result as any).ma_batch) {
+        toast.success(`Manuscript batch sent to Manuscript Analysis (${(result as any).chapter?.chapters || 'Inputs'})`)
+        return
+      }
 
       if (result.created.length > 0 && result.skipped.length > 0) {
         toast.success(`${result.created.length} chapter(s) processed, ${result.skipped.length} chapter(s) skipped`)
@@ -1822,6 +2149,7 @@ export function ProjectWorkflow() {
           toast.error(`0 chapters created — ${result.skipped.length} file(s) skipped`)
         }
       }
+      showPlanEmailDrafts(result.email_drafts)
       if (result.created.length > 0 && (project?.status === 'Active' || project?.status === 'Completed')) {
         navigate(`/projects/${id}/planning`)
       }
@@ -1844,6 +2172,12 @@ export function ProjectWorkflow() {
   )
 
   function openChapter(ch: Chapter) {
+    if (isInputsChapterName(ch.chapters)) {
+      const b = inputsBatchNumber(ch.chapters)
+      const base = clientId ? `/clients/${clientId}/projects/${projectId}/inputs` : `/projects/${projectId}/inputs`
+      navigate(b && b > 1 ? `${base}?batch=${b}` : base)
+      return
+    }
     if (ch.status === 'Received') {
       toast.error(`Chapter ${ch.chapters} needs planning approval before it can be opened — approve it in Planning first.`)
       return
@@ -1854,6 +2188,21 @@ export function ProjectWorkflow() {
       ?? null
     if (!cmsId) { toast.error(`Chapter "${num}" has no files yet.`); return }
     navigate(`${clientId ? `/clients/${clientId}/projects/${projectId}` : `/projects/${projectId}`}/chapters/${cmsId}`)
+  }
+
+  /** Link target for a chapter name (same target as openChapter); null when the chapter can't be opened. */
+  function chapterHref(ch: Chapter): string | null {
+    if (ch.status === 'Received' || !projectId) return null
+    const num = ch.chapters
+    const cmsId = cmsChapterIdMap.get(num)
+      ?? (/^\d+$/.test(num) ? (cmsChapterIdMap.get(parseInt(num, 10).toString()) ?? cmsChapterIdMap.get(num.padStart(2, '0'))) : null)
+      ?? null
+    return cmsId ? uiPaths.clientChapter(clientId, projectId, cmsId) : null
+  }
+
+  const chapterName = (ch: Chapter) => {
+    const href = chapterHref(ch)
+    return href ? <RowLink to={href} title={ch.chapter_title || ch.chapters}>{ch.chapters}</RowLink> : ch.chapters
   }
 
   async function handleDeleteChapter() {
@@ -2000,8 +2349,8 @@ export function ProjectWorkflow() {
                       toast.error('Only the assigned Project Manager can open planning.')
                       return
                     }
-                    const contentChapters = chapters.filter(c => c.chapters !== 'Design' && c.chapters !== 'CE support')
-                    if (contentChapters.length === 0) {
+                    const contentChapters = chapters.filter(c => c.chapters !== 'Design' && c.chapters !== 'CE support' && !isInputsChapterName(c.chapters))
+                    if (contentChapters.length === 0 && !maFirstEnabled) {
                       navigate(`/projects/${id}/mapping`)
                     } else {
                       navigate(`/projects/${id}/planning`)
@@ -2022,7 +2371,13 @@ export function ProjectWorkflow() {
               </div>
             </div>
             <div className="flex items-center gap-2 sm:gap-3 mt-0.5 truncate text-xs text-muted">
-              {(project.code || project.project_code) && <span className="font-medium shrink-0">{project.code || project.project_code}</span>}
+              {(clientId ?? project.client_id) && project.client_name && (
+                <span className="inline-flex items-center gap-1 shrink-0">
+                  <Link to={uiPaths.clientProjects((clientId ?? project.client_id)!)} className="hover:underline" title={project.client_name}>{project.client_name}</Link>
+                  <ChevronRight size={10} className="opacity-50" />
+                </span>
+              )}
+              {(project.code || project.project_code) && <span className="font-medium shrink-0"><Link to={uiPaths.clientProject(clientId, project.id)} className="hover:underline" title={project.project_title || project.title || undefined}>{project.code || project.project_code}</Link></span>}
               {project.workflow_name && (
                 <span className="inline-flex items-center gap-1 truncate shrink-0">
                   <Layers size={11} /> {project.workflow_name}
@@ -2148,6 +2503,59 @@ export function ProjectWorkflow() {
       />
 
       <div className="flex-1 px-6 py-5 space-y-5">
+
+        {/* ── MA First Banner (Single Project Input card lives inside Chapter Grid below) ── */}
+        {(maFirstEnabled || inputsChapters.length > 0) && (() => {
+          const openBatch = projectInputBatches.find(b => b.step === 'analysis' || b.step === 'prepare')
+          if (openBatch) {
+            const inputsHref = openBatch.batch_no > 1 ? `${baseInputsHref}?batch=${openBatch.batch_no}` : baseInputsHref
+            return (
+              <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs space-y-0.5">
+                  <div className="font-semibold text-text">
+                    Manuscript Analysis in progress — {batchLabel(openBatch.batch_no)} · {openBatch.step === 'prepare' ? '② Prepare & create chapters' : '① Analyse & update files'}
+                    {openBatch.due ? ` · due ${openBatch.due}` : ''}
+                  </div>
+                  <p className="text-muted">
+                    Work inside Project Input ①②③ or open Inputs/Manuscript/ tools to prepare chapters before Planning unlocks.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Link
+                    to={inputsHref}
+                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary/90 transition-colors"
+                  >
+                    Open Project Input ①②③
+                  </Link>
+                </div>
+              </div>
+            )
+          }
+          if (maMeta?.step === 'done' && (hasAwaitingWorkflow || hasPendingSchedule)) {
+            return (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs">
+                  <span className="font-semibold text-emerald-800">
+                    {hasAwaitingWorkflow ? '✓ Manuscript Analysis complete' : '✓ Workflows chosen'}
+                  </span>
+                  <span className="text-emerald-700 ml-2">
+                    {hasAwaitingWorkflow
+                      ? 'Chapters are ready as “Awaiting planning”. Choose workflows and approve the schedule in Planning.'
+                      : 'Approve the schedule in Planning to activate chapters.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/projects/${id}/planning`)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 transition-colors"
+                >
+                  Open Planning
+                </button>
+              </div>
+            )
+          }
+          return null
+        })()}
 
         {/* ── Summary Widgets ── */}
         <div className="flex flex-wrap gap-3">
@@ -2430,7 +2838,7 @@ export function ProjectWorkflow() {
         </div>
 
         {/* ── Chapter views ── */}
-        {filtered.length === 0 ? (
+        {filtered.length === 0 && !showProjectInputCard ? (
           <div className="flex flex-col items-center justify-center py-20 text-muted">
             <BookOpen size={36} className="mb-3 opacity-25" />
             <p className="text-sm font-medium">
@@ -2448,6 +2856,17 @@ export function ProjectWorkflow() {
             {/* Large — full chapter cards (default) */}
             {viewMode === 'large' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {showProjectInputCard && (
+                  <ProjectInputCard
+                    batches={projectInputBatches}
+                    users={users}
+                    stageRolesMap={stageRolesMap}
+                    baseInputsHref={baseInputsHref}
+                    folderHref={primaryInputsFolderHref}
+                    onAssignBatch={handleAssignInputBatch}
+                    hasRenames={maRenamesList.length > 0}
+                  />
+                )}
                 {filtered.map(ch => (
                   <ChapterCard key={ch.id} chapter={ch} users={users}
                     plannedDueDates={plannedDueDates}
@@ -2490,13 +2909,39 @@ export function ProjectWorkflow() {
             {/* Medium — compact 4-col cards */}
             {viewMode === 'medium' && (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                {showProjectInputCard && (() => {
+                  const activeCount = projectInputBatches.filter(b => b.step !== 'done').length
+                  return (
+                    <div
+                      onClick={() => navigate(baseInputsHref)}
+                      className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer border-l-4 ${
+                        activeCount === 0 ? 'border-l-emerald-500' : 'border-l-primary'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-primary uppercase">Project Input</span>
+                        <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${
+                          activeCount === 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                        }`}>
+                          {activeCount === 0 ? '✓ Done' : `${activeCount} active`}
+                        </span>
+                      </div>
+                      <p className="text-xs font-medium text-text line-clamp-2 leading-snug">
+                        {projectInputBatches.map(b => batchLabel(b.batch_no)).join(', ')}
+                      </p>
+                      <span className="text-[9px] bg-primary/10 text-primary rounded px-1.5 py-0.5 w-fit font-semibold">
+                        Manuscript Analysis
+                      </span>
+                    </div>
+                  )
+                })()}
                 {filtered.map(ch => {
-                  const sm = statusMeta(ch.status)
+                  const sm = statusMeta(ch.status, ch.workflow)
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
                     <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch, plannedDueDates)}`}>
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-bold text-primary uppercase">{ch.chapters}</span>
+                        <span className="text-xs font-bold text-primary uppercase">{chapterName(ch)}</span>
                         <div className="flex items-center gap-1">
                           <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${sm.cls}`}>{sm.label}</span>
                           {canAccess(['admin']) && (
@@ -2547,14 +2992,34 @@ export function ProjectWorkflow() {
             {/* List — single-column rows */}
             {viewMode === 'list' && (
               <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
+                {showProjectInputCard && (
+                  <div
+                    onClick={() => navigate(baseInputsHref)}
+                    className="flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors border-b border-border border-l-[3px] border-l-primary"
+                  >
+                    <span className="text-xs font-bold text-primary uppercase min-w-[4.5rem]">Inputs</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-text truncate">
+                        Project Input ({projectInputBatches.map(b => batchLabel(b.batch_no)).join(', ')})
+                      </p>
+                    </div>
+                    <span className="text-[10px] bg-primary/10 text-primary rounded px-2 py-0.5 font-semibold whitespace-nowrap flex-shrink-0">
+                      Manuscript Analysis
+                    </span>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                      {projectInputBatches.filter(b => b.step !== 'done').length} active
+                    </span>
+                    <ChevronRight size={14} className="text-muted flex-shrink-0" />
+                  </div>
+                )}
                 {filtered.map((ch, i) => {
-                  const sm = statusMeta(ch.status)
+                  const sm = statusMeta(ch.status, ch.workflow)
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
                     <div key={ch.id} onClick={() => openChapter(ch)}
                       className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch, plannedDueDates).replace('border-l-4', 'border-l-[3px]')}`}>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <span className="text-xs font-bold text-primary uppercase min-w-[4.5rem]">{ch.chapters}</span>
+                        <span className="text-xs font-bold text-primary uppercase min-w-[4.5rem]">{chapterName(ch)}</span>
                         {(ch.revision ?? 1) > 1 && (
                           <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 border border-purple-200">
                             Rev {ch.revision}
@@ -2616,14 +3081,35 @@ export function ProjectWorkflow() {
                     </tr>
                   </thead>
                   <tbody>
+                    {showProjectInputCard && (
+                      <tr onClick={() => navigate(baseInputsHref)} className="cursor-pointer hover:bg-surface transition-colors border-b border-border bg-primary/5">
+                        <td className="px-4 py-3 font-bold text-primary text-xs uppercase">Inputs</td>
+                        <td className="px-4 py-3 font-semibold text-text max-w-xs truncate">
+                          Project Input ({projectInputBatches.map(b => batchLabel(b.batch_no)).join(', ')})
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          <span className="bg-primary/10 text-primary rounded px-2 py-0.5 font-semibold">Manuscript Analysis</span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                            {projectInputBatches.filter(b => b.step !== 'done').length} active
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-muted">Per batch</td>
+                        <td className="px-4 py-3 text-xs text-muted">{projectInputBatches[0]?.due || '—'}</td>
+                        <td className="px-4 py-3 text-xs text-center text-muted">—</td>
+                        <td className="px-4 py-3 text-center text-[10px] text-muted">—</td>
+                        {canAccess(['admin']) && <td className="px-4 py-3" />}
+                      </tr>
+                    )}
                     {filtered.map((ch, i) => {
-                      const sm = statusMeta(ch.status)
+                      const sm = statusMeta(ch.status, ch.workflow)
                       const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                       return (
                         <tr key={ch.id} onClick={() => openChapter(ch)} className={`cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''}`}>
                           <td className="px-4 py-3 font-bold text-primary text-xs uppercase">
                             <div className="flex items-center gap-1.5">
-                              <span>{ch.chapters}</span>
+                              <span>{chapterName(ch)}</span>
                               {(ch.revision ?? 1) > 1 && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 border border-purple-200">
                                   Rev {ch.revision}
@@ -2974,7 +3460,7 @@ export function ProjectWorkflow() {
                       {ch.chapter_title || `Chapter ${ch.chapters}`}
                     </span>
                     {(() => {
-                      const sm = statusMeta(ch.status)
+                      const sm = statusMeta(ch.status, ch.workflow)
                       return (
                         <span className={`ml-auto text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full ${sm.cls}`}>
                           {sm.label}
@@ -3025,10 +3511,10 @@ export function ProjectWorkflow() {
               disabled={
                 addingChapter ||
                 (activeTab === 'manuscript' && isWeeklyProject && chapterAddMode === 'weekly'
-                  ? !weeklyLabel.trim() || (!activeWorkflowName && !selectedTrackWf)
+                  ? !weeklyLabel.trim() || (!activeWorkflowName && !selectedTrackWf && !(weeklyCategory === 'Manuscript' && batchMaFirst && maStage))
                   : !newChapterFile ||
                     (activeTab === 'design' && !designChapters[0] && !activeWorkflowName && !selectedTrackWf) ||
-                    ((activeTab === 'manuscript' || activeTab === 'art') && !activeWorkflowName && !selectedTrackWf))
+                    ((activeTab === 'manuscript' || activeTab === 'art') && !activeWorkflowName && !selectedTrackWf && !(batchMaFirst && maStage)))
               }
               className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
@@ -3192,7 +3678,9 @@ export function ProjectWorkflow() {
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-medium text-muted">
-                    {weeklyCategory === 'Misc' ? 'Final Edited DOCX Files (or ZIP)' : 'Input DOCX Files (10–15 articles expected)'}
+                    {weeklyCategory === 'Misc'
+                      ? 'Final Edited DOCX Files → Edited Files folder (or ZIP)'
+                      : 'Input DOCX Files → Inputs folder (10–15 articles expected)'}
                   </label>
                   {weeklyFiles.length > 0 && (
                     <button
@@ -3211,10 +3699,10 @@ export function ProjectWorkflow() {
                   isUploading={addingChapter}
                   label={
                     weeklyFiles.length > 0
-                      ? `${weeklyFiles.length} article file(s) staged`
+                      ? `${weeklyFiles.length} article file(s) staged → ${weeklyCategory === 'Misc' ? 'Edited Files' : 'Inputs'} folder`
                       : weeklyCategory === 'Misc'
-                        ? 'Drag & drop final edited .docx files (or .zip) here'
-                        : 'Drag & drop 10–15 .docx input files (or .zip) here'
+                        ? 'Drag & drop final edited .docx files (or .zip) → uploads to Edited Files folder'
+                        : 'Drag & drop 10–15 .docx input files (or .zip) → uploads to Inputs folder'
                   }
                 />
                 {weeklyFiles.length > 0 && (
@@ -3230,16 +3718,44 @@ export function ProjectWorkflow() {
               </div>
 
               {weeklyCategory === 'Manuscript' && (
-                <label className="flex items-center gap-2 text-xs text-text cursor-pointer select-none pt-1">
-                  <input
-                    type="checkbox"
-                    checked={weeklySendApprovalMail}
-                    onChange={e => setWeeklySendApprovalMail(e.target.checked)}
-                    disabled={addingChapter}
-                    className="h-4 w-4 rounded border-border text-primary"
-                  />
-                  Send Plan Approval mail to workflow Stage Owner(s) &amp; PM
-                </label>
+                <div className="space-y-2 pt-1">
+                  {maStage && (
+                    <div className="rounded-lg border border-border bg-surface p-2.5 space-y-2">
+                      <label className="flex items-center gap-2 text-xs font-medium text-text cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={batchMaFirst}
+                          onChange={e => setBatchMaFirst(e.target.checked)}
+                          disabled={addingChapter}
+                          className="h-4 w-4 rounded border-border text-primary"
+                        />
+                        Send this batch to Manuscript Analysis first
+                      </label>
+                      {batchMaFirst && (
+                        <div>
+                          <label className="block text-[11px] text-muted mb-1">Manuscript Analysis due date</label>
+                          <input
+                            type="date"
+                            value={batchMaDue}
+                            onChange={e => setBatchMaDue(e.target.value)}
+                            disabled={addingChapter}
+                            className="w-full text-xs bg-background border border-border rounded-lg px-2.5 py-1.5 text-text"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <label className="flex items-center gap-2 text-xs text-text cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={weeklySendApprovalMail}
+                      onChange={e => setWeeklySendApprovalMail(e.target.checked)}
+                      disabled={addingChapter}
+                      className="h-4 w-4 rounded border-border text-primary"
+                    />
+                    Email the team (New chapter batch)
+                  </label>
+                </div>
               )}
             </>
           ) : (
@@ -3262,6 +3778,41 @@ export function ProjectWorkflow() {
                 />
               </div>
 
+              {(activeTab === 'manuscript' || activeTab === 'art') && maStage && (
+                <div className="rounded-lg border border-border bg-surface p-3 space-y-2">
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      id="batch-ma-first-checkbox"
+                      type="checkbox"
+                      checked={batchMaFirst}
+                      onChange={e => setBatchMaFirst(e.target.checked)}
+                      disabled={addingChapter}
+                      className="mt-0.5 h-4 w-4 rounded border-border text-primary focus:ring-primary/40 cursor-pointer"
+                    />
+                    <span className="text-xs">
+                      <span className="font-semibold text-text block">
+                        Send this batch to Manuscript Analysis first
+                      </span>
+                      <span className="text-[11px] text-muted block mt-0.5">
+                        Creates an Inputs batch for MA before planning the new chapters (reuses chosen workflows).
+                      </span>
+                    </span>
+                  </label>
+                  {batchMaFirst && (
+                    <div className="pl-6">
+                      <label className="block text-[11px] text-muted mb-1">Manuscript Analysis due date</label>
+                      <input
+                        type="date"
+                        value={batchMaDue}
+                        onChange={e => setBatchMaDue(e.target.value)}
+                        disabled={addingChapter}
+                        className="w-full sm:w-48 text-xs bg-background border border-border rounded-lg px-2.5 py-1.5 text-text"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
               {(activeTab === 'manuscript' || activeTab === 'art') && (
                 <div className="flex items-start gap-2.5 p-3 rounded-lg bg-surface border border-border">
                   <input
@@ -3281,6 +3832,16 @@ export function ProjectWorkflow() {
                     </span>
                   </label>
                 </div>
+              )}
+
+              {activeTab === 'art' && (
+                <ArtPlanEmailOption
+                  projectCode={project?.code || project?.project_code || ''}
+                  workflow={selectedTrackWf || activeWorkflowName || undefined}
+                  checked={artSendEmail}
+                  onChange={setArtSendEmail}
+                  disabled={addingChapter}
+                />
               )}
             </>
           )}

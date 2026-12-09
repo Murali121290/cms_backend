@@ -1,4 +1,5 @@
 import api from './client'
+import type { PlanEmailDraft } from './stageDetails'
 import {
   ProjectsListResponse,
   ProjectDetailResponse,
@@ -116,6 +117,8 @@ export interface ProjectCreate {
   due_date?: string | null
   xml_standard?: string | null
   sample_chapter?: string | null
+  ma_first?: boolean | null
+  ma_due?: string | null
 }
 
 export interface POExtractionResponse {
@@ -195,6 +198,15 @@ export const projectsApi = {
 
   update: (id: number, data: ProjectUpdate) =>
     api.put<Project>(`/projects/${id}`, data).then(r => r.data),
+
+  applyWorkflows: (
+    id: number,
+    data: {
+      tracks: { design?: string | null; manuscript?: string | null; art?: string | null }
+      skipped_stages?: Record<string, string[]>
+    },
+  ) =>
+    api.post<ProjectSummary>(`/projects/${id}/apply-workflows`, data).then(r => r.data),
 
   // Chapter operations
   getProjectChapters: (projectId: number) =>
@@ -301,8 +313,8 @@ export const projectsApi = {
   sendPlanApprovalEmail: async (
     projectId: number,
     payload?: { chapter_label?: string | null; reason?: string | null },
-  ): Promise<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string }> => {
-    const r = await api.post<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string }>(
+  ): Promise<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string; email_drafts?: PlanEmailDraft[] }> => {
+    const r = await api.post<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string; email_drafts?: PlanEmailDraft[] }>(
       `/projects/${projectId}/send-plan-approval-email`,
       payload ?? {},
     )

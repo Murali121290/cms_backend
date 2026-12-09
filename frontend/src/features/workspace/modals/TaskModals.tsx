@@ -70,7 +70,9 @@ export function AssignTaskModal({ item, initialWorker, people, nameOf, todayKey,
   const [qa, setQa] = useState<string | null>(item.qa_assignee && item.qa_assignee !== (initialWorker ?? item.assignee_name) ? item.qa_assignee : null);
   // The worker can't be their own QA: picking them as worker clears the QA choice.
   const pickWorker = (u: string) => { setWho(u); if (qa === u) setQa(null); };
-  const qaMissing = !qa;
+  // Direct-move stage: one team member, no QA step — they move the chapter to the next stage when done.
+  const direct = Boolean(item.direct_move);
+  const qaMissing = !direct && !qa;
   const [priority, setPriority] = useState<Priority>((PRIORITIES as string[]).includes(item.priority) ? (item.priority as Priority) : "Normal");
   const [due, setDue] = useState(dayKeyOf(item.planned_end_date) ?? "");
   const [notes, setNotes] = useState(item.assignment_notes ?? "");
@@ -85,7 +87,7 @@ export function AssignTaskModal({ item, initialWorker, people, nameOf, todayKey,
     if (!who || dueBad || qaMissing) return;
     onSubmit({
       assignee: who,
-      qa_assignee: qa,
+      qa_assignee: direct ? null : qa,
       priority,
       planned_end_date: due && due !== originalDue ? `${due}T23:59:59` : undefined,
       notes: notes.trim() || null,
@@ -132,7 +134,13 @@ export function AssignTaskModal({ item, initialWorker, people, nameOf, todayKey,
             </div>
           )}
         </fieldset>
-        <QaPicker people={people} worker={who} value={qa} onChange={setQa} nameOf={nameOf} />
+        {direct ? (
+          <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
+            {item.stage_name} has no QA step — the team member moves the chapter to {item.next_stage || "the next stage"} when they finish.
+          </p>
+        ) : (
+          <QaPicker people={people} worker={who} value={qa} onChange={setQa} nameOf={nameOf} />
+        )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <fieldset>
             <legend className="mb-1.5 text-[13px] font-semibold text-text">Priority</legend>

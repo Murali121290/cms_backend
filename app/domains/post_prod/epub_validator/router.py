@@ -442,6 +442,33 @@ async def render_pdf_page_endpoint(folder_name: str, page: int = Query(1)):
 class SaveMappingsRequest(BaseModel):
     mappings: dict
 
+def _customer_file_category(file_name: str, customer_cfg: dict, heuristics: list) -> str | None:
+    """
+    Customer-specific file classification (BOD). Returns a category, or None to fall back to the general rules.
+    - Front Matter: base name matches front_matter_pattern (e.g. "A_...").
+    - Chapters: base name matches chapter_pattern (e.g. "01_...").
+      If check_back_matter_for_numbered is set and the name contains a Back Matter keyword for the book's
+      language, it is Back Matter instead.
+    """
+    import re
+    cfg = (customer_cfg or {}).get("file_classification") or {}
+    base_name = os.path.basename(file_name or "")
+    if not cfg or not base_name:
+        return None
+    front = cfg.get("front_matter_pattern")
+    chapter = cfg.get("chapter_pattern")
+    if front and re.match(front, base_name):
+        return "Front Matter"
+    if chapter and re.match(chapter, base_name):
+        if cfg.get("check_back_matter_for_numbered"):
+            lowered = base_name.lower()
+            for heuristic in heuristics:
+                if heuristic.get("category") == "Back Matter" and any(p in lowered for p in heuristic.get("patterns", [])):
+                    return "Back Matter"
+        return "Chapters"
+    return None
+
+
 @router.get("/projects/{folder_name}/mappings")
 def get_file_mappings(folder_name: str, db: Session = Depends(get_db)):
     project = ev_projects_db.get_project_by_folder(db, folder_name)
@@ -503,6 +530,9 @@ def get_file_mappings(folder_name: str, db: Session = Depends(get_db)):
     else:
         heuristics = classification.get("heuristics", [])
 
+    customer_code = project.client_code or project.client
+    from .engine import loader as _loader
+    customer_cfg = _loader.load_customer_config(customer_code) if customer_code else {}
     files = get_extract_files(folder_name)
     mappings = {}
     for f in files.get("files", []):
@@ -513,6 +543,10 @@ def get_file_mappings(folder_name: str, db: Session = Depends(get_db)):
         if name == 'nav.xhtml' or name == 'nav.html' or name == 'nav.htm' or name == 'nav' or path.endswith('/nav.xhtml'):
             continue
 
+        bod_category = _customer_file_category(f.get("file_name", ""), customer_cfg, heuristics)
+        if bod_category:
+            mappings[f.get("file_name")] = bod_category
+            continue
         matched_category = "Not found"
         for heuristic in heuristics:
             if any(pattern in name for pattern in heuristic.get("patterns", [])):
@@ -1156,6 +1190,7 @@ def get_qc_readiness_status(folder_name: str, db: Session = Depends(get_db)):
     2. ACE: ace/report.json totals must have critical=0, serious=0, moderate=0, minor=0
     3. Customised check: Latest validation json in validations/ must have all issues_count == 0
     4. Output EPUB: output/*.epub must exist and be <= 100 MB
+    5. CSS comparison: css/report.html must exist (run the CSS check if not)
     """
     import glob
     import json
@@ -1381,12 +1416,28 @@ def get_qc_readiness_status(folder_name: str, db: Session = Depends(get_db)):
                 "file_size_mb": 0,
             }
 
+    # ── Stage 5: CSS comparison report ─────────────────────────────────────
+    css_report_path = os.path.join(project_dir, "css", "report.html")
+    if os.path.isfile(css_report_path):
+        stages["css_comparison"] = {
+            "status": "passed",
+            "message": "CSS comparison report found (css/report.html).",
+            "file_name": "css/report.html",
+        }
+    else:
+        stages["css_comparison"] = {
+            "status": "failed",
+            "message": "CSS comparison report not found (css/report.html). Please run the CSS check.",
+            "file_name": "css/report.html",
+        }
+
     # Overall readiness
     all_passed = (
         stages.get("epubcheck", {}).get("status") == "passed"
         and stages.get("ace", {}).get("status") == "passed"
         and stages.get("customised_check", {}).get("status") == "passed"
         and stages.get("output_epub", {}).get("status") == "passed"
+        and stages.get("css_comparison", {}).get("status") == "passed"
     )
 
     return {

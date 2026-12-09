@@ -41,6 +41,12 @@ from app.routers import workspace_v2
 app.include_router(workspace_v2.router)  # /api/v2/workspace — stage custody lifecycle + schedule
 from app.routers import file_locks
 app.include_router(file_locks.router, prefix="/api/v2", tags=["File Locks"])  # download-with-lock, editor sessions
+from app.routers import chapter_folders
+app.include_router(chapter_folders.router, prefix="/api/v2", tags=["Chapter Folders"])  # sub-folders inside chapter categories
+from app.routers import file_naming
+app.include_router(file_naming.router, prefix="/api/v2", tags=["File Naming Formats"])
+from app.routers import ma_inputs
+app.include_router(ma_inputs.router, prefix="/api/v2", tags=["MA Inputs"])
 
 
 @app.on_event("startup")
@@ -187,13 +193,14 @@ def init_data():
 
         try:
             from app.domains.workflow.models import StageTransitionConfig
+            from app.domains.workflow.transition_settings_api import EVENT_TEMPLATE_KEYS
             from sqlalchemy.orm.attributes import flag_modified
             configs = db.query(StageTransitionConfig).all()
             for cfg in configs:
                 if cfg.stages_config and isinstance(cfg.stages_config, dict):
                     cfg_mod = False
                     for s_name, s_data in cfg.stages_config.items():
-                        if isinstance(s_data, dict):
+                        if isinstance(s_data, dict) and s_name not in EVENT_TEMPLATE_KEYS:
                             old_subj = s_data.get("subject", "")
                             if old_subj and ("[" in old_subj or "Chapter" in old_subj):
                                 s_data["subject"] = "{client_name}-- {project_code} - {stage_transition} | Stage Transition Notification"
@@ -216,6 +223,15 @@ def init_data():
             db.commit()
         except Exception:
             db.rollback()
+
+        # Plan emails: copy an existing "Planning Approved" entry into "Project Launch", "Chapter Batch Planned",
+        # "Art Batch Planned" and "Plan Updated" (same enabled state). Idempotent; never overwrites a stored key.
+        try:
+            from app.domains.workflow.transition_settings_api import migrate_planning_event_templates
+            migrate_planning_event_templates(db)
+        except Exception as e:
+            db.rollback()
+            logging.getLogger(__name__).warning("Plan email template upgrade failed: %s", e)
 
         # Workspace redesign (alembic 0072 + 0073). Kept here too so the app works before the
         # migrations run. The unique (project, chapters, stage_name) index is migration-only because
@@ -270,6 +286,11 @@ def init_data():
                 "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS publisher VARCHAR(255)",
                 "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS bod_country VARCHAR(100)",
                 "ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS version VARCHAR(50)",
+                # Chapter sub-folders + PDF page count (alembic 0087; FK added by the migration)
+                "ALTER TABLE files ADD COLUMN IF NOT EXISTS folder_id INTEGER",
+                "ALTER TABLE files ADD COLUMN IF NOT EXISTS page_count INTEGER",
+                # Stage owner per client {client_code: username} (alembic 0089)
+                "ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS client_owners JSON NOT NULL DEFAULT '{}'",
             ]:
                 try:
                     db.execute(text(stmt))
@@ -290,6 +311,20 @@ def init_data():
             except Exception as e:
                 db.rollback()
                 logging.getLogger(__name__).warning("direct_move column setup failed: %s", e)
+
+            # Named stage owner (alembic 0088): backfilled only when the column is first created.
+            try:
+                has_owner_username = db.execute(text(
+                    "SELECT 1 FROM information_schema.columns WHERE table_name = 'stage_master' AND column_name = 'owner_username'"
+                )).first()
+                if not has_owner_username:
+                    from app.domains.workflow.access import backfill_stage_owner_usernames
+                    db.execute(text("ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS owner_username VARCHAR(100)"))
+                    backfill_stage_owner_usernames(db)
+                    db.commit()
+            except Exception as e:
+                db.rollback()
+                logging.getLogger(__name__).warning("owner_username column setup failed: %s", e)
 
             # Per-stage hand-back checklist (alembic 0076). Defaults are seeded only when the column is first
             # added, so a stage an admin later sets back to the generic list stays that way.

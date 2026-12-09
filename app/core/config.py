@@ -134,6 +134,9 @@ class Settings(BaseSettings):
     BOD_FTP_PRODUCTION_PATH: Optional[str] = None
     BOD_FTP_DELIVERY_PATH: str = "Delivery"
     BOD_MANAGER_EMAIL: str = ""
+    BOD_CUSTOMER_EMAIL: str = ""
+    # Comma-separated CC list for the BOD daily receipt summary and CSV acknowledgement emails
+    BOD_CC_EMAILS: str = ""
     BOD_DAILY_SUMMARY_TIME: Optional[str] = None
     BOD_CUSTOM_STAGES: str = "Add job,Job Analysis,Production,QC,Ready to Dispatch,Archive"
 

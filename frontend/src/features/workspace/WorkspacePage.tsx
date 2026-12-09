@@ -24,7 +24,7 @@ import { bulkActionsFor } from "./utils/moves";
 import { itemsOf } from "./utils/cache";
 import { isOpen, toDayKey } from "./utils/dates";
 import { exportQueueToExcel } from "./utils/exportQueue";
-import { chapterOf, workloadOf } from "./utils/items";
+import { chapterOf, workloadOf, type QueueFilters } from "./utils/items";
 import { EmployeeView } from "./views/EmployeeView";
 import { LeadView } from "./views/LeadView";
 import { WorkspaceUiContext, type WorkspaceUi } from "./WorkspaceContext";
@@ -111,7 +111,8 @@ export function WorkspacePage() {
     async (item: WorkspaceItem, username: string | null) => {
       if ((item.assignee_name ?? null) === username) return;
       // A first assignment needs a QA person too (and the QA can't become the worker): use the full dialog.
-      if (username && (item.custody_status === "unassigned" || !item.qa_assignee || item.qa_assignee === username)) {
+      // (Direct-move stages have no QA, so the pick is saved straight away.)
+      if (username && !item.direct_move && (item.custody_status === "unassigned" || !item.qa_assignee || item.qa_assignee === username)) {
         setDialog({ kind: "assign", item, worker: username });
         return;
       }
@@ -203,8 +204,8 @@ export function WorkspacePage() {
     else setDialog({ kind: "bulkConfirm", action, ids, assignee: assignee ?? null });
   };
 
-  const onJump = (status: StatusFilter, stage: string) =>
-    url.update({ tab: "queue", filters: { status, stage: "current", q: "" } });
+  const onJump = (status: StatusFilter, _stage: string, patch?: Partial<QueueFilters>) =>
+    url.update({ tab: "queue", filters: { status, stage: "current", q: "", ...patch } });
 
   const renderDialog = () => {
     if (!dialog || !ui) return null;

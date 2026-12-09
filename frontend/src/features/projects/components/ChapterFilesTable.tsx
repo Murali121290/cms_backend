@@ -30,6 +30,7 @@ import {
 import { FileDetailsPanel } from "@/features/projects/components/FileDetailsPanel";
 import { ReferenceCheckModal } from "@/features/projects/components/ReferenceCheckModal";
 import { getFileVersions, downloadFileVersion } from "@/api/files";
+import { saveBlob } from "@/utils/download";
 import { useToast } from "@/components/ui/useToast";
 import type { FileRecord } from "@/types/api";
 import { uiPaths } from "@/utils/appPaths";
@@ -318,13 +319,8 @@ function InlineFileVersionsList({
     if (downloadingId !== null) return;
     setDownloadingId(versionId);
     try {
-      const { blob, filename } = await downloadFileVersion(fileId, versionId, archivedFilename);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      const { blob, filename } = await downloadFileVersion(fileId, versionId, archivedFilename || originalFilename);
+      saveBlob(blob, filename);
     } catch (err) {
       addToast({
         title: "Download failed",

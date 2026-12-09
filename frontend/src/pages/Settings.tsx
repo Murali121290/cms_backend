@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom'
-import { Users, Building2, Shield, Sliders, Layers, Workflow, ChevronRight, Activity, Mail, BookMarked, ClipboardCheck } from 'lucide-react'
+import { Users, Building2, Shield, Sliders, Layers, Workflow, ChevronRight, Activity, Mail, BookMarked, ClipboardCheck, FileType } from 'lucide-react'
 
 const settingsCards = [
   {
@@ -81,6 +81,14 @@ const settingsCards = [
     description: 'Monitor InDesign conversions and background task queues',
     color: 'bg-amber-50',
     iconColor: 'text-amber-600',
+  },
+  {
+    to: '/settings/file-naming',
+    icon: FileType,
+    title: 'File Naming Formats',
+    description: 'Client-wise file and job-folder naming rules used by Manuscript Analysis',
+    color: 'bg-cyan-50',
+    iconColor: 'text-cyan-600',
   },
 ]
 

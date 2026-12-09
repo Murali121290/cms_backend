@@ -33,9 +33,9 @@ _YEAR_SPECIAL = r"(?:n\.d\.|in\s+press)"
 _YEAR_ANY = rf"(?:{_Y}|{_YEAR_SPECIAL})"
 _LOCATOR_TAIL = r'(?:,\s*pp?\.\s*\d+(?:[\u2013\u2014\-]\d+)?)?'
 
-# In-text parenthetical citation pattern: e.g. (Smith, 2020), (Donahue, 1996, p. 484)
+# In-text parenthetical or square-bracketed citation pattern: e.g. (Smith, 2020), [Merten, 2017]
 _RE_PAREN = re.compile(
-    r'\(([^\s\d][^()]{1,200}?' + _YEAR_ANY + _LOCATOR_TAIL + r')\)',
+    r'(?:\(([^\s\d][^()]{1,200}?' + _YEAR_ANY + _LOCATOR_TAIL + r')\)|\[([^\s\d][^\[\]]{1,200}?' + _YEAR_ANY + _LOCATOR_TAIL + r')\])',
     re.UNICODE | re.IGNORECASE | re.DOTALL
 )
 
@@ -279,11 +279,17 @@ def _parse_reference_entries_on_page(page: pymupdf.Page, page_num: int) -> List[
 
         # Split col_str by APA reference start pattern
         # e.g. "American Hospital Association. (2003)." or "Gilligan, C. (1982)."
-        pattern = re.compile(r'(?:^|\n)(?P<authors>[A-Z][^\n\r]{2,120}?)\.?\s*\((?P<year>(?:19|20)\d{2}[a-z]?|n\.d\.|in\s+press)\)', re.UNICODE)
+        pattern = re.compile(
+            r'(?:^|\n)(?:'
+            r'(?P<authors>[A-Z][^\n\r]{2,120}?)\.?\s*\((?P<year>(?:19|20)\d{2}[a-z]?|n\.d\.|in\s+press)\)'
+            r'|(?P<authors2>[A-Z][^\n\r]{1,80}?),\s*(?P<year2>(?:19|20)\d{2}[a-z]?)\s*(?=\n|$)'
+            r')',
+            re.UNICODE
+        )
         matches = list(pattern.finditer(col_str))
         for idx, m in enumerate(matches):
-            authors_raw = m.group("authors").strip().rstrip(".,")
-            year_raw = m.group("year").strip()
+            authors_raw = (m.group("authors") or m.group("authors2") or "").strip().rstrip(".,")
+            year_raw = (m.group("year") or m.group("year2") or "").strip()
             start_pos = m.start()
             end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(col_str)
             raw_entry = col_str[start_pos:end_pos].strip()
@@ -362,7 +368,7 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
 
         # 1. Search for parenthetical citations
         for m in _RE_PAREN.finditer(page_text):
-            inner = m.group(1).strip()
+            inner = (m.group(1) or m.group(2) or '').strip()
             # Clean internal soft-hyphens or line breaks
             inner_clean = re.sub(r'[\r\n\t]+', ' ', inner)
             inner_clean = re.sub(r'\s*-\s*', '-', inner_clean)
@@ -388,44 +394,46 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                         author_raw = part_core[:ym.start()].strip().rstrip(",")
                     else:
                         continue
-                    # Skip common false positives (e.g. "Table 1, 2020", "see page 12")
-                    if re.match(r'^(?:Figure|Table|Box|Eq|Equation|Page|Section|Chapter)\b', author_raw, re.IGNORECASE):
-                        continue
-                    if len(author_raw) < 2:
-                        continue
+                # Skip common false positives (e.g. "Table 1, 2020", "see page 12")
+                if re.match(r'^(?:Figure|Table|Box|Eq|Equation|Page|Section|Chapter)\b', author_raw, re.IGNORECASE):
+                    continue
+                if len(author_raw) < 2:
+                    continue
 
-                    # Search matching rect on the page
-                    quads = page.search_for(part[:30])
-                    cite_rect = quads[0] if quads else None
+                # Search matching rect on the page (exclude trailing page locator like ", p. 4")
+                quads = page.search_for(part_core[:30])
+                cite_rect = quads[0] if quads else None
 
-                    # Prefer references in the same chapter or nearest following reference section
-                    candidate_bib = bibliography
-                    if sorted_ref_starts:
-                        # Find the first ref section that is >= pno
-                        following_refs = [rp for rp in sorted_ref_starts if rp >= pno]
-                        if following_refs:
-                            nearest_ref_page = following_refs[0] + 1
-                            chapter_bib = [b for b in bibliography if abs(b["page"] - nearest_ref_page) <= 2]
-                            if chapter_bib:
-                                candidate_bib = chapter_bib + bibliography
+                # Prefer references in the same chapter or nearest following reference section
+                candidate_bib = bibliography
+                if sorted_ref_starts:
+                    # Find the first ref section that is >= pno
+                    following_refs = [rp for rp in sorted_ref_starts if rp >= pno]
+                    if following_refs:
+                        nearest_ref_page = following_refs[0] + 1
+                        chapter_bib = [b for b in bibliography if abs(b["page"] - nearest_ref_page) <= 2]
+                        if chapter_bib:
+                            candidate_bib = chapter_bib + bibliography
 
-                    # Match against bibliography
-                    matched_ref, match_type, score = _match_citation_to_bib(author_raw, year_raw, candidate_bib)
+                # Match against bibliography
+                matched_ref, match_type, score = _match_citation_to_bib(author_raw, year_raw, candidate_bib)
 
-                    citations_found.append({
-                        "raw_citation": m.group(0),
-                        "author": author_raw,
-                        "year": year_raw,
-                        "locator": locator,
-                        "page": page_num,
-                        "rect": cite_rect,
-                        "matched_ref": matched_ref,
-                        "match_type": match_type,
-                        "def_page": matched_ref["page"] if matched_ref else None,
-                        "ref_author": matched_ref["full_author"] if matched_ref else None,
-                        "ref_text": matched_ref["raw_text"][:120] if matched_ref else None,
-                        "is_linked": False
-                    })
+                citations_found.append({
+                    "raw_citation": m.group(0),
+                    "author": author_raw,
+                    "year": year_raw,
+                    "locator": locator,
+                    "page": page_num,
+                    "rect": cite_rect,
+                "rects": quads or [],
+                    "rects": quads or [],
+                    "matched_ref": matched_ref,
+                    "match_type": match_type,
+                    "def_page": matched_ref["page"] if matched_ref else None,
+                    "ref_author": matched_ref["full_author"] if matched_ref else None,
+                    "ref_text": matched_ref["raw_text"][:120] if matched_ref else None,
+                    "is_linked": False
+                })
 
         # 2. Search for narrative citations: e.g. "Sellman (1997)" or "Beauchamp and Childress (2019)"
         for m in _RE_NARRATIVE.finditer(page_text):
@@ -447,6 +455,7 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                 "locator": None,
                 "page": page_num,
                 "rect": cite_rect,
+                "rects": quads or [],
                 "matched_ref": matched_ref,
                 "match_type": match_type,
                 "def_page": matched_ref["page"] if matched_ref else None,
@@ -473,14 +482,15 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                 target_page_idx = c["def_page"] - 1
                 target_rect = c["matched_ref"]["rect"]
 
-                # Add link from in-text citation -> Reference definition
-                link_annot = {
-                    "kind": pymupdf.LINK_GOTO,
-                    "from": c["rect"],
-                    "page": target_page_idx,
-                    "to": pymupdf.Point(target_rect.x0, target_rect.y0)
-                }
-                src_page.insert_link(link_annot)
+                # Add link(s) from in-text citation -> Reference definition (handles multi-line wrapped citations)
+                for r_box in (c.get("rects") or [c["rect"]]):
+                    link_annot = {
+                        "kind": pymupdf.LINK_GOTO,
+                        "from": r_box,
+                        "page": target_page_idx,
+                        "to": pymupdf.Point(target_rect.x0, target_rect.y0)
+                    }
+                    src_page.insert_link(link_annot)
                 c["is_linked"] = True
                 linked_count += 1
 

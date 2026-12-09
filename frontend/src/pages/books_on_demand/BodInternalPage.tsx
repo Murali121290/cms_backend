@@ -22,12 +22,22 @@ export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
   const navigate = useNavigate()
   const { isAdmin, isManager } = useRBAC()
+  // What this user may do on the BOD page; the server decides (roles are set in config.py)
+  const [bodPerms, setBodPerms] = useState<{ can_delete: boolean; can_fastrack: boolean }>({ can_delete: false, can_fastrack: false })
+  const canDeleteBodJob = bodPerms.can_delete
   const viewer = useSessionStore(s => s.viewer)
 
   const [jobs, setJobs] = useState<any[]>([])
   const [users, setUsers] = useState<any[]>([])
   const [csvPendingItems, setCsvPendingItems] = useState<any[]>([])
   const [csvExpandedId, setCsvExpandedId] = useState<number | null>(null)
+  const [bodAssignees, setBodAssignees] = useState<any[]>([])
+
+  useEffect(() => {
+    api.get('/bod/permissions')
+      .then(({ data }) => setBodPerms({ can_delete: !!data?.can_delete, can_fastrack: !!data?.can_fastrack }))
+      .catch(() => setBodPerms({ can_delete: false, can_fastrack: false }))
+  }, [])
   // Table rows are rendered in pages; more rows load as the user scrolls to the bottom
   const TABLE_PAGE_SIZE = 50
   const [tableVisibleCount, setTableVisibleCount] = useState(TABLE_PAGE_SIZE)
@@ -152,6 +162,7 @@ export function BodInternalPage() {
     try {
       const uList = await usersApi.list()
       setUsers(uList)
+      api.get('/bod/assignees').then(({ data }) => setBodAssignees(Array.isArray(data) ? data : [])).catch(() => setBodAssignees([]))
     } catch (err) {
       console.error('Failed to fetch users', err)
     }
@@ -810,8 +821,15 @@ export function BodInternalPage() {
     }
   }
 
-  // BOD assignees: only users with BOD customer access
-  const hasBodCustomerAccess = (u: any) => Array.isArray(u?.customer_access) && u.customer_access.includes('BOD')
+  // Assignee options for a job: BOD customer access AND a role that allows the job's current stage
+  // (Admin and Manager are allowed every stage). Rules are on the server, in config.py.
+  const assigneesForStage = (stage: string) =>
+    bodAssignees
+      .filter(a => Array.isArray(a.stages) && a.stages.includes(stage))
+      .map(a => ({
+        value: a.user_name,
+        label: `${a.first_name} ${a.last_name}`.trim() || a.user_name,
+      }))
 
   const getUserDisplayName = (username: string | null | undefined) => {
     if (!username) return ''
@@ -2645,10 +2663,7 @@ export function BodInternalPage() {
 
                       const assigneeOptions = [
                         { value: '', label: '— Unassigned —' },
-                        ...users.filter(u => u.active_status && hasBodCustomerAccess(u)).map(u => ({
-                          value: u.user_name,
-                          label: formatUserDisplayName(u)
-                        }))
+                        ...assigneesForStage(job.current_stage_name),
                       ]
                       if (currentAssignee && !assigneeOptions.some(o => o.value === currentAssignee)) {
                         assigneeOptions.push({ value: currentAssignee, label: getUserDisplayName(currentAssignee) })
@@ -2725,7 +2740,7 @@ export function BodInternalPage() {
                                   if (completed) return
                                   handleFastrackClick(e, job)
                                 }}
-                                disabled={completed || togglingFastrackId === job.id}
+                                disabled={completed || !bodPerms.can_fastrack || togglingFastrackId === job.id}
                                 className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-bold border transition-all select-none shadow-2xs ${completed
                                   ? job.is_fastrack
                                     ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
@@ -2894,7 +2909,7 @@ export function BodInternalPage() {
                               >
                                 <History size={15} />
                               </button>
-                              {isAdmin && (
+                              {canDeleteBodJob && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); setShowDeleteModal(job.id); }}
                                   className="p-1 text-muted hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded transition-colors"
@@ -2961,7 +2976,7 @@ export function BodInternalPage() {
                               >
                                 <History size={15} />
                               </button>
-                              {isAdmin && (
+                              {canDeleteBodJob && (
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteCsvPending(item.id)}
@@ -3026,10 +3041,7 @@ export function BodInternalPage() {
 
               const assigneeOptions = [
                 { value: '', label: '— Unassigned —' },
-                ...users.filter(u => u.active_status && hasBodCustomerAccess(u)).map(u => ({
-                  value: u.user_name,
-                  label: formatUserDisplayName(u)
-                }))
+                ...assigneesForStage(job.current_stage_name),
               ]
               if (currentAssignee && !assigneeOptions.some(o => o.value === currentAssignee)) {
                 assigneeOptions.push({ value: currentAssignee, label: getUserDisplayName(currentAssignee) })
@@ -3105,7 +3117,7 @@ export function BodInternalPage() {
                         >
                           <Download size={15} />
                         </button>
-                        {isAdmin && (
+                        {canDeleteBodJob && (
                           <button
                             onClick={(e) => { e.stopPropagation(); setShowDeleteModal(job.id); }}
                             className="p-1.5 text-muted hover:text-red-500 hover:bg-red-50 rounded transition-colors"
@@ -3140,7 +3152,7 @@ export function BodInternalPage() {
                               if (isJobCompleted(job)) return
                               handleFastrackClick(e, job)
                             }}
-                            disabled={isJobCompleted(job) || togglingFastrackId === job.id}
+                            disabled={isJobCompleted(job) || !bodPerms.can_fastrack || togglingFastrackId === job.id}
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border transition-all select-none ${isJobCompleted(job)
                               ? job.is_fastrack
                                 ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
@@ -4332,7 +4344,7 @@ export function BodInternalPage() {
                   ) : null}
 
                   {/* 2. Timeline fallback / Status transitions */}
-                  {historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
+                  {/* {historyJob.due_date_history && Array.isArray(historyJob.due_date_history) && historyJob.due_date_history.some((h: any) => h.field === 'Status' || (h.changes && h.changes.some((c: any) => c.field === 'Status'))) && (
                     <div className="space-y-2 pt-2">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-muted block">
                         Status Change Activity Log
@@ -4376,7 +4388,7 @@ export function BodInternalPage() {
                           </div>
                         ))}
                     </div>
-                  )}
+                  )} */}
                 </div>
               )}
 

@@ -162,7 +162,19 @@ export function NotificationBell() {
                               : "text-sm font-medium text-text"
                           }
                         >
-                          {notification.title}
+                          {href ? (
+                            <Link
+                              to={href}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                markRead(notification.id);
+                                setIsOpen(false);
+                              }}
+                              className="hover:underline"
+                            >
+                              {notification.title}
+                            </Link>
+                          ) : notification.title}
                         </p>
                         <p className="text-xs text-muted mt-0.5 leading-relaxed">
                           {notification.description}

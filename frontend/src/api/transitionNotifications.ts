@@ -8,12 +8,53 @@ export interface TemplateVariable {
   category: 'Chapter' | 'Workflow' | 'Project' | 'Contacts' | 'Teams' | string
 }
 
+/** Template entries that are not workflow stages (event emails). */
+export const EVENT_TEMPLATE_KEYS = [
+  'Planning Approved',
+  'Project Created',
+  'Manuscript Analysis Triggered',
+  'Manuscript Analysis Completed',
+  'Project Launch',
+  'Chapter Batch Planned',
+  'Art Batch Planned',
+  'Plan Updated',
+] as const
+
+/** Plan-email placeholders (filled by the server for the planning event templates). */
+export const PLAN_EMAIL_PLACEHOLDERS: { key: string; description: string; sample: string }[] = [
+  { key: '{batch_label}', description: 'Batch name, e.g. "Batch 2 (Weekly MSS 02 Dec 2026)"', sample: 'Batch 2 (Weekly MSS 02 Dec 2026)' },
+  { key: '{batch_chapters_table}', description: 'Table of the chapters in this batch (Chapter · MS pages · Received)', sample: '[Chapters in this batch table]' },
+  { key: '{batch_schedule_table}', description: 'Schedule for this batch only (Stage · Start · Due · Owner)', sample: '[Batch schedule table]' },
+  { key: '{plan_changes_table}', description: 'Old → new due dates changed by the re-approval', sample: '[Plan changes table]' },
+  { key: '{art_summary_table}', description: 'Art batch table (Art chapter · Figures · Linked manuscript chapter)', sample: '[Art batch table]' },
+  { key: '{track_summary}', description: 'Track summary chips (Manuscript n chapters · Design · Art n)', sample: 'Manuscript 12 chapters · Design · Art 4' },
+]
+
+/** One "Owner by client" entry of a stage (read-only, from Stage Management). */
+export interface StageClientOwner {
+  client_code: string
+  client_name?: string | null
+  username: string
+  full_name?: string | null
+  email?: string | null
+}
+
 export interface StageEmailConfig {
   enabled?: boolean
-  stage_owner_username?: string | null
-  stage_owner_first_name?: string | null
-  stage_owner_email?: string | null
-  stage_group_email?: string | null
+  /**
+   * Read-only: computed by the server from Stage Management on GET and ignored on save.
+   * For the PM sentinel the username is `__project_pm__` and first name "Project's PM".
+   */
+  readonly stage_owner_username?: string | null
+  readonly stage_owner_first_name?: string | null
+  readonly stage_owner_last_name?: string | null
+  /** "First Last" — preferred for display. */
+  readonly stage_owner_full_name?: string | null
+  readonly stage_owner_email?: string | null
+  readonly stage_group_email?: string | null
+  /** Read-only: per-client owners from Stage Management ("Owner by client"); ignored on save. */
+  readonly stage_client_owners?: StageClientOwner[] | null
+  /** @deprecated ignored by the server; no longer sent. */
   stage_owner_mode?: 'both' | 'group_only' | 'user_only'
   custom_message: string
   to: string[]
@@ -63,6 +104,17 @@ export interface TestEmailResponse {
   rendered_body: string
 }
 
+/** Owner/group values come from Stage Management; never send them (or the old owner mode) on save. */
+export function stripStageOwnerFields(stages: Record<string, StageEmailConfig>): Record<string, StageEmailConfig> {
+  const out: Record<string, StageEmailConfig> = {}
+  for (const [name, cfg] of Object.entries(stages)) {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { stage_owner_username, stage_owner_first_name, stage_owner_last_name, stage_owner_full_name, stage_owner_email, stage_group_email, stage_client_owners, stage_owner_mode, ...rest } = cfg
+    out[name] = rest
+  }
+  return out
+}
+
 export const transitionNotificationsApi = {
   getVariables: (): Promise<TemplateVariable[]> =>
     api.get<TemplateVariable[]>('/api/v1/settings/stage-transitions/variables').then(r => r.data),
@@ -78,7 +130,7 @@ export const transitionNotificationsApi = {
   saveCustomerConfig: (clientCode: string, stages: Record<string, StageEmailConfig>, workflowName?: string) =>
     api.put<{ success: boolean; message: string; client_code: string; is_custom: boolean }>(
       `/api/v1/settings/stage-transitions/${encodeURIComponent(clientCode)}`,
-      { stages, workflow_name: workflowName || null }
+      { stages: stripStageOwnerFields(stages), workflow_name: workflowName || null }
     ).then(r => r.data),
 
   initializeCustomerConfig: (clientCode: string) =>

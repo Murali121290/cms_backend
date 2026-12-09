@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Search,
   BookOpen,
@@ -26,6 +26,10 @@ import {
 } from "lucide-react";
 import api from "@/api/client";
 import { projectsApi } from "@/api/projects";
+import { uiPaths } from "@/utils/appPaths";
+
+/** Name links sit inside clickable cards/rows: follow the link only, don't also select / open the modal. */
+const stopRowClick = (e: { stopPropagation: () => void }) => e.stopPropagation();
 import { useAuthStore } from "@/store/useAuthStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useRBAC } from "@/hooks/useRBAC";
@@ -46,6 +50,8 @@ interface StageDetailRecord {
   actual_start_date: string | null;
   actual_end_date: string | null;
   workflow: string | null;
+  /** ChapterInfo id for the chapter folder link (GET /api/v1/stage-details). */
+  chapter_id?: number | null;
 }
 
 interface ProjectRecord {
@@ -53,6 +59,7 @@ interface ProjectRecord {
   code: string;
   title: string;
   client_name: string | null;
+  client_id?: number | null;
   project_manager: string | null;
   hybrid_project_manager?: string | null;
   status: string;
@@ -92,6 +99,7 @@ export interface ChapterStageInfo {
 
 export interface ChapterRow {
   chapter: string;
+  chapterId?: number | null;
   trackType: "chapter" | "art" | "design" | "support";
   currentStage: string;
   assignee: string;
@@ -577,6 +585,7 @@ export default function MyWorkReport() {
 
         rows.push({
           chapter: ch,
+          chapterId: sorted.find((s) => s.chapter_id)?.chapter_id ?? null,
           trackType: getTrackType(ch),
           currentStage: activeStage.stage_name || "—",
           assignee: getUserDisplayName(activeStage.assignee_name),
@@ -921,7 +930,7 @@ export default function MyWorkReport() {
                         <div>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-mono text-xs font-bold text-primary bg-primary/10 px-2 py-0.5 rounded border border-primary/20">
-                              {p.projectCode}
+                              <Link to={uiPaths.clientProject(p.client_id, p.id)} onClick={stopRowClick} className="hover:underline">{p.projectCode}</Link>
                             </span>
                             {p.client_name && (
                               <span className="text-[11px] text-muted font-medium">
@@ -1018,7 +1027,7 @@ export default function MyWorkReport() {
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-sm font-bold text-primary bg-primary/10 px-2.5 py-0.5 rounded-md border border-primary/20">
-                      {selectedProject.projectCode}
+                      <Link to={uiPaths.clientProject(selectedProject.client_id, selectedProject.id)} className="hover:underline">{selectedProject.projectCode}</Link>
                     </span>
                     <span className="text-xs font-semibold text-muted">
                       {selectedProject.client_name || "Client"}
@@ -1041,7 +1050,11 @@ export default function MyWorkReport() {
                       </span>
                     )}
                   </div>
-                  <h2 className="text-base font-bold text-text mt-1">{selectedProject.title}</h2>
+                  <h2 className="text-base font-bold text-text mt-1">
+                    {selectedProject.title
+                      ? <Link to={uiPaths.clientProject(selectedProject.client_id, selectedProject.id)} className="hover:underline">{selectedProject.title}</Link>
+                      : selectedProject.title}
+                  </h2>
                   <div className="flex items-center gap-2 flex-wrap text-xs text-muted mt-1">
                     <span>
                       Assigned PM: <strong className="text-text">{selectedProject.pmDisplayName}</strong>
@@ -1260,9 +1273,14 @@ export default function MyWorkReport() {
                               <div className="flex flex-col gap-1 min-w-[220px]">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="font-bold text-xs text-text">
-                                    {item.trackType === "chapter" && !item.chapter.startsWith("Ch ")
-                                      ? `Chapter ${item.chapter}`
-                                      : item.chapter}
+                                    {(() => {
+                                      const label = item.trackType === "chapter" && !item.chapter.startsWith("Ch ")
+                                        ? `Chapter ${item.chapter}`
+                                        : item.chapter;
+                                      return item.chapterId
+                                        ? <Link to={uiPaths.clientChapter(selectedProject.client_id, selectedProject.id, item.chapterId)} onClick={stopRowClick} className="hover:underline">{label}</Link>
+                                        : label;
+                                    })()}
                                   </span>
                                   {item.trackType === "art" && (
                                     <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20">

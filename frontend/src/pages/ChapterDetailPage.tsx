@@ -106,11 +106,9 @@ export function ChapterDetailPage() {
         // Fetch backup files for this chapter
         const chNo = ch.chapters.match(/\d+/)?.[0]
         if (chNo) {
-          import('@/api/client').then(({ default: api }) =>
-            api.get(`/uploads/${projectId}/chapter/chapter-${chNo}/backup-list`)
-              .then(r => setBackupFiles(r.data.files ?? []))
-              .catch(() => setBackupFiles([]))
-          )
+          apiClient.get(`/uploads/${projectId}/chapter/chapter-${chNo}/backup-list`)
+            .then(r => setBackupFiles(r.data.files ?? []))
+            .catch(() => setBackupFiles([]))
         }
       })
       .catch(err => setError(getApiErrorMessage(err, 'Failed to load chapter')))

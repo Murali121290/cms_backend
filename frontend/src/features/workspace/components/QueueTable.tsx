@@ -137,9 +137,32 @@ export function QueueTable({ items, stageOptions, currentStage, filters, onFilte
     }),
     col.accessor("chapters", {
       header: () => sortHeader("chapter", "Chapter", "chapter"),
-      cell: ({ row }) => <span className="font-semibold text-text">{chapterOf(row.original)}</span>,
+      cell: ({ row }) => {
+        const it = row.original;
+        const inputsMatch = /^inputs(?:\s+b(\d+))?$/i.exec((it.chapters || "").trim());
+        const target = it.project_id && inputsMatch
+          ? `/projects/${it.project_id}/inputs${inputsMatch[1] ? `?batch=${inputsMatch[1]}` : ""}`
+          : (it.project_id && it.chapter_id ? uiPaths.chapterDetail(it.project_id, it.chapter_id) : null);
+        return (
+          <span className="font-semibold text-text">
+            {target
+              ? <Link to={target} className="hover:underline">{chapterOf(it)}</Link>
+              : chapterOf(it)}
+          </span>
+        );
+      },
     }),
-    col.accessor("stage_name", { header: () => sortHeader("stage", "Stage", "stage"), cell: (c) => <span className="text-muted">{c.getValue()}</span> }),
+    col.accessor("stage_name", {
+      header: () => sortHeader("stage", "Stage", "stage"),
+      cell: ({ row }) => (
+        <span className="text-muted">
+          {row.original.stage_name}
+          {row.original.ma_substatus && (
+            <span className="block text-[11px] font-medium text-blue-700 dark:text-blue-300">{row.original.ma_substatus}</span>
+          )}
+        </span>
+      ),
+    }),
     col.accessor("planned_end_date", {
       header: () => sortHeader("due", "Due date", "due"),
       cell: ({ row }) => (
@@ -189,7 +212,7 @@ export function QueueTable({ items, stageOptions, currentStage, filters, onFilte
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             {manage && it.custody_status === "unassigned" && <Button size="sm" variant="secondary" onClick={() => ui.open.assign(it)}>Assign</Button>}
             {manage && it.custody_status === "returned_for_review" && <Button size="sm" variant="secondary" onClick={() => ui.open.review(it)}>Review</Button>}
-            {manage && it.custody_status === "qa_approved" && <Button size="sm" variant="secondary" onClick={() => ui.open.moveNext(it)}>Move →</Button>}
+            {manage && (it.custody_status === "qa_approved" || (it.direct_move && isOpen(it))) && <Button size="sm" variant="secondary" onClick={() => ui.open.moveNext(it)}>Move →</Button>}
             {it.project_id && it.chapter_id ? (
               <Link
                 to={uiPaths.chapterDetail(it.project_id, it.chapter_id)}

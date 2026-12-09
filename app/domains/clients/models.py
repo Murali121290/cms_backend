@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -39,3 +39,23 @@ class Client(Base):
     updated_at        = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
     projects = relationship("Project", back_populates="client", cascade="all, delete-orphan")
+
+
+class FileNamingFormat(Base):
+    """Per-client file and job-folder naming format used by Manuscript Analysis."""
+
+    __tablename__ = "file_naming_formats"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(150), unique=True, nullable=False)
+    client_codes = Column(JSON, nullable=False, default=list)
+    is_general = Column(Boolean, nullable=False, default=False)
+    kind = Column(String(20), nullable=False, default="book")
+    rule = Column(JSON, nullable=False, default=dict)
+    notes = Column(Text, nullable=True)
+    source = Column(String(100), nullable=False, default="manual")
+    active = Column(Boolean, nullable=False, default=True)
+    updated_by = Column(String(150), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+

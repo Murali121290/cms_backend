@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { Outlet, useLocation, Navigate } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
 import { Topbar } from '@/components/Topbar'
@@ -6,7 +6,7 @@ import { useSidebarStore } from '@/store/useSidebarStore'
 import { useAutoLogout } from '@/hooks/useAutoLogout'
 import { useRBAC } from '@/hooks/useRBAC'
 import { Modal } from '@/components/ui/Modal'
-import { BackgroundSpellCheckRoot } from '@/features/language_edit/BackgroundSpellCheckOverlay'
+import { FullPageSpinner } from '@/components/ui/Spinner'
 
 const VIEW_RE = /^\/clients\/\d+\/projects\/\d+\/chapters\/\d+\/view(\/.*)?$/
 
@@ -41,12 +41,9 @@ export function AppLayout() {
   if (VIEW_RE.test(pathname)) {
     return (
       <div className="h-screen overflow-hidden bg-background">
-        <Outlet />
-        {/* Background Spell Check overlay lives inside the Router
-            context (needs ``useNavigate``) but outside every route so
-            a job enqueued on one page keeps updating its card while
-            the reviewer navigates away. */}
-        <BackgroundSpellCheckRoot />
+        <Suspense fallback={<FullPageSpinner />}>
+          <Outlet />
+        </Suspense>
       </div>
     )
   }
@@ -57,7 +54,9 @@ export function AppLayout() {
       <div className="flex flex-col flex-1 overflow-hidden">
         <Topbar />
         <main className="flex-1 overflow-y-auto p-6">
-          <Outlet />
+          <Suspense fallback={<FullPageSpinner />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
 
@@ -72,9 +71,6 @@ export function AppLayout() {
           Your session will expire in 5 minutes due to inactivity. Would you like to extend your session and stay logged in?
         </p>
       </Modal>
-      {/* Same background overlay in the standard layout — the user
-          might click Review Findings while on a non-editor page. */}
-      <BackgroundSpellCheckRoot />
     </div>
   )
 }

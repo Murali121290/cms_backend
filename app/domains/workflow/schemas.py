@@ -74,10 +74,37 @@ def normalize_checklist(items: Optional[List[ChecklistItem]]) -> Optional[List[C
     return out
 
 
+def _blank_to_none(v: Any) -> Any:
+    if isinstance(v, str):
+        v = v.strip()
+        return v or None
+    return v
+
+
+def _clean_client_owners(v: Any) -> Any:
+    """{client_code: username}: None -> {}, keys/values trimmed, entries with an empty key or value dropped.
+    Whether the usernames / client codes exist is checked by the stage API (422)."""
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        return v
+    out: dict[str, str] = {}
+    for k, val in v.items():
+        key = str(k).strip() if k is not None else ""
+        name = str(val).strip() if val is not None else ""
+        if key and name:
+            out[key] = name
+    return out
+
+
 class StageMasterBase(BaseModel):
     stage_name: str
     description: Optional[str] = None
     owner_designation: Optional[str] = None
+    # Named stage owner (username) or "__project_pm__" (the project's PM); receives every stage email
+    owner_username: Optional[str] = None
+    # Stage owner per client {client_code: username}; overrides owner_username for that client's projects
+    client_owners: Dict[str, str] = {}
     group_email: Optional[str] = None
     sla_level1: Optional[int] = None
     sla_level2: Optional[int] = None
@@ -92,6 +119,16 @@ class StageMasterBase(BaseModel):
     # Single-person stage: no assign / hand back / QA, the stage owner just moves chapters to the next stage
     direct_move: bool = False
     active_status: bool = True
+
+    @field_validator("owner_username", mode="before")
+    @classmethod
+    def _owner_username(cls, v: Any) -> Any:
+        return _blank_to_none(v)
+
+    @field_validator("client_owners", mode="before")
+    @classmethod
+    def _client_owners(cls, v: Any) -> Any:
+        return _clean_client_owners(v)
 
     @field_validator("handback_checklist", mode="before")
     @classmethod
@@ -112,6 +149,8 @@ class StageMasterUpdate(BaseModel):
     stage_name: Optional[str] = None
     description: Optional[str] = None
     owner_designation: Optional[str] = None
+    owner_username: Optional[str] = None
+    client_owners: Optional[Dict[str, str]] = None
     group_email: Optional[str] = None
     sla_level1: Optional[int] = None
     sla_level2: Optional[int] = None
@@ -124,6 +163,16 @@ class StageMasterUpdate(BaseModel):
     handback_checklist: Optional[List[ChecklistItem]] = None
     direct_move: Optional[bool] = None
     active_status: Optional[bool] = None
+
+    @field_validator("owner_username", mode="before")
+    @classmethod
+    def _owner_username(cls, v: Any) -> Any:
+        return _blank_to_none(v)
+
+    @field_validator("client_owners", mode="before")
+    @classmethod
+    def _client_owners(cls, v: Any) -> Any:
+        return _clean_client_owners(v)
 
     @field_validator("handback_checklist")
     @classmethod
@@ -230,6 +279,8 @@ class BulkPlannedCreate(BaseModel):
     reason: Optional[str] = None
     changed_by: Optional[str] = None
     items: List[BulkPlannedItem]
+    # False for silent date saves made while adjusting planning (no approval email).
+    notify: bool = True
 
 
 class StageDetailResponse(StageDetailBase):
@@ -238,6 +289,10 @@ class StageDetailResponse(StageDetailBase):
     total_time_taken: Optional[float] = None
     created_at: datetime
     updated_at: datetime
+    # Link ids for report rows (set by GET /stage-details; None elsewhere). chapter_id = ChapterInfo.id.
+    project_id: Optional[int] = None
+    client_id: Optional[int] = None
+    chapter_id: Optional[int] = None
 
     model_config = {"from_attributes": True}
 

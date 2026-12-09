@@ -1,5 +1,6 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { uiPaths } from "@/utils/appPaths";
 import {
   Search,
   Filter,
@@ -272,6 +273,16 @@ const ScheduleReport = () => {
       const code = p.code || p.project_code || "";
       const title = p.title || p.project_title || "";
       if (code) map.set(code, title);
+    }
+    return map;
+  }, [projectsList]);
+
+  // Project code → { id, client_id } for row links
+  const projectRefMap = useMemo(() => {
+    const map = new Map<string, { id: number; client_id: number | null }>();
+    for (const p of projectsList) {
+      const code = p.code || p.project_code || "";
+      if (code && p.id != null) map.set(code, { id: p.id, client_id: p.client_id ?? null });
     }
     return map;
   }, [projectsList]);
@@ -1276,7 +1287,12 @@ const ScheduleReport = () => {
                       {/* 2. Project */}
                       <td className="px-3.5 py-2.5">
                         <span className="font-semibold text-indigo-700 bg-indigo-50/80 px-1.5 py-0.5 rounded text-[11px]">
-                          {row.projectCode}
+                          {(() => {
+                            const ref = projectRefMap.get(row.projectCode);
+                            return ref
+                              ? <Link to={uiPaths.clientProject(ref.client_id, ref.id)} className="hover:underline" title={row.projectTitle !== "—" ? row.projectTitle : row.projectCode}>{row.projectCode}</Link>
+                              : row.projectCode;
+                          })()}
                         </span>
                         {row.projectTitle !== "—" && (
                           <div className="text-[10px] text-slate-400 truncate max-w-[140px]" title={row.projectTitle}>
@@ -1286,7 +1302,15 @@ const ScheduleReport = () => {
                       </td>
 
                       {/* 3. Chapter */}
-                      <td className="px-3.5 py-2.5 font-medium text-slate-800">{row.chapter}</td>
+                      <td className="px-3.5 py-2.5 font-medium text-slate-800">
+                        {(() => {
+                          const ref = projectRefMap.get(row.projectCode);
+                          const ch = chapterDetailsMap.get(`${row.projectCode}:::${row.chapter}`);
+                          return ref && ch
+                            ? <Link to={uiPaths.clientChapter(ref.client_id, ref.id, ch.id)} className="hover:underline">{row.chapter}</Link>
+                            : row.chapter;
+                        })()}
+                      </td>
 
                       {/* 4. Received Date */}
                       <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">

@@ -1,0 +1,824 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { batchLabel } from '@/utils/batchLabel'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  Layers,
+  Lock,
+  RotateCcw,
+  Save,
+  Send,
+  Sparkles,
+  Upload,
+  AlertTriangle,
+} from 'lucide-react'
+import { inputsApi, type MaAssignablePerson, type MaDraftRowPayload, type MaInputFileRow, type MaInputsPayload, type MaUnmatchedStaging } from '@/api/inputs'
+import { projectsApi } from '@/api/projects'
+import { chaptersApi } from '@/api/chapters'
+import { getApiErrorMessage } from '@/api/client'
+import { toast } from '@/store/useToastStore'
+import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
+
+const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Other']
+const PART_OPTIONS = ['CH', 'FM', 'BM', 'Index', 'Reference', 'Appendix', 'TOC', 'Complete Book', 'PT', 'Spread sheet']
+
+export function MaInputsPage() {
+  const { projectId, clientId } = useParams<{ projectId: string; clientId?: string }>()
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const id = Number(projectId)
+  const batchParam = Number(searchParams.get('batch') || '1')
+  const batch = Number.isFinite(batchParam) && batchParam > 1 ? batchParam : undefined
+
+  const [payload, setPayload] = useState<MaInputsPayload | null>(null)
+  const [rows, setRows] = useState<MaInputFileRow[]>([])
+  const [inputsChapterId, setInputsChapterId] = useState<number | null>(null)
+  const [assignablePeople, setAssignablePeople] = useState<MaAssignablePerson[]>([])
+  const [assigning, setAssigning] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [unmatched, setUnmatched] = useState<MaUnmatchedStaging[]>([])
+  const [resolutions, setResolutions] = useState<Record<string, { action: 'new' | 'replace'; file_id?: number }>>({})
+  const [dirty, setDirty] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const projectBackUrl = clientId ? `/clients/${clientId}/projects/${id}` : `/projects/${id}`
+
+  const loadData = useCallback(async () => {
+    if (!id) return
+    setLoading(true)
+    try {
+      const [inp, projRes, assignRes] = await Promise.all([
+        inputsApi.get(id, batch),
+        projectsApi.getById(id).catch(() => null),
+        inputsApi.listAssignable(id).catch(() => ({ people: [] })),
+      ])
+      setPayload(inp)
+      setRows(inp.files || [])
+      setAssignablePeople(assignRes?.people || [])
+      setDirty(false)
+
+      const pCode = inp.project_code || projRes?.project?.code || projRes?.project?.project_code
+      if (pCode) {
+        const chs = await chaptersApi.getByProject(pCode).catch(() => [])
+        const hit = chs.find(c => c.chapters === inp.chapter_label)
+          ?? chs.find(c => c.chapters.toLowerCase().startsWith('inputs'))
+        setInputsChapterId(hit?.id ?? null)
+      }
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to load Inputs workspace'))
+    } finally {
+      setLoading(false)
+    }
+  }, [id, batch])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
+
+  const step = payload?.step ?? 'analysis'
+  const isDone = step === 'done'
+  const blockedByBatch = payload?.blocked_by_batch ?? null
+  const isLockedByPrev = Boolean(blockedByBatch)
+  const batchFolder = payload?.batch_folder ?? `batch${batch ?? 1}`
+  const batchName = batchLabel(batch ?? 1)
+  const prevBatchName = batchLabel(blockedByBatch)
+  const isJournal = payload?.format?.kind === 'journal'
+  const createdChapters = payload?.created_chapters ?? []
+
+  async function handleAssignBatch(nextAssignee: string) {
+    setAssigning(true)
+    try {
+      await inputsApi.assign(id, { assignee: nextAssignee || null }, batch)
+      toast.success(nextAssignee ? `Assigned ${batchName} to ${nextAssignee}` : `Unassigned ${batchName}`)
+      await loadData()
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to assign batch'))
+    } finally {
+      setAssigning(false)
+    }
+  }
+
+  function toDraftPayloads(sourceRows: MaInputFileRow[]): MaDraftRowPayload[] {
+    return sourceRows.map(r => ({
+      file_id: r.file_id,
+      type: r.type,
+      part: r.part || (r.type === 'Manuscript' || r.type === 'Art' ? 'CH' : ''),
+      nn: r.nn || '',
+      letter: r.letter || '',
+      fig: r.fig || '',
+      new_name: r.new_name || '',
+      not_needed: Boolean(r.not_needed),
+      article_author: r.article_author || '',
+      article_type: r.article_type || '',
+      doi: r.doi || '',
+    }))
+  }
+
+  function updateRow(fileId: number, patch: Partial<MaInputFileRow>) {
+    setRows(prev => prev.map(r => (r.file_id === fileId ? { ...r, ...patch } : r)))
+    setDirty(true)
+  }
+
+  async function handleUploadUpdated(filesList: FileList | null) {
+    if (!filesList || filesList.length === 0) return
+    setBusy(true)
+    try {
+      const res = await inputsApi.uploadUpdated(id, Array.from(filesList), batch)
+      toast.success(
+        `${res.matched.length} file${res.matched.length === 1 ? '' : 's'} matched & versioned` +
+        (res.unmatched.length ? `; ${res.unmatched.length} unmatched need review` : ''),
+      )
+      if (res.unmatched.length > 0) {
+        setUnmatched(res.unmatched)
+        const initRes: Record<string, { action: 'new' | 'replace'; file_id?: number }> = {}
+        res.unmatched.forEach(u => {
+          initRes[u.staging_id] = { action: 'new' }
+        })
+        setResolutions(initRes)
+      }
+      await loadData()
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to upload updated files'))
+    } finally {
+      setBusy(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  async function handleResolveUnmatched() {
+    if (!unmatched.length) return
+    setBusy(true)
+    try {
+      const body = unmatched.map(u => {
+        const sel = resolutions[u.staging_id] ?? { action: 'new' as const }
+        return {
+          name: u.name,
+          action: sel.action,
+          staging_id: u.staging_id,
+          ...(sel.action === 'replace' && sel.file_id ? { file_id: sel.file_id } : {}),
+        }
+      })
+      const r = await inputsApi.resolveUnmatched(id, body, batch)
+      toast.success(`Resolved ${r.resolved} file(s): ${r.added} added, ${r.replaced} replaced`)
+      setUnmatched([])
+      setResolutions({})
+      await loadData()
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to resolve unmatched uploads'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleToggleNotNeeded(row: MaInputFileRow, val: boolean) {
+    if (step === 'analysis') {
+      setBusy(true)
+      try {
+        await inputsApi.patchFile(id, row.file_id, { not_needed: val }, batch)
+        await loadData()
+      } catch (err) {
+        toast.error(getApiErrorMessage(err, 'Failed to update file flag'))
+      } finally {
+        setBusy(false)
+      }
+    } else {
+      updateRow(row.file_id, { not_needed: val })
+    }
+  }
+
+  async function handleSetStep(nextStep: 'analysis' | 'prepare') {
+    setBusy(true)
+    try {
+      await inputsApi.setStep(id, nextStep, batch)
+      await loadData()
+      toast.success(nextStep === 'prepare' ? 'Moved to Step ② Prepare & Rename' : 'Returned to Step ① Analyse')
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to change step'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSaveDraft() {
+    setBusy(true)
+    try {
+      await inputsApi.saveDraft(id, toDraftPayloads(rows), batch)
+      setDirty(false)
+      await loadData()
+      toast.success('Draft saved and validated')
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to save draft'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleCreateChapters() {
+    setBusy(true)
+    try {
+      const res = await inputsApi.createChapters(id, toDraftPayloads(rows), batch)
+      setDirty(false)
+      await loadData()
+      toast.success(`Created ${res.created_chapters.length} chapter(s) from Inputs`)
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to create chapters'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleComplete() {
+    setBusy(true)
+    try {
+      const res = await inputsApi.complete(id, batch)
+      await loadData()
+      const recips = res?.notified_to?.length ? ` (${res.notified_to.join(', ')})` : ''
+      toast.success(`Manuscript Analysis completed — PM notified${recips} to plan workflows & schedule`)
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to complete Manuscript Analysis'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const activeRows = useMemo(() => rows.filter(r => !r.not_needed), [rows])
+  const updatedCount = useMemo(
+    () => activeRows.filter(r => r.version > 1 || r.status === 'updated' || r.status === 'new').length,
+    [activeRows],
+  )
+
+  if (loading && !payload) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <Spinner size="lg" />
+      </div>
+    )
+  }
+
+  if (!payload) {
+    return (
+      <div className="p-6 max-w-4xl mx-auto">
+        <p className="text-sm text-muted">Inputs workspace unavailable.</p>
+        <Link to={projectBackUrl} className="text-xs text-primary hover:underline mt-2 inline-block">
+          Back to project
+        </Link>
+      </div>
+    )
+  }
+
+  return (
+    <div className="p-6 max-w-7xl mx-auto space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-card border border-border rounded-2xl p-5 shadow-sm">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => navigate(projectBackUrl)}
+            className="p-2 rounded-lg hover:bg-surface text-muted hover:text-text transition-colors"
+            title="Back to Project"
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-xl font-bold text-text">
+                Project Input · {batchName} — Manuscript Analysis
+              </h1>
+              <span className="text-xs font-mono px-2 py-0.5 rounded bg-surface border border-border text-text">
+                {payload.project_code}
+              </span>
+              {payload.format && (
+                <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold">
+                  Format: {payload.format.name} ({payload.format.kind})
+                </span>
+              )}
+              {payload.due && (
+                <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-medium">
+                  Due {payload.due}
+                </span>
+              )}
+              {isDone && (
+                <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                  <CheckCircle2 size={12} /> MA Done
+                </span>
+              )}
+              {isLockedByPrev && (
+                <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                  <Lock size={12} /> Waiting for {prevBatchName}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-muted mt-1">
+              Step 1: Download &amp; analyse inputs, upload updated versions · Step 2: Rename to client format &amp; create chapters (copies kept in <code>Project Input/{batchFolder}/</code>) · Step 3: Complete &amp; send to PM
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {!isDone && assignablePeople.length > 0 && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-muted bg-surface border border-border rounded-lg px-2.5 py-1">
+              <span>Assigned:</span>
+              <select
+                value={payload.assignee || ''}
+                disabled={assigning}
+                onChange={e => handleAssignBatch(e.target.value)}
+                aria-label="Assign MA employee"
+                className="bg-transparent text-xs font-semibold text-text focus:outline-none"
+              >
+                <option value="">Unassigned</option>
+                {assignablePeople.map(p => (
+                  <option key={p.username} value={p.username}>
+                    {p.display_name} ({p.open} open)
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {inputsChapterId && (
+            <Link
+              to={`/projects/${id}/chapters/${inputsChapterId}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-accent text-xs font-medium text-text transition-colors"
+            >
+              <FolderOpen size={13} className="text-primary" />
+              Open Project Input/Manuscript Tools
+              <ExternalLink size={11} className="opacity-60" />
+            </Link>
+          )}
+          <a
+            href={inputsApi.downloadUrl(id, batch)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-surface text-xs font-medium text-text transition-colors"
+          >
+            <Download size={13} />
+            Download Inputs (.zip)
+          </a>
+        </div>
+      </div>
+
+      {/* Batch Switcher (inside single Project Input folder) */}
+      {(payload.batches?.length ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center gap-2 bg-card border border-border rounded-xl px-4 py-2.5">
+          <span className="text-xs font-semibold text-muted mr-1">Project Input /</span>
+          {payload.batches!.map(b => {
+            const isActive = (batch ?? 1) === b.batch_no
+            const base = clientId ? `/clients/${clientId}/projects/${id}/inputs` : `/projects/${id}/inputs`
+            const target = b.batch_no > 1 ? `${base}?batch=${b.batch_no}` : base
+            return (
+              <button
+                key={b.batch_no}
+                type="button"
+                onClick={() => navigate(target)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                  isActive
+                    ? 'bg-primary text-white border-primary'
+                    : 'bg-surface text-text border-border hover:bg-accent'
+                }`}
+              >
+                <FolderOpen size={12} />
+                <span title={`Project Input/${b.folder}/`}>{batchLabel(b.batch_no)}</span>
+                {b.step === 'done' ? (
+                  <CheckCircle2 size={11} className={isActive ? 'text-white' : 'text-emerald-600'} />
+                ) : b.blocked_by_batch ? (
+                  <Lock size={11} className={isActive ? 'text-white' : 'text-amber-600'} />
+                ) : null}
+                {b.assignee && (
+                  <span className={`text-[10px] ${isActive ? 'opacity-85' : 'text-muted'}`}>
+                    · {b.assignee}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Sequential Lock Warning Banner */}
+      {isLockedByPrev && !isDone && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 font-medium">
+            <Lock size={15} className="text-amber-700 flex-shrink-0" />
+            <span>
+              Complete <strong>{prevBatchName}</strong> first before preparing, creating chapters, or moving <strong>{batchName}</strong>. You can already review &amp; assign {batchName}.
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => navigate(
+              (clientId ? `/clients/${clientId}/projects/${id}/inputs` : `/projects/${id}/inputs`)
+              + (blockedByBatch && blockedByBatch > 1 ? `?batch=${blockedByBatch}` : ''),
+            )}
+          >
+            Go to {prevBatchName}
+          </Button>
+        </div>
+      )}
+
+      {/* 3-Step Indicator */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {[
+          { key: 'analysis', label: '① Analyse & update files', desc: `${updatedCount}/${activeRows.length} updated` },
+          { key: 'prepare', label: '② Prepare & create chapters', desc: createdChapters.length ? `${createdChapters.length} chapters ready` : 'Suggest & validate names' },
+          { key: 'done', label: '③ Complete & notify PM', desc: isDone ? '✓ Sent to PM for planning' : 'Unlock PM workflow selection' },
+        ].map((item, idx) => {
+          const active =
+            (item.key === 'analysis' && step === 'analysis') ||
+            (item.key === 'prepare' && step === 'prepare') ||
+            (item.key === 'done' && step === 'done')
+          const completed =
+            (item.key === 'analysis' && (step === 'prepare' || step === 'done')) ||
+            (item.key === 'prepare' && step === 'done') ||
+            (item.key === 'done' && step === 'done')
+          return (
+            <div
+              key={item.key}
+              className={`rounded-xl border p-3.5 transition-all ${
+                active
+                  ? 'border-primary bg-primary/5 shadow-xs'
+                  : completed
+                    ? 'border-emerald-200 bg-emerald-50/40'
+                    : 'border-border bg-card opacity-75'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-text">
+                <span>{item.label}</span>
+                {completed && item.key !== 'done' && <CheckCircle2 size={14} className="text-emerald-600" />}
+              </div>
+              <p className="text-[11px] text-muted mt-1">{item.desc}</p>
+              {idx === 0 && step === 'prepare' && !isDone && createdChapters.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleSetStep('analysis')}
+                  className="text-[11px] text-primary hover:underline mt-1.5 font-medium"
+                >
+                  ← Back to Analyse
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      {/* Step ① Toolbar & Unmatched Resolution */}
+      {step === 'analysis' && (
+        <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-text flex items-center gap-2">
+                <Sparkles size={15} className="text-primary" />
+                Step ① · Analyse inputs &amp; upload updated files
+              </h2>
+              <p className="text-xs text-muted mt-0.5">
+                Upload updated DOCX/art files (or a ZIP). Suffixes like <code>_updated</code>, <code>_MA</code>, <code>_v2</code> and <code>.doc → .docx</code> match automatically.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={e => handleUploadUpdated(e.target.files)}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload size={13} className="mr-1.5" />
+                Upload Updated Files
+              </Button>
+              <Button
+                size="sm"
+                disabled={busy || isLockedByPrev}
+                title={isLockedByPrev ? `Complete ${prevBatchName} first` : undefined}
+                onClick={() => handleSetStep('prepare')}
+              >
+                Next: Prepare &amp; Rename →
+              </Button>
+            </div>
+          </div>
+
+          {unmatched.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-800">
+                <AlertTriangle size={14} />
+                {unmatched.length} unmatched upload(s) need your decision
+              </div>
+              <div className="space-y-2">
+                {unmatched.map(u => {
+                  const sel = resolutions[u.staging_id] ?? { action: 'new' }
+                  return (
+                    <div key={u.staging_id} className="flex flex-wrap items-center gap-3 bg-card border border-border rounded-lg px-3 py-2 text-xs">
+                      <span className="font-medium text-text flex-1 min-w-[180px] truncate">{u.name}</span>
+                      <select
+                        value={sel.action}
+                        onChange={e =>
+                          setResolutions(prev => ({
+                            ...prev,
+                            [u.staging_id]: { action: e.target.value as 'new' | 'replace', file_id: prev[u.staging_id]?.file_id },
+                          }))
+                        }
+                        className="rounded border border-border bg-surface px-2 py-1 text-xs"
+                      >
+                        <option value="new">Add as new input file</option>
+                        <option value="replace">Replace an existing file</option>
+                      </select>
+                      {sel.action === 'replace' && (
+                        <select
+                          value={sel.file_id ?? ''}
+                          onChange={e =>
+                            setResolutions(prev => ({
+                              ...prev,
+                              [u.staging_id]: { action: 'replace', file_id: Number(e.target.value) || undefined },
+                            }))
+                          }
+                          className="rounded border border-border bg-surface px-2 py-1 text-xs max-w-[240px]"
+                        >
+                          <option value="">Select file to replace…</option>
+                          {rows.map(r => (
+                            <option key={r.file_id} value={r.file_id}>{r.filename}</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="flex justify-end">
+                <Button size="sm" onClick={handleResolveUnmatched} disabled={busy}>
+                  Apply Resolutions
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Validation & Gap Banners */}
+      {(payload.errors.length > 0 || payload.warnings.length > 0) && step !== 'analysis' && (
+        <div className="space-y-2">
+          {payload.errors.length > 0 && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 space-y-1">
+              <div className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle size={14} /> Fix these issues before creating chapters:
+              </div>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {payload.errors.map((err, i) => <li key={i}>{err}</li>)}
+              </ul>
+            </div>
+          )}
+          {payload.warnings.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 space-y-0.5">
+              {payload.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Main Files / Prepare Table */}
+      <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-surface/40">
+          <div className="flex items-center gap-2 text-xs font-semibold text-text">
+            <FileText size={14} className="text-primary" />
+            <span>Input files ({rows.length})</span>
+            {dirty && <span className="text-[11px] text-amber-600 font-normal">· Unsaved edits (click Save Draft or Create Chapters)</span>}
+          </div>
+
+          {step === 'prepare' && !isDone && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button variant="outline" size="sm" onClick={handleSaveDraft} disabled={busy || isLockedByPrev}>
+                <Save size={13} className="mr-1.5" />
+                Save Draft
+              </Button>
+              <Button
+                variant={createdChapters.length ? 'outline' : 'primary'}
+                size="sm"
+                onClick={handleCreateChapters}
+                disabled={busy || isLockedByPrev}
+                title={isLockedByPrev ? `Complete ${prevBatchName} first` : undefined}
+              >
+                <Layers size={13} className="mr-1.5" />
+                {createdChapters.length ? 'Sync / Re-check Chapters' : 'Create Chapters (Keep Copy in Input)'}
+              </Button>
+              <Button
+                size="sm"
+                disabled={busy || isLockedByPrev || createdChapters.length === 0}
+                title={
+                  isLockedByPrev
+                    ? `Complete ${prevBatchName} first`
+                    : createdChapters.length === 0
+                      ? 'Create chapters first before completing MA'
+                      : undefined
+                }
+                onClick={handleComplete}
+              >
+                <Send size={13} className="mr-1.5" />
+                Complete &amp; Notify PM
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-surface text-muted uppercase text-[10px] tracking-wider border-b border-border">
+              <tr>
+                <th className="text-left px-4 py-2.5">Input File</th>
+                <th className="text-left px-3 py-2.5">Ver / Status</th>
+                {step !== 'analysis' && (
+                  <>
+                    <th className="text-left px-3 py-2.5">Type</th>
+                    <th className="text-left px-3 py-2.5">Part</th>
+                    <th className="text-left px-3 py-2.5">No / Letter / Fig</th>
+                    {isJournal && <th className="text-left px-3 py-2.5">Journal Tokens</th>}
+                    <th className="text-left px-3 py-2.5 min-w-[230px]">Target Filename</th>
+                  </>
+                )}
+                <th className="text-center px-3 py-2.5">Not Needed</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {rows.map(row => {
+                const isOther = row.type === 'Other' || row.not_needed
+                const hasIssue = Boolean(row.warnings && row.warnings.length > 0)
+                return (
+                  <tr
+                    key={row.file_id}
+                    className={`${row.not_needed ? 'opacity-50 bg-surface/50' : ''} ${hasIssue ? 'bg-red-50/40' : ''}`}
+                  >
+                    <td className="px-4 py-2.5">
+                      <div className="font-medium text-text">{row.filename}</div>
+                      {row.original_filename !== row.filename && (
+                        <div className="text-[10px] text-muted">Original: {row.original_filename}</div>
+                      )}
+                      {hasIssue && (
+                        <div className="text-[11px] text-red-600 mt-0.5">{row.warnings!.join(' · ')}</div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-surface border border-border">
+                        v{row.version} · {row.status}
+                      </span>
+                    </td>
+
+                    {step !== 'analysis' && (
+                      <>
+                        <td className="px-3 py-2.5">
+                          <select
+                            disabled={isDone || row.not_needed}
+                            value={row.type}
+                            onChange={e => updateRow(row.file_id, { type: e.target.value as MaInputFileRow['type'] })}
+                            className="rounded border border-border bg-card px-2 py-1 text-xs"
+                          >
+                            {TYPE_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
+                          </select>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {row.type === 'Manuscript' || row.type === 'Art' ? (
+                            <select
+                              disabled={isDone || row.not_needed}
+                              value={row.part || 'CH'}
+                              onChange={e => updateRow(row.file_id, { part: e.target.value })}
+                              className="rounded border border-border bg-card px-2 py-1 text-xs"
+                            >
+                              {PART_OPTIONS.map(p => <option key={p} value={p}>{p}</option>)}
+                            </select>
+                          ) : (
+                            <span className="text-muted">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            {(row.part === 'CH' || row.part === 'PT' || !row.part) && (row.type === 'Manuscript' || row.type === 'Art') && (
+                              <input
+                                type="text"
+                                disabled={isDone || row.not_needed}
+                                value={row.nn}
+                                onChange={e => updateRow(row.file_id, { nn: e.target.value })}
+                                placeholder="01"
+                                className="w-12 rounded border border-border bg-card px-2 py-1 text-xs font-mono"
+                              />
+                            )}
+                            {row.part === 'Appendix' && (
+                              <input
+                                type="text"
+                                disabled={isDone || row.not_needed}
+                                value={row.letter ?? ''}
+                                onChange={e => updateRow(row.file_id, { letter: e.target.value })}
+                                placeholder="A"
+                                className="w-12 rounded border border-border bg-card px-2 py-1 text-xs font-mono"
+                              />
+                            )}
+                            {row.type === 'Art' && (
+                              <input
+                                type="text"
+                                disabled={isDone || row.not_needed}
+                                value={row.fig ?? ''}
+                                onChange={e => updateRow(row.file_id, { fig: e.target.value })}
+                                placeholder="1.1"
+                                title="Figure number"
+                                className="w-14 rounded border border-border bg-card px-2 py-1 text-xs font-mono"
+                              />
+                            )}
+                          </div>
+                        </td>
+                        {isJournal && (
+                          <td className="px-3 py-2.5">
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                disabled={isDone || row.not_needed}
+                                value={row.article_author ?? ''}
+                                onChange={e => updateRow(row.file_id, { article_author: e.target.value })}
+                                placeholder="Author"
+                                className="w-20 rounded border border-border bg-card px-1.5 py-1 text-[11px]"
+                              />
+                              <input
+                                type="text"
+                                disabled={isDone || row.not_needed}
+                                value={row.doi ?? ''}
+                                onChange={e => updateRow(row.file_id, { doi: e.target.value })}
+                                placeholder="DOI"
+                                className="w-24 rounded border border-border bg-card px-1.5 py-1 text-[11px]"
+                              />
+                            </div>
+                          </td>
+                        )}
+                        <td className="px-3 py-2.5">
+                          {isOther ? (
+                            <span className="text-muted italic">{row.not_needed ? 'Skipped' : 'Stays misc / untouched'}</span>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                disabled={isDone}
+                                value={row.new_name}
+                                onChange={e => updateRow(row.file_id, { new_name: e.target.value })}
+                                className={`flex-1 rounded border px-2 py-1 text-xs font-mono ${hasIssue ? 'border-red-400 bg-red-50' : 'border-border bg-card'}`}
+                              />
+                              {row.suggested && row.new_name !== row.suggested && !isDone && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateRow(row.file_id, { new_name: row.suggested })}
+                                  title={`Reset to suggested: ${row.suggested}`}
+                                  className="p-1 rounded hover:bg-surface text-muted hover:text-primary"
+                                >
+                                  <RotateCcw size={12} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </>
+                    )}
+
+                    <td className="px-3 py-2.5 text-center">
+                      <input
+                        type="checkbox"
+                        disabled={isDone}
+                        checked={row.not_needed}
+                        onChange={e => handleToggleNotNeeded(row, e.target.checked)}
+                        className="rounded border-border text-primary"
+                      />
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Created Chapters Summary */}
+      {createdChapters.length > 0 && (
+        <div className="bg-card border border-emerald-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-emerald-800 flex items-center gap-1.5">
+              <CheckCircle2 size={14} />
+              Chapters created ({createdChapters.length}): {createdChapters.join(', ')}
+              <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] bg-emerald-100 text-emerald-800 font-medium">
+                Copy kept in Project Input/{batchFolder}/ ✓
+              </span>
+            </div>
+            <p className="text-[11px] text-muted">
+              {isDone
+                ? 'Manuscript Analysis is complete. The PM can now choose workflows and approve the schedule on the Planning page.'
+                : 'Chapters created as "Awaiting planning". Click "Complete & Notify PM" above when ready.'}
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => navigate(projectBackUrl)}>
+            Back to Project
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}

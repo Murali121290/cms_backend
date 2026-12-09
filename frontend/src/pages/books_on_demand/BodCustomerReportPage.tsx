@@ -23,9 +23,9 @@ export function BodCustomerReportPage() {
 
   // Customer Hold Response Modal state
   const [holdAnswerJob, setHoldAnswerJob] = useState<any | null>(null)
-  const [holdAnswerText, setHoldAnswerText] = useState('')
-  const [holdAnswerFiles, setHoldAnswerFiles] = useState<File[]>([])
-  const [submittingHoldAnswer, setSubmittingHoldAnswer] = useState(false)
+  // Per-query drafts (keyed by Hold ticket id) so each query can be answered independently, in any order
+  const [holdDrafts, setHoldDrafts] = useState<Record<string, { text: string; files: File[] }>>({})
+  const [submittingTicketId, setSubmittingTicketId] = useState<string | null>(null)
 
   // Customer Reopen / Revise Modal state
   const [reopenModalJob, setReopenModalJob] = useState<any | null>(null)
@@ -133,8 +133,7 @@ export function BodCustomerReportPage() {
   const handleOpenHoldAnswerModal = (e: React.MouseEvent, job: any) => {
     e.stopPropagation()
     setHoldAnswerJob(job)
-    setHoldAnswerText('')
-    setHoldAnswerFiles([])
+    setHoldDrafts({})
   }
 
   const handleOpenReopenModal = (e: React.MouseEvent, job: any) => {
@@ -184,40 +183,59 @@ export function BodCustomerReportPage() {
     }
   }
 
-  const submitHoldAnswer = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!holdAnswerJob || !holdAnswerText.trim()) return
+  // Open Hold tickets of the job being answered, oldest first. Each one must be answered separately.
+  const openHoldTickets = (job: any) =>
+    (job?.hold_support_history || []).filter((h: any) => h.type === 'Hold' && h.status === 'Open')
 
-    setSubmittingHoldAnswer(true)
+  const setDraftText = (ticketId: string, text: string) =>
+    setHoldDrafts(prev => ({ ...prev, [ticketId]: { text, files: prev[ticketId]?.files || [] } }))
+
+  const addDraftFiles = (ticketId: string, files: File[]) =>
+    setHoldDrafts(prev => ({ ...prev, [ticketId]: { text: prev[ticketId]?.text || '', files: [...(prev[ticketId]?.files || []), ...files] } }))
+
+  const removeDraftFile = (ticketId: string, index: number) =>
+    setHoldDrafts(prev => ({ ...prev, [ticketId]: { text: prev[ticketId]?.text || '', files: (prev[ticketId]?.files || []).filter((_, i) => i !== index) } }))
+
+  const submitTicketAnswer = async (job: any, ticket: any) => {
+    const draft = holdDrafts[ticket.id]
+    if (!draft || !draft.text.trim()) return
+
+    setSubmittingTicketId(ticket.id)
     try {
       const formData = new FormData()
-      formData.append('status', 'Active')
-      formData.append('description', holdAnswerText.trim())
+      formData.append('description', draft.text.trim())
+      draft.files.forEach((file) => formData.append('files', file))
 
-      if (holdAnswerFiles && holdAnswerFiles.length > 0) {
-        holdAnswerFiles.forEach((file) => {
-          formData.append('files', file)
-        })
-      }
-
-      const { data } = await api.put(`/bod/jobs/${holdAnswerJob.id}/hold-support`, formData, {
+      const { data } = await api.put(`/bod/jobs/${job.id}/hold-tickets/${ticket.id}/answer`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
 
-      setReport(prev => prev.map(j => j.id === holdAnswerJob.id ? {
-        ...j,
-        status: data.new_status || 'Active',
-        hold_support_history: data.hold_support_history || j.hold_support_history,
-        due_date_history: data.due_date_history || j.due_date_history
-      } : j))
+      const updatedJob = {
+        ...job,
+        status: data.new_status || job.status,
+        hold_support_history: data.hold_support_history || job.hold_support_history,
+        due_date_history: data.due_date_history || job.due_date_history,
+      }
+      setReport(prev => prev.map(j => j.id === job.id ? updatedJob : j))
+      setHoldDrafts(prev => {
+        const next = { ...prev }
+        delete next[ticket.id]
+        return next
+      })
 
-      toast.success("Query answer submitted! Work has been resumed.")
-      setHoldAnswerJob(null)
+      const remaining = openHoldTickets(updatedJob).length
+      if (remaining > 0) {
+        setHoldAnswerJob(updatedJob)
+        toast.success(`Answer saved. ${remaining} query(ies) still open.`)
+      } else {
+        setHoldAnswerJob(null)
+        toast.success("All queries answered. Work has been resumed.")
+      }
     } catch (err: any) {
       console.error(err)
       toast.error(err.response?.data?.detail || "Failed to submit answer")
     } finally {
-      setSubmittingHoldAnswer(false)
+      setSubmittingTicketId(null)
     }
   }
 
@@ -2057,172 +2075,173 @@ export function BodCustomerReportPage() {
         </div>
       )}
       {/* Customer Hold Query Answer Modal */}
-      {holdAnswerJob && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150">
-          <div className="bg-card w-full max-w-lg rounded-xl shadow-2xl border border-border flex flex-col p-5 gap-4">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-border/60 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-lg bg-[#E0F2FE] text-sky-800 dark:bg-sky-950/50 dark:text-sky-300">
-                  <MessageSquare size={18} className="text-sky-600 dark:text-sky-400" />
+      {holdAnswerJob && (() => {
+        const tickets = openHoldTickets(holdAnswerJob)
+        const total = tickets.length
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150">
+            <div className="bg-card w-full max-w-2xl max-h-[90vh] rounded-xl shadow-2xl border border-border flex flex-col">
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3 p-5 border-b border-border/60">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2 rounded-lg bg-[#E0F2FE] text-sky-800 dark:bg-sky-950/50 dark:text-sky-300 shrink-0">
+                    <MessageSquare size={18} className="text-sky-600 dark:text-sky-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-text text-sm m-0">Customer Support Queries</h3>
+                    <p className="text-[11px] text-muted m-0 truncate" title={holdAnswerJob.pdf_filename}>
+                      {holdAnswerJob.pdf_filename}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="font-bold text-text text-sm m-0 flex items-center gap-1.5">
-                    Answer Customer Support Query
-                  </h3>
-                  <p className="text-[11px] text-muted m-0 truncate max-w-[280px]" title={holdAnswerJob.pdf_filename}>
-                    {holdAnswerJob.pdf_filename}
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setHoldAnswerJob(null)}
+                  className="text-muted hover:text-text transition-colors p-1 rounded-md shrink-0"
+                  aria-label="Close"
+                >
+                  <X size={16} />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setHoldAnswerJob(null)}
-                className="text-muted hover:text-text transition-colors p-1 rounded-md"
-              >
-                <X size={16} />
-              </button>
-            </div>
 
-            {/* Display Open Query Details */}
-            {(() => {
-              const openQueries = (holdAnswerJob.hold_support_history || []).filter((h: any) => h.status === 'Open' && h.type === 'Hold')
-              const latestQuery = openQueries.length > 0 ? openQueries[openQueries.length - 1] : (holdAnswerJob.hold_support_history || []).slice(-1)[0]
+              {/* Summary */}
+              <div className="px-5 py-3 bg-sky-50 dark:bg-sky-950/20 border-b border-sky-200 dark:border-sky-800 text-xs text-sky-900 dark:text-sky-200">
+                <span className="font-bold">{total} {total === 1 ? 'query is' : 'queries are'} open.</span>{' '}
+                Answer each query below. You can answer them in any order. Each query is resolved when you submit its answer.
+              </div>
 
-              return latestQuery ? (
-                <div className="bg-[#E0F2FE]/40 border border-sky-200 dark:bg-sky-950/20 dark:border-sky-800 rounded-lg p-3 text-xs space-y-2">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-bold text-sky-900 dark:text-sky-300 uppercase tracking-wider">
-                      Current Query from S4Carlisle Team
-                    </span>
-                    <span className="text-muted text-[10px]">
-                      {latestQuery.created_at ? formatDateTime(latestQuery.created_at) : ''}
-                    </span>
-                  </div>
-                  <div className="text-text font-medium whitespace-pre-wrap bg-background/80 p-2.5 rounded border border-border/60 leading-relaxed text-xs">
-                    {latestQuery.query_reason || 'Waiting for customer clarification.'}
-                  </div>
-                  {latestQuery.attachments && latestQuery.attachments.length > 0 && (
-                    <div className="space-y-1 pt-1">
-                      <span className="text-[10px] font-bold text-muted uppercase">Query Attachments:</span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {latestQuery.attachments.map((att: any, aIdx: number) => (
-                          <a
-                            key={aIdx}
-                            href={`/api/v2/bod/jobs/${holdAnswerJob.id}/hold-attachments/${latestQuery.id}/${encodeURIComponent(att.saved_filename || att.filename)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-background border border-border text-primary hover:underline shadow-xs"
-                          >
-                            <Paperclip size={10} className="text-amber-500" />
-                            <span className="truncate max-w-[160px]">{att.filename}</span>
-                          </a>
-                        ))}
+              {/* Query list */}
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                {tickets.map((ticket: any, idx: number) => {
+                  const draft = holdDrafts[ticket.id] || { text: '', files: [] }
+                  const isSubmitting = submittingTicketId === ticket.id
+                  return (
+                    <div key={ticket.id} className="border border-sky-200 dark:border-sky-800 rounded-lg p-4 space-y-3 bg-background">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-sky-900 dark:text-sky-300 uppercase tracking-wider">
+                          Query {idx + 1} of {total}
+                        </span>
+                        <span className="text-[10px] text-muted">
+                          {ticket.created_at ? formatDateTime(ticket.created_at) : ''}
+                        </span>
                       </div>
-                    </div>
-                  )}
-                </div>
-              ) : null
-            })()}
 
-            {/* Customer Reply Form */}
-            <form onSubmit={submitHoldAnswer} className="flex flex-col gap-3.5">
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-bold text-text flex items-center justify-between">
-                  <span>Your Answer / Clarification <span className="text-rose-500">*</span></span>
-                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">Submitting will resume work</span>
-                </label>
-                <textarea
-                  required
-                  rows={4}
-                  placeholder="Provide your answer or instruction to resolve this query and resume production..."
-                  value={holdAnswerText}
-                  onChange={(e) => setHoldAnswerText(e.target.value)}
-                  className="w-full p-2.5 bg-background border border-border rounded-lg text-xs text-text placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all resize-y shadow-xs"
-                />
-              </div>
+                      <div className="text-xs text-text whitespace-pre-wrap bg-card p-3 rounded border border-border/60 leading-relaxed">
+                        <div>{ticket.query_reason || 'Waiting for customer clarification.'}</div>
+                        {ticket.customer_question && (
+                          <div className="mt-2 pt-2 border-t border-sky-200 dark:border-sky-800">
+                            <strong className="text-sky-800 dark:text-sky-300">Query:</strong> {ticket.customer_question}
+                          </div>
+                        )}
+                      </div>
 
-              {/* Attachments */}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-bold text-text flex items-center gap-1">
-                  <Paperclip size={12} className="text-amber-500" />
-                  Attach Reference File / Corrected Asset <span className="text-[10px] text-muted font-normal">(optional)</span>
-                </label>
-                <div className="border border-dashed border-border hover:border-emerald-500/50 rounded-lg p-2.5 text-center bg-muted/5 transition-colors">
-                  <input
-                    type="file"
-                    id="customer-hold-answer-files"
-                    multiple
-                    accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx"
-                    onChange={(e) => {
-                      if (e.target.files) {
-                        const newFiles = Array.from(e.target.files)
-                        setHoldAnswerFiles(prev => [...prev, ...newFiles])
-                        e.target.value = ''
-                      }
-                    }}
-                    className="hidden"
-                  />
-                  <label
-                    htmlFor="customer-hold-answer-files"
-                    className="cursor-pointer flex flex-col items-center justify-center gap-1 text-[11px] text-muted hover:text-text"
-                  >
-                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">Click to attach file</span>
-                    <span className="text-[9.5px] text-muted">Supports images, PDF, Word, Excel</span>
-                  </label>
-                </div>
-
-                {holdAnswerFiles.length > 0 && (
-                  <div className="space-y-1 max-h-28 overflow-y-auto pr-1 mt-1">
-                    {holdAnswerFiles.map((file, fIdx) => (
-                      <div
-                        key={fIdx}
-                        className="flex items-center justify-between gap-2 p-1.5 rounded-md bg-background border border-border text-xs"
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <File size={12} className="text-amber-500 shrink-0" />
-                          <span className="font-medium text-text truncate max-w-[220px] text-[11px]">{file.name}</span>
-                          <span className="text-[9px] text-muted shrink-0">({(file.size / 1024).toFixed(1)} KB)</span>
+                      {ticket.attachments && ticket.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {ticket.attachments.map((att: any, aIdx: number) => (
+                            <a
+                              key={aIdx}
+                              href={`/api/v2/bod/jobs/${holdAnswerJob.id}/hold-attachments/${ticket.id}/${encodeURIComponent(att.saved_filename || att.filename)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-card border border-border text-primary hover:underline shadow-xs"
+                            >
+                              <Paperclip size={10} className="text-amber-500" />
+                              <span className="truncate max-w-[160px]">{att.filename}</span>
+                            </a>
+                          ))}
                         </div>
+                      )}
+
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-bold text-text">
+                          Your answer for Query {idx + 1} <span className="text-rose-500">*</span>
+                        </label>
+                        <textarea
+                          rows={3}
+                          placeholder="Provide your answer or instruction for this query..."
+                          value={draft.text}
+                          disabled={isSubmitting}
+                          onChange={(e) => setDraftText(ticket.id, e.target.value)}
+                          className="w-full p-2.5 bg-card border border-border rounded-lg text-xs text-text placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all resize-y shadow-xs"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-[11px] font-semibold text-muted flex items-center gap-1">
+                          <Paperclip size={11} className="text-amber-500" />
+                          Attach reference file (optional)
+                        </label>
+                        <input
+                          type="file"
+                          id={`customer-hold-files-${ticket.id}`}
+                          multiple
+                          accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx"
+                          disabled={isSubmitting}
+                          onChange={(e) => {
+                            if (e.target.files) {
+                              addDraftFiles(ticket.id, Array.from(e.target.files))
+                              e.target.value = ''
+                            }
+                          }}
+                          className="hidden"
+                        />
+                        <label
+                          htmlFor={`customer-hold-files-${ticket.id}`}
+                          className="cursor-pointer self-start text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                        >
+                          Click to attach file
+                        </label>
+                        {draft.files.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {draft.files.map((file, fIdx) => (
+                              <span key={fIdx} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/20 text-[10px] text-text border border-border">
+                                <File size={10} className="text-muted" />
+                                <span className="truncate max-w-[160px]">{file.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeDraftFile(ticket.id, fIdx)}
+                                  disabled={isSubmitting}
+                                  className="text-muted hover:text-rose-500"
+                                  aria-label="Remove file"
+                                >
+                                  <X size={10} />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex justify-end pt-1">
                         <button
                           type="button"
-                          onClick={() => setHoldAnswerFiles(prev => prev.filter((_, i) => i !== fIdx))}
-                          className="text-muted hover:text-rose-600 p-0.5 rounded transition-colors"
-                          title="Remove file"
+                          onClick={() => submitTicketAnswer(holdAnswerJob, ticket)}
+                          disabled={isSubmitting || !draft.text.trim() || submittingTicketId !== null}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                         >
-                          <X size={12} />
+                          {isSubmitting ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle size={13} />}
+                          Submit answer for Query {idx + 1}
                         </button>
                       </div>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  )
+                })}
               </div>
 
-              {/* Actions */}
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-border/60">
-                <Button
+              {/* Footer */}
+              <div className="flex justify-end px-5 py-3 border-t border-border/60">
+                <button
                   type="button"
-                  variant="outline"
-                  size="sm"
                   onClick={() => setHoldAnswerJob(null)}
-                  disabled={submittingHoldAnswer}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold border border-border text-text hover:bg-accent"
                 >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={submittingHoldAnswer || !holdAnswerText.trim()}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50"
-                >
-                  {submittingHoldAnswer ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle size={13} />}
-                  Submit Answer & Resume
-                </Button>
+                  Close
+                </button>
               </div>
-            </form>
+            </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {/* Reopen / Revise Job Modal for Customer */}
       {reopenModalJob && (

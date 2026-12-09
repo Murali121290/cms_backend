@@ -288,17 +288,64 @@ AVAILABLE_VARIABLES = [
         "sample": "Author requested revised schedule",
         "category": "Workflow"
     },
+    # ── plan emails (Project Launch / Chapter Batch Planned / Art Batch Planned / Plan Updated) ──
+    {"key": "{batch_no}", "label": "Batch Number", "description": "Number of the chapter batch (or Art batch) this email is about",
+     "sample": "2", "category": "Plan Emails"},
+    {"key": "{batch_label}", "label": "Batch Label", "description": "Label of the batch (week label or the date it was added)",
+     "sample": "02-Dec-26", "category": "Plan Emails"},
+    {"key": "{batch_summary}", "label": "Batch Summary", "description": "Short summary, e.g. '3 new chapters' or '2 chapters, 18 figures'",
+     "sample": "3 new chapters", "category": "Plan Emails"},
+    {"key": "{chapter_count}", "label": "Chapters in Batch", "description": "Number of chapters in this batch",
+     "sample": "3", "category": "Plan Emails"},
+    {"key": "{batch_name}", "label": "Batch Name", "description": "'Project launch' for the first delivery, else 'Batch 1', 'Batch 2', ...",
+     "sample": "Batch 1", "category": "Plan Emails"},
+    {"key": "{client_short}", "label": "Client Short Name", "description": "Initials of the client name, e.g. WKH for Wolters Kluwer Health",
+     "sample": "WKH", "category": "Plan Emails"},
+    {"key": "{project_title_line}", "label": "Project Title Line",
+     "description": "Code: title, edition. The title is left out when it equals the code",
+     "sample": "Hashemi_190827: MRI: The Basics, 5e", "category": "Plan Emails"},
+    {"key": "{edition_short}", "label": "Edition (short)", "description": "Edition as 5e; empty for a first edition",
+     "sample": "5e", "category": "Plan Emails"},
+    {"key": "{project_line}", "label": "Project Line", "description": "Short project line: code, title, client and PM",
+     "sample": "{project_line}", "category": "Layout"},
+    {"key": "{track_summary}", "label": "Track Summary", "description": "Chips: Batch 1 chapters, Design, Art batch, first / final due",
+     "sample": "{track_summary}", "category": "Layout"},
+    {"key": "{batch_chapters_table}", "label": "Batch Chapters Table", "description": "Chapters in this batch: Chapter | MS pages | Received",
+     "sample": "{batch_chapters_table}", "category": "Layout"},
+    {"key": "{batch_schedule_table}", "label": "Batch Schedule Table", "description": "Schedule of this batch only (its track): Stage | Start | Due | Owner",
+     "sample": "{batch_schedule_table}", "category": "Layout"},
+    {"key": "{art_summary_table}", "label": "Art Batch Table", "description": "Art chapter | Figures | For manuscript chapter",
+     "sample": "{art_summary_table}", "category": "Layout"},
+    {"key": "{batch_history_table}", "label": "Batch History Table", "description": "Batch | Chapters | Added on, for every batch of this kind",
+     "sample": "{batch_history_table}", "category": "Layout"},
+    {"key": "{batch_totals}", "label": "Batch Totals", "description": "e.g. 'Project now has 15 chapters in 2 batches.'",
+     "sample": "{batch_totals}", "category": "Layout"},
+    {"key": "{plan_changes_table}", "label": "Plan Changes Table", "description": "Changed due dates (old → new) from the last re-approval",
+     "sample": "{plan_changes_table}", "category": "Layout"},
 ]
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
 
+class StageClientOwner(BaseModel):
+    """One "Owner by client" entry of a stage (Stage Management StageMaster.client_owners); read-only here."""
+    client_code: Optional[str] = None
+    client_name: Optional[str] = None
+    username: Optional[str] = None
+    full_name: Optional[str] = None                # first + last name (fallback username)
+    email: Optional[str] = None
+
+
 class StageEmailConfig(BaseModel):
     enabled: bool = True
     stage_owner_username: Optional[str] = None
     stage_owner_first_name: Optional[str] = None
+    stage_owner_last_name: Optional[str] = None    # read-only, from Stage Management
+    stage_owner_full_name: Optional[str] = None    # first + last name (fallback username); read-only
     stage_owner_email: Optional[str] = None
     stage_group_email: Optional[str] = None
+    # Owner by client (read-only, from Stage Management); ignored on save
+    stage_client_owners: List[StageClientOwner] = Field(default_factory=list)
     stage_owner_mode: Optional[str] = "both"
     custom_message: Optional[str] = ""
     to: List[str] = Field(default_factory=list)
@@ -359,6 +406,313 @@ class CustomerConfigResponse(BaseModel):
     is_in_db: bool = False
     stages: Dict[str, StageEmailConfig]
     all_system_stages: List[StageInfo]
+
+
+# ── Event templates (not workflow stages) ──────────────────────────────────────
+
+PLANNING_APPROVED_KEY = "Planning Approved"
+PROJECT_CREATED_KEY = "Project Created"
+MA_TRIGGERED_KEY = "Manuscript Analysis Triggered"
+MA_COMPLETED_KEY = "Manuscript Analysis Completed"
+PROJECT_LAUNCH_KEY = "Project Launch"
+CHAPTER_BATCH_KEY = "Chapter Batch Planned"
+ART_BATCH_KEY = "Art Batch Planned"
+PLAN_UPDATED_KEY = "Plan Updated"
+# The three planning emails (+ re-approval) that replace the single "Planning Approved" template.
+PLAN_EVENT_KEYS = (PROJECT_LAUNCH_KEY, CHAPTER_BATCH_KEY, ART_BATCH_KEY, PLAN_UPDATED_KEY)
+EVENT_TEMPLATE_KEYS = (PLANNING_APPROVED_KEY, PROJECT_CREATED_KEY, MA_TRIGGERED_KEY, MA_COMPLETED_KEY, *PLAN_EVENT_KEYS)
+
+_MAIL_FOOTER = "Regards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply."
+
+# Defaults of the plan emails. "## Heading" lines render as section headings; a line holding only a table
+# placeholder renders that table.
+PLAN_EVENT_DEFAULT_ENTRIES: Dict[str, Dict[str, Any]] = {
+    PROJECT_LAUNCH_KEY: {
+        "enabled": False,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "New Title: {client_short} | {project_title_line} | Launch",
+        "body": (
+            "Hi Team,\n\n"
+            "A new project has been created and its plan is approved. Your stages and dates are below.\n"
+            "## Project information\n{project_info_table}\n"
+            "## At a glance\n{track_summary}\n"
+            "## Planning schedule\n{planning_schedule_table}\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    CHAPTER_BATCH_KEY: {
+        "enabled": False,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "{client_name} - {project_code} : Batch {batch_no} - {batch_summary} - Plan updated",
+        "body": (
+            "Hi Team,\n\n"
+            "Batch {batch_no} with {chapter_count} chapter(s) was added to this project and planned.\n\n"
+            "{project_line}\n"
+            "## Chapters in Batch {batch_no}\n{batch_chapters_table}\n"
+            "## Schedule for Batch {batch_no}\n{batch_schedule_table}\n"
+            "## Batch history\n{batch_history_table}\n"
+            "{batch_totals}\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    ART_BATCH_KEY: {
+        "enabled": False,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "{client_name} - {project_code} : Art batch {batch_no} - {batch_summary} - Art plan created",
+        "body": (
+            "Hi Team,\n\n"
+            "Art batch {batch_no} was uploaded and its Art schedule was created automatically.\n\n"
+            "{project_line}\n"
+            "## Art in Art batch {batch_no}\n{art_summary_table}\n"
+            "## Art schedule\n{batch_schedule_table}\n"
+            "## Art batch history\n{batch_history_table}\n"
+            "{batch_totals}\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    PLAN_UPDATED_KEY: {
+        "enabled": False,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "{client_name} - {project_code} : {project_title} - Project Planning Re-approved",
+        "body": (
+            "Hi Team,\n\n"
+            "The plan was re-approved. Changed dates are highlighted.\n\n"
+            "{project_line}\n"
+            "## Reason\n{adjustment_reason}\n"
+            "## Changed dates\n{plan_changes_table}\n"
+            "## Full schedule\n{planning_schedule_table}\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    MA_TRIGGERED_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{ma_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "{client_name} - {project_code} : {batch_name} - Manuscript Analysis Triggered",
+        "body": (
+            "Hi {ma_owner},\n\n"
+            "Manuscript Analysis has been triggered for {project_code} ({project_title}).\n"
+            "{summary_line}\n\n"
+            "{ma_details_table}\n\n"
+            "Please open Project Input/{batch_folder}/ to analyse, rename, create chapters, and complete the task.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    MA_COMPLETED_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{project_manager_email}"],
+        "cc": ["{ma_stage_owners}"],
+        "subject": "{client_name} - {project_code} : {batch_label}Manuscript Analysis Completed",
+        "body": (
+            "Hi {pm_name},\n\n"
+            "Manuscript Analysis has been completed for {project_code} ({project_title}) — Project Input/{batch_folder}/.\n"
+            "{summary_line}\n\n"
+            "{ma_details_table}\n\n"
+            "{created_chapters_table}\n\n"
+            "Please open the Planning page to choose workflows & stages and approve the schedule.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+}
+
+
+def plan_event_entry(cfg: Optional[Dict[str, Any]], key: str) -> Optional[Dict[str, Any]]:
+    """The stored entry of a plan email key; when the key is not stored but "Planning Approved" is, an entry
+    inheriting its enabled state / To / CC (with this key's default subject and body), so configs saved before the
+    split keep sending. None when neither exists."""
+    if not isinstance(cfg, dict):
+        return None
+    entry = cfg.get(key)
+    if isinstance(entry, dict):
+        return entry
+    legacy = cfg.get(PLANNING_APPROVED_KEY)
+    if key in PLAN_EVENT_DEFAULT_ENTRIES and isinstance(legacy, dict):
+        return _derived_plan_entry(key, legacy)
+    return None
+
+
+def _derived_plan_entry(key: str, legacy: Dict[str, Any]) -> Dict[str, Any]:
+    base = dict(PLAN_EVENT_DEFAULT_ENTRIES[key])
+    base["enabled"] = legacy.get("enabled", True) is not False
+    if isinstance(legacy.get("to"), list) and legacy.get("to"):
+        base["to"] = list(legacy["to"])
+    if isinstance(legacy.get("cc"), list) and legacy.get("cc"):
+        base["cc"] = list(legacy["cc"])
+    base["custom_message"] = legacy.get("custom_message") or ""
+    return base
+
+
+_OLD_LAUNCH_SUBJECT = "New title - {client_name} - {project_code} : {project_title} - Project launch"
+_OLD_MA_DETAILS_LINES = (
+    "Folder: Project Input/{batch_folder}/\n"
+    "Stage: Manuscript Analysis\n"
+    "Due Date: {ma_due_date}\n"
+    "Files Uploaded: {file_count}\n"
+    "Triggered by (PM): {pm_name}\n"
+)
+_OLD_MA_COMPLETED_LINES = "{created_chapters_table}\n\nCompleted by: {actor}\n"
+_NEW_MA_COMPLETED_LINES = "{ma_details_table}\n\n{created_chapters_table}\n\n"
+_OLD_MA_TRIGGERED_SUBJECT ="{client_name} - {project_code} : Project Input/{batch_folder}/ - Manuscript Analysis Triggered"
+
+
+def migrate_planning_event_templates(db: Session) -> int:
+    """One-time (idempotent) upgrade: every stored config holding "Planning Approved" gets the four plan email
+    keys with the same enabled state / To / CC. Never overwrites a key that is already stored. Returns the number
+    of configs changed. Commits."""
+    from sqlalchemy.orm.attributes import flag_modified
+    changed = 0
+    for rec in db.query(StageTransitionConfig).all():
+        cfg = rec.stages_config
+        if not isinstance(cfg, dict):
+            continue
+        new_cfg = dict(cfg)
+        dirty = False
+        if isinstance(cfg.get(PLANNING_APPROVED_KEY), dict):
+            for k in [k for k in PLAN_EVENT_KEYS if k not in cfg]:
+                new_cfg[k] = _derived_plan_entry(k, cfg[PLANNING_APPROVED_KEY])
+                dirty = True
+        launch = new_cfg.get(PROJECT_LAUNCH_KEY)
+        # The launch subject moves to the new format only when nobody edited the old default.
+        if isinstance(launch, dict) and (launch.get("subject") or "").strip() == _OLD_LAUNCH_SUBJECT:
+            new_cfg[PROJECT_LAUNCH_KEY] = {**launch, "subject": PLAN_EVENT_DEFAULT_ENTRIES[PROJECT_LAUNCH_KEY]["subject"]}
+            dirty = True
+        trig = new_cfg.get(MA_TRIGGERED_KEY)
+        if isinstance(trig, dict) and (trig.get("subject") or "").strip() == _OLD_MA_TRIGGERED_SUBJECT:
+            new_cfg[MA_TRIGGERED_KEY] = trig = {**trig, "subject": PLAN_EVENT_DEFAULT_ENTRIES[MA_TRIGGERED_KEY]["subject"]}
+            dirty = True
+        # The Folder / Stage / Due Date / Files / Triggered-by lines become one table, wherever they are unedited.
+        if isinstance(trig, dict) and _OLD_MA_DETAILS_LINES in (trig.get("body") or "").replace("\r\n", "\n"):
+            new_cfg[MA_TRIGGERED_KEY] = {
+                **trig,
+                "body": trig["body"].replace("\r\n", "\n").replace(_OLD_MA_DETAILS_LINES, "{ma_details_table}\n"),
+            }
+            dirty = True
+        done = new_cfg.get(MA_COMPLETED_KEY)
+        if isinstance(done, dict) and _OLD_MA_COMPLETED_LINES in (done.get("body") or "").replace("\r\n", "\n"):
+            new_cfg[MA_COMPLETED_KEY] = {
+                **done,
+                "body": done["body"].replace("\r\n", "\n").replace(_OLD_MA_COMPLETED_LINES, _NEW_MA_COMPLETED_LINES),
+            }
+            dirty = True
+        if not dirty:
+            continue
+        rec.stages_config = new_cfg
+        flag_modified(rec, "stages_config")
+        changed += 1
+    if changed:
+        db.commit()
+        logger.info("Copied 'Planning Approved' into the plan email templates for %s config(s).", changed)
+    return changed
+
+# Listed in every config until someone saves it; disabled, so nothing is sent until it is enabled.
+PROJECT_CREATED_DEFAULT_ENTRY: Dict[str, Any] = {
+    "enabled": False,
+    "custom_message": "",
+    "to": ["{workflow_stage_owners}"],
+    "cc": ["{project_manager_email}"],
+    "subject": "New project - {client_name} - {project_code} : {project_title} - Project created",
+    "body": (
+        "Hi Team,\n\n"
+        "A new project {project_code} has been created for {client_name}.\n\n"
+        "Project Information:\n{project_info_table}\n\n"
+        "Regards,\n"
+        "S4C Ninja Inkflow Team\n\n"
+        "Note : This is an automated mail and please do not reply."
+    ),
+}
+
+# Keys of a transition entry that are owned by Stage Management (read-only here, never stored).
+STAGE_OWNER_KEYS = ("stage_owner_username", "stage_owner_first_name", "stage_owner_last_name",
+                    "stage_owner_full_name", "stage_owner_email",
+                    "stage_group_email", "stage_owner_mode", "stage_client_owners")
+
+PROJECT_PM_OWNER_LABEL = "Project's PM"
+
+
+def _stage_owner_view(db: Session) -> Dict[str, Dict[str, Optional[str]]]:
+    """stage_name -> {stage_owner_username, stage_owner_first_name, stage_owner_email, stage_group_email}
+    computed from Stage Management (StageMaster.owner_username / group_email)."""
+    from app.domains.auth.models import User
+    from app.domains.clients.models import Client
+    from app.domains.workflow.access import PROJECT_PM_OWNER, client_code_key, stage_client_owners
+
+    out: Dict[str, Dict[str, Any]] = {}
+    try:
+        stages = db.query(StageMaster).all()
+        per_client = {s.stage_name: stage_client_owners(s) for s in stages}
+        names = {(s.owner_username or "").strip() for s in stages} - {"", PROJECT_PM_OWNER}
+        names |= {u for m in per_client.values() for u in m.values()}
+        names.discard(PROJECT_PM_OWNER)
+        users = {u.username: u for u in db.query(User).filter(User.username.in_(names)).all()} if names else {}
+        client_names: Dict[str, str] = {}
+        if any(per_client.values()):
+            for c in db.query(Client).filter(Client.division.isnot(None)).all():
+                key = client_code_key(c.division)
+                if key and key not in client_names:
+                    client_names[key] = (c.company or c.name_company or "").strip()
+        for s in stages:
+            client_rows = []
+            for code, uname in sorted(per_client.get(s.stage_name, {}).items(), key=lambda kv: kv[0].lower()):
+                u = users.get(uname)
+                full = email = None
+                if u is not None:
+                    full = " ".join(p for p in ((u.first_name or "").strip(), (u.last_name or "").strip()) if p) or u.username
+                    email = (u.email or "").strip() or None
+                client_rows.append({"client_code": code, "client_name": client_names.get(client_code_key(code)) or None,
+                                    "username": uname, "full_name": full or uname, "email": email})
+            named = (getattr(s, "owner_username", None) or "").strip() or None
+            first = last = full = email = None
+            if named == PROJECT_PM_OWNER:
+                first = full = PROJECT_PM_OWNER_LABEL
+            elif named:
+                u = users.get(named)
+                if u is not None and getattr(u, "active_status", True) is not False:
+                    first = (u.first_name or "").strip() or None
+                    last = (u.last_name or "").strip() or None
+                    full = " ".join(p for p in (first, last) if p) or u.username
+                    email = (u.email or "").strip() or None
+            out[s.stage_name] = {
+                "stage_owner_username": named,
+                "stage_owner_first_name": first,
+                "stage_owner_last_name": last,
+                "stage_owner_full_name": full,
+                "stage_owner_email": email,
+                "stage_group_email": (s.group_email or "").strip() or None,
+                "stage_client_owners": client_rows,
+            }
+    except Exception as e:
+        logger.warning(f"Could not resolve stage owners from Stage Management: {e}")
+    return out
+
+
+def _normalize_template(stage_name: str, subject: str, body: str) -> tuple[str, str]:
+    """Workflow-stage templates are normalised to the transition-mail layout (subject format, Client/Project
+    header, {chapter_table}). Event templates (Planning Approved / Project Created) are kept as written."""
+    if stage_name in EVENT_TEMPLATE_KEYS:
+        return subject or "", body or ""
+    import re
+    from app.routers.api_v2 import _normalize_transition_subject, _normalize_transition_body_template
+    subject = _normalize_transition_subject(subject or "")
+    body = _normalize_transition_body_template(body or "")
+    body = re.sub(r'\+[-+]+\+[\s\S]*?\+[-+]+\+[\s\S]*?\+[-+]+\+', '{chapter_table}', body)
+    body = re.sub(r'\|[^\n\r]*\|[\r\n\s]*\+[-+]+\+', '', body)
+    if "{chapter_table}" not in body:
+        if "Regards," in body:
+            parts = body.split("Regards,")
+            body = parts[0].rstrip() + "\n\n{chapter_table}\n\nRegards," + parts[1]
+        else:
+            body = body.rstrip() + "\n\n{chapter_table}"
+    return subject, body
 
 
 # ── Database Helpers ──────────────────────────────────────────────────────────
@@ -643,64 +997,45 @@ def get_customer_transition_config(
             client_name = safe_code
 
     stages_data, is_custom, is_in_db = _get_raw_config_for_client(db, safe_code, workflow_name=wf_name)
+    stages_data = dict(stages_data)
+    if PROJECT_CREATED_KEY not in stages_data:
+        # Listed (disabled) until saved, like "Planning Approved"; not stored, so nothing is sent.
+        stages_data[PROJECT_CREATED_KEY] = dict(PROJECT_CREATED_DEFAULT_ENTRY)
+    for ma_key in (MA_TRIGGERED_KEY, MA_COMPLETED_KEY):
+        if ma_key not in stages_data:
+            stages_data[ma_key] = dict(PLAN_EVENT_DEFAULT_ENTRIES[ma_key])
+    for key in PLAN_EVENT_KEYS:
+        if key not in stages_data:
+            # Always listed: inherits "Planning Approved" when that is configured, else the disabled default.
+            stages_data[key] = plan_event_entry(stages_data, key) or dict(PLAN_EVENT_DEFAULT_ENTRIES[key])
 
-    user_fn_map = {}
-    user_email_map = {}
-    try:
-        from app.domains.auth.models import User
-        users_list = db.query(User).all()
-        for u in users_list:
-            display_first = (u.first_name or "").strip() or (u.last_name or "").strip()
-            if display_first and not display_first.isdigit():
-                if u.username:
-                    user_fn_map[str(u.username).strip()] = display_first
-                if u.email:
-                    user_fn_map[str(u.email).strip().lower()] = display_first
-            if u.email:
-                if u.username:
-                    user_email_map[str(u.username).strip()] = u.email.strip()
-    except Exception as e:
-        logger.warning(f"Could not build user map: {e}")
+    # Stage owner + group email are read-only here: computed from Stage Management, not the stored JSON.
+    owner_view = _stage_owner_view(db)
+    empty_owner = {"stage_owner_username": None, "stage_owner_first_name": None, "stage_owner_last_name": None,
+                   "stage_owner_full_name": None, "stage_owner_email": None, "stage_group_email": None,
+                   "stage_client_owners": []}
 
     parsed_stages: Dict[str, StageEmailConfig] = {}
     for stage_name, cfg in stages_data.items():
         if isinstance(cfg, dict):
-            u_name = cfg.get("stage_owner_username")
-            u_email = cfg.get("stage_owner_email")
-            
-            resolved_fn = None
-            if u_name and str(u_name).strip() in user_fn_map:
-                resolved_fn = user_fn_map[str(u_name).strip()]
-            elif u_email and str(u_email).strip().lower() in user_fn_map:
-                resolved_fn = user_fn_map[str(u_email).strip().lower()]
+            owner = owner_view.get(stage_name)
+            if owner is None and stage_name in (MA_TRIGGERED_KEY, MA_COMPLETED_KEY):
+                owner = owner_view.get("Manuscript Analysis", empty_owner)
+            elif owner is None:
+                owner = empty_owner
 
-            stored_fn = cfg.get("stage_owner_first_name")
-            if not resolved_fn and stored_fn and not str(stored_fn).strip().isdigit():
-                resolved_fn = str(stored_fn).strip()
-
-            resolved_email = (user_email_map.get(str(u_name).strip()) if (u_name and str(u_name).strip() in user_email_map) else u_email)
-
-            from app.routers.api_v2 import _normalize_transition_subject, _normalize_transition_body_template
-            stage_subject = _normalize_transition_subject(cfg.get("subject", ""))
-            stage_body = _normalize_transition_body_template(cfg.get("body", ""))
-
-            import re
-            stage_body = re.sub(r'\+[-+]+\+[\s\S]*?\+[-+]+\+[\s\S]*?\+[-+]+\+', '{chapter_table}', stage_body)
-            stage_body = re.sub(r'\|[^\n\r]*\|[\r\n\s]*\+[-+]+\+', '', stage_body)
-            if "{chapter_table}" not in stage_body:
-                if "Regards," in stage_body:
-                    parts = stage_body.split("Regards,")
-                    stage_body = parts[0].rstrip() + "\n\n{chapter_table}\n\nRegards," + parts[1]
-                else:
-                    stage_body = stage_body.rstrip() + "\n\n{chapter_table}"
+            stage_subject, stage_body = _normalize_template(stage_name, cfg.get("subject", ""), cfg.get("body", ""))
 
             parsed_stages[stage_name] = StageEmailConfig(
                 enabled=cfg.get("enabled", True),
-                stage_owner_username=u_name,
-                stage_owner_first_name=resolved_fn,
-                stage_owner_email=resolved_email,
-                stage_group_email=cfg.get("stage_group_email"),
-                stage_owner_mode=cfg.get("stage_owner_mode", "both"),
+                stage_owner_username=owner["stage_owner_username"],
+                stage_owner_first_name=owner["stage_owner_first_name"],
+                stage_owner_last_name=owner["stage_owner_last_name"],
+                stage_owner_full_name=owner["stage_owner_full_name"],
+                stage_owner_email=owner["stage_owner_email"],
+                stage_group_email=owner["stage_group_email"],
+                stage_client_owners=owner.get("stage_client_owners") or [],
+                stage_owner_mode=None,
                 custom_message=cfg.get("custom_message", ""),
                 to=cfg.get("to") if isinstance(cfg.get("to"), list) else [],
                 cc=cfg.get("cc") if isinstance(cfg.get("cc"), list) else [],
@@ -732,60 +1067,13 @@ def save_customer_transition_config(
     safe_code = _sanitize_code(client_code)
     stages_dict: Dict[str, Any] = {}
 
-    user_fn_map = {}
-    user_email_map = {}
-    try:
-        from app.domains.auth.models import User
-        users_list = db.query(User).all()
-        for u in users_list:
-            display_first = (u.first_name or "").strip() or (u.last_name or "").strip()
-            if display_first and not display_first.isdigit():
-                if u.username:
-                    user_fn_map[str(u.username).strip()] = display_first
-                if u.email:
-                    user_fn_map[str(u.email).strip().lower()] = display_first
-            if u.email:
-                if u.username:
-                    user_email_map[str(u.username).strip()] = u.email.strip()
-    except Exception:
-        user_fn_map = {}
-        user_email_map = {}
-
+    # stage_owner_* / stage_group_email / stage_owner_mode in the payload are ignored: the stage owner and group
+    # email come from Stage Management only.
     for stage_name, stage_cfg in payload.stages.items():
-        u_name = str(stage_cfg.stage_owner_username).strip() if stage_cfg.stage_owner_username else None
-
-        resolved_fn = stage_cfg.stage_owner_first_name
-        if u_name and u_name in user_fn_map:
-            resolved_fn = user_fn_map[u_name]
-        elif not resolved_fn or str(resolved_fn).strip().isdigit():
-            u_ident = stage_cfg.stage_owner_username or stage_cfg.stage_owner_email
-            if u_ident and str(u_ident).strip() in user_fn_map:
-                resolved_fn = user_fn_map[str(u_ident).strip()]
-
-        resolved_email = stage_cfg.stage_owner_email
-        if u_name and u_name in user_email_map:
-            resolved_email = user_email_map[u_name]
-
-        from app.routers.api_v2 import _normalize_transition_subject, _normalize_transition_body_template
-        normalized_subject = _normalize_transition_subject(stage_cfg.subject or "")
-        body_text = _normalize_transition_body_template(stage_cfg.body or "")
-        import re
-        body_text = re.sub(r'\+[-+]+\+[\s\S]*?\+[-+]+\+[\s\S]*?\+[-+]+\+', '{chapter_table}', body_text)
-        body_text = re.sub(r'\|[^\n\r]*\|[\r\n\s]*\+[-+]+\+', '', body_text)
-        if "{chapter_table}" not in body_text:
-            if "Regards," in body_text:
-                parts = body_text.split("Regards,")
-                body_text = parts[0].rstrip() + "\n\n{chapter_table}\n\nRegards," + parts[1]
-            else:
-                body_text = body_text.rstrip() + "\n\n{chapter_table}"
+        normalized_subject, body_text = _normalize_template(stage_name, stage_cfg.subject or "", stage_cfg.body or "")
 
         stages_dict[stage_name] = {
             "enabled": stage_cfg.enabled,
-            "stage_owner_username": u_name,
-            "stage_owner_first_name": resolved_fn or None,
-            "stage_owner_email": resolved_email or None,
-            "stage_group_email": stage_cfg.stage_group_email or None,
-            "stage_owner_mode": stage_cfg.stage_owner_mode or "both",
             "custom_message": stage_cfg.custom_message or "",
             "to": [t.strip() for t in stage_cfg.to if t and t.strip()],
             "cc": [c.strip() for c in stage_cfg.cc if c and c.strip()],
@@ -841,19 +1129,24 @@ def add_stage_to_config(
     # 2. Load existing config (from DB or seed fallback)
     existing, _, _ = _get_raw_config_for_client(db, safe_code)
 
+    # Stage owner / group email are not stored here (Stage Management owns them).
     default_template = {
         "enabled": payload.enabled,
-        "stage_owner_username": payload.stage_owner_username or None,
-        "stage_owner_first_name": payload.stage_owner_first_name or None,
-        "stage_owner_email": payload.stage_owner_email or None,
-        "stage_group_email": payload.stage_group_email or None,
-        "stage_owner_mode": payload.stage_owner_mode or "both",
         "custom_message": payload.custom_message or "The {current_stage} stage has been completed. The chapter has been moved to the {next_stage} stage.",
         "to": [t.strip() for t in (payload.to or ["{next_stage_owner_emails}"]) if t and t.strip()],
         "cc": [c.strip() for c in (payload.cc or ["{project_manager_email}", "{stage_owner_emails}"]) if c and c.strip()],
         "subject": payload.subject or "{client_name}-- {project_code} - {stage_transition} | Stage Transition Notification",
         "body": payload.body or "Hi,\n\nBelow Files are Completed {current_stage} for your review and processing.\n\nClient Name: {client_name}\n\nProject Name: {project_code}\n\n{chapter_table}\n\nRegards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply."
     }
+    if stage_name == PROJECT_CREATED_KEY or stage_name in PLAN_EVENT_DEFAULT_ENTRIES:
+        defaults = PLAN_EVENT_DEFAULT_ENTRIES.get(stage_name) or PROJECT_CREATED_DEFAULT_ENTRY
+        default_template.update({
+            "to": [t.strip() for t in (payload.to or defaults["to"]) if t and t.strip()],
+            "cc": [c.strip() for c in (payload.cc or defaults["cc"]) if c and c.strip()],
+            "subject": payload.subject or defaults["subject"],
+            "body": payload.body or defaults["body"],
+            "custom_message": payload.custom_message or "",
+        })
 
     existing[stage_name] = default_template
     _save_raw_config_to_db(db, safe_code, existing)

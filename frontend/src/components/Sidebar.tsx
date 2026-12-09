@@ -1,9 +1,9 @@
 import { useState, useRef, useEffect } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import {
-  LayoutDashboard, Users, BarChart3,
-  Settings, ChevronLeft, ChevronRight, Layers, Briefcase, LogOut, Loader2,
-  BookOpen, BookText, FileText,
+  LayoutDashboard,
+  Settings, ChevronLeft, ChevronRight, Layers, LogOut, Loader2,
+  BookOpen, FileText,
 } from 'lucide-react'
 import { useSidebarStore } from '@/store/useSidebarStore'
 import { useAuthStore } from '@/store/useAuthStore'
@@ -15,6 +15,7 @@ import { useRBAC } from '@/hooks/useRBAC'
 import { ROLE_PERMISSIONS } from '@/config/rbacConfig'
 import { ThemeSwitcher } from './ThemeSwitcher'
 import { cn } from '@/utils/cn'
+import { NAV_ICONS, BOOK_PRODUCTION_LABEL } from '@/config/navIcons'
 
 export function Sidebar() {
   const { collapsed, toggle } = useSidebarStore()
@@ -72,16 +73,16 @@ export function Sidebar() {
       ? [{ to: '/', icon: LayoutDashboard, label: 'Book Dashboard' }]
       : []),
     ...(hasPermission('view_workspace')
-      ? [{ to: '/workspace', icon: Briefcase, label: 'My Workspace' }]
+      ? [{ to: '/workspace', icon: NAV_ICONS.workspace, label: 'My Workspace' }]
       : []),
     ...(hasPermission('access_books_production')
-      ? [{ to: '/clients', icon: Users, label: 'Books Production' }]
+      ? [{ to: '/clients', icon: NAV_ICONS.bookProduction, label: BOOK_PRODUCTION_LABEL }]
       : []),
     ...(hasPermission('access_journal_production')
-      ? [{ to: '/journal-production', icon: BookText, label: 'Journal Production' }]
+      ? [{ to: '/journal-production', icon: NAV_ICONS.journalProduction, label: 'Journal Production' }]
       : []),
     ...(hasPermission('access_books_production') || hasPermission('view_books_dashboard')
-      ? [{ to: '/reports', icon: BarChart3, label: 'Reports' }]
+      ? [{ to: '/reports', icon: NAV_ICONS.reports, label: 'Reports' }]
       : []),
     ...(hasPermission('access_post_production')
       ? [{ to: '/post-production', icon: Layers, label: 'Backlist Hub' }]

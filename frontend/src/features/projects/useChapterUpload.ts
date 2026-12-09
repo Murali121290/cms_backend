@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { getApiErrorMessage } from "@/api/client";
 import { uploadChapterFiles } from "@/api/files";
 import type { FileUploadResponse } from "@/types/api";
+import { showPlanEmailDrafts } from "@/features/projects/usePlanEmailApproval";
 
 interface UseChapterUploadOptions {
   projectId: number | null;
@@ -74,6 +75,7 @@ export function useChapterUpload({ projectId, chapterId }: UseChapterUploadOptio
       const response = await uploadMutation.mutateAsync({ category, files });
       await refreshReadState();
       setResult(response);
+      showPlanEmailDrafts(response.email_drafts);
       setStatusMessage(
         `Upload finished: ${response.uploaded.length} uploaded, ${response.skipped.length} skipped.`,
       );

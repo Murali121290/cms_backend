@@ -77,6 +77,9 @@ import {
   generateEndnoteLinks,
   generateReferenceCitationLinks,
   generateCrossrefLinks,
+  getCustomCrossrefLabels,
+  addCustomCrossrefLabel,
+  deleteCustomCrossrefLabel,
   generateIndexLinks,
   generateGlossaryLinks,
   runValidationDiff,
@@ -637,7 +640,7 @@ export function PostProdWebPdfProcessor() {
   const [generatingLinks, setGeneratingLinks] = useState(false);
   const [analyzingLinks, setAnalyzingLinks] = useState(false);
   const [linkType, setLinkType] = useState<'one_way' | 'two_way' | 'none'>('one_way');
-  const [preserveExistingLinks, setPreserveExistingLinks] = useState(true);
+  const [preserveExistingLinks, setPreserveExistingLinks] = useState(false);
   const [existingTocLinksInfo, setExistingTocLinksInfo] = useState<ExistingTocLinksInfo | null>(null);
   const [acceptingExistingTocLinks, setAcceptingExistingTocLinks] = useState(false);
   const [linksStatus, setLinksStatus] = useState<any>(null);
@@ -675,6 +678,10 @@ export function PostProdWebPdfProcessor() {
   const [crossrefLinksAnalysis, setCrossrefLinksAnalysis] = useState<any>(null);
   const [analyzingCrossrefLinks, setAnalyzingCrossrefLinks] = useState(false);
   const [applyingCrossrefLinks, setApplyingCrossrefLinks] = useState(false);
+  const [savedCustomCrossrefLabels, setSavedCustomCrossrefLabels] = useState<string[]>([]);
+  const [activeCustomCrossrefLabels, setActiveCustomCrossrefLabels] = useState<string[]>([]);
+  const [customCrossrefInput, setCustomCrossrefInput] = useState('');
+  const [savingCustomCrossrefLabel, setSavingCustomCrossrefLabel] = useState(false);
 
   // Index Links (Step 11)
   const [indexLinksAnalysis, setIndexLinksAnalysis] = useState<any>(null);
@@ -784,7 +791,7 @@ export function PostProdWebPdfProcessor() {
         (app as any).__cmsScaleHooked = true;
         app.eventBus.on('pagesinit', () => {
           if (app.pdfViewer) {
-            app.pdfViewer.currentScaleValue = 'page-actual';
+            app.pdfViewer.currentScaleValue = 'page-fit';
           }
         });
       }
@@ -810,7 +817,7 @@ export function PostProdWebPdfProcessor() {
           } else if (anchor && (href.startsWith('#') || anchor.classList.contains('internalLink'))) {
             setTimeout(() => {
               if (app?.pdfViewer) {
-                app.pdfViewer.currentScaleValue = 'page-actual';
+                app.pdfViewer.currentScaleValue = 'page-fit';
               }
             }, 60);
           }
@@ -1040,7 +1047,7 @@ export function PostProdWebPdfProcessor() {
         app.page = previewPage;
       }
       if (app?.pdfViewer) {
-        app.pdfViewer.currentScaleValue = 'page-actual';
+        app.pdfViewer.currentScaleValue = 'page-fit';
       }
 
       const iframeDoc = el.iframe?.contentDocument;
@@ -1690,6 +1697,12 @@ export function PostProdWebPdfProcessor() {
     };
 
     load();
+    getCustomCrossrefLabels().then((labels) => {
+      if (mounted && labels.length > 0) {
+        setSavedCustomCrossrefLabels(labels);
+        setActiveCustomCrossrefLabels(labels);
+      }
+    });
     return () => { mounted = false; };
   }, []);
 
@@ -1893,7 +1906,7 @@ export function PostProdWebPdfProcessor() {
   useEffect(() => {
     setPreviewPage(null);
     setLinkType('one_way');
-    setPreserveExistingLinks(true);
+    setPreserveExistingLinks(false);
     setLinksStatus(null);
     setLinksAnalysisStatus(null);
   }, [selectedProject?.id]);
@@ -2672,12 +2685,67 @@ export function PostProdWebPdfProcessor() {
     }
   };
 
+  const _resolveActiveCustomLabels = async (): Promise<string[]> => {
+    const pending = customCrossrefInput.trim();
+    if (!pending) return activeCustomCrossrefLabels;
+    try {
+      const updated = await addCustomCrossrefLabel(pending);
+      setSavedCustomCrossrefLabels(updated);
+      const pendingParts = pending.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const nextActive = updated.filter(
+        (lbl) => activeCustomCrossrefLabels.includes(lbl) || pendingParts.includes(lbl.toLowerCase())
+      );
+      setActiveCustomCrossrefLabels(nextActive);
+      setCustomCrossrefInput('');
+      return nextActive;
+    } catch {
+      return activeCustomCrossrefLabels;
+    }
+  };
+
+  const handleAddCustomCrossrefLabel = async () => {
+    const raw = customCrossrefInput.trim();
+    if (!raw) return;
+    setSavingCustomCrossrefLabel(true);
+    try {
+      const updated = await addCustomCrossrefLabel(raw);
+      const newParts = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      setSavedCustomCrossrefLabels(updated);
+      setActiveCustomCrossrefLabels((prev) =>
+        updated.filter((lbl) => prev.includes(lbl) || newParts.includes(lbl.toLowerCase()))
+      );
+      setCustomCrossrefInput('');
+      toast.success('Custom label saved');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to save custom label');
+    } finally {
+      setSavingCustomCrossrefLabel(false);
+    }
+  };
+
+  const handleToggleCustomCrossrefLabel = (label: string) => {
+    setActiveCustomCrossrefLabels((prev) =>
+      prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label]
+    );
+  };
+
+  const handleDeleteCustomCrossrefLabel = async (label: string) => {
+    try {
+      const updated = await deleteCustomCrossrefLabel(label);
+      setSavedCustomCrossrefLabels(updated);
+      setActiveCustomCrossrefLabels((prev) => prev.filter((x) => x.toLowerCase() !== label.toLowerCase()));
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to remove label');
+    }
+  };
+
   const handleAnalyzeCrossrefLinks = async () => {
     if (!selectedProject) return;
     setAnalyzingCrossrefLinks(true);
     setCrossrefLinksAnalysis(null);
     try {
-      const result = await generateCrossrefLinks(selectedProject.id, true);
+      const labelsToUse = await _resolveActiveCustomLabels();
+      const result = await generateCrossrefLinks(selectedProject.id, true, labelsToUse);
       setCrossrefLinksAnalysis(result);
       if (result.not_linked === 0) {
         setSelectedProject(prev => prev ? { ...prev, status: 'Crossref Linked' } : prev);
@@ -2695,7 +2763,8 @@ export function PostProdWebPdfProcessor() {
     if (!selectedProject) return;
     setApplyingCrossrefLinks(true);
     try {
-      const result = await generateCrossrefLinks(selectedProject.id, false);
+      const labelsToUse = await _resolveActiveCustomLabels();
+      const result = await generateCrossrefLinks(selectedProject.id, false, labelsToUse);
       setCrossrefLinksAnalysis(result);
       setPdfRefreshKey((prev) => prev + 1);
       setSelectedProject(prev => prev ? { ...prev, status: 'Crossref Linked' } : prev);
@@ -3460,7 +3529,7 @@ export function PostProdWebPdfProcessor() {
                 <pdfjs-viewer-element
                   ref={iframeRef}
                   key={`${selectedProject.id}-${pdfRefreshKey}`}
-                  zoom="page-actual"
+                  zoom="page-fit"
                   pagemode={(!previewPage && selectedProject.status === 'Bookmarked' && !showEditBookmarksModal) ? 'bookmarks' : 'none'}
                   viewer-css-theme="DARK"
                   iframe-title={`${selectedProject.status} PDF Preview`}
@@ -5142,6 +5211,71 @@ export function PostProdWebPdfProcessor() {
                           <span className="text-muted">= Missing links, needs "Apply/Fix"</span>
                         </div>
                       </div>
+                    </div>
+
+                    {/* Custom Cross-Reference Labels (Persisted) */}
+                    <div className="p-2.5 rounded-lg border border-border/60 bg-muted/20 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-text">Custom Labels (Saved)</span>
+                        <span className="text-[10px] text-muted">e.g. Exhibit, Example, Algorithm</span>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={customCrossrefInput}
+                          onChange={(e) => setCustomCrossrefInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomCrossrefLabel();
+                            }
+                          }}
+                          placeholder="Add label (e.g. Exhibit, Example)"
+                          className="flex-1 px-2.5 py-1 text-xs rounded border border-border bg-background text-text focus:outline-none focus:border-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomCrossrefLabel}
+                          disabled={savingCustomCrossrefLabel || !customCrossrefInput.trim()}
+                          className="px-2.5 py-1 text-xs font-medium rounded bg-primary text-white hover:bg-primary/90 disabled:opacity-40 cursor-pointer"
+                        >
+                          {savingCustomCrossrefLabel ? '...' : '+ Add'}
+                        </button>
+                      </div>
+                      {savedCustomCrossrefLabels.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {savedCustomCrossrefLabels.map((lbl) => {
+                            const isActive = activeCustomCrossrefLabels.includes(lbl);
+                            return (
+                              <span
+                                key={lbl}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border transition-colors ${
+                                  isActive
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-background text-muted border-border hover:border-indigo-400'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleCustomCrossrefLabel(lbl)}
+                                  className="cursor-pointer font-medium"
+                                  title={isActive ? 'Click to disable for this scan' : 'Click to enable for this scan'}
+                                >
+                                  {lbl}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCustomCrossrefLabel(lbl)}
+                                  className={`ml-0.5 hover:text-red-300 cursor-pointer ${isActive ? 'text-indigo-200' : 'text-muted/70'}`}
+                                  title={`Remove ${lbl} from saved labels`}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     {/* Summary */}

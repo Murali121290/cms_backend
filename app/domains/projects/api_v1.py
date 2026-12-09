@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import List
 from app import database
@@ -12,12 +12,17 @@ router = APIRouter()
 @router.post("/")
 def create_project(
     data: ProjectCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(database.get_db),
     # Only ProjectManager can create projects
-    user = Depends(require_role("ProjectManager")) 
+    user = Depends(require_role("ProjectManager"))
 ):
     # require_role dependency already verifies the role and returns the user
-    return project_service.create_project(db, data)
+    project = project_service.create_project(db, data)
+    # "Project Created" email (only when configured + enabled in Transition Notifications)
+    from app.domains.workflow.api_v1 import queue_project_created_email
+    queue_project_created_email(background_tasks, getattr(project, "id", None))
+    return project
 
 @router.get("/")
 def read_projects(

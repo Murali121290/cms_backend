@@ -514,9 +514,37 @@ export async function generateReferenceCitationLinks(
   }
 }
 
+export async function getCustomCrossrefLabels(): Promise<string[]> {
+  try {
+    const { data } = await api.get('/post-prod/web-pdf-processor/crossref-labels');
+    return Array.isArray(data?.labels) ? data.labels : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function addCustomCrossrefLabel(label: string): Promise<string[]> {
+  try {
+    const { data } = await api.post('/post-prod/web-pdf-processor/crossref-labels', { label });
+    return Array.isArray(data?.labels) ? data.labels : [];
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to save custom label'));
+  }
+}
+
+export async function deleteCustomCrossrefLabel(label: string): Promise<string[]> {
+  try {
+    const { data } = await api.delete(`/post-prod/web-pdf-processor/crossref-labels/${encodeURIComponent(label)}`);
+    return Array.isArray(data?.labels) ? data.labels : [];
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to delete custom label'));
+  }
+}
+
 export async function generateCrossrefLinks(
   projectId: number,
-  analyzeOnly: boolean = true
+  analyzeOnly: boolean = true,
+  customKeywords?: string[]
 ): Promise<{
   success: boolean;
   total_references: number;
@@ -527,7 +555,10 @@ export async function generateCrossrefLinks(
   try {
     const { data } = await api.post(
       `/post-prod/web-pdf-processor/projects/${projectId}/generate-crossref-links`,
-      { analyze_only: analyzeOnly }
+      {
+        analyze_only: analyzeOnly,
+        ...(customKeywords && customKeywords.length > 0 ? { custom_keywords: customKeywords } : {}),
+      }
     );
     return data;
   } catch (err) {

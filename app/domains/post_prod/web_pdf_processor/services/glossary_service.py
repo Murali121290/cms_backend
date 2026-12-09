@@ -143,6 +143,7 @@ def extract_glossary_definitions(doc, start_p: int, end_p: int) -> dict:
                                 break
 
                         # If still not ending with dash/colon and at line end, check start of next line
+                        wrapped_to_next_line = False
                         if not any(accum_txt.endswith(d) for d in ['—', '–', '-', ':']) and s_idx == len(spans) - 1 and l_idx + 1 < len(lines):
                             next_l = lines[l_idx + 1]
                             next_spans = next_l.get('spans', [])
@@ -157,14 +158,16 @@ def extract_glossary_definitions(doc, start_p: int, end_p: int) -> dict:
                                     else:
                                         accum_txt += ' ' + n_txt
                                     matched_spans.append(ns)
+                                    wrapped_to_next_line = True
 
                     # Accept headword if:
                     # 1. Ends with dash or colon (e.g. "Term — Definition" or "Term: Definition")
-                    # 2. Or is a bold start-of-line entry followed by non-bold definition (e.g. "Advocacy  Campaigning...")
+                    # 2. Or is a bold start-of-line entry followed by non-bold definition (e.g. "Advocacy\u2002 Campaigning...")
                     has_punct = any(accum_txt.endswith(d) for d in ['—', '–', '-', ':'])
                     is_start_of_entry = (s_idx == 0 or (s_idx == 1 and not lines[l_idx]['spans'][0].get('text', '').strip()))
-                    
-                    if has_punct or (is_start_of_entry and len(matched_spans) < len(spans)):
+                    followed_by_nonbold = (len(lines[l_idx + 1].get('spans', [])) > 1) if wrapped_to_next_line else (len(matched_spans) < len(spans))
+
+                    if has_punct or (is_start_of_entry and followed_by_nonbold):
                         clean_term = accum_txt.rstrip('—–-:\u2002\u2003\t ').strip()
                         # Exclude single letter alphabet headings like 'A', 'B', 'C'
                         if clean_term and 2 <= len(clean_term) < 90 and not clean_term.isdigit() and not re.match(r'^[A-Z]$', clean_term):
@@ -216,13 +219,41 @@ def find_glossary_terms_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict
         existing_links = page.get_links()
 
         blocks = [b for b in page.get_text('dict')['blocks'] if b['type'] == 0]
-        content_blocks = [b for b in blocks if not (b['bbox'][1] < 45 or b['bbox'][1] > 740)]
+        p_h = page.rect.height
+        content_blocks = [b for b in blocks if not (b['bbox'][3] < min(55.0, p_h * 0.08) or b['bbox'][1] > max(p_h - 50.0, p_h * 0.92))]
+
+        # Determine dominant body font size on this page
+        size_counts: dict[float, int] = {}
+        for b in content_blocks:
+            for l in b.get('lines', []):
+                for s in l.get('spans', []):
+                    txt_s = s.get('text', '').strip()
+                    if txt_s:
+                        sz = round(s.get('size', 0.0), 1)
+                        size_counts[sz] = size_counts.get(sz, 0) + len(txt_s)
+        body_size = max(size_counts, key=size_counts.get) if size_counts else 10.0
 
         for b in content_blocks:
             lines = b.get('lines', [])
             for l_idx, l in enumerate(lines):
+                lb = l.get('bbox', [0, 0, 0, 0])
+                if lb[3] < min(55.0, p_h * 0.08) or lb[1] > max(p_h - 50.0, p_h * 0.92):
+                    continue
                 spans = l.get('spans', [])
+                non_empty_spans = [sp for sp in spans if sp.get('text', '').strip()]
+                line_all_bold = bool(non_empty_spans) and all(
+                    'bold' in sp.get('font', '').lower()
+                    or 'heavy' in sp.get('font', '').lower()
+                    or 'black' in sp.get('font', '').lower()
+                    or (sp.get('flags', 0) & 16)
+                    for sp in non_empty_spans
+                )
+                line_word_count = len(" ".join(sp.get('text', '') for sp in non_empty_spans).split())
+                if line_all_bold and line_word_count <= 8:
+                    continue
                 for s_idx, s in enumerate(spans):
+                    if round(s.get('size', 0.0), 1) >= body_size + 1.5:
+                        continue
                     font = s.get('font', '').lower()
                     is_bold = 'bold' in font or 'heavy' in font or 'black' in font or (s.get('flags', 0) & 16)
                     if not is_bold:

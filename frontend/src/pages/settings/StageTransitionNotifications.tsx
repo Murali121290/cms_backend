@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Fragment, useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
   Mail,
@@ -36,8 +36,10 @@ import {
 import { useUsersStore } from '@/stores/usersStore'
 import { clientsApi, type Client } from '@/api/clients'
 import { workflowsApi, type WorkflowStage } from '@/api/workflows'
-import { stagesApi, type Stage } from '@/api/stages'
+import { stagesApi, type Stage, PROJECT_PM_OWNER, PROJECT_PM_OWNER_LABEL } from '@/api/stages'
 import {
+  EVENT_TEMPLATE_KEYS,
+  PLAN_EMAIL_PLACEHOLDERS,
   transitionNotificationsApi,
   type CustomerSummary,
   type CustomerConfigResponse,
@@ -51,6 +53,20 @@ import { Button } from '@/components/ui/Button'
 import { Spinner, FullPageSpinner } from '@/components/ui/Spinner'
 import { Modal, ConfirmDialog } from '@/components/ui/Modal'
 import { Dropdown } from '@/components/ui/Dropdown'
+
+/** Event emails (Planning Approved, Project Created, Project Launch, batch / plan-updated mails): not workflow stages — always listed. */
+const isEventTemplate = (name: string) => (EVENT_TEMPLATE_KEYS as readonly string[]).includes(name)
+
+const EVENT_TEMPLATE_DESCRIPTIONS: Record<string, string> = {
+  'Planning Approved': 'Email sent when a project plan is approved.',
+  'Project Created': 'Email sent when a project is created.',
+  'Manuscript Analysis Triggered': 'Email sent to Manuscript Analysis owner & team when PM starts a project or batch in Manuscript Analysis.',
+  'Manuscript Analysis Completed': 'Email sent to Project Manager when Manuscript Analysis completes chapter creation & triggers planning.',
+  'Project Launch': 'Email sent at the first plan approval (project launch).',
+  'Chapter Batch Planned': 'Email sent when a new chapter batch is added and the plan updated (manuscript workflow owners).',
+  'Art Batch Planned': 'Email sent when new Art is added and the Art schedule planned (Art workflow owners).',
+  'Plan Updated': 'Email sent when the plan is re-approved with date changes only.',
+}
 
 export function StageTransitionNotifications() {
   const navigate = useNavigate()
@@ -71,25 +87,6 @@ export function StageTransitionNotifications() {
   const [allWorkflowStages, setAllWorkflowStages] = useState<WorkflowStage[]>([])
   const [stageMasters, setStageMasters] = useState<Stage[]>([])
   const [variables, setVariables] = useState<TemplateVariable[]>([])
-
-  // User Lead Searchable Dropdown state
-  const [isOwnerDropdownOpen, setIsOwnerDropdownOpen] = useState(false)
-  const [ownerSearchQuery, setOwnerSearchQuery] = useState('')
-  const ownerDropdownRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (ownerDropdownRef.current && !ownerDropdownRef.current.contains(e.target as Node)) {
-        setIsOwnerDropdownOpen(false)
-      }
-    }
-    if (isOwnerDropdownOpen) {
-      document.addEventListener('mousedown', handleClickOutside)
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
-    }
-  }, [isOwnerDropdownOpen])
 
   // Selected customer & workflow
   const [selectedClientCode, setSelectedClientCode] = useState<string>('default')
@@ -263,10 +260,6 @@ export function StageTransitionNotifications() {
     if (!selectedStage || !workingStages[selectedStage]) {
       return {
         enabled: true,
-        stage_owner_username: null,
-        stage_owner_email: null,
-        stage_group_email: null,
-        stage_owner_mode: 'both',
         custom_message: '',
         to: [],
         cc: [],
@@ -281,7 +274,14 @@ export function StageTransitionNotifications() {
   const unconfiguredStages = useMemo(() => {
     if (!clientConfig) return []
     const existing = new Set(Object.keys(workingStages))
-    return clientConfig.all_system_stages.filter(s => !existing.has(s.stage_name))
+    const list = clientConfig.all_system_stages.filter(s => !existing.has(s.stage_name))
+    // Event templates can always be (re-)added, like any system stage.
+    for (const key of EVENT_TEMPLATE_KEYS) {
+      if (!existing.has(key) && !list.some(s => s.stage_name === key)) {
+        list.push({ stage_name: key, description: EVENT_TEMPLATE_DESCRIPTIONS[key] })
+      }
+    }
+    return list
   }, [clientConfig, workingStages])
 
   // Description map for system stages
@@ -305,8 +305,8 @@ export function StageTransitionNotifications() {
   // Filtered stages for the table
   const filteredStageList = useMemo(() => {
     return Object.keys(workingStages).filter(stName => {
-      // If a specific workflow is selected, show only that workflow's stages
-      if (activeWorkflowStages && !activeWorkflowStages.has(stName)) {
+      // If a specific workflow is selected, show only that workflow's stages (event templates always show)
+      if (activeWorkflowStages && !activeWorkflowStages.has(stName) && !isEventTemplate(stName)) {
         return false
       }
 
@@ -334,7 +334,7 @@ export function StageTransitionNotifications() {
   // Stage statistics
   const stageStats = useMemo(() => {
     const all = Object.keys(workingStages).filter(stName => {
-      if (activeWorkflowStages && !activeWorkflowStages.has(stName)) return false
+      if (activeWorkflowStages && !activeWorkflowStages.has(stName) && !isEventTemplate(stName)) return false
       return true
     })
     const active = all.filter(k => workingStages[k]?.enabled !== false).length
@@ -577,18 +577,24 @@ export function StageTransitionNotifications() {
     }
 
     setAddingStage(true)
-    const defaultTemplate: StageEmailConfig = {
-      enabled: true,
-      stage_owner_username: null,
-      stage_owner_email: null,
-      stage_group_email: null,
-      stage_owner_mode: 'both',
-      custom_message: 'The {current_stage} stage has been completed. The chapter has been moved to the {next_stage} stage.',
-      to: ['{next_stage_owner_emails}'],
-      cc: ['{project_manager_email}', '{stage_owner_emails}'],
-      subject: '{client_name}-- {project_code} - {stage_transition} | Stage Transition Notification',
-      body: `Hi,\n\nBelow Files are Completed {current_stage} for your review and processing.\n\nClient Name: {client_name}\n\nProject Name: {project_code}\n\n{chapter_table}\n\nRegards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply.`,
-    }
+    const defaultTemplate: StageEmailConfig = isEventTemplate(stageName)
+      ? {
+        // Event emails go to every workflow stage owner + group email, CC the project's PM.
+        enabled: true,
+        custom_message: '',
+        to: ['{workflow_stage_owners}'],
+        cc: ['{project_manager_email}'],
+        subject: `{client_name} -- {project_code} | ${stageName}`,
+        body: `Hi,\n\n${stageName}: {project_code} ({client_name}).\n\nRegards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply.`,
+      }
+      : {
+        enabled: true,
+        custom_message: 'The {current_stage} stage has been completed. The chapter has been moved to the {next_stage} stage.',
+        to: ['{next_stage_owner_emails}'],
+        cc: ['{project_manager_email}', '{stage_owner_emails}'],
+        subject: '{client_name}-- {project_code} - {stage_transition} | Stage Transition Notification',
+        body: `Hi,\n\nBelow Files are Completed {current_stage} for your review and processing.\n\nClient Name: {client_name}\n\nProject Name: {project_code}\n\n{chapter_table}\n\nRegards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply.`,
+      }
 
     try {
       if (alsoAddToSystemMaster && newStageNameInput.trim()) {
@@ -657,61 +663,6 @@ export function StageTransitionNotifications() {
     toast.success(`Removed "${stageName}" from configuration. Click "Save Changes" to apply.`)
   }
 
-  // ── Eligible Users for Current Customer ────────────────────────────────────
-  const eligibleUsers = useMemo(() => {
-    // If viewing the global default template, all active users can be picked
-    if (!selectedClientCode || selectedClientCode === 'default') {
-      return users.filter(u => u.active_status !== false)
-    }
-
-    // Match client details: division code, client name, company name
-    const foundClient = clientsList.find(
-      c => c.division?.toLowerCase() === selectedClientCode.toLowerCase()
-    )
-    const clientSummary = customers.find(
-      c => c.client_code.toLowerCase() === selectedClientCode.toLowerCase()
-    )
-
-    const allowedTokens = new Set<string>()
-    allowedTokens.add(selectedClientCode.toLowerCase())
-    if (clientConfig?.client_code) allowedTokens.add(clientConfig.client_code.toLowerCase())
-    if (clientConfig?.client_name) allowedTokens.add(clientConfig.client_name.toLowerCase())
-    if (clientSummary?.client_name) allowedTokens.add(clientSummary.client_name.toLowerCase())
-    if (foundClient?.division) allowedTokens.add(foundClient.division.toLowerCase())
-    if (foundClient?.company) allowedTokens.add(foundClient.company.toLowerCase())
-    if (foundClient?.name_company) allowedTokens.add(foundClient.name_company.toLowerCase())
-
-    const result = users.filter(u => {
-      if (u.active_status === false) return false
-
-      if (!selectedClientCode || selectedClientCode === 'default') {
-        return true
-      }
-
-      // Admin or users with admin access levels always have global customer permissions
-      const roleLower = (u.role || '').toLowerCase()
-      const accessLvl = (u.access_level || '').toLowerCase()
-      if (roleLower.includes('admin') || accessLvl.includes('admin')) {
-        return true
-      }
-
-      // Check customer_access list
-      const userCustomerAccess = u.customer_access || []
-      return userCustomerAccess.some(cust => {
-        if (!cust || typeof cust !== 'string') return false
-        const clean = cust.trim().toLowerCase()
-        return allowedTokens.has(clean)
-      })
-    })
-
-    // Sort alphabetically by Display Name (first name, last name, or username)
-    return result.sort((a, b) => {
-      const nameA = ([a.first_name, a.last_name].filter(Boolean).join(' ').trim() || a.user_name).toLowerCase()
-      const nameB = ([b.first_name, b.last_name].filter(Boolean).join(' ').trim() || b.user_name).toLowerCase()
-      return nameA.localeCompare(nameB)
-    })
-  }, [users, selectedClientCode, clientConfig, customers, clientsList])
-
   // ── Stage Master configuration for currently open stage in drawer ──────────
   const currentStageMaster = useMemo(() => {
     if (!selectedStage) return null
@@ -720,92 +671,28 @@ export function StageTransitionNotifications() {
     ) || null
   }, [selectedStage, stageMasters])
 
-  // ── Users eligible as Individual Stage Owner for current stage ─────────────
-  // Filtered strictly to users matching the stage's owner role/designation mapped in Stage Management
-  const stageOwnerCandidates = useMemo(() => {
-    if (!currentStageMaster) return eligibleUsers
-
-    const ownerDesig = (currentStageMaster.owner_designation || '').trim()
-    const stageRoles = (currentStageMaster.roles || []).map(r => (r || '').trim()).filter(Boolean)
-
-    // Helper to normalize strings for comparison (lowercase, collapsed spaces, hyphens/underscores to spaces)
-    const norm = (s: string) => s.toLowerCase().replace(/[\s\-_]+/g, ' ').trim()
-    const expand = (s: string) =>
-      norm(s)
-        .replace(/\bprediting\b/g, 'pre editing')
-        .replace(/\bpreediting\b/g, 'pre editing')
-        .replace(/\bleader\b/g, 'lead')
-        .replace(/–/g, '-')
-
-    const matchesTarget = (userValue: string | undefined | null, target: string): boolean => {
-      if (!userValue || !target) return false
-      const uvNorm = norm(userValue)
-      const tgtNorm = norm(target)
-      if (uvNorm === tgtNorm) return true
-
-      const uvExp = expand(userValue)
-      const tgtExp = expand(target)
-      if (uvExp === tgtExp) return true
-      return false
-    }
-
-    const filtered = eligibleUsers.filter(u => {
-      // Gather all user's assigned roles, designations, and additional roles
-      const userAttributes: string[] = [
-        u.role,
-        u.designation,
-        ...(u.additional_roles || [])
-      ].filter((x): x is string => Boolean(x && x.trim()))
-
-      // 1. If stage has an explicit owner designation mapped in Stage Management
-      if (ownerDesig) {
-        return userAttributes.some(attr => matchesTarget(attr, ownerDesig))
-      }
-
-      // 2. If no owner_designation is configured in Stage Master, fall back to mapped stage roles
-      if (stageRoles.length > 0) {
-        return stageRoles.some(stRole =>
-          userAttributes.some(attr => matchesTarget(attr, stRole))
-        )
-      }
-
-      return true
-    })
-
-    return filtered
-  }, [eligibleUsers, currentStageMaster])
+  // Stage owner display: "First Last" (never the username unless both names are empty).
   const getOwnerDisplayName = useCallback((stageCfg: StageEmailConfig | undefined): string => {
     if (!stageCfg) return ''
-    if (stageCfg.stage_owner_first_name && stageCfg.stage_owner_first_name.trim()) {
-      const fn = stageCfg.stage_owner_first_name.trim()
-      if (!/^\d+$/.test(fn)) {
-        return fn
-      }
-    }
+    if (stageCfg.stage_owner_username === PROJECT_PM_OWNER) return PROJECT_PM_OWNER_LABEL
+    const full = (stageCfg.stage_owner_full_name || '').trim()
+    if (full) return full
+    const joined = [stageCfg.stage_owner_first_name, stageCfg.stage_owner_last_name]
+      .map(x => (x || '').trim()).filter(Boolean).join(' ')
+    if (joined) return joined
     const username = String(stageCfg.stage_owner_username || '').trim()
     const email = String(stageCfg.stage_owner_email || '').trim().toLowerCase()
     if (username || email) {
       const found = users.find(u =>
         (username && (String(u.user_name) === username || (u as any).username === username)) ||
         (email && u.email && u.email.toLowerCase() === email)
-      )
+      ) || (username ? useUsersStore.getState().usersByUsername[username] : undefined)
       if (found) {
-        const candidate = (found.first_name || '').trim() || (found.last_name || '').trim()
-        if (candidate && !/^\d+$/.test(candidate)) {
-          return candidate
-        }
-      }
-      if (username) {
-        const storeUser = useUsersStore.getState().usersByUsername[username] || useUsersStore.getState().usersByUsername[username.toLowerCase()]
-        if (storeUser) {
-          const candidate = (storeUser.first_name || '').trim() || (storeUser.last_name || '').trim()
-          if (candidate && !/^\d+$/.test(candidate)) {
-            return candidate
-          }
-        }
+        const name = [found.first_name, found.last_name].map(x => (x || '').trim()).filter(Boolean).join(' ')
+        if (name) return name
       }
     }
-    return stageCfg.stage_owner_username || stageCfg.stage_owner_email || ''
+    return username || stageCfg.stage_owner_email || ''
   }, [users])
 
   // Live rendered preview
@@ -829,7 +716,10 @@ export function StageTransitionNotifications() {
     // 3. Resolve next stage owner real email, lead name, and group email
     let nextOwnerEmail = ''
     let nextLeadName = ''
-    if (nextStageCfg?.stage_owner_username) {
+    if (nextStageCfg?.stage_owner_username === PROJECT_PM_OWNER) {
+      nextOwnerEmail = 'john.pm@example.com'
+      nextLeadName = PROJECT_PM_OWNER_LABEL
+    } else if (nextStageCfg?.stage_owner_username) {
       const u = users.find(
         usr => usr.user_name === nextStageCfg.stage_owner_username || (usr as any).username === nextStageCfg.stage_owner_username
       )
@@ -838,23 +728,19 @@ export function StageTransitionNotifications() {
         nextLeadName = [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || u.user_name
       } else {
         nextOwnerEmail = nextStageCfg.stage_owner_email || ''
-        nextLeadName = nextStageCfg.stage_owner_first_name || nextStageCfg.stage_owner_username || ''
+        nextLeadName = getOwnerDisplayName(nextStageCfg)
       }
     } else if (nextStageCfg?.stage_owner_email) {
       nextOwnerEmail = nextStageCfg.stage_owner_email
-      nextLeadName = nextStageCfg.stage_owner_first_name || nextStageCfg.stage_owner_email
+      nextLeadName = getOwnerDisplayName(nextStageCfg)
     }
 
     const nextGroupEmail = (nextStageCfg?.stage_group_email || '').trim()
-    const nextOwnerMode = nextStageCfg?.stage_owner_mode || 'both'
 
+    // Stage Management owner + group email always both receive the mail.
     const resolvedNextOwnerEmailsList: string[] = []
-    if (nextOwnerMode !== 'group_only' && nextOwnerEmail) {
-      resolvedNextOwnerEmailsList.push(nextOwnerEmail)
-    }
-    if (nextOwnerMode !== 'user_only' && nextGroupEmail) {
-      resolvedNextOwnerEmailsList.push(nextGroupEmail)
-    }
+    if (nextOwnerEmail) resolvedNextOwnerEmailsList.push(nextOwnerEmail)
+    if (nextGroupEmail) resolvedNextOwnerEmailsList.push(nextGroupEmail)
 
     // If next stage doesn't have owners configured, fall back to current stage owner or descriptive label
     const fallbackNextOwner = currentStageConfig.stage_owner_email || ''
@@ -871,12 +757,24 @@ export function StageTransitionNotifications() {
     const finalNextOwnerName = nextLeadName || getOwnerDisplayName(nextStageCfg) || `${nextStageName} Lead`
 
     // Current stage actual owner details
-    const currLeadEmail = currentStageConfig.stage_owner_email || ''
+    const currLeadEmail = currentStageConfig.stage_owner_username === PROJECT_PM_OWNER
+      ? 'john.pm@example.com'
+      : (currentStageConfig.stage_owner_email || '')
     const currGroupEmail = currentStageConfig.stage_group_email || ''
-    const currOwnerMode = currentStageConfig.stage_owner_mode || 'both'
     const currEmailsList: string[] = []
-    if (currOwnerMode !== 'group_only' && currLeadEmail) currEmailsList.push(currLeadEmail)
-    if (currOwnerMode !== 'user_only' && currGroupEmail) currEmailsList.push(currGroupEmail)
+    if (currLeadEmail) currEmailsList.push(currLeadEmail)
+    if (currGroupEmail) currEmailsList.push(currGroupEmail)
+
+    // {workflow_stage_owners}: owner + group email of every workflow stage shown (event templates excluded).
+    const workflowOwnerEmails: string[] = []
+    for (const [name, cfg] of Object.entries(workingStages)) {
+      if (isEventTemplate(name)) continue
+      if (activeWorkflowStages && !activeWorkflowStages.has(name)) continue
+      const ownerEmail = cfg.stage_owner_username === PROJECT_PM_OWNER ? 'john.pm@example.com' : (cfg.stage_owner_email || '').trim()
+      for (const e of [ownerEmail, (cfg.stage_group_email || '').trim()]) {
+        if (e && !workflowOwnerEmails.includes(e)) workflowOwnerEmails.push(e)
+      }
+    }
 
     const finalCurrOwnerEmails = currEmailsList.length > 0
       ? currEmailsList.join(', ')
@@ -910,6 +808,12 @@ export function StageTransitionNotifications() {
       '{stage_owner_name}': getOwnerDisplayName(currentStageConfig) || (currentStageConfig.stage_owner_username ? currentStageConfig.stage_owner_username : `${selectedStage || 'Current'} Lead`),
       '{project_manager_email}': 'john.pm@example.com',
       '{project_manager_name}': 'John Smith (PM)',
+      '{workflow_stage_owners}': workflowOwnerEmails.length > 0
+        ? workflowOwnerEmails.join(', ')
+        : '(No stage owners / group emails set in Stage Management)',
+    }
+    for (const p of PLAN_EMAIL_PLACEHOLDERS) {
+      if (!(p.key in sampleMap)) sampleMap[p.key] = p.sample
     }
 
     let subj = currentStageConfig.subject || ''
@@ -942,7 +846,7 @@ export function StageTransitionNotifications() {
       to: renderedTo,
       cc: renderedCc,
     }
-  }, [currentStageConfig, selectedStage, clientConfig, workingStages, users, getOwnerDisplayName])
+  }, [currentStageConfig, selectedStage, clientConfig, workingStages, users, getOwnerDisplayName, activeWorkflowStages])
 
   // Test email dispatch
   const handleSendTestEmail = async () => {
@@ -1307,7 +1211,7 @@ export function StageTransitionNotifications() {
                       <td className="py-3.5 px-4">
                         <div className="space-y-1">
                           {(stageCfg?.stage_owner_username || stageCfg?.stage_owner_email || stageCfg?.stage_owner_first_name) ? (
-                            <div className="flex items-center gap-1.5 text-text" title={stageCfg.stage_owner_email ? `${getOwnerDisplayName(stageCfg)} (${stageCfg.stage_owner_username || ''}) - ${stageCfg.stage_owner_email}` : (stageCfg.stage_owner_username || '')}>
+                            <div className="flex items-center gap-1.5 text-text" title={stageCfg.stage_owner_email ? `${getOwnerDisplayName(stageCfg)} · ${stageCfg.stage_owner_email}` : getOwnerDisplayName(stageCfg)}>
                               <User size={13} className="text-primary shrink-0" />
                               <span className="font-medium truncate max-w-[170px]">
                                 {getOwnerDisplayName(stageCfg)}
@@ -1322,8 +1226,10 @@ export function StageTransitionNotifications() {
                               </span>
                             </div>
                           ) : null}
-                          {!stageCfg?.stage_owner_username && !stageCfg?.stage_owner_email && !stageCfg?.stage_group_email && (
-                            <span className="text-muted/60 text-[11px] italic">Not configured</span>
+                          {isEventTemplate(stName) ? (
+                            <span className="text-muted text-[11px] italic">All workflow stage owners</span>
+                          ) : !stageCfg?.stage_owner_username && !stageCfg?.stage_owner_email && !stageCfg?.stage_group_email && (
+                            <span className="text-amber-700 text-[11px] font-medium">⚠ Not set in Stage Management</span>
                           )}
                         </div>
                       </td>
@@ -1448,7 +1354,9 @@ export function StageTransitionNotifications() {
                     </span>
                   </div>
                   <p className="text-xs text-muted mt-0.5">
-                    Email notification sent when chapter moves beyond "{selectedStage}".
+                    {isEventTemplate(selectedStage)
+                      ? EVENT_TEMPLATE_DESCRIPTIONS[selectedStage]
+                      : `Email notification sent when chapter moves beyond "${selectedStage}".`}
                   </p>
                 </div>
               </div>
@@ -1527,237 +1435,94 @@ export function StageTransitionNotifications() {
 
               {drawerTab === 'editor' ? (
                 <div className="space-y-4">
-                  {/* Stage Ownership Configuration Card */}
-                  <div className="p-4 bg-indigo-50/40 border border-indigo-200/80 rounded-xl space-y-3">
-                    <div className="flex items-center justify-between border-b border-indigo-200/60 pb-2">
-                      <div className="flex items-center gap-1.5 font-bold text-xs text-text">
+                  {/* Stage owner · Group email — read-only, from Stage Management */}
+                  {isEventTemplate(selectedStage) ? (
+                    <div className="p-4 bg-indigo-50/40 border border-indigo-200/80 rounded-xl text-[11px] text-text space-y-1" data-testid="event-template-recipients-note">
+                      <div className="flex items-center gap-1.5 font-bold text-xs">
                         <UserCheck size={15} className="text-indigo-600" />
-                        <span>Stage Ownership (Lead User & Group Mail DL)</span>
+                        <span>{EVENT_TEMPLATE_DESCRIPTIONS[selectedStage] || 'Event email'}</span>
                       </div>
-                      <span className="text-[10px] font-semibold bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded">
-                        Responsible Leads
-                      </span>
+                      <p className="text-muted leading-normal">
+                        Use <code className="font-mono text-indigo-700">{'{workflow_stage_owners}'}</code> in TO to send to every workflow stage's owner and group email
+                        as set in Stage Management.
+                      </p>
+                      <Link to="/settings/stages" className="inline-flex items-center gap-1 text-primary font-semibold hover:underline">
+                        ✎ Edit owners in Stage Management
+                      </Link>
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {/* Individual Stage Owner */}
-                      <div className="space-y-1 relative" ref={ownerDropdownRef}>
-                        <div className="flex items-center justify-between">
-                          <label className="text-[11px] font-semibold text-text flex items-center gap-1">
-                            <User size={12} className="text-muted" /> Individual Stage Owner (Lead)
-                          </label>
-                          <span className="text-[10px] text-muted font-normal">
-                            {currentStageMaster?.owner_designation ? (
-                              <span className="text-emerald-700 font-medium">
-                                Mapped: {currentStageMaster.owner_designation} ({stageOwnerCandidates.length})
-                              </span>
-                            ) : currentStageMaster?.roles && currentStageMaster.roles.length > 0 ? (
-                              <span>
-                                Stage roles ({stageOwnerCandidates.length})
-                              </span>
-                            ) : selectedClientCode !== 'default' ? (
-                              <span>
-                                Filtered ({stageOwnerCandidates.length})
-                              </span>
-                            ) : (
-                              <span>({stageOwnerCandidates.length})</span>
-                            )}
-                          </span>
+                  ) : (
+                    <div className="p-4 bg-indigo-50/40 border border-indigo-200/80 rounded-xl space-y-3" data-testid="stage-owner-readonly-panel">
+                      <div className="flex items-center justify-between border-b border-indigo-200/60 pb-2">
+                        <div className="flex items-center gap-1.5 font-bold text-xs text-text">
+                          <UserCheck size={15} className="text-indigo-600" />
+                          <span>Stage owner · Group email — from Stage Management</span>
                         </div>
-
-                        {/* Searchable Custom Trigger Button */}
-                        <div
-                          onClick={() => {
-                            setIsOwnerDropdownOpen(prev => !prev)
-                            setOwnerSearchQuery('')
-                          }}
-                          className={`w-full px-2.5 py-1.5 text-xs bg-surface border rounded-lg text-text flex items-center justify-between cursor-pointer transition-colors shadow-sm hover:border-primary/50 ${isOwnerDropdownOpen ? 'border-primary ring-1 ring-primary/40' : 'border-border'
-                            }`}
+                        <Link
+                          to={`/settings/stages?edit=${encodeURIComponent(selectedStage)}`}
+                          className="text-[11px] font-semibold text-primary hover:underline whitespace-nowrap"
                         >
-                          <span className={`truncate ${!currentStageConfig.stage_owner_username ? 'text-muted' : 'text-text font-medium'}`}>
-                            {(() => {
-                              const selectedUname = currentStageConfig.stage_owner_username
-                              if (!selectedUname) return '-- Select user lead (Optional) --'
-                              const found = users.find(u => u.user_name === selectedUname || (u as any).username === selectedUname)
-                              if (!found) return selectedUname
-                              const displayName = [found.first_name, found.last_name].filter(Boolean).join(' ').trim() || found.user_name
-                              return `${displayName} (${found.user_name})`
-                            })()}
-                          </span>
-                          <div className="flex items-center gap-1 ml-1 text-muted shrink-0">
-                            {currentStageConfig.stage_owner_username && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  updateCurrentStageFields({
-                                    stage_owner_username: null,
-                                    stage_owner_first_name: null,
-                                    stage_owner_email: null,
-                                  })
-                                }}
-                                className="p-0.5 hover:text-rose-500 rounded hover:bg-muted/20 transition-colors"
-                                title="Clear selected owner"
-                              >
-                                <X size={12} />
-                              </button>
+                          ✎ Edit in Stage Management
+                        </Link>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="space-y-0.5">
+                          <p className="text-[11px] font-semibold text-muted flex items-center gap-1">
+                            <User size={12} /> Stage owner
+                            {currentStageMaster?.owner_designation && (
+                              <span className="font-normal">({currentStageMaster.owner_designation})</span>
                             )}
-                            <ChevronDown size={13} className={`transition-transform duration-200 ${isOwnerDropdownOpen ? 'rotate-180' : ''}`} />
-                          </div>
+                          </p>
+                          {currentStageConfig.stage_owner_username || currentStageConfig.stage_owner_email ? (
+                            <>
+                              <p className="font-semibold text-text">{getOwnerDisplayName(currentStageConfig)}</p>
+                              {currentStageConfig.stage_owner_username !== PROJECT_PM_OWNER && currentStageConfig.stage_owner_email && (
+                                <p className="font-mono text-[11px] text-muted">{currentStageConfig.stage_owner_email}</p>
+                              )}
+                              {currentStageConfig.stage_owner_username === PROJECT_PM_OWNER && (
+                                <p className="text-[11px] text-muted">The PM mapped on each project receives the mail.</p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-amber-700 font-semibold">⚠ Not set in Stage Management</p>
+                          )}
                         </div>
-
-                        {/* Searchable Options Popover */}
-                        {isOwnerDropdownOpen && (
-                          <div className="absolute top-[calc(100%+4px)] left-0 w-full min-w-[260px] bg-card border border-border shadow-xl rounded-xl py-1 z-[120] max-h-72 flex flex-col backdrop-blur-3xl animate-in fade-in slide-in-from-top-1 duration-150">
-                            {/* Search input */}
-                            <div className="p-1.5 border-b border-border/50 shrink-0">
-                              <div className="relative">
-                                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  placeholder="Search by name, username or email..."
-                                  value={ownerSearchQuery}
-                                  onChange={e => setOwnerSearchQuery(e.target.value)}
-                                  onClick={e => e.stopPropagation()}
-                                  className="w-full bg-surface border border-border/70 text-xs rounded-md pl-7 pr-2 py-1.5 text-text placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-primary"
-                                />
-                              </div>
-                            </div>
-
-                            {/* User Options list */}
-                            <div className="p-1 overflow-y-auto max-h-52 space-y-0.5">
-                              {/* None / Clear option */}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  updateCurrentStageFields({
-                                    stage_owner_username: null,
-                                    stage_owner_first_name: null,
-                                    stage_owner_email: null,
-                                  })
-                                  setIsOwnerDropdownOpen(false)
-                                }}
-                                className={`w-full text-left px-2.5 py-1.5 text-xs rounded-md flex items-center justify-between transition-colors ${!currentStageConfig.stage_owner_username ? 'bg-primary/10 text-primary font-medium' : 'text-muted hover:bg-surface'
-                                  }`}
-                              >
-                                <span>-- Select user lead (Optional) --</span>
-                                {!currentStageConfig.stage_owner_username && <Check size={12} />}
-                              </button>
-
-                              {(() => {
-                                const q = ownerSearchQuery.trim().toLowerCase()
-                                const filtered = stageOwnerCandidates.filter(u => {
-                                  if (!q) return true
-                                  const name = [u.first_name, u.last_name].filter(Boolean).join(' ').toLowerCase()
-                                  const username = (u.user_name || '').toLowerCase()
-                                  const email = (u.email || '').toLowerCase()
-                                  const role = (u.role || '').toLowerCase()
-                                  const desig = (u.designation || '').toLowerCase()
-                                  return name.includes(q) || username.includes(q) || email.includes(q) || role.includes(q) || desig.includes(q)
-                                })
-
-                                if (filtered.length === 0) {
-                                  return (
-                                    <div className="px-3 py-4 text-center text-xs text-muted">
-                                      {stageOwnerCandidates.length === 0
-                                        ? currentStageMaster?.owner_designation
-                                          ? `No active users match stage owner role "${currentStageMaster.owner_designation}".`
-                                          : 'No matching users found for this stage.'
-                                        : 'No matching users found.'}
-                                    </div>
-                                  )
-                                }
-
-                                return filtered.map(u => {
-                                  const displayName = [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || u.user_name
-                                  const isSelected = currentStageConfig.stage_owner_username === u.user_name
-
-                                  return (
-                                    <button
-                                      key={u.user_name}
-                                      type="button"
-                                      onClick={() => {
-                                        const displayFn = (u.first_name?.trim() || u.last_name?.trim() || null)
-                                        updateCurrentStageFields({
-                                          stage_owner_username: u.user_name,
-                                          stage_owner_first_name: displayFn,
-                                          stage_owner_email: u.email || null,
-                                        })
-                                        setIsOwnerDropdownOpen(false)
-                                      }}
-                                      className={`w-full text-left px-2.5 py-1.5 text-xs rounded-md flex items-center justify-between transition-colors ${isSelected ? 'bg-primary/10 text-primary font-medium' : 'text-text hover:bg-surface'
-                                        }`}
-                                    >
-                                      <div className="flex flex-col min-w-0 pr-2">
-                                        <div className="flex items-center gap-1.5">
-                                          <span className="font-medium truncate">{displayName}</span>
-                                          <span className="text-[10px] text-muted font-mono">({u.user_name})</span>
-                                        </div>
-                                        <span className="text-[10px] text-muted truncate">
-                                          {u.email || 'No email'}{u.role ? ` • ${u.role}` : ''}{u.designation && u.designation !== u.role ? ` (${u.designation})` : ''}
-                                        </span>
-                                      </div>
-                                      {isSelected && <Check size={12} className="text-primary shrink-0" />}
-                                    </button>
-                                  )
-                                })
-                              })()}
-                            </div>
-                          </div>
-                        )}
+                        <div className="space-y-0.5">
+                          <p className="text-[11px] font-semibold text-muted flex items-center gap-1">
+                            <Users size={12} /> Group email
+                          </p>
+                          {currentStageConfig.stage_group_email ? (
+                            <p className="font-mono text-[11px] text-indigo-700">{currentStageConfig.stage_group_email}</p>
+                          ) : (
+                            <p className="text-amber-700 font-semibold">⚠ Not set in Stage Management</p>
+                          )}
+                        </div>
                       </div>
-
-                      {/* Group Mail ID / Team DL */}
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-text flex items-center gap-1">
-                          <Users size={12} className="text-indigo-600" /> Group Mail ID (DL / Team)
-                        </label>
-                        <input
-                          type="email"
-                          placeholder="e.g. preediting-team@company.com"
-                          value={currentStageConfig.stage_group_email || ''}
-                          onChange={e => updateCurrentStage('stage_group_email', e.target.value || null)}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-surface border border-border rounded-lg text-text focus:outline-none focus:ring-1 focus:ring-primary"
-                        />
-                      </div>
+                      {(currentStageConfig.stage_client_owners?.length ?? 0) > 0 && (
+                        <div className="text-xs" data-testid="stage-client-owners-readonly">
+                          <span className="text-[11px] font-semibold text-muted">Client owners: </span>
+                          {currentStageConfig.stage_client_owners!.map((co, i) => {
+                            const who = (co.full_name || '').trim() || co.username
+                            return (
+                              <Fragment key={`${co.client_code}-${co.username}`}>
+                                {i > 0 && ', '}
+                                <span
+                                  className="text-text"
+                                  title={[co.client_name, co.email].filter(Boolean).join(' · ') || undefined}
+                                >
+                                  <span className="font-semibold">{co.client_code}</span> → {who}
+                                </span>
+                              </Fragment>
+                            )
+                          })}
+                          <p className="text-[10.5px] text-muted mt-0.5">These clients use their own owner; every other client uses the stage owner above.</p>
+                        </div>
+                      )}
+                      <p className="text-[10.5px] text-muted">
+                        Read-only here. <code className="font-mono">{'{stage_owner_emails}'}</code> / <code className="font-mono">{'{next_stage_owner_emails}'}</code> resolve to the stage owner and group email set in Stage Management.
+                      </p>
                     </div>
-
-                    {/* Ownership Notification Mode */}
-                    <div className="pt-1 border-t border-indigo-200/40 flex flex-wrap items-center gap-4 text-[11px] text-text">
-                      <span className="font-semibold text-muted">When resolving Stage Owner email:</span>
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name={`ownerMode_${selectedStage}`}
-                          checked={currentStageConfig.stage_owner_mode !== 'group_only' && currentStageConfig.stage_owner_mode !== 'user_only'}
-                          onChange={() => updateCurrentStage('stage_owner_mode', 'both')}
-                          className="text-primary focus:ring-primary"
-                        />
-                        <span>Both (Lead User + Group Mail)</span>
-                      </label>
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name={`ownerMode_${selectedStage}`}
-                          checked={currentStageConfig.stage_owner_mode === 'group_only'}
-                          onChange={() => updateCurrentStage('stage_owner_mode', 'group_only')}
-                          className="text-primary focus:ring-primary"
-                        />
-                        <span>Group Mail Only</span>
-                      </label>
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name={`ownerMode_${selectedStage}`}
-                          checked={currentStageConfig.stage_owner_mode === 'user_only'}
-                          onChange={() => updateCurrentStage('stage_owner_mode', 'user_only')}
-                          className="text-primary focus:ring-primary"
-                        />
-                        <span>Lead User Only</span>
-                      </label>
-                    </div>
-                  </div>
+                  )}
 
                   {/* Transition Alert Message */}
                   <div className="space-y-1">
@@ -1783,6 +1548,16 @@ export function StageTransitionNotifications() {
                       {/* Quick tokens */}
                       <div className="flex items-center gap-1.5 text-[11px]">
                         <span className="text-muted">Quick add:</span>
+                        {isEventTemplate(selectedStage) && (
+                          <button
+                            type="button"
+                            onClick={() => handleAddToEmail('{workflow_stage_owners}')}
+                            className="text-primary hover:underline font-mono font-semibold"
+                            title="Owner + group email of every stage in the project's workflow (from Stage Management)"
+                          >
+                            +WorkflowStageOwners
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleAddToEmail('{next_stage_owner_emails}')}
@@ -1980,6 +1755,24 @@ export function StageTransitionNotifications() {
                         </button>
                       ))}
                     </div>
+                    {isEventTemplate(selectedStage) && PLAN_EMAIL_PLACEHOLDERS.some(p => !variables.some(v => v.key === p.key)) && (
+                      <div className="pt-2 border-t border-border space-y-1.5" data-testid="plan-email-placeholders">
+                        <span className="text-[11px] font-semibold text-muted">Plan email tables:</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {PLAN_EMAIL_PLACEHOLDERS.filter(p => !variables.some(v => v.key === p.key)).map(p => (
+                            <button
+                              key={p.key}
+                              type="button"
+                              onClick={() => insertPlaceholder(p.key)}
+                              className="px-2 py-1 text-[11px] font-mono bg-card hover:bg-primary/10 hover:text-primary text-text rounded-md border border-border hover:border-primary/40 transition-colors"
+                              title={p.description}
+                            >
+                              {p.key}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : (

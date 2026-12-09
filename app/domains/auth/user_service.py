@@ -59,6 +59,7 @@ def get_admin_users_page_data(db: Session):
     try:
         sync_all_peoplehub_users(db)
     except Exception as exc:
+        db.rollback()  # a failed flush leaves the session unusable for the queries below
         logger.warning(f"Auto-sync PeopleHub users warning: {exc}")
 
     return {

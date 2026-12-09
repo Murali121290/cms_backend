@@ -124,10 +124,18 @@ export const MANUSCRIPT_FOLDER_CONFIG: Record<string, FolderConfig> = {
   backup:     FOLDER_CONFIG.backup,
 }
 
+export const INPUTS_FOLDER_CONFIG: Record<string, FolderConfig> = {
+  manuscript: FOLDER_CONFIG.manuscript,
+  art:        FOLDER_CONFIG.art,
+  indesign:   FOLDER_CONFIG.indesign,
+  misc:       FOLDER_CONFIG.misc,
+}
+
 export function getFolderConfigForChapter(chapterName: string): Record<string, FolderConfig> {
   const name = chapterName.toLowerCase()
   if (name === 'design') return DESIGN_FOLDER_CONFIG
   if (name === 'ce support') return CE_SUPPORT_FOLDER_CONFIG
+  if (name.startsWith('inputs')) return INPUTS_FOLDER_CONFIG
   if (name.includes('art')) return ART_FOLDER_CONFIG
   return MANUSCRIPT_FOLDER_CONFIG
 }

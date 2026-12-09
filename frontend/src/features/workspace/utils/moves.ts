@@ -32,8 +32,17 @@ export const isQaOf = (item: WorkspaceItem, viewer: string) => Boolean(item.qa_a
 
 /** Buttons a card/row shows for the current viewer. Mirrors the backend permission rules. */
 export function availableActions(item: WorkspaceItem, ctx: ActionContext): CardAction[] {
-  // Direct-move (single-person) stage: no assign / hand back / QA — the stage owner or the person it's with moves it on.
-  if (item.direct_move) return canMoveDirect(item, ctx) ? ["move_next"] : [];
+  // Direct-move (single-person) stage: no hand back / QA. The stage owner assigns or reassigns a team member
+  // (no QA person); the stage owner or the person it's with moves it on.
+  if (item.direct_move) {
+    if (item.custody_status === "transitioned") return [];
+    const out: CardAction[] = [];
+    if (ctx.canManage && (item.custody_status === "unassigned" || item.custody_status === "in_progress")) {
+      out.push(item.custody_status === "unassigned" ? "assign" : "reassign");
+    }
+    if (canMoveDirect(item, ctx)) out.push("move_next");
+    return out;
+  }
   const out: CardAction[] = [];
   switch (item.custody_status) {
     case "unassigned":
@@ -66,7 +75,12 @@ export const GROUP_ACTIONS: BulkAction[] = ["assign", "handback", "approve", "re
  */
 export function bulkActionsFor(item: WorkspaceItem, ctx: ActionContext): BulkAction[] {
   if (item.live === false) return [];
-  if (item.direct_move) return canMoveDirect(item, ctx) ? ["move_next"] : [];
+  if (item.direct_move) {
+    // Single-person stage: the stage owner may (re)assign a team member — no QA — and move chapters on.
+    if (!canMoveDirect(item, ctx)) return [];
+    const assignable = item.custody_status === "unassigned" || item.custody_status === "in_progress";
+    return ctx.canManage && assignable ? ["assign", "move_next"] : ["move_next"];
+  }
   const mine = Boolean(item.assignee_name) && item.assignee_name === ctx.viewer;
   switch (item.custody_status) {
     case "unassigned":
