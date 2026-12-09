@@ -742,7 +742,7 @@ def send_bod_daily_receipt_summary_email(
         summary_rows=summary_rows,
         subject=f"Books on Demand \u2013 Job Receipt Summary ({iso_date_label})",
         header_title="Books on Demand \u2013 Job Receipt Summary",
-        header_subtitle=f"Daily job receipt summary ({iso_date_label}) matched with received book and cover files",
+        header_subtitle=f"Daily job receipt summary ({iso_date_label})",
         sheet_title="Job Receipt Summary",
         excel_filename=f"Books_on_Demand_Job_Receipt_Summary_{iso_date_label}.xlsx",
         excel_banner_title=f"BOD JOB RECEIPT SUMMARY - {banner_date}",
