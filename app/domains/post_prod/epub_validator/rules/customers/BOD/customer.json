@@ -695,7 +695,7 @@
     },
     {
       "id": "BOD-COPY-007",
-      "name": "Copyright 13-digit ISBN check",
+      "name": "Copyright 13-digit eISBN check",
       "target_path": "OEBPS/xhtml",
       "file_name_pattern": [
         "*impressum*.xhtml",
@@ -1256,7 +1256,8 @@
       ],
       "enabled": true,
       "rule_config": {
-        "expected_publisher": "Books on Demand"
+        "expected_publisher": "Books on Demand",
+        "use_bod_db": true
       },
       "category": "Metadata Check"
     },
@@ -1269,7 +1270,7 @@
       ],
       "enabled": true,
       "rule_config": {
-        "expected_rights_pattern": "^©\\s*\\d{4}\\s+\\S+"
+        "expected_rights_pattern": "^(?:Copyright\\s+)?©\\s*\\d{4}\\s+\\S+"
       },
       "category": "Metadata Check"
     },

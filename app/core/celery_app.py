@@ -29,9 +29,9 @@ celery_app.conf.update(
 )
 
 celery_app.conf.beat_schedule = {
-    "watch_ftp_for_bod_pdfs_every_1_min": {
+    "watch_ftp_for_bod_pdfs": {
         "task": "app.domains.books_on_demand.tasks.watch_ftp_for_new_pdfs",
-        "schedule": 60.0, # Every 1 minute
+        "schedule": crontab(minute=getattr(settings, "BOD_FTP_WATCH_CRON_MINUTES", "5,15,25,35,45,55") or "5,15,25,35,45,55"),
     },
 }
 
