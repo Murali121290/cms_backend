@@ -46,7 +46,7 @@ export function BodCustomerReportPage() {
 
   // Filters
   const [search, setSearch] = useState('')
-  type QuickFilter = 'all' | 'total_all' | 'total_intake' | 'total_backlog' | 'yts' | 'yts_fresh' | 'yts_other' | 'in_progress' | 'in_progress_wip' | 'hold' | 'reopen' | 'completed' | 'completed_ahead' | 'completed_ontime' | 'completed_delay' | 'overdue'
+  type QuickFilter = 'all' | 'total_all' | 'total_intake' | 'total_backlog' | 'yts' | 'yts_fresh' | 'yts_other' | 'in_progress' | 'in_progress_wip' | 'hold' | 'reopen' | 'suspended' | 'completed' | 'completed_ahead' | 'completed_ontime' | 'completed_delay' | 'overdue'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
 
   // Date Filter states (identical to internal page)
@@ -552,6 +552,8 @@ export function BodCustomerReportPage() {
       finalStatus = completionTiming ? `Completed (${completionTiming})` : 'Completed'
     } else if (job.status === 'Hold') {
       finalStatus = 'Hold'
+    } else if (job.status === 'Suspended') {
+      finalStatus = 'Suspended'
     } else if (isJobRevised(job)) {
       // Reopened / Revised jobs are in Revise cycle and must NOT be marked Overdue
       finalStatus = 'Revise'
@@ -602,19 +604,22 @@ export function BodCustomerReportPage() {
       return !completed && job.status !== 'Hold' && !isJobRevised(job) && job.current_stage === 'Add job'
     }
     if (cardFilter === 'in_progress') {
-      return !completed && job.status !== 'Hold' && !isJobRevised(job) && (job.current_stage === 'Job Analysis' || job.current_stage === 'Production' || job.current_stage === 'QC' || job.current_stage === 'Ready to Dispatch')
+      return !completed && job.status !== 'Hold' && job.status !== 'Suspended' && !isJobRevised(job) && (job.current_stage === 'Job Analysis' || job.current_stage === 'Production' || job.current_stage === 'QC' || job.current_stage === 'Ready to Dispatch')
     }
     if (cardFilter === 'in_progress_wip') {
-      return !completed && job.status !== 'Hold' && !isJobRevised(job) && (job.current_stage === 'Job Analysis' || job.current_stage === 'Production' || job.current_stage === 'QC' || job.current_stage === 'Ready to Dispatch') && !(overdueRefDate && isOverdue(job.due_date, overdueRefDate))
+      return !completed && job.status !== 'Hold' && job.status !== 'Suspended' && !isJobRevised(job) && (job.current_stage === 'Job Analysis' || job.current_stage === 'Production' || job.current_stage === 'QC' || job.current_stage === 'Ready to Dispatch') && !(overdueRefDate && isOverdue(job.due_date, overdueRefDate))
     }
     if (cardFilter === 'hold') {
       return !completed && job.status === 'Hold'
+    }
+    if (cardFilter === 'suspended') {
+      return !completed && job.status === 'Suspended'
     }
     if (cardFilter === 'reopen') {
       return !completed && (Boolean(job.revision) || (job.reopen_history && job.reopen_history.length > 0))
     }
     if (cardFilter === 'overdue') {
-      return !completed && job.status !== 'Hold' && !isJobRevised(job) && Boolean(overdueRefDate && isOverdue(job.due_date, overdueRefDate))
+      return !completed && job.status !== 'Hold' && job.status !== 'Suspended' && !isJobRevised(job) && Boolean(overdueRefDate && isOverdue(job.due_date, overdueRefDate))
     }
     if (cardFilter === 'completed') {
       return completed
@@ -637,12 +642,13 @@ export function BodCustomerReportPage() {
   const totalBacklogJobs = baseJobs.filter(j => !isDateInPreset(j.created_at, datePreset === 'all' ? 'today' : datePreset)).length
 
   // YTS: Add job stage only (excludes Hold and Revise)
-  const ytsJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && !isJobRevised(j) && j.current_stage === 'Add job').length
+  const ytsJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && j.status !== 'Suspended' && !isJobRevised(j) && j.current_stage === 'Add job').length
 
   // In-Progress (Production): Job Analysis, Production, QC, Ready to Dispatch (excludes Add job, Hold and Revise)
-  const inProgressJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && !isJobRevised(j) && (j.current_stage === 'Job Analysis' || j.current_stage === 'Production' || j.current_stage === 'QC' || j.current_stage === 'Ready to Dispatch')).length
-  const productionOverdueJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && !isJobRevised(j) && (j.current_stage === 'Job Analysis' || j.current_stage === 'Production' || j.current_stage === 'QC' || j.current_stage === 'Ready to Dispatch') && Boolean(overdueRefDate && isOverdue(j.due_date, overdueRefDate))).length
+  const inProgressJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && j.status !== 'Suspended' && !isJobRevised(j) && (j.current_stage === 'Job Analysis' || j.current_stage === 'Production' || j.current_stage === 'QC' || j.current_stage === 'Ready to Dispatch')).length
+  const productionOverdueJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && j.status !== 'Suspended' && !isJobRevised(j) && (j.current_stage === 'Job Analysis' || j.current_stage === 'Production' || j.current_stage === 'QC' || j.current_stage === 'Ready to Dispatch') && Boolean(overdueRefDate && isOverdue(j.due_date, overdueRefDate))).length
   const productionWipJobs = inProgressJobs - productionOverdueJobs
+  const suspendedJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Suspended').length
 
   // Hold: Active jobs on Hold (Customer Query)
   const holdJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
@@ -1250,7 +1256,7 @@ export function BodCustomerReportPage() {
         </div>
 
         {/* Metrics Row: Total Books, YTS, Production, Completed, Overdue, Hold, Revise */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-[3.5fr_6.5fr_5fr_3.5fr_3.5fr_3.5fr] gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 xl:grid-cols-[3.5fr_6.5fr_5fr_3.5fr_3.5fr_3.5fr_3.5fr] gap-2.5">
           {/* 1. Total Books */}
           <div
             onClick={() => setCardFilter(cardFilter === 'total_all' ? 'all' : 'total_all')}
@@ -1457,6 +1463,25 @@ export function BodCustomerReportPage() {
             <div className="flex items-baseline justify-between mt-2">
               <span className="text-xl font-bold text-[#7C2D12] dark:text-[#FFEDD5] leading-none">{reopenJobs}</span>
               <span className="text-[9px] text-[#C2410C]/80 dark:text-[#FDBA74]/80 truncate">Revise Cycle</span>
+            </div>
+          </div>
+
+          {/* 7. Suspended */}
+          <div
+            onClick={() => setCardFilter(cardFilter === 'suspended' ? 'all' : 'suspended')}
+            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'suspended' ? 'border-rose-500/60 ring-2 ring-rose-500/20' : 'border-border/80 hover:border-rose-500/40'}`}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <div className="p-1 bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-md">
+                  <AlertCircle size={13} />
+                </div>
+                <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold uppercase tracking-wider">Suspended</span>
+              </div>
+            </div>
+            <div className="flex items-baseline justify-between mt-2">
+              <span className="text-xl font-bold text-rose-600 dark:text-rose-400 leading-none">{suspendedJobs}</span>
+              <span className="text-[9px] text-rose-500/80 truncate">Withdrawn</span>
             </div>
           </div>
         </div>
@@ -1901,6 +1926,7 @@ export function BodCustomerReportPage() {
                           { value: 'Delay', label: 'Delivered (Delay)' },
                           { value: 'In-progress', label: 'In-progress' },
                           { value: 'Hold', label: 'Hold' },
+                          { value: 'Suspended', label: 'Suspended' },
                           { value: 'Revise', label: 'Revise' },
                           { value: 'Overdue', label: 'Overdue' },
                           { value: 'YTS', label: 'YTS' },
