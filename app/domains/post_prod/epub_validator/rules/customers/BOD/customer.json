@@ -901,10 +901,17 @@
     },
     {
       "id": "CSS002",
-      "name": "CSS File Validation",
+      "name": "W3 CSS File Validation",
       "target_path": "OEBPS/css",
       "enabled": true,
       "file_name_pattern": "*.css",
+      "rule_config": {
+        "ignore_patterns": [
+          "amzn-kf8",
+          "-epub-hyphens",
+          "-webkit-hyphens"
+        ]
+      },
       "category": "CSS Check"
     },
     {
