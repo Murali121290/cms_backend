@@ -1,4 +1,5 @@
 {
+  "max_epub_size_mb": 100,
   "file_classification": {
     "front_matter_pattern": "^[A-Z]_",
     "chapter_pattern": "^[0-9]+_",
