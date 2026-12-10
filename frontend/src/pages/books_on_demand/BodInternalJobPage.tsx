@@ -315,6 +315,7 @@ export function BodInternalJobPage() {
   const [analysisTitle, setAnalysisTitle] = useState<string>('')
   const [analysisType, setAnalysisType] = useState<string>('Text PDF')
   const [analysisLanguage, setAnalysisLanguage] = useState<string>('English')
+  const [analysisComplexity, setAnalysisComplexity] = useState<string>('')
   const [analysisDueDate, setAnalysisDueDate] = useState<string>('')
   const [analysisReason, setAnalysisReason] = useState<string>('')
 
@@ -329,6 +330,7 @@ export function BodInternalJobPage() {
     setAnalysisTitle(job.title || '')
     setAnalysisType(job.pdf_type || 'Text PDF')
     setAnalysisLanguage(job.pdf_language || 'English')
+    setAnalysisComplexity(job.complexity || '')
     const dStr = job.due_date ? formatLocalYmd(job.due_date) : ''
     setAnalysisDueDate(dStr)
     setAnalysisReason('')
@@ -348,6 +350,7 @@ export function BodInternalJobPage() {
 
       await api.put(`/bod/jobs/${job.id}/analysis`, {
         pdf_page_count: isNaN(pageCountNum as any) ? null : pageCountNum,
+        complexity: analysisComplexity || null,
         eisbn: analysisEisbn.trim() || null,
         title: analysisTitle.trim() || null,
         pdf_type: analysisType,
@@ -1003,13 +1006,27 @@ export function BodInternalJobPage() {
                 variant="primary"
                 size="sm"
                 onClick={proceedToProduction}
-                disabled={isAdvancing || openAutoQueryCount > 0 || job.status === 'Suspended'}
+                disabled={
+                  isAdvancing ||
+                  openAutoQueryCount > 0 ||
+                  job.status === 'Suspended' ||
+                  !job.eisbn?.trim() ||
+                  !job.title?.trim() ||
+                  !job.pdf_page_count ||
+                  !job.pdf_type?.trim() ||
+                  !job.pdf_language?.trim() ||
+                  job.pdf_language === 'None' ||
+                  !job.complexity?.trim() ||
+                  !job.due_date
+                }
                 title={
                   job.status === 'Suspended'
                     ? 'Job is Suspended and cannot proceed further'
-                    : openAutoQueryCount > 0
-                      ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first`
-                      : undefined
+                    : (!job.eisbn?.trim() || !job.title?.trim() || !job.pdf_page_count || !job.pdf_type?.trim() || !job.pdf_language?.trim() || job.pdf_language === 'None' || !job.complexity?.trim() || !job.due_date)
+                      ? 'All Job Analysis fields (eISBN, Title, Pages, PDF Type, Language, Complexity, Due Date) are mandatory before proceeding'
+                      : openAutoQueryCount > 0
+                        ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first`
+                        : undefined
                 }
                 className="h-9 px-3.5 font-semibold"
                 rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
@@ -1252,7 +1269,7 @@ export function BodInternalJobPage() {
                   </span>
                 </div>
                 <p className="text-xs text-muted m-0 mt-0.5">
-                  Review and update document specifications (eISBN, Title, Pages, Type, Language, Due Date). Due date is computed from the date moved to Job Analysis.
+                  Review and update document specifications (eISBN, Title, Pages, Type, Language, Complexity, Due Date). Due date is computed from the date moved to Job Analysis{job.stage_history?.['Job Analysis']?.start_time ? ` (${formatDate(job.stage_history['Job Analysis'].start_time)})` : ''}, excluding weekends.
                 </p>
               </div>
             </div>
@@ -1276,7 +1293,8 @@ export function BodInternalJobPage() {
           </div>
 
           {!isEditingAnalysis ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 pt-4">
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 pt-4">
               <div className="bg-background/70 border border-border/60 rounded-lg p-3">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</span>
                 <p className="text-base font-bold text-text mt-1 m-0 truncate" title={job.eisbn || ''}>
@@ -1313,6 +1331,13 @@ export function BodInternalJobPage() {
               </div>
 
               <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Complexity</span>
+                <p className="text-base font-bold text-text mt-1 m-0">
+                  {job.complexity || <span className="text-muted font-normal italic">Not set</span>}
+                </p>
+              </div>
+
+              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Due Date</span>
                   {job.is_fastrack && (
@@ -1333,8 +1358,29 @@ export function BodInternalJobPage() {
                 )}
               </div>
             </div>
+            {(() => {
+              const missing: string[] = []
+              if (!job.eisbn?.trim()) missing.push('eISBN')
+              if (!job.title?.trim()) missing.push('Title')
+              if (!job.pdf_page_count) missing.push('Pages')
+              if (!job.pdf_type?.trim()) missing.push('PDF Type')
+              if (!job.pdf_language?.trim() || job.pdf_language === 'None') missing.push('Language')
+              if (!job.complexity?.trim()) missing.push('Complexity')
+              if (!job.due_date) missing.push('Due Date')
+              if (missing.length === 0) return null
+              return (
+                <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  <span>
+                    Complete required field{missing.length > 1 ? 's' : ''} via <strong>Edit Analysis</strong> before proceeding to Production:{' '}
+                    <strong>{missing.join(', ')}</strong>
+                  </span>
+                </div>
+              )
+            })()}
+          </>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 pt-4">
               <div className="space-y-1">
                 <label className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</label>
                 <input
@@ -1400,6 +1446,23 @@ export function BodInternalJobPage() {
                   ]}
                   value={analysisLanguage}
                   onChange={(val) => setAnalysisLanguage(val)}
+                  className="w-full h-[34px] px-3 py-1.5 text-xs bg-background border border-border rounded-lg shadow-none"
+                  dropdownClassName="text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-muted">Complexity</label>
+                <Dropdown
+                  options={[
+                    { value: '', label: 'Select...' },
+                    { value: 'Simple', label: 'Simple' },
+                    { value: 'Medium', label: 'Medium' },
+                    { value: 'Complex', label: 'Complex' },
+                    { value: 'Very Complex', label: 'Very Complex' },
+                  ]}
+                  value={analysisComplexity}
+                  onChange={(val) => setAnalysisComplexity(val)}
                   className="w-full h-[34px] px-3 py-1.5 text-xs bg-background border border-border rounded-lg shadow-none"
                   dropdownClassName="text-xs"
                 />
