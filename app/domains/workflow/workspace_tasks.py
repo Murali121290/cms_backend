@@ -140,6 +140,9 @@ def assign_task(db: Session, actor: User, task_id: int, *, assignee: Optional[st
     _ensure_manage(db, actor, sd)
     if assignee:  # no assigning before the chapter reaches the stage; clearing an early assignment is fine
         stage_service.ensure_live(db, sd)
+        if stage_service.chapter_track(sd.chapters) != "intake":
+            from app.services import chapter_hold
+            chapter_hold.ensure_movable(db, sd.project, sd.chapters)
     ser = _serializer(db)
     custody.check_expected(sd, expected, ser)
     before = custody.ensure_allowed(sd, "assign", ser)
@@ -659,7 +662,7 @@ def current_corrections(db: Session, sd: Optional[StageDetail]) -> Optional[dict
 
 
 def change_corrections(db: Session, actor: User, task_id: int, corrections: int) -> dict:
-    """Fix the corrections count of the stage the chapter is in: re-plans its remaining stages again."""
+    """Fix the corrections count of the stage the chapter is in (dates stay; the PM applies it in Adjust Planning)."""
     from app.services import tat_replan
     sd = load_task(db, task_id)
     if not can_move(db, actor, sd):
@@ -667,9 +670,9 @@ def change_corrections(db: Session, actor: User, task_id: int, corrections: int)
                             detail="Only the person this chapter is with or the stage owner can change it.")
     if not current_corrections(db, sd):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{sd.stage_name} is not an open corrections stage.")
-    plan = tat_replan.apply_replan(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
-                                   stage_name=sd.stage_name, corrections=tat_replan.validate_count(corrections),
-                                   actor=actor.username, start=stage_service.local_date(sd.actual_start_date))
+    plan = tat_replan.suggest_count(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
+                                    stage_name=sd.stage_name, corrections=tat_replan.validate_count(corrections),
+                                    actor=actor.username, start=stage_service.local_date(sd.actual_start_date))
     db.commit()
     return plan
 
@@ -703,6 +706,8 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
         db.refresh(sd)
         return sd
 
+    from app.services import chapter_hold
+    chapter_hold.ensure_movable(db, sd.project, sd.chapters)   # on hold: 409 (also the final stage)
     plan = plan_move(db, actor, sd)
 
     from app.services import tat_replan
@@ -722,8 +727,9 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
             info.stage_name = plan.next_stage
         if corr_rule:
             db.flush()
-            replan = tat_replan.apply_replan(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
-                                             stage_name=plan.next_stage, corrections=corrections, actor=actor.username)
+            # Save the count only — dates change when the PM re-approves (shown as "TAT now" on Planning)
+            replan = tat_replan.suggest_count(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
+                                              stage_name=plan.next_stage, corrections=corrections, actor=actor.username)
     else:
         # Final stage of the workflow: complete it here.
         before = custody.effective_custody(sd)
@@ -754,7 +760,7 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
             + (f" ({_name(actor)}).\n" if direct else f" and was QA-approved by {_name(actor)}.\n")
             + (f"It is now waiting in {plan.next_stage}" + (f", planned due {due_next.isoformat()}" if due_next else "") + ".\n"
                if plan.next_stage else "This was the final stage of the workflow.\n")
-            + (f"\nThe stage finished {plan.late_days} day(s) late; later planned dates were shifted.\n" if plan.late_days else "")
+            + (f"\nThe stage finished {plan.late_days} day(s) late.\n" if plan.late_days else "")
             + (tat_replan.replan_table_text(replan) if replan else "")
             + "\nRegards,\nS4C Ninja Inkflow\n\nThis is an automated message."
         )

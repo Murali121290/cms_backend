@@ -95,6 +95,27 @@ def test_client_rule_overrides_the_default():
     assert tat.effective_rule(st, "LWW") == own
 
 
+def test_week_groups_around_the_weekly_rate():
+    # your example: 100+50 | 70+80 | 97+50=147 | 130+29=159
+    assert tat.week_groups([100, 50, 70, 80, 97, 50, 130, 29], 150, 0.10) == [[0, 1], [2, 3], [4, 5], [6, 7]]
+    # 147 + 12 = 159 is further from 150 than 147 -> the 12 starts the next group
+    assert tat.week_groups([97, 50, 12], 150, 0.10) == [[0, 1], [2]]
+    # never above 150 + 10% (165)
+    assert tat.week_groups([100, 70], 150, 0.10) == [[0], [1]]
+    assert tat.week_groups([100, 60], 150, 0.10) == [[0, 1]]   # 160 is within 165 and closer than 100
+    # no tolerance -> never above 150
+    assert tat.week_groups([130, 29], 150, 0.0) == [[0], [1]]
+    # a big chapter is a group by itself
+    assert tat.week_groups([20, 220, 30], 150, 0.10) == [[0], [1], [2]]
+
+
+def test_week_tolerance_is_kept_and_checked():
+    assert tat.normalize_rule({"kind": "pages_per_week", "levels": [150] * 3, "week_tolerance_pct": 5})["week_tolerance_pct"] == 5
+    assert "week_tolerance_pct" not in tat.normalize_rule({"kind": "pages_per_week", "levels": [150] * 3})
+    with pytest.raises(ValueError):
+        tat.normalize_rule({"kind": "pages_per_week", "levels": [150] * 3, "week_tolerance_pct": 150})
+
+
 def test_normalize_rejects_bad_rules():
     with pytest.raises(ValueError):
         tat.normalize_rule({"kind": "weekly"})

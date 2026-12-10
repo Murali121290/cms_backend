@@ -491,6 +491,9 @@ def ensure_can_write_chapter(db: Session, user: Optional[User], chapter) -> None
     if not can_write_chapter(db, user, chapter):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail={"code": "CHAPTER_READ_ONLY", "message": write_denied_message(db, chapter)})
+    # On hold (chapter or whole project): the chapter's files are frozen, except for the project's PM and Admin.
+    from app.services import chapter_hold
+    chapter_hold.ensure_not_frozen(db, chapter, user)
 
 
 def ensure_can_write_file(db: Session, user: Optional[User], file_record) -> None:

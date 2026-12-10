@@ -102,6 +102,8 @@ def test_full_lifecycle_assign_handback_approve_move(world, as_user, mails):
     assert "pm_marcus@example.com" in cc
     assert p["late_days"] >= 2
 
+    ts_plan = (world["db"].get(StageDetail, world["ts"].id).planned_start_date,
+               world["db"].get(StageDetail, world["ts"].id).planned_end_date)
     mails.clear()
     r = lead.post(f"/api/v2/workspace/tasks/{t}/move-next", json={"expected_custody_status": "qa_approved"})
     assert r.status_code == 200, r.text
@@ -114,7 +116,8 @@ def test_full_lifecycle_assign_handback_approve_move(world, as_user, mails):
     ts = db.get(StageDetail, world["ts"].id)
     assert ts.custody_status == "unassigned"          # arrives in the next owner's Inbound
     assert ts.assignee_name == "ts_lead"              # legacy: owner holds it
-    assert ts.planned_end_date.date() >= (datetime.now(timezone.utc) + timedelta(days=5)).date()  # cascade shift (+2)
+    # a delay stays a delay: the next stage keeps its approved dates
+    assert (ts.planned_start_date, ts.planned_end_date) == ts_plan
     assert db.query(ChapterInfo).filter_by(project="P1", chapters="Ch01").one().stage_name == "Typesetting"
 
     acts = lead.get(f"/api/v2/workspace/tasks/{t}/activity").json()["events"]

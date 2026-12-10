@@ -429,7 +429,7 @@ export function CorrectionsReplan({ taskId, preview, value, onChange, current = 
       </label>
       <p className="mt-1 text-xs text-muted">
         {preview.next_stage} is planned on the corrections count
-        {preview.corrections_estimate ? ` (estimate ${preview.corrections_estimate})` : ""}. This chapter&apos;s remaining stages are re-planned from {current ? "the day it entered the stage" : "today"}.
+        {preview.corrections_estimate ? ` (estimate ${preview.corrections_estimate})` : ""}. The planned dates stay as approved — the PM sees the new TAT on the Planning page and applies it with Adjust Planning.
       </p>
       {n == null ? (
         <p role="alert" className="mt-2 text-sm text-red-600">Enter the number of corrections.</p>
@@ -442,7 +442,7 @@ export function CorrectionsReplan({ taskId, preview, value, onChange, current = 
           <p className="mt-2 text-sm font-semibold text-text" data-testid="corrections-how">{r.how}</p>
           <table className="mt-1.5 w-full text-xs">
             <thead>
-              <tr className="text-left text-muted"><th className="py-1 font-semibold">Stage</th><th className="font-semibold">Days</th><th className="font-semibold">Planned due</th><th className="font-semibold">New due</th></tr>
+              <tr className="text-left text-muted"><th className="py-1 font-semibold">Stage</th><th className="font-semibold">Days</th><th className="font-semibold">Planned due</th><th className="font-semibold">Due with new TAT</th></tr>
             </thead>
             <tbody>
               {r.stages.map((s) => (
@@ -456,7 +456,7 @@ export function CorrectionsReplan({ taskId, preview, value, onChange, current = 
             </tbody>
           </table>
           {shift != null && shift !== 0 && (
-            <p className="mt-1.5 text-sm text-text">Chapter finishes <b>{Math.abs(shift)} day{Math.abs(shift) > 1 ? "s" : ""} {shift > 0 ? "later" : "earlier"}</b>.</p>
+            <p className="mt-1.5 text-sm text-text">With the new TAT the chapter would finish <b>{Math.abs(shift)} day{Math.abs(shift) > 1 ? "s" : ""} {shift > 0 ? "later" : "earlier"}</b> (if the PM applies it).</p>
           )}
         </>
       )}
@@ -480,11 +480,11 @@ export function ChangeCorrectionsModal({ item, count, estimate, onConfirm, onClo
       onClose={onClose}
       size="xl"
       title={`Corrections for “${chapterOf(item)}” in ${item.stage_name}`}
-      description="Re-plan this chapter's remaining stages"
+      description="Save the count — the PM applies the new TAT on the Planning page"
       footer={
         <div className="flex w-full justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button disabled={!ok} onClick={() => onConfirm(Number(value))}>Save &amp; re-plan</Button>
+          <Button disabled={!ok} onClick={() => onConfirm(Number(value))}>Save count</Button>
         </div>
       }
     >
@@ -513,7 +513,7 @@ export function MoveNextModal({ item, onConfirm, onClose }: { item: WorkspaceIte
           {!final && <span className="mr-auto text-xs text-muted">This sends an email and can&apos;t be undone.</span>}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button onClick={() => onConfirm(needsCount ? Number(countValue) : undefined)} disabled={preview.isLoading || (needsCount && !countOk)}>
-            {final ? "Mark complete" : needsCount ? "Move & re-plan" : "Move and notify"}
+            {final ? "Mark complete" : "Move and notify"}
           </Button>
         </div>
       }

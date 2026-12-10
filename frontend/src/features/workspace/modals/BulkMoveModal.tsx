@@ -49,7 +49,7 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
     staleTime: 0,
   });
 
-  // Next stage a Corrections stage? One count per chapter (re-plans that chapter's remaining stages).
+  // Next stage a Corrections stage? One count per chapter (saved; the PM applies the new TAT in Planning).
   const firstId = go[0]?.id;
   const corrInfo = useQuery({
     queryKey: ["workspace-move-preview", firstId],
@@ -174,7 +174,7 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
           {sendEmail && config.isSuccess && validTo.length === 0 && <span className="mr-auto text-xs text-amber-700">No “To” address yet</span>}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button disabled={!n || (sendEmail && config.isLoading) || corrInfo.isLoading || !countsOk} onClick={submit}>
-            {needsCount ? "Move & re-plan" : `Move ${n} chapter${n === 1 ? "" : "s"}`}
+            {`Move ${n} chapter${n === 1 ? "" : "s"}`}
           </Button>
         </div>
       }
@@ -213,8 +213,8 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
         </div>
         {needsCount && (
           <p className="rounded-lg bg-orange-50 px-3 py-2 text-xs text-orange-900 dark:bg-orange-950/30 dark:text-orange-200" data-testid="bulk-corrections-note">
-            {corrInfo.data?.next_stage} is planned on the number of corrections. Enter each chapter&apos;s count — its remaining stages are re-planned from today;
-            other chapters keep their dates.
+            {corrInfo.data?.next_stage} is planned on the number of corrections. Enter each chapter&apos;s count — the planned dates stay as approved;
+            the PM sees the new TAT on the Planning page and applies it with Adjust Planning.
           </p>
         )}
         {skip.length > 0 && (

@@ -701,6 +701,8 @@ def transition_stage(db: Session, *, project: str, chapters: str, from_stage: st
     """
     if from_stage == to_stage:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="from_stage and to_stage are the same.")
+    from app.services import chapter_hold
+    chapter_hold.ensure_movable(db, project, chapters)   # chapter / whole project on hold: 409
     require_stage(db, to_stage)
     when = parse_client_dt(dt) or utc_now()
     from_detail = get_detail(db, project, chapters, from_stage)
@@ -732,18 +734,8 @@ def transition_stage(db: Session, *, project: str, chapters: str, from_stage: st
         custody.record_event(from_detail, "move_next" if before == custody.APPROVED else "legacy_transition", actor,
                              from_status=before, to_status=custody.TRANSITIONED, extra={"to_stage": to_stage}, at=when)
 
-        if from_detail.delay_days and from_detail.delay_days > 0:
-            rows = workflow_rows(db, from_detail.workflow)
-            later = [to_stage] + downstream_stages(rows, to_stage) if to_stage in rows else []
-            if later:
-                shift = timedelta(days=from_detail.delay_days)
-                for sd in db.execute(select(StageDetail).where(
-                        StageDetail.project == project, StageDetail.chapters == chapters,
-                        StageDetail.stage_name.in_(later))).scalars().all():
-                    if sd.planned_start_date:
-                        sd.planned_start_date += shift
-                    if sd.planned_end_date:
-                        sd.planned_end_date += shift
+        # Once approved, a delay stays a delay: later stages keep their planned dates (only the PM's
+        # Adjust Planning / a hold resume re-plans). The delay is recorded above and in delayed_stages.
 
         info = chapter_info(db, project, chapters)
         if info:

@@ -1,4 +1,4 @@
-"""Corrections count on the move into a Corrections stage and re-planning only this chapter's remaining stages."""
+"""Corrections count on the move into a Corrections stage: saved and previewed; the approved dates stay."""
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -63,10 +63,13 @@ def test_move_without_count_is_422(corr_world, as_user):
     assert db.get(StageDetail, corr_world["task"].id).custody_status == "unassigned"   # nothing moved
 
 
-def test_replan_preview_then_move_replans_only_this_chapter(corr_world, as_user, mails):
+def test_replan_preview_then_move_keeps_the_approved_dates(corr_world, as_user, mails):
+    """A delay stays a delay: the count is saved and shown as a suggestion; no planned date changes."""
     db, t = corr_world["db"], corr_world["task"].id
     lead = as_user(corr_world["lead"])
     other_due = db.get(StageDetail, corr_world["other"].id).planned_end_date
+    before = {sid: (db.get(StageDetail, sid).planned_start_date, db.get(StageDetail, sid).planned_end_date)
+              for sid in (corr_world["ts"].id, corr_world["qc"].id)}
 
     r = lead.get(f"/api/v2/workspace/tasks/{t}/move-next/replan", params={"corrections": 600})
     assert r.status_code == 200, r.text
@@ -82,17 +85,14 @@ def test_replan_preview_then_move_replans_only_this_chapter(corr_world, as_user,
     info = db.query(ChapterInfo).filter_by(project="P1", chapters="Ch01").one()
     assert info.tat_counts["corrections"]["Typesetting"] == 600
     ts = db.get(StageDetail, corr_world["ts"].id)
-    qc = db.get(StageDetail, corr_world["qc"].id)
-    from app.domains.workflow.stage_service import local_date
-    assert local_date(ts.planned_end_date).isoformat() == pv["stages"][0]["due"]
-    assert local_date(qc.planned_start_date).isoformat() == pv["stages"][1]["start"]
-    assert local_date(qc.planned_end_date).isoformat() == pv["stages"][1]["due"]
-    assert local_date(qc.planned_start_date) > local_date(ts.planned_end_date)
-    # other chapter untouched
+    # planned dates unchanged (this chapter and the other one)
+    for sid, (ps, pe) in before.items():
+        row = db.get(StageDetail, sid)
+        assert (row.planned_start_date, row.planned_end_date) == (ps, pe)
     assert db.get(StageDetail, corr_world["other"].id).planned_end_date == other_due
-    # history + email
-    assert any(e.get("action") == "replanned" for e in (ts.history or []))
-    assert mails and "Re-planned" in mails[0]["text_body"]
+    # history + email say the count was entered and the dates were not changed
+    assert any(e.get("action") == "corrections_entered" for e in (ts.history or []))
+    assert mails and "Corrections entered" in mails[0]["text_body"] and "not changed" in mails[0]["text_body"]
 
 
 def test_change_count_on_chapter_page(corr_world, as_user):

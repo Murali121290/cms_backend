@@ -167,10 +167,29 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
         const savedBookmap = res?.bookmap
         const uploaded = res?.art_uploaded ?? {}
         if (isMounted) setArtUploaded(uploaded)
+
+        // Project chapters: used to start a new book map and to fill CE Pages
+        let projectChapters: Chapter[] = []
+        try {
+          projectChapters = await chaptersApi.getByProject(project.project_code || '')
+        } catch {
+          projectChapters = []
+        }
+        // CE Pages as the Planning page shows them (words ÷ 250), keyed "01", "02"…
+        const cePages: Record<string, number> = {}
+        for (const c of projectChapters || []) {
+          const k = chapterKey(c.chapters)
+          if (k && c.word_count != null) cePages[k] = Math.floor(c.word_count / 250)
+        }
+
         // Once the Art team has uploaded the finished art, the Book Map's art count follows the uploaded files.
-        const withArt = <T extends { component: string }>(list: T[]): T[] => list.map(it => {
-          const n = uploaded[chapterKey(it.component)]
-          return n != null ? { ...it, art_count: n } : it
+        // An empty CE Pages cell shows the chapter's CE pages; a value typed in the Book Map is kept.
+        const withArt = <T extends { component: string; ce_pages?: number | '' }>(list: T[]): T[] => list.map(it => {
+          const k = chapterKey(it.component)
+          const n = uploaded[k]
+          let next = n != null ? { ...it, art_count: n } : it
+          if ((next.ce_pages == null || next.ce_pages === '') && cePages[k] != null) next = { ...next, ce_pages: cePages[k] }
+          return next
         })
 
         if (savedBookmap && Array.isArray(savedBookmap.items) && savedBookmap.items.length > 0) {
@@ -189,14 +208,7 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
           return
         }
 
-        // Initialize from chapters
-        let projectChapters: Chapter[] = []
-        try {
-          projectChapters = await chaptersApi.getByProject(project.project_code || '')
-        } catch {
-          projectChapters = []
-        }
-
+        // Initialize from chapters (loaded above)
         // Filter only manuscript chapters — exclude Art, Design, and CE support
         const validChapters = (projectChapters || []).filter(c => isManuscriptChapter(c.chapters))
 

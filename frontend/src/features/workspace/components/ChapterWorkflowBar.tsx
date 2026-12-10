@@ -286,7 +286,7 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
           estimate={task.corrections.estimate}
           onClose={() => setDialog(null)}
           onConfirm={(n) =>
-            void run(`${chapterOf(item)}: ${n} corrections — remaining stages re-planned.`, async (it) => {
+            void run(`${chapterOf(item)}: ${n} corrections saved — the PM applies the new TAT in Planning.`, async (it) => {
               await workspaceApi.changeCorrections(it.id, n);
               return it;
             })

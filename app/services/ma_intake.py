@@ -36,8 +36,12 @@ def parse_ma_due(ma_due_str: Optional[str], sla_days: int = 2) -> datetime:
                 return datetime.combine(d, time.min, tzinfo=timezone.utc)
             except ValueError:
                 pass
+    # No date given: the MA TAT in working days (start day = day 1, same calendar as the Planning page)
+    from app.domains.workflow import stage_service
+    from app.services import tat_replan
     days = max(1, int(sla_days or 2))
-    return datetime.now(timezone.utc) + timedelta(days=days)
+    due_day = tat_replan.due_after(stage_service.today_local(), days, tat_replan.load_calendar())
+    return tat_replan.at_local(due_day)
 
 
 def get_ma_stage(db: Session) -> Optional[StageMaster]:

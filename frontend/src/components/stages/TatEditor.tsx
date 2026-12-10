@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import {
-  TAT_KINDS, TAT_KIND_LABEL, fmtN, stageDays, tatSummary,
+  DEFAULT_WEEK_TOLERANCE_PCT, TAT_KINDS, TAT_KIND_LABEL, fmtN, stageDays, tatSummary,
   type TatCount, type TatKind, type TatRule,
 } from '@/utils/tat'
 
@@ -39,6 +39,7 @@ function switchKind(rule: TatRule, kind: TatKind): TatRule {
   if (kind === 'pages_per_day' || kind === 'pages_per_week') {
     next.basis = rule.basis ?? 'ms_pages'
     if (rule.kind === 'pages_per_day' || rule.kind === 'pages_per_week') next.levels = rule.levels
+    if (kind === 'pages_per_week' && rule.week_tolerance_pct != null) next.week_tolerance_pct = rule.week_tolerance_pct
     next.fallback_days = rule.kind === 'days' ? rule.levels : rule.fallback_days
   }
   if (kind === 'counts_per_day') {
@@ -169,7 +170,14 @@ export function TatRuleEditor({ value, onChange, compact }: EditorProps) {
               <option value="proof_pages">Proof pages</option>
             </select>
           </label>
-          <div />
+          {rule.kind === 'pages_per_week' ? (
+            <label className="text-xs text-text">Allowed over %{' '}
+              <span className="text-muted font-normal">(weekly groups of around the rate, e.g. 10% → up to 165 of 150)</span>
+              <input type="number" min="0" max="100" aria-label="Allowed over %" className={`${INPUT} mt-1`}
+                value={rule.week_tolerance_pct ?? ''} placeholder={String(DEFAULT_WEEK_TOLERANCE_PCT)}
+                onChange={e => set({ week_tolerance_pct: toNum(e.target.value) ?? undefined })} />
+            </label>
+          ) : <div />}
         </div>
       )}
       {(isPages || rule.kind === 'counts_per_day') && !compact && (

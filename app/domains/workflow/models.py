@@ -164,6 +164,29 @@ class StageDetail(Base):
     updated_at            = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
+class ChapterHold(Base):
+    """A hold on one chapter (scope "chapter") or on a whole project (scope "project", chapters NULL).
+
+    Open while resolved_at is NULL. Holding never changes planned dates; resuming re-plans the not-completed
+    stages (only that chapter, or every chapter of the project). Kept as history (alembic 0093).
+    """
+    __tablename__ = "chapter_holds"
+
+    id              = Column(Integer, primary_key=True, autoincrement=True)
+    scope           = Column(String(10),  nullable=False, default="chapter")
+    project         = Column(String(200), nullable=False, index=True)
+    chapters        = Column(String(100), nullable=True)
+    stage_name      = Column(String(255), nullable=True)   # stage the chapter was in when held
+    reason          = Column(Text,        nullable=False)
+    prev_status     = Column(String(50),  nullable=True)   # chapter / project status before the hold
+    held_by         = Column(String(150), nullable=True)
+    held_at         = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    resolved_by     = Column(String(150), nullable=True)
+    resolved_at     = Column(DateTime(timezone=True), nullable=True)
+    resume_date     = Column(DateTime(timezone=True), nullable=True)
+    resolution_note = Column(Text,        nullable=True)
+
+
 class WorkflowMaster(Base):
     __tablename__ = "workflow_master"
 

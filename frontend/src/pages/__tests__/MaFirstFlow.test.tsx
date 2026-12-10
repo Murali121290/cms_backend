@@ -66,6 +66,7 @@ vi.mock('@/api/chapters', () => ({
     createManuscriptChaptersFromZip: vi.fn(),
     createArtChaptersFromZip: vi.fn(),
     createWeeklyBatch: vi.fn(),
+    holds: vi.fn(() => Promise.resolve({ project_hold: null, chapter_holds: [], history: [] })),
   },
 }))
 vi.mock('@/api/stageDetails', () => ({

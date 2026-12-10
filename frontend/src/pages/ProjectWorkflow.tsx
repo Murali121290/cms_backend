@@ -6,8 +6,11 @@ import {
   ArrowLeft, ChevronRight,
   Calendar, Clock, Zap, BookOpen, AlertCircle, CheckCircle2, AlertTriangle,
   RotateCcw, Layers, User, BookMarked, Info, Edit2, Plus, Bookmark, Search, Trash2,
-  Download, Upload, Mail, FolderOpen, Lock
+  Download, Upload, Mail, FolderOpen, Lock, PauseCircle, PlayCircle
 } from 'lucide-react'
+import {
+  HoldChip, ProjectHoldBanner, HoldChaptersDialog, HoldProjectDialog,
+} from '@/components/hold/HoldDialogs'
 import { ViewSwitcher } from '@/components/ui/ViewSwitcher'
 import { IntakePanel } from '@/components/intake/IntakePanel'
 import { PathLine } from '@/components/intake/PathLine'
@@ -19,7 +22,7 @@ import { inputsApi, type MaBatchSummary } from '@/api/inputs'
 import { projectsApi } from '@/api/projects'
 import type { Project } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
-import type { Chapter } from '@/api/chapters'
+import type { Chapter, HoldInfo, ProjectHolds } from '@/api/chapters'
 import { workflowsApi } from '@/api/workflows'
 import type { WorkflowStage } from '@/api/workflows'
 import { usersApi } from '@/api/users'
@@ -657,9 +660,15 @@ interface ChapterCardProps {
   weeklyCounts?: { input: number; edited: number }
   onUploadEdited?: (chapter: Chapter) => void
   onDispatch?: (chapter: Chapter) => void
+  /** Open chapter hold (files missing), if any. */
+  hold?: HoldInfo
+  onHold?: (chapter: Chapter) => void
+  onResume?: (chapter: Chapter) => void
+  /** On hold and the viewer isn't the PM / Admin: the card can't be opened or changed. */
+  frozen?: boolean
 }
 
-function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove, stageOwnerName, isWeeklyProject, weeklyCounts, onUploadEdited, onDispatch }: ChapterCardProps) {
+function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove, stageOwnerName, isWeeklyProject, weeklyCounts, onUploadEdited, onDispatch, hold, onHold, onResume, frozen }: ChapterCardProps) {
   const [updating, setUpdating] = useState(false)
 
   const status = statusMeta(chapter.status, chapter.workflow)
@@ -725,7 +734,11 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
   }
 
   return (
-    <div className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md ${cardBorderCls(chapter, plannedDueDates)} ${selected ? 'ring-2 ring-primary' : ''}`}>
+    <div
+      className={`bg-card rounded-xl border border-border shadow-sm flex flex-col transition-shadow hover:shadow-md ${cardBorderCls(chapter, plannedDueDates)} ${selected ? 'ring-2 ring-primary' : ''} ${frozen ? 'pointer-events-none select-none grayscale opacity-60' : ''}`}
+      aria-disabled={frozen || undefined}
+      title={frozen ? 'On hold — frozen until the PM resumes it' : undefined}
+    >
 
       {/* Header */}
       <div className="px-4 pt-3.5 pb-2.5">
@@ -763,6 +776,17 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
                 <CustodyBadge status={task.item.custody_status} direct={task.item.direct_move} />
               ) : (
                 <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${status.cls}`}>{status.label}</span>
+              )}
+              {!hold && onHold && (
+                <button
+                  type="button"
+                  onClick={e => { e.stopPropagation(); onHold(chapter) }}
+                  title="Put on hold (files missing)"
+                  aria-label={`Put ${chapter.chapters} on hold`}
+                  className="p-1 rounded text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                >
+                  <PauseCircle size={13} />
+                </button>
               )}
               {canDelete && onDelete && (
                 <button
@@ -802,6 +826,21 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
           </div>
         </div>
       </div>
+
+      {hold && (
+        <div className="px-4 pb-2 flex items-center justify-between gap-2">
+          <HoldChip hold={hold} />
+          {onResume && (
+            <button
+              type="button"
+              onClick={e => { e.stopPropagation(); onResume(chapter) }}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 shrink-0"
+            >
+              <PlayCircle size={12} /> Resume
+            </button>
+          )}
+        </div>
+      )}
 
       {chapter.input_path && (
         <div className="px-4 pb-2">
@@ -1274,6 +1313,13 @@ export function ProjectWorkflow() {
 
   const [project, setProject] = useState<Project | null>(null)
   const [chapters, setChapters] = useState<Chapter[]>([])
+  // HOLD: open project / chapter holds, and which hold dialog is open.
+  const [holds, setHolds] = useState<ProjectHolds | null>(null)
+  const [holdDialog, setHoldDialog] = useState<
+    | { kind: 'chapters'; chapters: { id: number; label: string; stage?: string | null }[] }
+    | { kind: 'project' }
+    | null
+  >(null)
   const [wfStagesMap, setWfStagesMap] = useState<Record<string, WorkflowStage[]>>({})
   const [stageRolesMap, setStageRolesMap] = useState<Map<string, string[]>>(new Map())
   const [combineConfirmOpen, setCombineConfirmOpen] = useState(false)
@@ -1660,6 +1706,33 @@ export function ProjectWorkflow() {
     }
     void tasksQuery.refetch()
   }, [id, tasksQuery])
+
+  // ── HOLD ──
+  const reloadHolds = useCallback(() => {
+    if (!id) return
+    chaptersApi.holds(id).then(setHolds).catch(() => setHolds(null))
+  }, [id])
+  useEffect(() => { reloadHolds() }, [reloadHolds])
+  const projectHold = holds?.project_hold ?? null
+  const chapterHoldByLabel = useMemo(() => {
+    const m = new Map<string, HoldInfo>()
+    for (const h of holds?.chapter_holds ?? []) if (h.chapters) m.set(h.chapters, h)
+    return m
+  }, [holds])
+  const isProjectPm = !!project && !!viewer?.username &&
+    (project.project_manager === viewer.username || project.hybrid_project_manager === viewer.username)
+  // Only the project's PM and Admin put chapters / the project on hold, resume, and keep file access while held.
+  const canManageHolds = isProjectPm || canAccess(['admin'])
+  const projectFrozenForMe = !!projectHold && !canManageHolds
+  const chapterFrozenForMe = (ch: Chapter) => !canManageHolds && chapterHoldByLabel.has(ch.chapters)
+  const canHoldChapter = (ch: Chapter) => canManageHolds && !projectHold && ch.status !== 'complete'
+  const resumeOnPlanning = (q: string) => navigate(`/projects/${id}/planning?${q}`)
+  const afterHoldChange = useCallback(() => {
+    setHoldDialog(null)
+    setGroupSelected(new Set())
+    reloadHolds()
+    void reloadProjectSnapshot()
+  }, [reloadHolds, reloadProjectSnapshot])
 
   const projectInputBatches = useMemo(
     () => buildProjectInputBatches(maMeta, inputsChapters),
@@ -2386,6 +2459,16 @@ export function ProjectWorkflow() {
                 >
                   <BookMarked size={14} />
                 </button>
+                {canManageHolds && !projectHold && (
+                  <button
+                    onClick={() => setHoldDialog({ kind: 'project' })}
+                    title="Put project on hold"
+                    aria-label="Put project on hold"
+                    className="p-1 rounded text-muted hover:text-slate-700 hover:bg-surface transition-colors"
+                  >
+                    <PauseCircle size={14} />
+                  </button>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-2 sm:gap-3 mt-0.5 truncate text-xs text-muted">
@@ -2466,6 +2549,12 @@ export function ProjectWorkflow() {
         </div>
       </div>
 
+      {projectHold && (
+        <div className="mx-6 mt-4">
+          <ProjectHoldBanner hold={projectHold} onResume={canManageHolds ? () => resumeOnPlanning('resume=project') : undefined} />
+        </div>
+      )}
+
       {/* Inputs · Manuscript → MA (projects created without inputs only) */}
       {projectIntake(project.file_details) && projectIntake(project.file_details)?.manuscript?.state !== 'planned' && (
         <div className="mx-6 mt-4">
@@ -2484,6 +2573,21 @@ export function ProjectWorkflow() {
         </div>
       )}
 
+      {/* Project on hold: everything below is frozen for everyone except the PM and Admin (they keep file access). */}
+      <div
+        className={projectFrozenForMe ? 'relative flex flex-col flex-1 min-h-0' : 'contents'}
+        aria-disabled={projectFrozenForMe || undefined}
+        data-testid={projectFrozenForMe ? 'project-frozen' : undefined}
+      >
+      {projectFrozenForMe && (
+        <div className="absolute inset-0 z-30 flex items-start justify-center pt-24 bg-background/40 cursor-not-allowed">
+          <div className="rounded-xl border border-slate-300 bg-card px-5 py-3 shadow-lg text-center">
+            <div className="text-sm font-semibold text-slate-800 inline-flex items-center gap-1.5"><Lock size={14} /> Project on hold — page frozen</div>
+            <div className="text-xs text-muted mt-0.5">Chapters open again once the PM resumes the project.</div>
+          </div>
+        </div>
+      )}
+      <div className={projectFrozenForMe ? 'pointer-events-none select-none grayscale opacity-60 flex flex-col flex-1' : 'contents'}>
       {/* Track Selection Tabs */}
       <div className="flex border-b border-border bg-card px-6 py-2 gap-4 flex-shrink-0">
         <button
@@ -2702,6 +2806,23 @@ export function ProjectWorkflow() {
               openAction={moveRequest}
             />
           )}
+          {(() => {
+            const picked = groupSelected.size > 0
+              ? filtered.filter(ch => {
+                  const t = taskByChapter.get(ch.id)?.item
+                  return t && groupSelected.has(t.id) && !chapterHoldByLabel.has(ch.chapters) && canHoldChapter(ch)
+                })
+              : []
+            return picked.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setHoldDialog({ kind: 'chapters', chapters: picked.map(c => ({ id: c.id, label: c.chapters, stage: c.stage_name })) })}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 inline-flex items-center gap-1.5 transition-colors"
+              >
+                <PauseCircle size={12} /> Hold ({picked.length})
+              </button>
+            ) : null
+          })()}
 
           {showBatchButtons && activeTab === 'manuscript' && (
             <>
@@ -2936,6 +3057,10 @@ export function ProjectWorkflow() {
                     weeklyCounts={weeklyFileCounts[ch.chapters]}
                     onUploadEdited={chapter => openAddChapter({ label: chapter.chapters, category: 'Misc' })}
                     onDispatch={openDispatchModal}
+                    hold={chapterHoldByLabel.get(ch.chapters)}
+                    onHold={canHoldChapter(ch) ? c => setHoldDialog({ kind: 'chapters', chapters: [{ id: c.id, label: c.chapters, stage: c.stage_name }] }) : undefined}
+                    onResume={canManageHolds && !projectHold ? c => resumeOnPlanning(`resume=chapter&chapter=${c.id}`) : undefined}
+                    frozen={chapterFrozenForMe(ch)}
                     canDelete={canAccess(['admin'])}
                     onDelete={setChapterToDelete} />
                 ))}
@@ -2975,7 +3100,7 @@ export function ProjectWorkflow() {
                   const sm = statusMeta(ch.status, ch.workflow)
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
-                    <div key={ch.id} onClick={() => openChapter(ch)} className={`bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch, plannedDueDates)}`}>
+                    <div key={ch.id} onClick={() => openChapter(ch)} className={`${chapterFrozenForMe(ch) ? 'pointer-events-none select-none grayscale opacity-60 ' : ''}bg-card rounded-xl border border-border shadow-sm hover:shadow-md transition-all flex flex-col gap-1.5 p-3 cursor-pointer ${cardBorderCls(ch, plannedDueDates)}`}>
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-bold text-primary uppercase">{chapterName(ch)}</span>
                         <div className="flex items-center gap-1">
@@ -2994,6 +3119,7 @@ export function ProjectWorkflow() {
                       </div>
                       <p className="text-xs font-medium text-text line-clamp-2 leading-snug">{ch.chapter_title || ch.chapters}</p>
                       {ch.stage_name && <span className="text-[9px] bg-primary/10 text-primary rounded px-1.5 py-0.5 w-fit font-semibold">{ch.stage_name}</span>}
+                      {chapterHoldByLabel.get(ch.chapters) && <HoldChip hold={chapterHoldByLabel.get(ch.chapters)!} compact />}
                       <div className="flex items-center justify-between gap-1 text-[10px] text-muted mt-auto pt-1 border-t border-border">
                         <div className="min-w-0 flex-1">
                           <AssigneeSelect
@@ -3052,7 +3178,7 @@ export function ProjectWorkflow() {
                   const sm = statusMeta(ch.status, ch.workflow)
                   const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                   return (
-                    <div key={ch.id} onClick={() => openChapter(ch)}
+                    <div key={ch.id} onClick={() => { if (!chapterFrozenForMe(ch)) openChapter(ch) }}
                       className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''} ${cardBorderCls(ch, plannedDueDates).replace('border-l-4', 'border-l-[3px]')}`}>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
                         <span className="text-xs font-bold text-primary uppercase min-w-[4.5rem]">{chapterName(ch)}</span>
@@ -3142,7 +3268,7 @@ export function ProjectWorkflow() {
                       const sm = statusMeta(ch.status, ch.workflow)
                       const { due, delayed } = getEffectiveDue(ch, plannedDueDates)
                       return (
-                        <tr key={ch.id} onClick={() => openChapter(ch)} className={`cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''}`}>
+                        <tr key={ch.id} onClick={() => { if (!chapterFrozenForMe(ch)) openChapter(ch) }} className={`cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''}`}>
                           <td className="px-4 py-3 font-bold text-primary text-xs uppercase">
                             <div className="flex items-center gap-1.5">
                               <span>{chapterName(ch)}</span>
@@ -3201,6 +3327,8 @@ export function ProjectWorkflow() {
             )}
           </>
         )}
+      </div>
+      </div>
       </div>
 
       {/* View Info Modal */}
@@ -4175,6 +4303,14 @@ export function ProjectWorkflow() {
             initialTrack={activeTab === 'art' ? 'art' : 'manuscript'}
           />
         </>
+      )}
+
+      {/* HOLD dialogs */}
+      {project && holdDialog?.kind === 'chapters' && (
+        <HoldChaptersDialog projectId={project.id} chapters={holdDialog.chapters} onClose={() => setHoldDialog(null)} onDone={afterHoldChange} />
+      )}
+      {project && holdDialog?.kind === 'project' && (
+        <HoldProjectDialog projectId={project.id} code={project.code || project.project_code || `#${project.id}`} onClose={() => setHoldDialog(null)} onDone={afterHoldChange} />
       )}
 
     </div>

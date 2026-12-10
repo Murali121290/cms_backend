@@ -80,6 +80,12 @@ def normalize_rule(raw: Any) -> Optional[dict]:
     rule: dict[str, Any] = {"kind": kind, "levels": _three(raw.get("levels"))}
     if kind in PAGE_KINDS:
         rule["basis"] = "proof_pages" if raw.get("basis") == "proof_pages" else "ms_pages"
+    if kind == "pages_per_week":
+        tol = _num(raw.get("week_tolerance_pct"))
+        if tol is not None:
+            if tol > 100:
+                raise ValueError("Allowed over % must be between 0 and 100")
+            rule["week_tolerance_pct"] = tol
     if kind in PAGE_KINDS or kind == "counts_per_day":
         fb = _three(raw.get("fallback_days"))
         if any(x is not None for x in fb):
@@ -149,6 +155,45 @@ def _lv(levels: Any, level: int) -> Optional[float]:
     return v
 
 
+WEEK_DAYS = 5  # a TAT week = 5 working days after the start day
+DEFAULT_WEEK_TOLERANCE_PCT = 10
+
+
+def week_count(pages: float, rate: float, tolerance: float = DEFAULT_WEEK_TOLERANCE_PCT / 100.0) -> int:
+    """Weeks for one weekly group: "around" `rate` pages (up to rate × (1 + tolerance)) is 1 week."""
+    if not rate:
+        return 1
+    return max(1, math.ceil(round(pages / (rate * (1 + tolerance)), 6)))
+
+
+def week_tolerance(rule: Optional[dict]) -> float:
+    tol = _num((rule or {}).get("week_tolerance_pct"))
+    return (DEFAULT_WEEK_TOLERANCE_PCT if tol is None else tol) / 100.0
+
+
+def week_groups(pages: list[float], rate: float, tolerance: float = DEFAULT_WEEK_TOLERANCE_PCT / 100.0) -> list[list[int]]:
+    """Pack chapters (in order) into weekly groups of *around* `rate` pages.
+
+    A chapter joins the current group when the total ends closer to `rate` with it than without it and stays
+    within rate × (1 + tolerance); otherwise it starts the next group. A chapter above that limit is a group by
+    itself. Returns the chapter indexes per group. Mirrored in frontend/src/utils/tat.ts weekGroups().
+    """
+    limit = rate * (1 + tolerance)
+    groups: list[list[int]] = []
+    total = 0.0
+    open_group = False
+    for i, p in enumerate(pages):
+        p = p or 0
+        fits = open_group and total + p <= limit + 1e-9 and abs(rate - (total + p)) <= abs(rate - total) + 1e-9
+        if not fits:
+            groups.append([])
+            total = 0.0
+        groups[-1].append(i)
+        total += p
+        open_group = p <= limit
+    return groups
+
+
 def daily_page_norm(rule: Optional[dict], level: int) -> Optional[float]:
     """Pages per working day for the page kinds (pages/week -> rate / 5); None for the others."""
     if not rule or rule.get("kind") not in PAGE_KINDS:
@@ -187,8 +232,11 @@ def stage_days(rule: Optional[dict], level: int, chapter: Optional[dict] = None)
             pages = _num(ch.get("pages"))
         if rate and pages:
             if kind == "pages_per_week":
-                days = max(1, math.ceil(pages * 5 / rate))
-                how = f"{fmt_n(pages)} {pp_label} ÷ {fmt_n(rate)}/week × 5 = {fmt_n(days)} d"
+                # 1 week per `rate` pages, due 5 working days after the start (start day = day 1, so +1)
+                weeks = week_count(pages, rate, week_tolerance(rule))
+                days = WEEK_DAYS * weeks + 1
+                how = (f"{fmt_n(pages)} {pp_label}, {fmt_n(rate)}/week → {weeks} week{'s' if weeks != 1 else ''}"
+                       f" (due {WEEK_DAYS * weeks} working days after start)")
             else:
                 days = max(1, math.ceil(pages / rate))
                 how = f"{fmt_n(pages)} {pp_label} ÷ {fmt_n(rate)}/day = {fmt_n(days)} d"

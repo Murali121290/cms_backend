@@ -3104,6 +3104,180 @@ class ChaptersFromPathRequest(BaseModel):
     note: str | None = None
 
 
+# ── HOLD: a chapter (files missing) or the whole project (all tracks) ─────────
+import datetime as _dt  # noqa: E402  (for the request models below)
+
+class ChapterHoldRequest(BaseModel):
+    chapter_ids: list[int]
+    reason: str
+
+
+class HoldResumeRequest(BaseModel):
+    resume_date: _dt.date | None = None
+    note: str | None = None
+    extend_due: bool = False
+
+
+class ProjectHoldRequest(BaseModel):
+    reason: str
+
+
+def _hold_project_or_404(db: Session, project_id: int, user):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    return viewer, project
+
+
+def _can_hold_chapter(db: Session, viewer, project, info) -> bool:
+    """Only the project's PM (PM-level) or an Admin can hold / resume a chapter."""
+    from app.domains.workflow import access as _access
+    return _access.can_send_inputs(db, viewer, project)
+
+
+def _hold_chapter_or_404(db: Session, project, chapter_id: int):
+    from app.domains.workflow.models import ChapterInfo
+    info = db.query(ChapterInfo).filter(ChapterInfo.id == chapter_id, ChapterInfo.project == project.project_code).first()
+    if not info:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chapter not found in this project.")
+    return info
+
+
+@router.get("/projects/{project_id}/holds")
+def api_v2_project_holds(project_id: int, db: Session = Depends(database.get_db),
+                         user=Depends(get_current_user_from_cookie)):
+    """Open holds (project + chapters) and the hold history of the project."""
+    from app.domains.workflow.models import ChapterHold
+    from app.services import chapter_hold
+    _viewer, project = _hold_project_or_404(db, project_id, user)
+    code = project.project_code
+    rows = db.query(ChapterHold).filter(ChapterHold.project == code).order_by(ChapterHold.id.desc()).all()
+    ph = chapter_hold.open_project_hold(db, code)
+    return {
+        "project_hold": chapter_hold.serialize(ph) if ph else None,
+        "chapter_holds": [chapter_hold.serialize(h) for h in rows if h.scope == "chapter" and h.resolved_at is None],
+        "history": [chapter_hold.serialize(h) for h in rows],
+    }
+
+
+@router.post("/projects/{project_id}/chapters/hold")
+def api_v2_hold_chapters(project_id: int, payload: ChapterHoldRequest, db: Session = Depends(database.get_db),
+                         user=Depends(get_current_user_from_cookie)):
+    """Put chapters on hold until the missing items arrive. Planned dates don't change; moves are blocked."""
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not payload.chapter_ids:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Choose at least one chapter.")
+    infos = [_hold_chapter_or_404(db, project, cid) for cid in payload.chapter_ids]
+    for info in infos:
+        if not _can_hold_chapter(db, viewer, project, info):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail=f"Only the project's PM or an Admin can put {info.chapters} on hold.")
+    held = chapter_hold.hold_chapters(db, project.project_code, infos, payload.reason, viewer.username)
+    db.commit()
+    return {"held": [chapter_hold.serialize(h) for h in held]}
+
+
+@router.post("/projects/{project_id}/chapters/{chapter_id}/resume/preview")
+def api_v2_resume_chapter_preview(project_id: int, chapter_id: int, payload: HoldResumeRequest,
+                                  db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+    """New dates for the held chapter's not-completed stages from the resume date. Nothing is saved."""
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    info = _hold_chapter_or_404(db, project, chapter_id)
+    if not _can_hold_chapter(db, viewer, project, info):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can resume it.")
+    return chapter_hold.resume_chapter_preview(db, project.project_code, info, payload.resume_date)
+
+
+@router.post("/projects/{project_id}/chapters/{chapter_id}/resume")
+def api_v2_resume_chapter(project_id: int, chapter_id: int, payload: HoldResumeRequest,
+                          db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+    """Resume a held chapter: only its not-completed stages are re-planned from the resume date."""
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    info = _hold_chapter_or_404(db, project, chapter_id)
+    if not _can_hold_chapter(db, viewer, project, info):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can resume it.")
+    plan = chapter_hold.resume_chapter(db, project.project_code, info, payload.resume_date, payload.note, viewer.username)
+    db.commit()
+    return plan
+
+
+@router.post("/projects/{project_id}/hold")
+def api_v2_hold_project(project_id: int, payload: ProjectHoldRequest, db: Session = Depends(database.get_db),
+                        user=Depends(get_current_user_from_cookie)):
+    """Put the whole project (Manuscript, Art and Design) on hold. Dates don't change; moves are blocked."""
+    from app.domains.workflow import access as _access
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can put the project on hold.")
+    h = chapter_hold.hold_project(db, project, payload.reason, viewer.username)
+    db.commit()
+    return {"hold": chapter_hold.serialize(h), "status": project.status}
+
+
+@router.post("/projects/{project_id}/resume/preview")
+def api_v2_resume_project_preview(project_id: int, payload: HoldResumeRequest, db: Session = Depends(database.get_db),
+                                  user=Depends(get_current_user_from_cookie)):
+    """What resuming the project would do per track. Nothing is saved."""
+    from app.domains.workflow import access as _access
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can resume the project.")
+    plan = chapter_hold.resume_project_preview(db, project, payload.resume_date, payload.extend_due)
+    plan.pop("rows", None)
+    return plan
+
+
+@router.post("/projects/{project_id}/resume")
+def api_v2_resume_project(project_id: int, payload: HoldResumeRequest, db: Session = Depends(database.get_db),
+                          user=Depends(get_current_user_from_cookie)):
+    """Resume the project: every not-completed stage moves by the held working days."""
+    from app.domains.workflow import access as _access
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can resume the project.")
+    plan = chapter_hold.resume_project(db, project, payload.resume_date, payload.extend_due, payload.note, viewer.username)
+    db.commit()
+    plan.pop("rows", None)
+    return {**plan, "status": project.status}
+
+
+@router.post("/projects/{project_id}/chapters/{chapter_id}/hold/close")
+def api_v2_close_chapter_hold(project_id: int, chapter_id: int, payload: HoldResumeRequest,
+                              db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+    """Resume via the Planning page: the re-plan is already approved there; this closes the hold (no date changes)."""
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    info = _hold_chapter_or_404(db, project, chapter_id)
+    if not _can_hold_chapter(db, viewer, project, info):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can resume it.")
+    hold = chapter_hold.close_chapter_hold(db, project.project_code, info, payload.resume_date, payload.note, viewer.username)
+    db.commit()
+    return {"hold": hold, "status": info.status}
+
+
+@router.post("/projects/{project_id}/hold/close")
+def api_v2_close_project_hold(project_id: int, payload: HoldResumeRequest, db: Session = Depends(database.get_db),
+                              user=Depends(get_current_user_from_cookie)):
+    """Resume via the Planning page: the re-plan is already approved there; this closes the project hold."""
+    from app.domains.workflow import access as _access
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can resume the project.")
+    hold = chapter_hold.close_project_hold(db, project, payload.resume_date, payload.note, viewer.username)
+    db.commit()
+    return {"hold": hold, "status": project.status}
+
+
 @router.post("/projects/{project_id}/chapters/from-path")
 def api_v2_chapters_from_path(
     project_id: int,
@@ -11007,26 +11181,33 @@ def _ensure_workflow_stage_details_for_chapter(
         ).all()
     }
 
+    # Same calendar as the Planning page: working days only (Sundays, 2nd/4th Saturdays and PeopleHub holidays
+    # off), the start day counts as day 1, and the next stage starts the next working day after the previous due.
+    from app.services import tat_replan as _replan
+    _cal = _replan.load_calendar()
+    _local = _stage_service.local_date
+
     created_or_loaded: list[_StageDetail] = []
-    cur_start = base_start
+    cur_day = _replan.ensure_working_day(_local(base_start), _cal)
     total_stages = len(ordered_stages)
     for idx, st_name in enumerate(ordered_stages):
         sla_days = stage_slas.get(st_name, 1)
         is_last = idx == total_stages - 1
+        # first stage keeps the received time when that day is a working day
+        st_start = base_start if idx == 0 and _local(base_start) == cur_day else _replan.at_local(cur_day, 9)
+        cand_end = _replan.at_local(_replan.due_after(cur_day, sla_days, _cal))
         if total_stages == 1:
-            st_end = overall_due or (cur_start + _td(days=sla_days))
-            st_start = min(cur_start, st_end) if overall_due else cur_start
+            st_end = overall_due or cand_end
+            st_start = min(st_start, st_end) if overall_due else st_start
         else:
             if is_last and overall_due is not None:
-                st_end = max(cur_start, overall_due)
+                st_end = max(st_start, overall_due)
             elif overall_due is not None:
-                cand_end = cur_start + _td(days=sla_days)
                 st_end = min(overall_due, cand_end)
-                if st_end < cur_start:
-                    st_end = cur_start
+                if st_end < st_start:
+                    st_end = st_start
             else:
-                st_end = cur_start + _td(days=sla_days)
-            st_start = cur_start
+                st_end = cand_end
 
         sd_row = existing_rows.get(st_name)
         if not sd_row:
@@ -11100,7 +11281,7 @@ def _ensure_workflow_stage_details_for_chapter(
             _record_plan_date_change(sd_row, _before, actor_username, now_utc)
 
         created_or_loaded.append(sd_row)
-        cur_start = st_end
+        cur_day = _replan.next_working_day(_local(st_end), _cal)
 
     db.commit()
     for r in created_or_loaded:

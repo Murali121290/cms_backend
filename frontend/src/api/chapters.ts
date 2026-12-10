@@ -77,6 +77,49 @@ export interface ArtPlanResult {
   email_drafts?: PlanEmailDraft[]
 }
 
+/** A hold on one chapter (scope "chapter") or the whole project (scope "project"). */
+export interface HoldInfo {
+  id: number
+  scope: 'chapter' | 'project'
+  project: string
+  chapters: string | null
+  stage_name: string | null
+  reason: string
+  held_by: string | null
+  held_at: string | null
+  resolved_by: string | null
+  resolved_at: string | null
+  resume_date: string | null
+  resolution_note: string | null
+}
+
+export interface ProjectHolds {
+  project_hold: HoldInfo | null
+  chapter_holds: HoldInfo[]
+  history: HoldInfo[]
+}
+
+export interface ChapterResumePlan {
+  hold: HoldInfo
+  resume_date: string
+  held_days: number
+  stages: { stage_name: string; days: number; old_start: string | null; old_due: string | null; start: string; due: string }[]
+  finish: string | null
+  project_due: string | null
+  exceeds_project_due: boolean
+}
+
+export interface ProjectResumePlan {
+  hold: HoldInfo
+  resume_date: string
+  held_days: number
+  tracks: { track: string; chapters: number; stages: number; last_due_before: string | null; last_due_after: string | null }[]
+  project_due: string | null
+  project_due_after: string | null
+  exceeds_project_due: boolean
+  chapters_on_own_hold: string[]
+}
+
 export const chaptersApi = {
   list: () =>
     api.get<Chapter[]>('/chapters/').then(r => r.data),
@@ -160,6 +203,36 @@ export const chaptersApi = {
   },
 
   /** New Art chapters (chapter · art count · path) or a Design item whose files are at a path — pending planning. */
+  // ── HOLD (chapter / whole project) ──
+  holds: (projectId: number) =>
+    api.get<ProjectHolds>(`/projects/${projectId}/holds`).then(r => r.data),
+
+  holdChapters: (projectId: number, chapterIds: number[], reason: string) =>
+    api.post<{ held: HoldInfo[] }>(`/projects/${projectId}/chapters/hold`, { chapter_ids: chapterIds, reason }).then(r => r.data),
+
+  resumeChapterPreview: (projectId: number, chapterId: number, resumeDate: string) =>
+    api.post<ChapterResumePlan>(`/projects/${projectId}/chapters/${chapterId}/resume/preview`, { resume_date: resumeDate }).then(r => r.data),
+
+  resumeChapter: (projectId: number, chapterId: number, resumeDate: string, note?: string) =>
+    api.post<ChapterResumePlan>(`/projects/${projectId}/chapters/${chapterId}/resume`, { resume_date: resumeDate, note }).then(r => r.data),
+
+  holdProject: (projectId: number, reason: string) =>
+    api.post<{ hold: HoldInfo; status: string }>(`/projects/${projectId}/hold`, { reason }).then(r => r.data),
+
+  resumeProjectPreview: (projectId: number, resumeDate: string, extendDue: boolean) =>
+    api.post<ProjectResumePlan>(`/projects/${projectId}/resume/preview`, { resume_date: resumeDate, extend_due: extendDue }).then(r => r.data),
+
+  resumeProject: (projectId: number, resumeDate: string, extendDue: boolean, note?: string) =>
+    api.post<ProjectResumePlan & { status: string }>(`/projects/${projectId}/resume`, { resume_date: resumeDate, extend_due: extendDue, note }).then(r => r.data),
+
+  /** Resume via the Planning page: after the re-plan is approved there, close the chapter hold (no date changes). */
+  closeChapterHold: (projectId: number, chapterId: number, resumeDate: string, note?: string) =>
+    api.post<{ hold: HoldInfo; status: string }>(`/projects/${projectId}/chapters/${chapterId}/hold/close`, { resume_date: resumeDate, note }).then(r => r.data),
+
+  /** Resume via the Planning page: after the re-plan is approved there, close the project hold. */
+  closeProjectHold: (projectId: number, resumeDate: string, note?: string) =>
+    api.post<{ hold: HoldInfo; status: string }>(`/projects/${projectId}/hold/close`, { resume_date: resumeDate, note }).then(r => r.data),
+
   createFromPath: (
     projectId: number,
     payload: {

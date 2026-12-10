@@ -84,6 +84,30 @@ def due_after(start: date, days: int, cal: Optional[dict] = None) -> date:
     return d
 
 
+def add_working_days(d: date, n: int, cal: Optional[dict] = None) -> date:
+    """n working days after `d` (the day itself not counted)."""
+    d = ensure_working_day(d, cal)
+    for _ in range(max(0, n)):
+        d = next_working_day(d, cal)
+    return d
+
+
+def working_days_between(a: date, b: date, cal: Optional[dict] = None) -> int:
+    """Working days from `a` (included) up to `b` (excluded)."""
+    n, d = 0, a
+    while d < b:
+        if not is_day_off(d, cal):
+            n += 1
+        d += timedelta(days=1)
+    return n
+
+
+def at_local(day: date, hour: int = 18) -> datetime:
+    """The local day at `hour`:00 as a UTC datetime."""
+    tz = stage_service.get_app_timezone()
+    return datetime.combine(day, time(hour, 0), tzinfo=tz).astimezone(stage_service.utc_now().tzinfo)
+
+
 def _at_local(day: date, ref: Optional[datetime]) -> datetime:
     """The day as a UTC datetime, keeping the existing row's local time of day (else 18:00 local)."""
     tz = stage_service.get_app_timezone()
@@ -235,10 +259,34 @@ def apply_replan(db: Session, *, project: str, chapters: str, workflow: Optional
     return plan
 
 
+def suggest_count(db: Session, *, project: str, chapters: str, workflow: Optional[str], stage_name: str,
+                  corrections: int, actor: Optional[str], start: Optional[date] = None) -> dict:
+    """Save the count only; the planned dates stay as approved (a delay stays a delay).
+
+    Returns what re-planning *would* give, so the PM sees it as a "TAT now Nd" suggestion on the Planning page
+    and applies it with Adjust Planning + re-approve. No commit.
+    """
+    save_count(db, project=project, chapters=chapters, stage_name=stage_name, corrections=corrections)
+    plan = replan_preview(db, project=project, chapters=chapters, workflow=workflow, from_stage=stage_name,
+                          corrections=corrections, start=start)
+    plan["applied"] = False
+    msg = f"{stage_name}: {corrections} corrections → TAT {plan['days']} day(s); planned dates unchanged"
+    plan["message"] = msg
+    first = stage_service.get_detail(db, project, chapters, stage_name)
+    if first is not None:
+        from app.domains.workflow import custody
+        custody.record_event(first, "corrections_entered", actor, to_status=first.custody_status,
+                             extra={"corrections": corrections, "days": plan["days"], "message": msg})
+    return plan
+
+
 def replan_table_text(plan: dict) -> str:
-    """Plain-text 'Re-planned' block for the move email."""
+    """Plain-text block for the move email: the re-plan, or (not applied) the PM's suggestion."""
     if not plan or not plan.get("stages"):
         return ""
+    if plan.get("applied") is False:
+        return (f"\nCorrections entered ({plan.get('message') or ''}).\n"
+                "The planned dates are not changed; the PM can apply the new TAT with Adjust Planning.\n")
     lines = [f"\nRe-planned ({plan.get('message') or ''}):"]
     for s in plan["stages"]:
         old = s.get("old_due") or "—"

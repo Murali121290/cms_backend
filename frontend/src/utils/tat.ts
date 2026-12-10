@@ -21,6 +21,8 @@ export interface TatRule {
   counts?: TatCount[]
   extra_days?: number
   min_days?: number
+  /** pages_per_week: how far a weekly group may go over the rate, in % (default 10). */
+  week_tolerance_pct?: number
 }
 
 /** What a chapter brings to the formula. */
@@ -129,6 +131,46 @@ export function dailyPageNorm(rule: TatRule | null | undefined, level: number): 
   return rule.kind === 'pages_per_week' ? rate / 5 : rate
 }
 
+/** A TAT week = 5 working days after the start day. */
+export const WEEK_DAYS = 5
+export const DEFAULT_WEEK_TOLERANCE_PCT = 10
+
+/** Allowed over the weekly rate, as a fraction (rule.week_tolerance_pct, default 10%). */
+export function weekTolerance(rule: TatRule | null | undefined): number {
+  const t = num(rule?.week_tolerance_pct)
+  return (t == null ? DEFAULT_WEEK_TOLERANCE_PCT : t) / 100
+}
+
+/** Weeks for one weekly group: "around" `rate` pages (up to rate × (1 + tolerance)) is 1 week. */
+export function weekCount(pages: number, rate: number, tolerance = DEFAULT_WEEK_TOLERANCE_PCT / 100): number {
+  if (!rate) return 1
+  return Math.max(1, ceil6(pages / (rate * (1 + tolerance))))
+}
+
+/**
+ * Pack chapters (in order) into weekly groups of *around* `rate` pages — same as tat.py week_groups().
+ * A chapter joins the current group when the total ends closer to `rate` with it than without it and stays
+ * within rate × (1 + tolerance); otherwise it starts the next group. Returns chapter indexes per group.
+ */
+export function weekGroups(pages: number[], rate: number, tolerance = DEFAULT_WEEK_TOLERANCE_PCT / 100): number[][] {
+  const limit = rate * (1 + tolerance)
+  const groups: number[][] = []
+  let total = 0
+  let open = false
+  pages.forEach((raw, i) => {
+    const p = raw || 0
+    const fits = open && total + p <= limit + 1e-9 && Math.abs(rate - (total + p)) <= Math.abs(rate - total) + 1e-9
+    if (!fits) {
+      groups.push([])
+      total = 0
+    }
+    groups[groups.length - 1].push(i)
+    total += p
+    open = p <= limit
+  })
+  return groups
+}
+
 const daysWord = (d: number) => (d === 0 ? 'Same day' : `${fmtN(d)} day${d === 1 ? '' : 's'}`)
 const ceil6 = (x: number) => Math.ceil(Math.round(x * 1e6) / 1e6)
 
@@ -149,8 +191,10 @@ export function stageDays(rule: TatRule | null | undefined, level: number, chapt
     if (pages == null) pages = num(chapter.pages)
     if (rate && pages) {
       if (rule.kind === 'pages_per_week') {
-        days = Math.max(1, Math.ceil((pages * 5) / rate))
-        how = `${fmtN(pages)} ${ppLabel} ÷ ${fmtN(rate)}/week × 5 = ${fmtN(days)} d`
+        // 1 week per "around" `rate` pages, due 5 working days after the start (start day = day 1, so +1)
+        const weeks = weekCount(pages, rate, weekTolerance(rule))
+        days = WEEK_DAYS * weeks + 1
+        how = `${fmtN(pages)} ${ppLabel}, ${fmtN(rate)}/week → ${weeks} week${weeks !== 1 ? 's' : ''} (due ${WEEK_DAYS * weeks} working days after start)`
       } else {
         days = Math.max(1, Math.ceil(pages / rate))
         how = `${fmtN(pages)} ${ppLabel} ÷ ${fmtN(rate)}/day = ${fmtN(days)} d`
