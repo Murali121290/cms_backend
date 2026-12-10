@@ -99,6 +99,44 @@ export function BodInternalJobPage() {
   const [reopenFiles, setReopenFiles] = useState<File[]>([])
   const [isSubmittingReopen, setIsSubmittingReopen] = useState(false)
 
+  // Suspend Modal State
+  const [showSuspendModal, setShowSuspendModal] = useState(false)
+  const [suspendReason, setSuspendReason] = useState('')
+  const [isSuspending, setIsSuspending] = useState(false)
+
+  const handleRevokeSuspend = async () => {
+    setIsSuspending(true)
+    try {
+      await api.post(`/bod/jobs/${job.id}/revoke-suspend`)
+      toast.success('Suspension revoked — job is back to Job Analysis')
+      navigate('/bod/internal')
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to revoke suspension'))
+    } finally {
+      setIsSuspending(false)
+    }
+  }
+
+  const handleConfirmSuspend = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!suspendReason.trim()) {
+      toast.error('Please enter a reason for suspending this job')
+      return
+    }
+    setIsSuspending(true)
+    try {
+      await api.post(`/bod/jobs/${job.id}/suspend`, { reason: suspendReason.trim() })
+      toast.success('Job marked as Suspended')
+      setShowSuspendModal(false)
+      setSuspendReason('')
+      navigate('/bod/internal')
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to suspend job'))
+    } finally {
+      setIsSuspending(false)
+    }
+  }
+
   // Hold / Support Modal State
   const [showHoldSupportModal, setShowHoldSupportModal] = useState(false)
   const [holdSupportType, setHoldSupportType] = useState<'Hold' | 'Support' | 'Active'>('Hold')
@@ -892,6 +930,7 @@ export function BodInternalJobPage() {
               variant="outline"
               size="sm"
               onClick={openHoldSupportModal}
+              disabled={job.status === 'Suspended'}
               className={`h-9 px-3.5 font-semibold ${job.status === 'Hold' || job.status === 'Support'
                 ? "border-emerald-500/50 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
                 : "border-border text-text hover:bg-accent"
@@ -923,25 +962,61 @@ export function BodInternalJobPage() {
             <button
               type="button"
               onClick={() => setShowQueriesModal(true)}
-              title="View and resolve the auto queries"
-              className="h-9 px-3.5 text-xs font-semibold rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap"
+              disabled={job.status === 'Suspended'}
+              title={job.status === 'Suspended' ? 'Revoke suspension first' : 'View and resolve the auto queries'}
+              className="h-9 px-3.5 text-xs font-semibold rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Preflight · {summaryCounts.hold} on Hold
             </button>
           )}
 
-          {!isCompleted && job.current_stage_name === 'Job Analysis' && (
+          {!isCompleted && job.status === 'Suspended' && (
             <Button
-              variant="primary"
+              variant="outline"
               size="sm"
-              onClick={proceedToProduction}
-              disabled={isAdvancing || openAutoQueryCount > 0}
-              title={openAutoQueryCount > 0 ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first` : undefined}
-              className="h-9 px-3.5 font-semibold"
-              rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
+              onClick={handleRevokeSuspend}
+              disabled={isSuspending}
+              className="h-9 px-3.5 font-semibold border-emerald-500/50 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
             >
-              {isAdvancing ? 'Proceeding...' : 'Proceed to Production'}
+              <RotateCcw size={14} className="mr-1.5" />
+              {isSuspending ? 'Revoking...' : 'Revoke Suspension'}
             </Button>
+          )}
+
+          {!isCompleted && job.current_stage_name === 'Job Analysis' && (
+            <>
+              {job.status !== 'Suspended' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSuspendReason('')
+                    setShowSuspendModal(true)
+                  }}
+                  className="h-9 px-3.5 font-semibold border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                >
+                  <XCircle size={14} className="mr-1.5" />
+                  Suspended
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={proceedToProduction}
+                disabled={isAdvancing || openAutoQueryCount > 0 || job.status === 'Suspended'}
+                title={
+                  job.status === 'Suspended'
+                    ? 'Job is Suspended and cannot proceed further'
+                    : openAutoQueryCount > 0
+                      ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first`
+                      : undefined
+                }
+                className="h-9 px-3.5 font-semibold"
+                rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
+              >
+                {isAdvancing ? 'Proceeding...' : 'Proceed to Production'}
+              </Button>
+            </>
           )}
 
 
@@ -1184,7 +1259,7 @@ export function BodInternalJobPage() {
 
             <div className="flex items-center gap-2">
               {!isEditingAnalysis ? (
-                <Button size="sm" variant="outline" onClick={startEditingAnalysis} leftIcon={<Edit3 size={13} />}>
+                <Button size="sm" variant="outline" onClick={startEditingAnalysis} disabled={job.status === 'Suspended'} leftIcon={<Edit3 size={13} />}>
                   Edit Analysis
                 </Button>
               ) : (
@@ -1379,7 +1454,7 @@ export function BodInternalJobPage() {
               size="sm"
               variant="outline"
               onClick={handleDownloadSourceZip}
-              disabled={isDownloadingSourceZip}
+              disabled={isDownloadingSourceZip || job.status === 'Suspended'}
               leftIcon={isDownloadingSourceZip ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
               title={`Download PDF & Cover as ${resolveBodJobEisbn(job) || `job_${job.id}`}.zip`}
             >
@@ -1674,6 +1749,28 @@ export function BodInternalJobPage() {
                               <CheckCircle2 size={12} /> Completed: {formatDateTime(event.endTime)}
                             </div>
                           )}
+
+                          {Array.isArray(job.stage_history?.[event.stageName]?.suspensions) &&
+                            job.stage_history[event.stageName].suspensions.map((s: any, sIdx: number) => (
+                              <div
+                                key={sIdx}
+                                className="mt-1.5 rounded border border-rose-500/30 bg-rose-500/5 px-2.5 py-1.5 text-[11px] space-y-0.5"
+                              >
+                                <div className="font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                                  <XCircle size={11} />
+                                  Suspended: {s.reason}
+                                </div>
+                                <div className="text-[10px] text-muted">
+                                  Suspended by <strong className="text-text/90">{s.suspended_by || 'Unknown'}</strong>
+                                  {s.suspended_at ? ` • ${formatDateTime(s.suspended_at)}` : ''}
+                                </div>
+                                {s.revoked_at && (
+                                  <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                                    Revoked by <strong>{s.revoked_by || 'Unknown'}</strong> • {formatDateTime(s.revoked_at)}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
                         </div>
                       </div>
                     </div>
@@ -3243,6 +3340,59 @@ export function BodInternalJobPage() {
                 {isDownloadingSourceZip ? 'Downloading...' : 'Download Anyway'}
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+      {showSuspendModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => !isSuspending && setShowSuspendModal(false)} />
+          <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-md border border-border overflow-hidden">
+            <div className="px-5 py-4 border-b border-border flex justify-between items-center">
+              <h3 className="text-base font-bold text-rose-600 dark:text-rose-400 flex items-center gap-2 m-0">
+                <XCircle size={18} />
+                Suspend Job
+              </h3>
+              <button
+                type="button"
+                onClick={() => !isSuspending && setShowSuspendModal(false)}
+                className="text-muted hover:text-text p-1 rounded-md"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmSuspend} className="p-5 space-y-4">
+              <p className="text-xs text-muted m-0">
+                Suspending this job will stop it from proceeding further. Please provide a reason:
+              </p>
+              <textarea
+                value={suspendReason}
+                onChange={(e) => setSuspendReason(e.target.value)}
+                rows={3}
+                required
+                placeholder="Enter reason for suspending..."
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-text placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-rose-500 focus:border-rose-500"
+              />
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowSuspendModal(false)}
+                  disabled={isSuspending}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={isSuspending || !suspendReason.trim()}
+                  className="bg-rose-600 hover:bg-rose-700 text-white"
+                >
+                  {isSuspending ? 'Suspending...' : 'Confirm Suspend'}
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

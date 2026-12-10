@@ -58,7 +58,7 @@ export function BodInternalPage() {
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('')
-  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
+  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'suspended' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
   const [assigneeFilter, setAssigneeFilter] = useState('all')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list')
@@ -661,8 +661,9 @@ export function BodInternalPage() {
   const addJobCsvOnlyCount = csvPendingItems.length          // CSV row received, no PDF yet
   const addJobTotal = addJobPdfOnlyCount + addJobCsvOnlyCount
 
-  // Job Analysis stage (CSV matched or manually advanced)
-  const analysisAllJobs = activeJobs.filter(j => j.current_stage_name === 'Job Analysis')
+  // Job Analysis stage (CSV matched or manually advanced, excluding Suspended)
+  const analysisAllJobs = activeJobs.filter(j => j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended')
+  const suspendedJobsCount = activeJobs.filter(j => j.status === 'Suspended').length
   const analysisTotal = analysisAllJobs.length
   const analysisTodayJobs = analysisAllJobs.filter(j => isCreatedToday(j.created_at)).length
   const analysisPreviousJobs = analysisAllJobs.filter(j => !isCreatedToday(j.created_at)).length
@@ -895,6 +896,16 @@ export function BodInternalPage() {
       }
     }
 
+    if (job.status === 'Suspended') {
+      return {
+        label: 'Suspended',
+        badgeClass: 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400 font-bold',
+        sublabel: 'Withdrawn',
+        isOverdue: false,
+        isTomorrow: false,
+      }
+    }
+
     if (job.current_stage_name === 'Add job') {
       return {
         label: 'Awaiting CSV',
@@ -1011,12 +1022,14 @@ export function BodInternalPage() {
     } else if (cardFilter === 'add_job_awaiting_pdf') {
       // CSV received, no PDF yet: the table shows only the CSV-only rows
       matchesFilter = false
+    } else if (cardFilter === 'suspended') {
+      matchesFilter = !jobCompleted && j.status === 'Suspended'
     } else if (cardFilter === 'analysis_all' || cardFilter === 'fresh_all' || (cardFilter as any) === 'fresh') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended'
     } else if (cardFilter === 'analysis_today' || cardFilter === 'fresh_today') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && isCreatedToday(j.created_at)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && isCreatedToday(j.created_at)
     } else if (cardFilter === 'analysis_previous' || cardFilter === 'fresh_previous') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && !isCreatedToday(j.created_at)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && !isCreatedToday(j.created_at)
     } else if (cardFilter === 'prod_all') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Production'
     } else if (cardFilter === 'prod_yts') {
@@ -2170,7 +2183,7 @@ export function BodInternalPage() {
               Special Attention & Status
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             {/* 1. Hold */}
             <div
               onClick={() => setCardFilter(cardFilter === 'hold' ? 'all' : 'hold')}
@@ -2231,6 +2244,27 @@ export function BodInternalPage() {
               <div className="text-right">
                 <span className="text-xl font-bold text-[#7C2D12] dark:text-[#FFEDD5] leading-none">{reopenJobsCount}</span>
                 <span className="text-[9px] text-[#C2410C]/80 dark:text-[#FDBA74]/80 block mt-0.5">Active</span>
+              </div>
+            </div>
+
+            {/* 5. Suspended */}
+            <div
+              onClick={() => setCardFilter(cardFilter === 'suspended' ? 'all' : 'suspended')}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'suspended' ? 'border-rose-500/60 ring-2 ring-rose-500/20 bg-rose-500/5' : 'border-border/80 hover:border-rose-500/40'}`}
+              title="Click to view all suspended jobs"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-lg">
+                  <XCircle size={16} />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider block">Suspended</span>
+                  <span className="text-[9px] text-muted">Withdrawn</span>
+                </div>
+              </div>
+              <div className="text-right">
+                <span className="text-xl font-bold text-rose-600 dark:text-rose-400 leading-none">{suspendedJobsCount}</span>
+                <span className="text-[9px] text-rose-500/80 block mt-0.5">Suspended</span>
               </div>
             </div>
           </div>
