@@ -1336,6 +1336,14 @@ def resolve_job_query(
     record["resolution_notes"] = desc
     record["resolved_by"] = full_name
     record["resolved_at"] = now_iso
+    conv = list(record.get("conversation") or [])
+    conv.append({
+        "role": "customer",
+        "message": desc,
+        "by": full_name,
+        "at": now_iso,
+    })
+    record["conversation"] = conv
 
     job.hold_support_history = hold_history
     flag_modified(job, "hold_support_history")
@@ -1380,8 +1388,11 @@ def unresolve_job_query(
     else:
         full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
 
+    from app.domains.books_on_demand.config import BOD_AUTO_QUERY_TYPE
     now_iso = datetime.now(timezone.utc).isoformat()
+    record["type"] = BOD_AUTO_QUERY_TYPE
     record["status"] = "Open"
+    record["sent_to_customer"] = False
     record["unresolved_by"] = full_name
     record["unresolved_at"] = now_iso
     record["resolution_notes"] = None
@@ -1472,6 +1483,14 @@ def answer_hold_ticket(
     record["resolution_notes"] = desc
     record["resolved_by"] = full_name
     record["resolved_at"] = now_iso
+    conv = list(record.get("conversation") or [])
+    conv.append({
+        "role": "customer",
+        "message": desc,
+        "by": full_name,
+        "at": now_iso,
+    })
+    record["conversation"] = conv
     if saved_attachments:
         record["resolution_attachments"] = (record.get("resolution_attachments") or []) + saved_attachments
 
@@ -1621,6 +1640,14 @@ def ask_customer_about_query(
     record["sent_to_customer"] = True
     record["sent_to_customer_at"] = now_iso
     record["customer_ticket_id"] = None
+    conv = list(record.get("conversation") or [])
+    conv.append({
+        "role": "team",
+        "message": finding,
+        "by": full_name,
+        "at": now_iso,
+    })
+    record["conversation"] = conv
     job.hold_support_history = hold_history
     flag_modified(job, "hold_support_history")
 

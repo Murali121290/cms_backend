@@ -1983,11 +1983,33 @@ export function BodInternalJobPage() {
                               <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
                                 {record.query_reason}
                               </p>
-                              {record.customer_question && (
+                              {Array.isArray(record.conversation) && record.conversation.length > 0 ? (
+                                <div className="space-y-1.5">
+                                  {record.conversation.map((entry: any, cIdx: number) => (
+                                    <div
+                                      key={cIdx}
+                                      className={`text-xs text-text leading-relaxed p-2.5 rounded border m-0 break-words font-sans ${entry.role === 'customer'
+                                        ? 'bg-emerald-500/10 border-emerald-400/40'
+                                        : 'bg-sky-500/10 border-sky-400/40'
+                                        }`}
+                                    >
+                                      <div>
+                                        <strong className={entry.role === 'customer' ? 'text-emerald-700 dark:text-emerald-300' : 'text-sky-800 dark:text-sky-300'}>
+                                          {entry.role === 'customer' ? 'Customer Reply:' : 'Query:'}
+                                        </strong>{' '}
+                                        {entry.message}
+                                      </div>
+                                      <div className="text-[10px] text-muted mt-1">
+                                        {entry.by || 'Unknown'}{entry.at ? ` • ${formatDateTime(entry.at)}` : ''}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : record.customer_question ? (
                                 <p className="text-xs text-text leading-relaxed bg-sky-500/10 p-2.5 rounded border border-sky-400/40 m-0 break-words font-sans">
                                   <strong className="text-sky-800 dark:text-sky-300">Query:</strong> {record.customer_question}
                                 </p>
-                              )}
+                              ) : null}
                               <p className="text-[10px] text-muted m-0 pt-0.5">
                                 Reported by <strong className="text-text/90">{record.created_by || 'Unknown'}</strong> at stage "{record.stage_at_hold || job.current_stage_name}" • {formatDateTime(record.created_at)}
                               </p>
@@ -2129,9 +2151,22 @@ export function BodInternalJobPage() {
                             {/* Resolution Details */}
                             {record.status === 'Resolved' && (
                               <div className="space-y-1 bg-emerald-500/5 p-2.5 rounded border border-emerald-500/20">
-                                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
-                                  <CheckCircle size={12} /> Resolution Notes
-                                </p>
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
+                                    <CheckCircle size={12} /> Resolution Notes
+                                  </p>
+                                  {record.query_key && (
+                                    <button
+                                      type="button"
+                                      onClick={() => unresolveQuery(record)}
+                                      disabled={isResolvingQuery}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-50"
+                                      title="Reopen this query"
+                                    >
+                                      <RotateCcw size={10} /> Reopen
+                                    </button>
+                                  )}
+                                </div>
                                 <p className="text-xs text-text leading-relaxed m-0 break-words font-sans">
                                   {record.resolution_notes || <span className="text-muted italic">No resolution notes recorded</span>}
                                 </p>
