@@ -135,6 +135,18 @@ def find_crossrefs_in_pdf(pdf_path: str, analyze_only: bool = True, custom_keywo
     linked_count = sum(1 for n in ref_entries if n.get("is_linked", False))
     not_linked_count = len(ref_entries) - linked_count
 
+    try:
+        with fitz.open(pdf_path) as _lbl_doc:
+            for item in ref_entries:
+                rp = item.get("reference_page")
+                tp = item.get("target_page")
+                if rp and 1 <= rp <= len(_lbl_doc):
+                    item["reference_label"] = _lbl_doc[rp - 1].get_label() or str(rp)
+                if tp and 1 <= tp <= len(_lbl_doc):
+                    item["target_label"] = _lbl_doc[tp - 1].get_label() or str(tp)
+    except Exception:
+        pass
+
     return {
         "total_references": len(ref_entries),
         "linked": linked_count,

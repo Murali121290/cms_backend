@@ -313,6 +313,9 @@ def find_glossary_terms_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict
                                         })
                                     already_linked = True
 
+                            if not rect_list:
+                                continue
+
                             details.append({
                                 "term": defn['term'],
                                 "body_term": candidate,
@@ -323,6 +326,11 @@ def find_glossary_terms_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict
                                 "all_rects": [[r.x0, r.y0, r.x1, r.y1] for r in rect_list]
                             })
                             break
+
+    for item in details:
+        gp = item.get("glossary_page")
+        if gp and 1 <= gp <= len(doc):
+            item["glossary_label"] = doc[gp - 1].get_label() or str(gp)
 
     if not analyze_only and (not_linked_count > 0 or details):
         temp_path = pdf_path.replace('.pdf', '_temp.pdf')

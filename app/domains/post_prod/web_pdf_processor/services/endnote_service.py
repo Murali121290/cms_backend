@@ -152,6 +152,9 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
             if block["type"] != 0:
                 continue
             for line in block.get("lines", []):
+                dir_vec = line.get("dir", (1.0, 0.0))
+                if dir_vec[0] < 0.9 or abs(dir_vec[1]) > 0.1:
+                    continue
                 if ref_y_limit is not None and line.get("bbox", [0, 0, 0, 0])[1] >= ref_y_limit:
                     continue
                 line_normal_y0s = [s["bbox"][1] for s in line.get("spans", []) if s.get("size", 10.0) >= 8.0 and s.get("text", "").strip()]
@@ -602,6 +605,18 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
 
     # If numeric endnotes found genuine definitions (e.g. at least 5 or > 20% matched), it is a numeric book!
     # Otherwise, check for Author-Year (APA/Harvard) citations.
+    try:
+        with fitz.open(pdf_path) as _lbl_doc:
+            for item in note_entries:
+                rp = item.get("reference_page")
+                dp = item.get("definition_page")
+                if rp and 1 <= rp <= len(_lbl_doc):
+                    item["reference_label"] = _lbl_doc[rp - 1].get_label() or str(rp)
+                if dp and 1 <= dp <= len(_lbl_doc):
+                    item["definition_label"] = _lbl_doc[dp - 1].get_label() or str(dp)
+    except Exception:
+        pass
+
     matched_cites_count = sum(1 for n in note_entries if n.get("reference_page") is not None and n.get("definition_page") is not None)
     if matched_cites_count >= 5 or (len(note_entries) > 0 and matched_cites_count / len(note_entries) > 0.2):
         return {
@@ -783,7 +798,7 @@ def _get_chapter_ranges_from_toc(doc) -> list:
             lvl, title, page_1based = item
             p_idx = page_1based - 1
             t = title.strip()
-            m_num = re.search(r'\b(?:Chapter|CHAPTER)\s+(\d+)\b', t, re.IGNORECASE) or re.search(r'^(\d+)\s+[\w\W]', t)
+            m_num = re.search(r'\b(?:Chapter|CHAPTER)\s+(\d+)\b', t, re.IGNORECASE) or (re.search(r'^(\d+)\.?\s+[\w\W]', t) if lvl == 1 else None)
             if m_num and (lvl == 1 or m_num.group(1)):
                 chap_num = int(m_num.group(1))
                 sections.append((chap_num, p_idx))
