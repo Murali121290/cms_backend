@@ -425,12 +425,15 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
     if not epub or not os.path.isdir(epub):
         return {"issues_count": 0, "issues": []}
 
-    # Helper to convert title string into underscore-separated ASCII slug (1-to-1 character replacement)
+    # Helper to convert title string into underscore-separated ASCII slug
     def title_to_slug(title_str: str) -> str:
+        import unicodedata
         chars = []
         for c in title_str:
             if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9'):
                 chars.append(c)
+            elif unicodedata.category(c).startswith('P'):
+                continue
             else:
                 chars.append('_')
         # Do not collapse consecutive underscores: e.g. 'ß ' -> '__'
