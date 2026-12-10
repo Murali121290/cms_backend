@@ -152,6 +152,12 @@ def init_data():
             
         # Dynamically add columns if they don't exist
         try:
+            db.execute(text("ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS complexity VARCHAR(50);"))
+            db.commit()
+        except Exception:
+            db.rollback()
+
+        try:
             db.execute(text("ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS priority INTEGER DEFAULT 0 NOT NULL;"))
             db.commit()
         except Exception:

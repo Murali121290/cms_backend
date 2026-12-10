@@ -14,6 +14,14 @@
       "category": "Structure Check"
     },
     {
+      "id": "BOD-STRUCT-001",
+      "name": "iBooks Display Options XML Check",
+      "target_path": "META-INF",
+      "file_name_pattern": "com.apple.ibooks.display-options.xml",
+      "enabled": true,
+      "category": "Structure Check"
+    },
+    {
       "id": "STRUCT002",
       "name": "Container File Check",
       "scope": "book",

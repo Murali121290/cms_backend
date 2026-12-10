@@ -678,11 +678,11 @@ export function BodInternalPage() {
   const prodInProgressJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)).length
   const prodYtsJobs = prodJobs.filter(j => !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded).length
 
-  // QC: sub divided into YTS (unassigned) and In Progress (assigned)
+  // QC: sub divided into YTS (not started in validator) and In Progress (started in validator)
   const qcJobs = activeJobs.filter(j => j.current_stage_name === 'QC')
   const qcTotal = qcJobs.length
-  const qcYtsJobs = qcJobs.filter(j => !j.current_assignee).length
-  const qcInProgressJobs = qcJobs.filter(j => Boolean(j.current_assignee)).length
+  const qcYtsJobs = qcJobs.filter(j => !j.stage_history?.QC?.qc_started).length
+  const qcInProgressJobs = qcJobs.filter(j => Boolean(j.stage_history?.QC?.qc_started)).length
 
   // Ready to Dispatch: QC finished, awaiting FTP upload
   const dispatchJobs = activeJobs.filter(j => j.current_stage_name === 'Ready to Dispatch')
@@ -932,9 +932,12 @@ export function BodInternalPage() {
     if (job.current_stage_name === 'Production') {
       const isDownloaded = Boolean(job.pdf_downloaded || job.stage_history?.Production?.pdf_downloaded)
       if (isDownloaded) {
+        const hasEpub = Boolean(job.epub_filename)
         return {
-          label: 'In-Progress',
-          badgeClass: 'bg-purple-500/10 border-purple-500/20 text-purple-600 dark:text-purple-400',
+          label: hasEpub ? 'In-Progress (Accessibility)' : 'In-Progress (In-Form)',
+          badgeClass: hasEpub
+            ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600 dark:text-indigo-400'
+            : 'bg-purple-500/10 border-purple-500/20 text-purple-600 dark:text-purple-400',
           isOverdue: isOverdueJob,
           isTomorrow: isTomorrowJob,
         }
@@ -949,7 +952,7 @@ export function BodInternalPage() {
     }
 
     if (job.current_stage_name === 'QC') {
-      if (job.current_assignee) {
+      if (job.stage_history?.QC?.qc_started) {
         return {
           label: 'In-Progress',
           badgeClass: 'bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400',
@@ -1039,9 +1042,9 @@ export function BodInternalPage() {
     } else if (cardFilter === 'qc_all') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'QC'
     } else if (cardFilter === 'qc_yts') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && !j.current_assignee
+      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && !j.stage_history?.QC?.qc_started
     } else if (cardFilter === 'qc_in_progress') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && Boolean(j.current_assignee)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && Boolean(j.stage_history?.QC?.qc_started)
     } else if (cardFilter === 'ready_to_dispatch') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch'
     } else if (cardFilter === 'overdue') {
@@ -1136,13 +1139,19 @@ export function BodInternalPage() {
       } else if (colFilters.status === 'yts') {
         if (jobCompleted) return false
         const isYts = (j.current_stage_name === 'Production' && !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded) ||
-          (j.current_stage_name === 'QC' && !j.current_assignee)
+          (j.current_stage_name === 'QC' && !j.stage_history?.QC?.qc_started)
         if (!isYts) return false
       } else if (colFilters.status === 'in_progress') {
         if (jobCompleted) return false
         const isInProgress = (j.current_stage_name === 'Production' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)) ||
-          (j.current_stage_name === 'QC' && Boolean(j.current_assignee))
+          (j.current_stage_name === 'QC' && Boolean(j.stage_history?.QC?.qc_started))
         if (!isInProgress) return false
+      } else if (colFilters.status === 'in_progress_inform') {
+        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || j.epub_filename) return false
+      } else if (colFilters.status === 'in_progress_accessibility') {
+        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || !j.epub_filename) return false
+      } else if (colFilters.status === 'suspended') {
+        if (jobCompleted || j.status !== 'Suspended') return false
       } else if (colFilters.status === 'ready_to_dispatch') {
         if (jobCompleted || j.current_stage_name !== 'Ready to Dispatch') return false
       } else if (colFilters.status === 'hold') {
@@ -1661,8 +1670,8 @@ export function BodInternalPage() {
                             type="button"
                             onClick={() => setMonthMenuOpen((o) => !o)}
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-semibold transition-all border cursor-pointer ${isMonthActive
-                                ? 'bg-primary text-primary-foreground border-primary shadow-xs'
-                                : 'bg-background/60 border-border/60 text-muted hover:text-text hover:bg-accent/50'
+                              ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                              : 'bg-background/60 border-border/60 text-muted hover:text-text hover:bg-accent/50'
                               }`}
                             title="Filter by month & year (current month counts from day 1 up to today)"
                           >
@@ -1771,8 +1780,8 @@ export function BodInternalPage() {
                                         setMonthMenuOpen(false)
                                       }}
                                       className={`flex flex-col items-start px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${isSelected
-                                          ? 'bg-primary text-primary-foreground border-primary shadow-xs'
-                                          : 'bg-background/60 border-border/50 text-text hover:bg-accent/60 hover:border-primary/40'
+                                        ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                                        : 'bg-background/60 border-border/50 text-text hover:bg-accent/60 hover:border-primary/40'
                                         }`}
                                     >
                                       <div className="flex items-center justify-between w-full">
@@ -2648,16 +2657,17 @@ export function BodInternalPage() {
                           { value: 'all', label: 'All Status' },
                           { value: 'hold', label: 'Hold' },
                           { value: 'support', label: 'Support' },
-                          { value: 'fresh', label: 'Fresh' },
                           { value: 'yts', label: 'YTS' },
                           { value: 'in_progress', label: 'In-Progress' },
+                          { value: 'in_progress_inform', label: 'In-Progress (In-Form)' },
+                          { value: 'in_progress_accessibility', label: 'In-Progress (Accessibility)' },
+                          { value: 'suspended', label: 'Suspended' },
                           { value: 'ready_to_dispatch', label: 'Ready to Dispatch' },
                           { value: 'overdue', label: 'Overdue' },
-                          { value: 'tomorrow_due', label: 'Due Soon' },
-                          { value: 'completed', label: 'Completed (All)' },
-                          { value: 'completed_ahead', label: 'Completed (Ahead)' },
-                          { value: 'completed_ontime', label: 'Completed (On-time)' },
-                          { value: 'completed_delay', label: 'Completed (Delay)' },
+                          { value: 'completed', label: 'Dispatched (All)' },
+                          { value: 'completed_ahead', label: 'Dispatched (Ahead)' },
+                          { value: 'completed_ontime', label: 'Dispatched (On-time)' },
+                          { value: 'completed_delay', label: 'Dispatched (Delay)' },
                         ]}
                         value={colFilters.status}
                         onChange={(val) => setColFilters(prev => ({ ...prev, status: val }))}

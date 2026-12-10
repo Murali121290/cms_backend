@@ -6,6 +6,19 @@ from bs4 import BeautifulSoup
 from ..engine.registry import rule
 
 
+@rule("BOD-STRUCT-001")
+def validate_ibooks_display_options(file_details):
+    """Validate META-INF/com.apple.ibooks.display-options.xml exists."""
+    full_path = file_details.get("full_path") or ""
+    if not full_path or not os.path.isfile(full_path):
+        return {"issues_count": 1, "issues": [{
+            "type": "missing_ibooks_display_options",
+            "message": "Required file 'META-INF/com.apple.ibooks.display-options.xml' is missing.",
+            "category": "Error",
+        }]}
+    return {"issues_count": 0, "issues": []}
+
+
 @rule("STRUCT001")
 def validate_epub_layout(book_details):
     """Root of extracted EPUB must contain META-INF/, OEBPS/, and a mimetype file
