@@ -349,6 +349,7 @@ def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = 
             "pdf_page_count": job.pdf_page_count,
             "pdf_type": job.pdf_type,
             "pdf_language": job.pdf_language,
+            "complexity": job.complexity,
             "epub_filename": job.epub_filename,
             "epub_filepath": job.epub_filepath,
             "has_epub": has_epub,
@@ -429,6 +430,7 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "pdf_page_count": job.pdf_page_count,
         "pdf_type": job.pdf_type,
         "pdf_language": job.pdf_language,
+        "complexity": job.complexity,
         "epub_filename": job.epub_filename,
         "epub_filepath": job.epub_filepath,
         "current_stage_index": job.current_stage_index,
@@ -840,6 +842,7 @@ def get_customer_report(
             "cover_filepath": getattr(job, "cover_filepath", None),
             "pdf_type": job.pdf_type,
             "pdf_language": job.pdf_language,
+            "complexity": job.complexity,
             "pdf_page_count": job.pdf_page_count,
             "epub_filename": job.epub_filename,
             "current_stage": job.current_stage_name,
@@ -2088,6 +2091,7 @@ class BodAnalysisUpdateRequest(BaseModel):
     pdf_page_count: Optional[int] = None
     pdf_type: Optional[str] = None
     pdf_language: Optional[str] = None
+    complexity: Optional[str] = None
     isbn: Optional[str] = None
     eisbn: Optional[str] = None
     title: Optional[str] = None
@@ -2122,6 +2126,18 @@ def update_job_analysis(
             "new": new_val
         })
         job.pdf_page_count = payload.pdf_page_count
+
+    # Complexity
+    if payload.complexity is not None:
+        new_comp = payload.complexity.strip() if payload.complexity else None
+        old_comp = (job.complexity or "").strip() or None
+        if new_comp != old_comp:
+            changes.append({
+                "field": "Complexity",
+                "old": old_comp,
+                "new": new_comp,
+            })
+            job.complexity = new_comp
 
     # 2. PDF Type
     type_changed = False
@@ -2273,6 +2289,7 @@ def update_job_analysis(
             "pdf_page_count": job.pdf_page_count,
             "pdf_type": job.pdf_type,
             "pdf_language": job.pdf_language,
+            "complexity": job.complexity,
             "epub_filename": job.epub_filename,
             "epub_filepath": job.epub_filepath,
             "current_stage_index": job.current_stage_index,
@@ -2522,6 +2539,28 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
         if not success:
             raise HTTPException(status_code=400, detail=error or "Failed to upload deliverable to FTP")
         return {"message": "Job dispatched successfully and uploaded to FTP", "job": job}
+
+    if current_stage == "Job Analysis":
+        missing_fields = []
+        if not (job.eisbn or "").strip():
+            missing_fields.append("eISBN")
+        if not (job.title or "").strip():
+            missing_fields.append("Title")
+        if not job.pdf_page_count:
+            missing_fields.append("Pages")
+        if not (job.pdf_type or "").strip():
+            missing_fields.append("PDF Type")
+        if not (job.pdf_language or "").strip() or str(job.pdf_language).strip().lower() == "none":
+            missing_fields.append("Language")
+        if not (job.complexity or "").strip():
+            missing_fields.append("Complexity")
+        if not job.due_date:
+            missing_fields.append("Due Date")
+        if missing_fields:
+            raise HTTPException(
+                status_code=400,
+                detail=f"All Job Analysis fields are mandatory before advancing to Production. Missing: {', '.join(missing_fields)}",
+            )
 
     # A 0 KB PDF cannot move from Add job to Job Analysis
     if current_stage == "Add job" and stages[curr_idx + 1] == "Job Analysis":
