@@ -49,6 +49,7 @@ import {
   lowerCase,
   toTitleCase,
   applyCasePreservingStructure,
+  matchCasePattern,
 } from '@/features/language_edit/caseTransforms'
 import { replaceOptionsFor } from '@/features/language_edit/replaceOptions'
 import { isAdvisoryIdentity, isSentenceAdvisory } from '@/features/language_edit/advisoryFinding'
@@ -1952,7 +1953,18 @@ export function LanguageReviewPage() {
         originalText: target.original_text,
         anchor: { top: r.top, left: r.left, width: r.width, height: r.height },
       })
-      const initial = target.edited_text || target.suggestion || target.original_text
+      // Case preservation: if the reviewer already hand-edited the text,
+      // trust ``edited_text`` verbatim. Otherwise prefill with the rule's
+      // suggestion reshaped to match the original's casing pattern (so
+      // "The all" → suggestion "all the" becomes "All the", "THE ALL" →
+      // "ALL THE", etc.). Fallback to original_text when there is no
+      // suggestion at all.
+      const rawInitial = target.edited_text || target.suggestion || target.original_text
+      const initial = target.edited_text
+        ? rawInitial
+        : (target.suggestion
+            ? matchCasePattern(target.suggestion, target.original_text)
+            : rawInitial)
       setInlineInput(initial)
     })
   }, [findings, activeRightTab])
@@ -4329,7 +4341,12 @@ export function LanguageReviewPage() {
         const target = findings.find(f => f.id === inlinePopover.findingId)
         const dict: Record<string, string> = activeRulesConfig?.variant_to_canonical || {}
         const expansion = dict[inlinePopover.originalText] || dict[inlinePopover.originalText.toLowerCase()] || null
-        const ruleSuggestion = target?.suggestion && target.suggestion !== target.original_text ? target.suggestion : null
+        // Mirror the Replace-with pre-fill: the chip label and its
+        // click-to-apply value both reshape the raw backend suggestion to
+        // match the original's casing pattern so the reviewer sees ONE
+        // consistent cased suggestion in the popover.
+        const rawSuggestion = target?.suggestion && target.suggestion !== target.original_text ? target.suggestion : null
+        const ruleSuggestion = rawSuggestion ? matchCasePattern(rawSuggestion, inlinePopover.originalText) : null
         // Position below the span, clamp to viewport.
         const POPOVER_W = 320
         const top = inlinePopover.anchor.top + inlinePopover.anchor.height + 6
@@ -4382,17 +4399,20 @@ export function LanguageReviewPage() {
                     Suggestion 2 / Detect_List Suggestion 2 & 3). Picking an
                     alt writes it into the input; the existing Replace flow
                     then applies the chosen value through Track Changes. */}
-                {target?.alt_suggestions?.map((alt, i) => (
-                  <button
-                    key={`alt-${i}`}
-                    type="button"
-                    onClick={() => setInlineInput(alt)}
-                    className="px-2 py-1 rounded-full text-[11px] font-medium bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100"
-                    title="Alternate suggestion"
-                  >
-                    Alt: {alt}
-                  </button>
-                ))}
+                {target?.alt_suggestions?.map((alt, i) => {
+                  const casedAlt = matchCasePattern(alt, inlinePopover.originalText)
+                  return (
+                    <button
+                      key={`alt-${i}`}
+                      type="button"
+                      onClick={() => setInlineInput(casedAlt)}
+                      className="px-2 py-1 rounded-full text-[11px] font-medium bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100"
+                      title="Alternate suggestion"
+                    >
+                      Alt: {casedAlt}
+                    </button>
+                  )
+                })}
               </div>
             )}
 

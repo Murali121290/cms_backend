@@ -20,12 +20,36 @@ declare module '@tiptap/core' {
       setSearchDirection: (direction: SearchDirection) => ReturnType;
       applySearchPattern: (preset: SearchPatternPreset) => ReturnType;
       findEmptyParagraphs: () => ReturnType;
+      setFormatFilter: (filter: FormatFilter | null) => ReturnType;
     }
   }
 }
 
 export type SearchScope = "document" | "selection";
 export type SearchDirection = "forward" | "backward";
+
+/**
+ * Formatting attributes a search can filter on. Every true entry is a
+ * REQUIRED mark — the filter ANDs the entries together (so passing
+ * ``{bold: true, italic: true}`` only matches text runs that carry BOTH
+ * marks, matching Word's Find > Format > Font behaviour).
+ *
+ * Format filtering reads marks from the ProseMirror text nodes so the
+ * highlighted ranges match the authoritative document model, not the
+ * rendered HTML (which can wrap/split identical marks into different
+ * <strong>/<b> tags for the same logical bold run).
+ */
+export type FormatFilter = {
+  bold?: boolean;
+  italic?: boolean;
+  superscript?: boolean;
+  subscript?: boolean;
+};
+
+export function isFormatFilterActive(filter: FormatFilter | null): boolean {
+  if (!filter) return false;
+  return !!(filter.bold || filter.italic || filter.superscript || filter.subscript);
+}
 /**
  * The five quick-pattern presets exposed in the UI. Each one maps to a
  * plain regular expression (``PATTERN_PRESETS`` below). ``empty-paragraphs``
@@ -89,6 +113,28 @@ const scrollToPos = (view: any, pos: number) => {
  * mode it is compiled raw and ``error`` captures any SyntaxError so the
  * UI can show it inline without the extension throwing on every keystroke.
  */
+/**
+ * Word-style search shorthands the user can type into the search box
+ * even when Regex mode is OFF. Each entry maps the literal source (e.g.
+ * ``^#`` — Word's "any digit") to the regex equivalent. Applied AFTER
+ * the term is regex-escaped so an unrelated ``^`` or ``#`` elsewhere in
+ * the query keeps its literal meaning; only the exact escape sequence
+ * (``\^#`` after escaping) is swapped to the intended regex class.
+ */
+const WORD_ESCAPE_CODES: Array<{ escaped: RegExp; replacement: string }> = [
+  // ``^#`` → one or more digits, so a run like ``2026`` lights up as a
+  // single highlight rather than four adjacent 1-char highlights.
+  { escaped: /\\\^#/g, replacement: "\\d+" },
+];
+
+function applyWordEscapes(escapedTerm: string): string {
+  let out = escapedTerm;
+  for (const { escaped, replacement } of WORD_ESCAPE_CODES) {
+    out = out.replace(escaped, replacement);
+  }
+  return out;
+}
+
 function buildRegex(
   term: string,
   opts: { regexMode: boolean; wholeWord: boolean; caseSensitive: boolean }
@@ -100,13 +146,82 @@ function buildRegex(
       pattern = opts.wholeWord ? `\\b(?:${term})\\b` : term;
     } else {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      pattern = opts.wholeWord ? `\\b${escaped}\\b` : escaped;
+      const withCodes = applyWordEscapes(escaped);
+      pattern = opts.wholeWord ? `\\b${withCodes}\\b` : withCodes;
     }
     const flags = opts.caseSensitive ? "g" : "gi";
     return { regex: new RegExp(pattern, flags), error: null };
   } catch (err: any) {
     return { regex: null, error: err?.message ?? "Invalid regex" };
   }
+}
+
+/**
+ * Walk the document and return every contiguous text range whose nodes
+ * carry ALL marks required by ``filter``. Each matching text node is
+ * merged with its neighbour when they live in the same textblock and
+ * sit at adjacent ProseMirror positions, so a long bold run split into
+ * several text nodes (by a highlight, a tracked-change mark, or an
+ * inline math node that broke the run) still produces ONE highlight
+ * span, not many.
+ *
+ * Reads from the ProseMirror doc model rather than the rendered HTML:
+ * (a) semantic marks (``bold`` / ``italic`` / ``superscript`` /
+ * ``subscript``) are canonical here, whereas the DOM may render the
+ * same mark with different tag names (``<strong>`` vs ``<b>``); and
+ * (b) non-text inline nodes (images, math) are naturally skipped.
+ */
+function collectFormatRanges(
+  doc: any,
+  filter: FormatFilter,
+): SearchReplaceResult[] {
+  const required: string[] = [];
+  if (filter.bold) required.push("bold");
+  if (filter.italic) required.push("italic");
+  if (filter.superscript) required.push("superscript");
+  if (filter.subscript) required.push("subscript");
+  if (required.length === 0) return [];
+
+  const out: SearchReplaceResult[] = [];
+  let current: SearchReplaceResult | null = null;
+  const flush = () => {
+    if (current) {
+      out.push(current);
+      current = null;
+    }
+  };
+
+  doc.descendants((node: any, pos: number) => {
+    if (node.isTextblock) {
+      // A new textblock breaks contiguity even if its first text node
+      // happens to carry the same marks as the previous block's last.
+      flush();
+      return true;
+    }
+    if (!node.isText || !node.text) {
+      flush();
+      return false;
+    }
+    const names: Set<string> = new Set(
+      node.marks.map((m: any) => m.type.name),
+    );
+    const matches = required.every((n) => names.has(n));
+    if (!matches) {
+      flush();
+      return false;
+    }
+    const from = pos;
+    const to = pos + node.nodeSize;
+    if (current && current.to === from) {
+      current.to = to;
+    } else {
+      flush();
+      current = { from, to };
+    }
+    return false;
+  });
+  flush();
+  return out;
 }
 
 export const SearchReplace = Extension.create({
@@ -139,6 +254,13 @@ export const SearchReplace = Extension.create({
       // and the decoration plugin renders a ``search-result-empty``
       // node-level highlight instead of the usual inline decoration.
       emptyParagraphMode: false,
+      // Formatting filter — bold / italic / superscript / subscript.
+      // When any entry is true the search runner adds a mark-based
+      // pass: if ``searchTerm`` is also set, matches are intersected
+      // with the format ranges; if the term is empty the format
+      // ranges ARE the results so the user can navigate the formatted
+      // runs directly, Word-style.
+      formatFilter: null as FormatFilter | null,
     };
   },
 
@@ -154,6 +276,35 @@ export const SearchReplace = Extension.create({
         // behind. Without this reset, an old ``findEmptyParagraphs``
         // run would keep its zero-width decorations showing.
         storage.emptyParagraphMode = false;
+
+        // Format-only path: no text term + at least one active
+        // formatting attribute → emit every contiguous mark run as a
+        // result. Lets the reviewer navigate ``find all bold text``
+        // without typing anything.
+        const formatActive = isFormatFilterActive(storage.formatFilter);
+        if (!term && formatActive) {
+          const ranges = collectFormatRanges(state.doc, storage.formatFilter!);
+          const scoped = filterByScope(
+            ranges, storage.scope, storage.scopeFrom, storage.scopeTo,
+          );
+          storage.results = scoped;
+          if (scoped.length > 0) {
+            storage.activeIndex =
+              storage.direction === "backward" ? scoped.length - 1 : 0;
+          }
+          if (dispatch) {
+            dispatch(state.tr.setMeta("searchReplaceUpdate", true));
+            if (scoped.length > 0 && storage.activeIndex !== -1) {
+              const active = scoped[storage.activeIndex];
+              const tr = state.tr.setSelection(
+                Selection.near(state.tr.doc.resolve(active.from)),
+              );
+              dispatch(tr);
+              setTimeout(() => scrollToPos(this.editor.view, active.from), 50);
+            }
+          }
+          return true;
+        }
 
         if (term) {
           const { regex, error } = buildRegex(term, {
@@ -235,13 +386,28 @@ export const SearchReplace = Extension.create({
               return false;
             });
 
+            // Format filter: when the user has required a formatting
+            // attribute (bold / italic / sub / sup), keep only text
+            // matches whose entire range sits inside a run carrying
+            // ALL required marks. Done BEFORE the scope filter so a
+            // scoped "N of M" count reflects both filters together.
+            let filtered: SearchReplaceResult[] = results;
+            if (formatActive) {
+              const formatRanges = collectFormatRanges(
+                state.doc, storage.formatFilter!,
+              );
+              filtered = results.filter((r) =>
+                formatRanges.some((fr) => fr.from <= r.from && fr.to >= r.to),
+              );
+            }
+
             // Scope filter: when "In Selection" is active, keep only
             // the matches whose entire range sits inside the saved
             // selection snapshot. Done AFTER the full scan so the
             // match-count line still shows "N of M" against the full
             // scoped pool (not against the unfiltered universe).
             const scoped = filterByScope(
-              results,
+              filtered,
               storage.scope,
               storage.scopeFrom,
               storage.scopeTo,
@@ -312,6 +478,24 @@ export const SearchReplace = Extension.create({
         }
         return true;
       },
+
+      setFormatFilter:
+        (filter: FormatFilter | null) =>
+        ({ state, dispatch }) => {
+          const storage = this.storage;
+          storage.formatFilter = filter;
+          // Re-run the pipeline so the results list reflects the new
+          // filter. ``setSearchTerm`` re-enters the format-only vs
+          // text+format branches correctly whether or not the search
+          // term is empty, so it is the one re-entry point we need.
+          this.editor.commands.setSearchTerm(storage.searchTerm);
+          if (dispatch && !storage.searchTerm && !isFormatFilterActive(filter)) {
+            // Both inputs cleared → tell the decoration plugin to
+            // repaint (clear) in case a prior run left highlights on.
+            dispatch(state.tr.setMeta("searchReplaceUpdate", true));
+          }
+          return true;
+        },
 
       setSearchScope:
         (scope: SearchScope, range?: { from: number; to: number } | null) =>
