@@ -23,6 +23,13 @@ export interface WorkflowTrackConfiguratorProps {
   renderTrackExtras?: (track: TrackKey, workflowName: string) => React.ReactNode
 }
 
+/** Workflows whose name says the track (e.g. "SPC-Art" for Art) first; every workflow stays available. */
+export function trackWorkflowOptions(names: string[], track: 'design' | 'art') {
+  const word = track === 'art' ? /\bart\b/i : /\bdesign\b/i
+  const first = names.filter(n => word.test(n))
+  return [...first, ...names.filter(n => !word.test(n))].map(n => ({ value: n, label: n }))
+}
+
 export function WorkflowTrackConfigurator({
   selectedDivisionCode,
   workflowNames,
@@ -82,7 +89,7 @@ export function WorkflowTrackConfigurator({
                 label="Design Workflow"
                 value={designWfName}
                 onChange={e => onDesignWfNameChange(e.target.value)}
-                options={workflowNames.map(n => ({ value: n, label: n }))}
+                options={trackWorkflowOptions(workflowNames, 'design')}
                 placeholder="Select Design Workflow"
               />
               {designWfName && renderTrackExtras?.('design', designWfName)}
@@ -147,7 +154,7 @@ export function WorkflowTrackConfigurator({
                   label="Art Workflow"
                   value={artWfName}
                   onChange={e => onArtWfNameChange(e.target.value)}
-                  options={workflowNames.map(n => ({ value: n, label: n }))}
+                  options={trackWorkflowOptions(workflowNames, 'art')}
                   placeholder="Select Art Workflow"
                 />
               </div>

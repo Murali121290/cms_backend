@@ -406,6 +406,9 @@ class CustomerConfigResponse(BaseModel):
     is_in_db: bool = False
     stages: Dict[str, StageEmailConfig]
     all_system_stages: List[StageInfo]
+    # Stages of the chosen workflow that were not configured yet: listed with the default transition mail
+    # (recipients from Stage Management), stored on the next Save.
+    auto_added: List[str] = Field(default_factory=list)
 
 
 # ── Event templates (not workflow stages) ──────────────────────────────────────
@@ -693,6 +696,29 @@ def _stage_owner_view(db: Session) -> Dict[str, Dict[str, Optional[str]]]:
     except Exception as e:
         logger.warning(f"Could not resolve stage owners from Stage Management: {e}")
     return out
+
+
+def default_stage_entry() -> Dict[str, Any]:
+    """The transition mail a workflow stage gets by default: TO the next stage's owners (+ group mail),
+    CC the PM and this stage's owners."""
+    return {
+        "enabled": True,
+        "custom_message": "The {current_stage} stage has been completed. The chapter has been moved to the {next_stage} stage.",
+        "to": ["{next_stage_owner_emails}"],
+        "cc": ["{project_manager_email}", "{stage_owner_emails}"],
+        "subject": "{client_name}-- {project_code} - {stage_transition} | Stage Transition Notification",
+        "body": "Hi,\n\nBelow Files are Completed {current_stage} for your review and processing.\n\nClient Name: {client_name}\n\nProject Name: {project_code}\n\n{chapter_table}\n\nRegards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply.",
+    }
+
+
+def workflow_stage_names(db: Session, workflow_name: str) -> List[str]:
+    """The workflow's stages in order (Workflow Management)."""
+    from app.domains.workflow.api_v1 import _ordered_workflow_rows
+    try:
+        return [w.stage_name for w in _ordered_workflow_rows(db, workflow_name) if w.stage_name]
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Could not read workflow {workflow_name}: {e}")
+        return []
 
 
 def _normalize_template(stage_name: str, subject: str, body: str) -> tuple[str, str]:
@@ -1009,6 +1035,15 @@ def get_customer_transition_config(
             # Always listed: inherits "Planning Approved" when that is configured, else the disabled default.
             stages_data[key] = plan_event_entry(stages_data, key) or dict(PLAN_EVENT_DEFAULT_ENTRIES[key])
 
+    # Every stage of the chosen workflow is listed: a stage not configured yet gets the default transition mail
+    # (TO next stage owners, CC PM + stage owners; owner and group mail come from Stage Management).
+    auto_added: List[str] = []
+    if wf_name and safe_code != "default":
+        for st in workflow_stage_names(db, wf_name):
+            if st not in stages_data:
+                stages_data[st] = default_stage_entry()
+                auto_added.append(st)
+
     # Stage owner + group email are read-only here: computed from Stage Management, not the stored JSON.
     owner_view = _stage_owner_view(db)
     empty_owner = {"stage_owner_username": None, "stage_owner_first_name": None, "stage_owner_last_name": None,
@@ -1050,7 +1085,8 @@ def get_customer_transition_config(
         is_custom=is_custom,
         is_in_db=is_in_db,
         stages=parsed_stages,
-        all_system_stages=all_stages
+        all_system_stages=all_stages,
+        auto_added=auto_added,
     )
 
 
@@ -1130,13 +1166,14 @@ def add_stage_to_config(
     existing, _, _ = _get_raw_config_for_client(db, safe_code)
 
     # Stage owner / group email are not stored here (Stage Management owns them).
+    base = default_stage_entry()
     default_template = {
         "enabled": payload.enabled,
-        "custom_message": payload.custom_message or "The {current_stage} stage has been completed. The chapter has been moved to the {next_stage} stage.",
-        "to": [t.strip() for t in (payload.to or ["{next_stage_owner_emails}"]) if t and t.strip()],
-        "cc": [c.strip() for c in (payload.cc or ["{project_manager_email}", "{stage_owner_emails}"]) if c and c.strip()],
-        "subject": payload.subject or "{client_name}-- {project_code} - {stage_transition} | Stage Transition Notification",
-        "body": payload.body or "Hi,\n\nBelow Files are Completed {current_stage} for your review and processing.\n\nClient Name: {client_name}\n\nProject Name: {project_code}\n\n{chapter_table}\n\nRegards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply."
+        "custom_message": payload.custom_message or base["custom_message"],
+        "to": [t.strip() for t in (payload.to or base["to"]) if t and t.strip()],
+        "cc": [c.strip() for c in (payload.cc or base["cc"]) if c and c.strip()],
+        "subject": payload.subject or base["subject"],
+        "body": payload.body or base["body"],
     }
     if stage_name == PROJECT_CREATED_KEY or stage_name in PLAN_EVENT_DEFAULT_ENTRIES:
         defaults = PLAN_EVENT_DEFAULT_ENTRIES.get(stage_name) or PROJECT_CREATED_DEFAULT_ENTRY

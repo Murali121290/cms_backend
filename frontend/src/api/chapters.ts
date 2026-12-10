@@ -7,6 +7,9 @@ export interface Chapter {
   project: string
   chapters: string
   chapter_title: string | null
+  /** Where the PM said this chapter's files are (added by path), with the note. */
+  input_path?: string | null
+  input_note?: string | null
   project_manager_name: string | null
   due_date: string | null
   stage_name: string | null
@@ -20,6 +23,8 @@ export interface Chapter {
   manuscript_pages: number | null
   word_count: number | null
   art_count?: number | null
+  /** Counts the stage TATs need: proof pages, art counts, corrections entered per stage on the move. */
+  tat_counts?: { proof_pages?: number | null; counts?: Record<string, number | null>; corrections?: Record<string, number> } | null
   priority: string
   revision?: number
   delayed_stages: Record<string, number> | null
@@ -153,6 +158,21 @@ export const chaptersApi = {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
+
+  /** New Art chapters (chapter · art count · path) or a Design item whose files are at a path — pending planning. */
+  createFromPath: (
+    projectId: number,
+    payload: {
+      track: 'art' | 'design'
+      workflow_name?: string
+      rows?: { no: string; art: number; path: string }[]
+      title?: string
+      path?: string
+      note?: string
+    },
+  ) => api.post<{ track: 'art' | 'design'; created: string[]; redirect: string }>(
+    `/projects/${projectId}/chapters/from-path`, payload,
+  ).then(r => r.data),
 
   createWeeklyBatch: (
     projectId: number,

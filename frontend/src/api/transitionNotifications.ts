@@ -86,6 +86,8 @@ export interface CustomerConfigResponse {
   is_in_db?: boolean
   stages: Record<string, StageEmailConfig>
   all_system_stages: StageInfo[]
+  /** Workflow stages not configured yet, listed with the default transition mail (stored on Save). */
+  auto_added?: string[]
 }
 
 export interface TestEmailRequest {

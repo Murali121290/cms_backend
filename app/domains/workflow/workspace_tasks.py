@@ -605,11 +605,77 @@ def move_preview(db: Session, actor: User, task_id: int) -> dict:
         "cc": plan.cc,
         "subject": plan.subject,
         "late_days": plan.late_days,
+        **_corrections_info(db, sd, plan.next_stage),
     }
 
 
+def _corrections_info(db: Session, sd: StageDetail, next_stage: Optional[str]) -> dict:
+    """Next stage is a Corrections stage: the mover must enter the count (default = the stage's estimate)."""
+    from app.services import tat_replan
+    rule = tat_replan.needs_corrections(db, next_stage, sd.project)
+    if not rule:
+        return {"corrections_required": False}
+    info = stage_service.chapter_info(db, sd.project, sd.chapters)
+    saved = (((info.tat_counts if info else None) or {}).get("corrections") or {}).get(next_stage)
+    return {
+        "corrections_required": True,
+        "corrections_estimate": int(rule.get("estimate") or 0) or None,
+        "corrections_per_days": rule.get("per_days"),
+        "corrections_saved": saved,
+    }
+
+
+def replan_preview(db: Session, actor: User, task_id: int, corrections: int, *, current: bool = False) -> dict:
+    """Live re-plan table: this chapter's remaining stages, planned due vs new due.
+    current=False: moving into the next stage (from today). current=True: changing the count of the corrections
+    stage the chapter is in now (from the day it entered the stage)."""
+    from app.services import tat_replan
+    sd = load_task(db, task_id)
+    if not can_move(db, actor, sd):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the person this chapter is with or the stage owner can change it.")
+    if current:
+        stage, start = sd.stage_name, stage_service.local_date(sd.actual_start_date)
+    else:
+        stage = stage_service.next_stage_name(db, sd.workflow, sd.stage_name, project_code=sd.project, chapter=sd.chapters)
+        start = None
+    if not tat_replan.needs_corrections(db, stage, sd.project):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{stage or 'The next stage'} is not a corrections stage.")
+    return tat_replan.replan_preview(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
+                                     from_stage=stage, corrections=tat_replan.validate_count(corrections), start=start)
+
+
+def current_corrections(db: Session, sd: Optional[StageDetail]) -> Optional[dict]:
+    """The chapter is in a Corrections stage: its count (None = still on the estimate) and the estimate."""
+    from app.services import tat_replan
+    if sd is None or custody.effective_custody(sd) == custody.TRANSITIONED:
+        return None
+    rule = tat_replan.needs_corrections(db, sd.stage_name, sd.project)
+    if not rule:
+        return None
+    info = stage_service.chapter_info(db, sd.project, sd.chapters)
+    saved = (((info.tat_counts if info else None) or {}).get("corrections") or {}).get(sd.stage_name)
+    return {"count": saved, "estimate": int(rule.get("estimate") or 0) or None}
+
+
+def change_corrections(db: Session, actor: User, task_id: int, corrections: int) -> dict:
+    """Fix the corrections count of the stage the chapter is in: re-plans its remaining stages again."""
+    from app.services import tat_replan
+    sd = load_task(db, task_id)
+    if not can_move(db, actor, sd):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the person this chapter is with or the stage owner can change it.")
+    if not current_corrections(db, sd):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{sd.stage_name} is not an open corrections stage.")
+    plan = tat_replan.apply_replan(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
+                                   stage_name=sd.stage_name, corrections=tat_replan.validate_count(corrections),
+                                   actor=actor.username, start=stage_service.local_date(sd.actual_start_date))
+    db.commit()
+    return plan
+
+
 def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, expected: Optional[str] = None,
-              background: Optional[BackgroundTasks] = None) -> StageDetail:
+              background: Optional[BackgroundTasks] = None, corrections: Optional[int] = None) -> StageDetail:
     sd = load_task(db, task_id)
     if not can_move(db, actor, sd):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
@@ -639,12 +705,25 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
 
     plan = plan_move(db, actor, sd)
 
+    from app.services import tat_replan
+    corr_rule = tat_replan.needs_corrections(db, plan.next_stage, sd.project) if plan.next_stage else None
+    if corr_rule:
+        if corrections is None:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=f"Enter the number of corrections for {plan.next_stage}.")
+        corrections = tat_replan.validate_count(corrections)
+    replan = None
+
     if plan.next_stage:
         stage_service.transition_stage(db, project=sd.project, chapters=sd.chapters, from_stage=sd.stage_name,
                                        to_stage=plan.next_stage, actor=actor.username, strict=True, commit=False)
         info = stage_service.chapter_info(db, sd.project, sd.chapters)
         if info:
             info.stage_name = plan.next_stage
+        if corr_rule:
+            db.flush()
+            replan = tat_replan.apply_replan(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
+                                             stage_name=plan.next_stage, corrections=corrections, actor=actor.username)
     else:
         # Final stage of the workflow: complete it here.
         before = custody.effective_custody(sd)
@@ -676,6 +755,7 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
             + (f"It is now waiting in {plan.next_stage}" + (f", planned due {due_next.isoformat()}" if due_next else "") + ".\n"
                if plan.next_stage else "This was the final stage of the workflow.\n")
             + (f"\nThe stage finished {plan.late_days} day(s) late; later planned dates were shifted.\n" if plan.late_days else "")
+            + (tat_replan.replan_table_text(replan) if replan else "")
             + "\nRegards,\nS4C Ninja Inkflow\n\nThis is an automated message."
         )
         _send_later(background, [r["email"] for r in plan.to], plan.subject, body, [r["email"] for r in plan.cc])
@@ -702,7 +782,7 @@ def bulk(db: Session, actor: User, *, action: str, task_ids: list[int], assignee
          background: Optional[BackgroundTasks] = None, notes: Optional[str] = None, checklist_confirmed: bool = False,
          item_notes: Optional[dict[int, str]] = None, planned_end_date: Optional[datetime] = None,
          checklist_by_stage: Optional[dict[str, list[dict]]] = None, qa_assignee: Optional[str] = None,
-         email: Optional[dict] = None) -> list[dict]:
+         email: Optional[dict] = None, corrections: Optional[dict[int, int]] = None) -> list[dict]:
     person = stage_service.validate_assignee(db, assignee) if action == "assign" else None
     shared = (notes or "").strip()
     if action == "handback":
@@ -772,7 +852,8 @@ def bulk(db: Session, actor: User, *, action: str, task_ids: list[int], assignee
                 from_stage = sd.stage_name
                 to_stage = stage_service.next_stage_name(db, sd.workflow, sd.stage_name, project_code=sd.project, chapter=sd.chapters)
                 # An edited group email replaces the per-chapter hand-off mails (sent once after the loop).
-                sd = move_next(db, actor, task_id, notify=notify and email is None, expected=cur, background=background)
+                sd = move_next(db, actor, task_id, notify=notify and email is None, expected=cur, background=background,
+                               corrections=(corrections or {}).get(task_id))
                 moved.append((sd, from_stage, to_stage))
             results.append({"task_id": task_id, "status": "ok", "item": serialize(db, sd)})
         except HTTPException as exc:
@@ -1023,6 +1104,9 @@ def chapter_task(db: Session, actor: User, chapter_id: int) -> dict:
     out["item"] = serialize(db, sd)
     out["is_assignee"] = sd.assignee_name == actor.username
     out["is_qa"] = bool(sd.qa_assignee) and sd.qa_assignee == actor.username
+    corr = current_corrections(db, sd)
+    if corr:
+        out["corrections"] = {**corr, "can_change": can_move(db, actor, sd)}
 
     if can_manage:
         out["people"] = _stage_people(db, stage)

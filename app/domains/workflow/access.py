@@ -73,7 +73,8 @@ def is_admin(user: Optional[User]) -> bool:
 
 
 def is_manager_level(user: Optional[User]) -> bool:
-    return bool(user) and get_user_access_level(user) in ("Admin", "Manager")
+    # "Estimation Manager" reads as Manager level but manages no stages.
+    return bool(user) and get_user_access_level(user) in ("Admin", "Manager") and not is_estimation_user(user)
 
 
 @dataclass
@@ -536,3 +537,32 @@ def ensure_can_manage(db: Session, user: User, stage_names: Iterable[str]) -> No
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"You don't manage the stage{'s' if len(denied) > 1 else ''}: {', '.join(denied)}.",
         )
+
+
+# ── Project intake (Estimation Team) ────────────────────────────────────────────────────────────────────────────
+
+def is_estimation_user(user: Optional[User]) -> bool:
+    from app.services import project_intake
+    return project_intake.is_estimation_user(user)
+
+
+def can_edit_estimation_project(user: Optional[User], project) -> bool:
+    """Estimation Manager: any Estimation Team project; Operator: own projects; both only until the PM sends the
+    manuscript to MA. Admins always."""
+    from app.services import project_intake
+    return project_intake.can_edit_estimation_project(user, project)
+
+
+def can_send_inputs(db: Session, user: Optional[User], project) -> bool:
+    """Send the manuscript to MA / plan: the project's PM, an Admin, or a PM-level manager. Never the Estimation Team."""
+    if not user or is_estimation_user(user):
+        return False
+    if is_admin(user) or is_user_project_pm(db, user, project.project_code):
+        return True
+    return primary_role(user) in MANAGER_ROLES
+
+
+def ensure_not_estimation(user: Optional[User], action: str = "do this") -> None:
+    if is_estimation_user(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"The Estimation Team can't {action}; the project's PM does.")

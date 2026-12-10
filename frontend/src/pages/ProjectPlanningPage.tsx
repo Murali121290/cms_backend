@@ -22,6 +22,8 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUsersStore } from '@/stores/usersStore'
 import { formatDateTime } from '@/utils/dateUtils'
+import { projectIntake } from '@/utils/intake'
+import { ART_PLANNED_KEY, dailyPageNorm, effectiveRule, levelIndex, stageDays, tatSummary, type TatChapter, type TatKind, type TatRule } from '@/utils/tat'
 
 function getUserFullName(u?: { first_name?: string | null; last_name?: string | null; username?: string } | null): string | null {
   if (!u) return null
@@ -87,16 +89,38 @@ function sortChapters(a: { chapters: string }, b: { chapters: string }) {
   return orderA.str.localeCompare(orderB.str)
 }
 
-function pickSla(stage: Stage, composition: string | null): number | null {
-  if (composition === 'Low') return stage.sla_level1
-  if (composition === 'High') return stage.sla_level3
-  return stage.sla_level2
+/** Stage TAT for this project's client (client override → stage rule → legacy SLA/pages fields). */
+function stageRule(stage: Stage, clientCode?: string | null): TatRule | null {
+  return effectiveRule(stage, clientCode)
 }
 
-function pickPages(stage: Stage, composition: string | null): number | null {
-  if (composition === 'Low') return stage.pages_level1 ?? null
-  if (composition === 'High') return stage.pages_level3 ?? null
-  return stage.pages_level2 ?? null
+/** Base days for the level (days, or the default days of a page/count stage, or the corrections estimate). */
+function pickSla(stage: Stage, composition: string | null, clientCode?: string | null): number | null {
+  return stageDays(stageRule(stage, clientCode), levelIndex(composition), {}).days
+}
+
+/** Pages per working day used for pooling (pages/week → rate ÷ 5). */
+function pickPages(stage: Stage, composition: string | null, clientCode?: string | null): number | null {
+  return dailyPageNorm(stageRule(stage, clientCode), levelIndex(composition))
+}
+
+/** What a chapter brings to the TAT formula. */
+function chapterTatInput(ch: Chapter, stageName: string): TatChapter {
+  const tc = ch.tat_counts ?? {}
+  const pages = ch.manuscript_pages != null ? ch.manuscript_pages : (ch.word_count ? Math.ceil(ch.word_count / 250) : null)
+  return {
+    pages,
+    proof_pages: tc.proof_pages ?? null,
+    // Art files found (0 = none uploaded yet, not "zero art": then the PM's planned art count is used)
+    counts: { conversions: ch.art_count ? ch.art_count : null, ...(tc.counts ?? {}) },
+    corrections: tc.corrections?.[stageName] ?? null,
+  }
+}
+
+/** Stage TAT for the planner: rule per stage + the project's level. */
+interface PlanTat {
+  rules: Map<string, TatRule | null>
+  level: number
 }
 
 interface StageSchedule {
@@ -105,6 +129,13 @@ interface StageSchedule {
   due: Date
   slaDays: number | null
   pageNorm?: number | null
+  /** How the days were worked out (tooltip), e.g. "78 pp ÷ 150/week × 5 = 3 d". */
+  how?: string
+  /** Corrections stage planned on the estimate (real count not entered yet). */
+  estimated?: boolean
+  tatKind?: TatKind
+  /** Header text for TAT types the old "(N pgs)" label can't show, e.g. "150 pgs/week". */
+  tatText?: string
 }
 
 function validDate(s: string | null | undefined): Date {
@@ -285,14 +316,19 @@ function buildBaseSchedule(
   composition: string | null,
   projectCreatedAt: string,
   calendarData?: CalendarData,
+  clientCode?: string | null,
 ): StageSchedule[] {
   const result: StageSchedule[] = []
   const initialDate = validDate(projectCreatedAt)
   let cursor = ensureWorkingDay(initialDate, calendarData)
   for (const ws of orderedStages) {
     const master = masterMap.get(ws.stage_name)
-    const slaDays = master ? pickSla(master, composition) : null
-    const pageNorm = master ? pickPages(master, composition) : null
+    const slaDays = master ? pickSla(master, composition, clientCode) : null
+    const pageNorm = master ? pickPages(master, composition, clientCode) : null
+    const rule = master ? stageRule(master, clientCode) : null
+    const tatKind = rule?.kind
+    const tatText = rule && (master?.tat_rule || rule.kind !== 'days') && rule.kind !== 'days' && !(rule.kind === 'pages_per_day' && !rule.extra_days && rule.basis !== 'proof_pages')
+      ? tatSummary(rule, levelIndex(composition)) : undefined
     const start = new Date(cursor)
     let due: Date
     if (slaDays && slaDays > 0) {
@@ -300,7 +336,7 @@ function buildBaseSchedule(
     } else {
       due = new Date(start)
     }
-    result.push({ stageName: ws.stage_name, start, due, slaDays, pageNorm })
+    result.push({ stageName: ws.stage_name, start, due, slaDays, pageNorm, tatKind, tatText, estimated: rule?.kind === 'corrections' })
     // Next stage starts the next working day after this one is due
     cursor = getNextWorkingDay(due, calendarData)
   }
@@ -322,6 +358,7 @@ function buildTrackSchedules(
   plannedChapterNumbers?: Set<string>,
   cellStarts?: Record<number, Record<string, string>>,
   calendarData?: CalendarData,
+  tat?: PlanTat,
 ): Map<number, StageSchedule[]> {
   const result = new Map<number, StageSchedule[]>()
   if (trackChapters.length === 0 || orderedStages.length === 0) return result
@@ -342,6 +379,10 @@ function buildTrackSchedules(
   for (let stageIdx = 0; stageIdx < orderedStages.length; stageIdx++) {
     const ws = orderedStages[stageIdx]
     const pageNorm = pageNormMap ? pageNormMap.get(ws.stage_name) : null
+    const rule = tat?.rules.get(ws.stage_name) ?? null
+    const extraDays = rule?.extra_days ?? 0
+    // Corrections / counts stages: days per chapter from its own count (no page pooling)
+    const perChapterKind = rule?.kind === 'corrections' || rule?.kind === 'counts_per_day'
 
     for (const ch of sorted) {
       const isUnplanned = alreadyApproved && plannedChapterNumbers && !plannedChapterNumbers.has(ch.chapters)
@@ -357,18 +398,23 @@ function buildTrackSchedules(
 
       const chOverrides = cellSlas[ch.id] ?? {}
       const chStartOverrides = cellStarts?.[ch.id] ?? {}
-      const chPages = ch.manuscript_pages != null
-        ? ch.manuscript_pages
-        : (ch.word_count ? Math.ceil(ch.word_count / 250) : null)
+      const tatIn = chapterTatInput(ch, ws.stage_name)
+      const tatRes = rule ? stageDays(rule, tat!.level, tatIn) : null
+      const chPages = rule?.basis === 'proof_pages' && tatIn.proof_pages
+        ? tatIn.proof_pages
+        : (ch.manuscript_pages != null
+          ? ch.manuscript_pages
+          : (ch.word_count ? Math.ceil(ch.word_count / 250) : null))
 
       // Chapter-level standalone page SLA
       const pageBasedSla = (pageNorm && chPages != null && chPages > 0)
-        ? Math.max(1, Math.ceil(chPages / pageNorm))
+        ? Math.max(1, Math.ceil(chPages / pageNorm)) + extraDays
         : null
+      const chapterSla = perChapterKind ? (tatRes?.days ?? null) : null
 
       const slaDays = ws.stage_name in chOverrides
         ? chOverrides[ws.stage_name]
-        : (pageBasedSla ?? baseSlaMap.get(ws.stage_name) ?? null)
+        : (chapterSla ?? pageBasedSla ?? baseSlaMap.get(ws.stage_name) ?? null)
 
       let start: Date
       let due: Date
@@ -402,7 +448,7 @@ function buildTrackSchedules(
           cumPagesTracker.set(ws.stage_name, newTotalPages)
 
           // Calculate cumulative days needed from the baseline start
-          const totalDaysNeeded = Math.max(1, Math.ceil(newTotalPages / pageNorm))
+          const totalDaysNeeded = Math.max(1, Math.ceil(newTotalPages / pageNorm)) + extraDays
           
           // Stage 0 calculates directly from the anchor start
           // Subsequent stages also ensure due date is >= start date + chapter's minimal days
@@ -434,11 +480,25 @@ function buildTrackSchedules(
         chSched = []
         result.set(ch.id, chSched)
       }
-      chSched.push({ stageName: ws.stage_name, start, due, slaDays, pageNorm })
+      const overridden = ws.stage_name in chOverrides
+      chSched.push({
+        stageName: ws.stage_name, start, due, slaDays, pageNorm,
+        how: overridden ? undefined : tatRes?.how,
+        estimated: !overridden && Boolean(tatRes?.estimated),
+        tatKind: rule?.kind,
+      })
     }
   }
 
   return result
+}
+
+/** Corrections stage planned on the estimate until the real count is entered on the move. */
+function EstChip() {
+  return (
+    <span className="ml-1 text-[9px] font-semibold px-1 rounded border border-orange-200 bg-orange-50 text-orange-700"
+      title="Estimated corrections — the real count is entered when the chapter is moved into this stage">Est.</span>
+  )
 }
 
 // ── Planning Table Header ────────────────────────────────────────────────────────
@@ -486,7 +546,7 @@ function PlanningTableHeader({
                 {(s.slaDays != null || s.pageNorm != null) && (
                   <span className="text-[10px] font-normal normal-case tracking-normal text-muted/70 flex items-center gap-1">
                     {s.slaDays != null && <span>Default: {s.slaDays}d</span>}
-                    {s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
+                    {s.tatText ? <span>({s.tatText})</span> : s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
                   </span>
                 )}
               </div>
@@ -524,7 +584,7 @@ function PlanningTableHeader({
                 {(s.slaDays != null || s.pageNorm != null) && (
                   <span className="text-[10px] font-normal normal-case tracking-normal text-muted/70 flex items-center gap-1">
                     {s.slaDays != null && <span>Default: {s.slaDays}d</span>}
-                    {s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
+                    {s.tatText ? <span>({s.tatText})</span> : s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
                   </span>
                 )}
               </div>
@@ -567,7 +627,7 @@ function PlanningTableHeader({
               {(s.slaDays != null || s.pageNorm != null) && (
                 <span className="text-[10px] font-normal normal-case tracking-normal text-muted/70 flex items-center gap-1">
                   {s.slaDays != null && <span>Default: {s.slaDays}d</span>}
-                  {s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
+                  {s.tatText ? <span>({s.tatText})</span> : s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
                 </span>
               )}
             </div>
@@ -611,7 +671,11 @@ export function ProjectPlanningPage() {
   const [adjustmentReason, setAdjustmentReason] = useState('')
   const [viewingHistory, setViewingHistory] = useState<{ chapter: string; stageName: string; history: StageHistoryEntry[] } | null>(null)
   const [selectedChapterIds, setSelectedChapterIds] = useState<Set<number>>(new Set())
-  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design'>('manuscript')
+  // ?track=art|design opens that track (after adding Art / Design chapters from the project page)
+  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design'>(() => {
+    const t = new URLSearchParams(location.search).get('track')
+    return t === 'art' || t === 'design' ? t : 'manuscript'
+  })
   const [isCustomizeStagesOpen, setIsCustomizeStagesOpen] = useState(false)
   const [localSkippedStages, setLocalSkippedStages] = useState<Record<string, string[]>>({})
   const [skipReason, setSkipReason] = useState('')
@@ -635,6 +699,9 @@ export function ProjectPlanningPage() {
   })
   const [stepAExpanded, setStepAExpanded] = useState(true)
   const [applyingWorkflows, setApplyingWorkflows] = useState(false)
+  // Art track rows the PM plans (chapter no + art count → "Ch NN - Art", days from the art count) and the Design title
+  const [stepAArtRows, setStepAArtRows] = useState<{ no: string; art: string }[]>([])
+  const [stepADesignTitle, setStepADesignTitle] = useState('')
 
   const loadPlanningData = useCallback(async (opts?: { silent?: boolean }) => {
     if (!id) return
@@ -686,6 +753,16 @@ export function ProjectPlanningPage() {
         setStepAMsWf(tw.manuscript || proj.workflow_name || '')
         setStepAArtEnabled(Boolean(tw.art || hasArtChs))
         setStepAArtWf(tw.art || '')
+        setStepAArtRows(
+          chsRaw
+            .filter(c => /^ch\s+\d+\s+-\s+art$/i.test(c.chapters.trim()))
+            .map(c => {
+              const planned = c.tat_counts?.counts?.[ART_PLANNED_KEY]
+              return { no: (c.chapters.match(/\d+/)?.[0] || '').padStart(2, '0'), art: planned != null ? String(planned) : '' }
+            })
+            .sort((a, b) => Number(a.no) - Number(b.no)),
+        )
+        setStepADesignTitle(chsRaw.find(c => c.chapters === 'Design')?.chapter_title || '')
 
         const ensureMaSkipped = (arr?: string[]) => Array.from(new Set([...(arr || []), 'Manuscript Analysis']))
         setStepASkipped({
@@ -902,7 +979,7 @@ export function ProjectPlanningPage() {
 
   const baseSchedule = useMemo((): StageSchedule[] => {
     if (!project || currentOrderedStages.length === 0) return []
-    return buildBaseSchedule(currentOrderedStages, masterMap, previewComposition, planningStartDate || project.created_at || '', calendarData)
+    return buildBaseSchedule(currentOrderedStages, masterMap, previewComposition, planningStartDate || project.created_at || '', calendarData, project.division_code)
   }, [project, currentOrderedStages, masterMap, previewComposition, planningStartDate, calendarData])
 
   const baseSlaMap = useMemo(() => {
@@ -941,12 +1018,19 @@ export function ProjectPlanningPage() {
     if (!project || chapters.length === 0) return new Map<number, StageSchedule[]>()
     const resultMap = new Map<number, StageSchedule[]>()
     const anchor = planningStartDate || project.created_at || new Date().toISOString()
+    const planTat = (stages: WorkflowStage[]): PlanTat => ({
+      level: levelIndex(previewComposition),
+      rules: new Map(stages.map(ws => {
+        const m = masterMap.get(ws.stage_name)
+        return [ws.stage_name, m ? stageRule(m, project.division_code) : null]
+      })),
+    })
 
     // Manuscript track
     const rawMsStages = wfStagesMap[manuscriptChapters[0]?.workflow || project.workflow_name || ''] ?? []
     const msSkipped = new Set(localSkippedStages['manuscript'] || [])
     const msStages = rawMsStages.filter(s => !msSkipped.has(s.stage_name))
-    const msBase = buildBaseSchedule(msStages, masterMap, previewComposition, anchor, calendarData)
+    const msBase = buildBaseSchedule(msStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
     const msBaseSla = new Map<string, number | null>()
     const msPageNorm = new Map<string, number | null>()
     msBase.forEach(s => {
@@ -968,6 +1052,7 @@ export function ProjectPlanningPage() {
       plannedChapterNumbers,
       cellStarts,
       calendarData,
+      planTat(msStages),
     )
     msScheds.forEach((v, k) => resultMap.set(k, v))
 
@@ -976,7 +1061,7 @@ export function ProjectPlanningPage() {
       const rawArtStages = wfStagesMap[artChapters[0]?.workflow || ''] ?? []
       const artSkipped = new Set(localSkippedStages['art'] || [])
       const artStages = rawArtStages.filter(s => !artSkipped.has(s.stage_name))
-      const artBase = buildBaseSchedule(artStages, masterMap, previewComposition, anchor, calendarData)
+      const artBase = buildBaseSchedule(artStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
       const artBaseSla = new Map<string, number | null>()
       const artPageNorm = new Map<string, number | null>()
       artBase.forEach(s => {
@@ -998,6 +1083,7 @@ export function ProjectPlanningPage() {
         plannedChapterNumbers,
         cellStarts,
         calendarData,
+        planTat(artStages),
       )
       artScheds.forEach((v, k) => resultMap.set(k, v))
     }
@@ -1007,7 +1093,7 @@ export function ProjectPlanningPage() {
       const rawDesignStages = wfStagesMap[designChapters[0]?.workflow || ''] ?? []
       const designSkipped = new Set(localSkippedStages['design'] || [])
       const designStages = rawDesignStages.filter(s => !designSkipped.has(s.stage_name))
-      const designBase = buildBaseSchedule(designStages, masterMap, previewComposition, anchor, calendarData)
+      const designBase = buildBaseSchedule(designStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
       const designBaseSla = new Map<string, number | null>()
       const designPageNorm = new Map<string, number | null>()
       designBase.forEach(s => {
@@ -1029,6 +1115,7 @@ export function ProjectPlanningPage() {
         plannedChapterNumbers,
         cellStarts,
         calendarData,
+        planTat(designStages),
       )
       designScheds.forEach((v, k) => resultMap.set(k, v))
     }
@@ -1433,7 +1520,11 @@ export function ProjectPlanningPage() {
           <td className={`px-4 py-3 text-xs text-center sticky left-[364px] z-10 whitespace-nowrap w-[112px] min-w-[112px] max-w-[112px] shadow-[inset_-2px_0_0_var(--color-border)] font-medium text-text transition-colors ${
             isSample ? 'bg-amber-50/90' : 'bg-card group-hover:bg-accent'
           }`}>
-            {ch.art_count != null && ch.art_count > 0 ? ch.art_count : 'no arts'}
+            {ch.art_count != null && ch.art_count > 0
+              ? ch.art_count
+              : ch.tat_counts?.counts?.[ART_PLANNED_KEY] != null
+                ? <span title="Art count planned by the PM (no art files yet)">{ch.tat_counts.counts[ART_PLANNED_KEY]} planned</span>
+                : 'no arts'}
           </td>
         )}
         {chSched.map(s => {
@@ -1536,8 +1627,9 @@ export function ProjectPlanningPage() {
                   ) : !isCellEditable ? (
                     <>
                       {s.slaDays != null && (
-                        <span className="text-[10px] font-bold text-primary">{s.slaDays}d</span>
+                        <span className="text-[10px] font-bold text-primary" title={s.how || undefined}>{s.slaDays}d</span>
                       )}
+                      {s.estimated && <EstChip />}
                       {s.pageNorm != null && chEffectivePages != null && chEffectivePages > 0 && (
                         <span
                           className="text-[9px] text-muted/70 ml-1 whitespace-nowrap"
@@ -1562,7 +1654,8 @@ export function ProjectPlanningPage() {
                             : 'bg-background border-border'
                           }`}
                       />
-                      <span className="text-[10px] text-muted">d</span>
+                      <span className="text-[10px] text-muted" title={s.how || undefined}>d</span>
+                      {s.estimated && <EstChip />}
                       {s.pageNorm != null && chEffectivePages != null && chEffectivePages > 0 && (
                         <span
                           className="text-[9px] text-muted/70 ml-0.5 whitespace-nowrap"
@@ -1651,11 +1744,23 @@ export function ProjectPlanningPage() {
       toast.error('Choose at least one track workflow before applying.')
       return
     }
+    // Projects created without inputs plan Art from the PM's rows; others keep one art chapter per manuscript
+    // chapter unless the PM entered rows.
+    const artRows = stepAArtRows
+      .filter(r => r.no.trim())
+      .map(r => ({ no: r.no.trim(), art: r.art.trim() === '' ? null : Number(r.art) }))
+    const sendArtRows = Boolean(tracks.art) && (Boolean(projectIntake(project.file_details)) || artRows.length > 0)
+    if (sendArtRows && artRows.length === 0) {
+      toast.error('Add at least one art chapter (chapter no + art count), or turn the Art track off.')
+      return
+    }
     setApplyingWorkflows(true)
     try {
       await projectsApi.applyWorkflows(project.id, {
         tracks,
         skipped_stages: stepASkipped,
+        ...(sendArtRows ? { art_rows: artRows } : {}),
+        ...(tracks.design && stepADesignTitle.trim() ? { design_title: stepADesignTitle.trim() } : {}),
       })
       toast.success('Workflows applied — schedule built below without Manuscript Analysis')
       setStepAExpanded(false)
@@ -1953,7 +2058,113 @@ export function ProjectPlanningPage() {
                       const stages = orderStages(stepAWorkflowMap.get(wfName) ?? [])
                       if (!stages.length) return null
                       const skipped = new Set(stepASkipped[track] || [])
+                      const level = levelIndex(previewComposition ?? project.composition)
+                      const planStages = stages.filter(st =>
+                        st.stage_name.trim().toLowerCase() !== 'manuscript analysis' && !skipped.has(st.stage_name))
+                      const masterOf = (name: string) => stageMasters.find(m => m.stage_name === name)
+                      const msNos = new Set(manuscriptChapters.map(c => c.chapters.trim()).filter(c => /^\d+$/.test(c)).map(c => c.padStart(2, '0')))
                       return (
+                        <>
+                        {track === 'art' && (
+                          <div className="pt-2 border-t border-border/60 space-y-1.5" data-testid="art-rows">
+                            <div className="text-[11px] font-medium text-muted">
+                              Art chapters · chapter no + art count (days per stage come from the art count)
+                            </div>
+                            <table className="text-xs">
+                              <thead>
+                                <tr className="text-muted">
+                                  <th className="text-left font-medium pr-2">Chapter</th>
+                                  <th className="text-left font-medium pr-2">Art count</th>
+                                  {planStages.map(st => <th key={st.stage_name} className="text-left font-medium pr-2">{st.stage_name}</th>)}
+                                  <th />
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {stepAArtRows.map((r, i) => {
+                                  const nn = r.no.trim() ? r.no.trim().padStart(2, '0') : ''
+                                  const artN = r.art.trim() === '' ? null : Number(r.art)
+                                  return (
+                                    <tr key={i}>
+                                      <td className="pr-2 py-0.5 whitespace-nowrap">
+                                        <input
+                                          aria-label="Art chapter no"
+                                          value={r.no}
+                                          disabled={alreadyApproved}
+                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, no: e.target.value.replace(/\D/g, '') } : x))}
+                                          className="w-12 h-7 px-1.5 rounded border border-border bg-surface"
+                                        />
+                                        <span className="ml-1 text-muted">{nn ? `Ch ${nn} - Art` : ''}</span>
+                                        {nn && msNos.has(nn) && <span className="ml-1 text-emerald-600" title="Manuscript chapter exists">✓</span>}
+                                      </td>
+                                      <td className="pr-2 py-0.5">
+                                        <input
+                                          aria-label="Art count"
+                                          type="number"
+                                          min={0}
+                                          value={r.art}
+                                          disabled={alreadyApproved}
+                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, art: e.target.value } : x))}
+                                          className="w-16 h-7 px-1.5 rounded border border-border bg-surface"
+                                        />
+                                      </td>
+                                      {planStages.map(st => {
+                                        const m = masterOf(st.stage_name)
+                                        const res = m ? stageDays(stageRule(m, project.division_code), level, artN != null ? { counts: { [ART_PLANNED_KEY]: artN } } : {}) : null
+                                        return (
+                                          <td key={st.stage_name} className="pr-2 py-0.5 text-muted" title={res?.how || undefined}>
+                                            {res?.days != null ? `${res.days} d` : '—'}
+                                          </td>
+                                        )
+                                      })}
+                                      <td className="py-0.5">
+                                        {!alreadyApproved && (
+                                          <button
+                                            type="button"
+                                            aria-label="Remove art chapter"
+                                            onClick={() => setStepAArtRows(prev => prev.filter((_, j) => j !== i))}
+                                            className="p-1 text-muted hover:text-red-600"
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                            {!alreadyApproved && (
+                              <button
+                                type="button"
+                                onClick={() => setStepAArtRows(prev => [...prev, { no: '', art: '' }])}
+                                className="text-xs font-medium text-primary hover:underline"
+                              >
+                                + Add art chapter
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {track === 'design' && (
+                          <div className="pt-2 border-t border-border/60 space-y-1.5" data-testid="design-item">
+                            <label className="text-[11px] font-medium text-muted flex items-center gap-2">
+                              Design item
+                              <input
+                                value={stepADesignTitle}
+                                placeholder="Design"
+                                disabled={alreadyApproved}
+                                onChange={e => setStepADesignTitle(e.target.value)}
+                                className="h-7 px-1.5 rounded border border-border bg-surface text-xs text-text"
+                              />
+                            </label>
+                            <div className="flex flex-wrap gap-2 text-[11px] text-muted">
+                              {planStages.map(st => {
+                                const m = masterOf(st.stage_name)
+                                const d = m ? stageDays(stageRule(m, project.division_code), level, {}).days : null
+                                return <span key={st.stage_name}>{st.stage_name}: <strong className="text-text">{d != null ? `${d} d` : '—'}</strong></span>
+                              })}
+                            </div>
+                          </div>
+                        )}
                         <div className="pt-2 border-t border-border/60 space-y-1.5">
                           <div className="text-[11px] font-medium text-muted">
                             Stages for {track} track (Manuscript Analysis locked as already done):
@@ -1996,6 +2207,7 @@ export function ProjectPlanningPage() {
                             })}
                           </div>
                         </div>
+                        </>
                       )
                     }}
                   />

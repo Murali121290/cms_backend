@@ -313,10 +313,10 @@ export function WorkspacePage() {
           <MoveNextModal
             item={dialog.item}
             onClose={close}
-            onConfirm={async () => {
+            onConfirm={async (corrections) => {
               const item = dialog.item;
               close();
-              const r = await actions.moveNext(item, { notify: true });
+              const r = await actions.moveNext(item, { notify: true, ...(corrections != null ? { corrections } : {}) });
               if (r) toast.success(item.next_stage ? `${chapterOf(item)} moved to ${item.next_stage}. The next stage was emailed.` : `${chapterOf(item)} marked complete.`);
             }}
           />

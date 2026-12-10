@@ -170,7 +170,17 @@ def ingest_inputs_for_ma(
     chapter_label = "Inputs"
 
     ma_stage = get_ma_stage(db)
-    sla_days = int(ma_stage.sla_level1 or 2) if ma_stage else 2
+    sla_days = 2
+    if ma_stage:
+        from app.services import tat as _tat
+
+        _days, _how, _est = _tat.stage_days(
+            _tat.effective_rule(ma_stage, project.division_code),
+            _tat.level_index(getattr(project, "composition", None)),
+            {},
+        )
+        if _days:
+            sla_days = int(-(-_days // 1))
     ma_due_dt = parse_ma_due(ma_due_str, sla_days=sla_days)
 
     owner_user = stage_service.stage_owner_user(
@@ -417,6 +427,9 @@ def list_ma_batches(project: Project) -> list[dict[str, Any]]:
             "file_count": len(entry.get("draft") or []),
             "created_chapters": list(entry.get("created_chapters") or []),
             "blocked_by_batch": blocked_by,
+            "source_path": entry.get("source_path"),
+            "note": entry.get("note"),
+            "sent_by": entry.get("sent_by"),
         })
         prev_done = (step == "done")
         prev_no = b_no
@@ -947,6 +960,9 @@ def complete_inputs_task(
         flag_modified(project, "file_details")
     except Exception:
         pass
+    # Projects created without inputs: back with the PM for planning (no stages are created here).
+    from app.services import project_intake
+    project_intake.mark_back_with_pm(project, actor_username)
 
     db.commit()
 

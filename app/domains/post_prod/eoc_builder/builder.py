@@ -371,12 +371,18 @@ def match_answers(ex: Extracted, key: Optional[AnswerKey], log: BuildLog,
     for q in ex.questions:
         if q.lo_malformed:
             log.problems.append(f"Q{q.number}: Learning Outcome “{q.lo}” looks malformed in the source — kept as written")
+        elif BROKEN_LO_RE.search(q.stem):
+            log.problems.append(f"Q{q.number}: Learning Outcome looks broken in the source "
+                                f"(“…{q.stem[-25:]}”) — check the question and its Learning Outcome by hand")
     return answers
 
 
 # -- count check (before building) --------------------------------------------
 
 ANSWER_KINDS = ("MC", "TF", "MATCH", "ORDER", "GROUPS")
+# What is left of a Learning Outcome when part of it was lost: "( , 25.2-2)", "(25.2-1, )",
+# or an LO-like "(10.2" that was not read as the Learning Outcome.
+BROKEN_LO_RE = re.compile(r"\(\s*[,;]|[,;]\s*\)\s*$|\(\s*\d+\.\d+[\d.\-,;\s]*\)?\s*$")
 
 
 def count_check(ex: Extracted, key: Optional[AnswerKey],

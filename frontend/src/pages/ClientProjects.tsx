@@ -1,4 +1,5 @@
 import { pmCandidates } from '@/utils/pmRoles'
+import { IntakeChip } from '@/components/intake/IntakeChip'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
@@ -517,6 +518,7 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
           {project.status && (
             <Badge variant={statusV} className="flex-shrink-0">{project.status}</Badge>
           )}
+          <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
         </div>
 
         {/* Fast Track toggle + workflow */}
@@ -1059,6 +1061,7 @@ export function ClientProjects() {
                         <p className="text-sm font-semibold text-text truncate leading-snug"><RowLink to={uiPaths.clientProject(clientId, project.id)} title={projectLabel(project)}>{projectLabel(project)}</RowLink></p>
                       </div>
                       {project.status && <Badge variant={statusV} className="flex-shrink-0 text-[10px]">{project.status}</Badge>}
+                      <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {project.project_type && (
@@ -1118,6 +1121,7 @@ export function ClientProjects() {
                       </div>
                     </div>
                     {project.status && <Badge variant={statusV} className="flex-shrink-0">{project.status}</Badge>}
+                    <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
                     <div className="flex items-center gap-4 text-xs text-muted flex-shrink-0">
                       {project.project_manager && <span>PM: {useUsersStore.getState().getUserDisplayNameByUsername(project.project_manager)}</span>}
                       {project.due_date && (

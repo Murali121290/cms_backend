@@ -707,3 +707,93 @@ def test_validator_matching_and_completion_rules():
     comp_tail = ["Title: A _____ test.", "Learning Outcome: 1.1", f"Reference: {PREFIX}01_001"]
     assert check(["1.\tA [[short]] test."] + comp_tail) == []
     assert ("C1", "error") in check(["1.\tA [[ ]] test."] + comp_tail)
+
+
+# ── WWYC feedback: underlined blanks, character-style italics, broken LO ────
+
+UL_SRC = rtf(
+    r"Lesson 24.1 Review",
+    r"\tab 1.\tab Each of the following is a focus of technology {\i except}{\ul      }. (24.1-1)",
+    r"A.\tab using tools", r"B.\tab making things work", r"C.\tab understanding", r"D.\tab identifying problems",
+    r"\tab 2.\tab The acronym STEM stands for{\ul \tab\tab}. (24.1-3)",
+    r"A.\tab one", r"B.\tab two", r"C.\tab three", r"D.\tab four",
+    r"\tab 3.{\ul \tab\tab} is sexual abuse by a relative. (24.1-2)",
+    r"A.\tab Neglect", r"B.\tab Incest", r"C.\tab Molestation", r"D.\tab Injury",
+    r"\tab 4.\tab{\ul     }{\ul\i    } questions promote discussion. (24.1-3)",
+    r"A.\tab Single-answer", r"B.\tab Open-ended", r"C.\tab Review", r"D.\tab Reflection",
+    r"\tab 5.\tab Read the {\ul Safety Rules} first. Which rule is first? (24.1-4)",
+    r"A.\tab one", r"B.\tab two", r"C.\tab three", r"D.\tab four",
+)
+UL_KEY = key_docx({"Lesson 24.1 Review": ["C", "C", "B", "B", "A"]}, chapter_title="Chapter 24")
+
+
+def test_underlined_blanks_become_underscores():
+    ex = extract(read_rtf(UL_SRC))
+    stems = [q.stem for q in ex.questions]
+    assert stems == [
+        "Each of the following is a focus of technology except _____.",
+        "The acronym STEM stands for _____.",
+        "_____ is sexual abuse by a relative.",   # question starting with a blank is kept
+        "_____ questions promote discussion.",    # two underlined pieces = one blank
+        "Read the Safety Rules first. Which rule is first?",
+    ]
+    assert [len(q.options) for q in ex.questions] == [4] * 5
+    assert [q.lo for q in ex.questions] == ["24.1-1", "24.1-3", "24.1-2", "24.1-3", "24.1-4"]
+    # italics kept; an underlined word stays underlined; the blank itself is plain
+    q1 = ex.questions[0].runs
+    assert any(r.italic and r.text.strip() == "except" for r in q1)
+    assert not any(r.underline for r in q1)
+    assert any(r.underline and r.text == "Safety Rules" for r in ex.questions[4].runs)
+
+
+def test_underlined_blanks_build_with_title_and_answers():
+    key = read_answer_key(UL_KEY, "wwyc2028_ch24_txtanswerkey.docx")
+    ex = extract(read_rtf(UL_SRC))
+    log = BuildLog("ch24.rtf", "k", output_name(PREFIX, 24, 1), 24)
+    answers = match_answers(ex, key, log)
+    assert len(answers) == 5 and log.problems == []
+    out = lines(build_docx(ex, answers, PREFIX, 24, log))
+    assert "3.\t_____ is sexual abuse by a relative." in out
+    assert "Title: _____ is sexual abuse by a relative." in out
+    assert "Title: The acronym STEM stands for _____." in out
+    issues = check_run([parse_docx(build_docx(ex, answers, PREFIX, 24, log), output_name(PREFIX, 24, 1))], PREFIX)
+    assert [i for i in issues if i.severity == "error"] == []
+
+
+def test_character_style_italic_is_kept():
+    head = (r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Times;}}"
+            r"{\stylesheet{\s0 Normal;}{\*\cs15 \additive \i \sbasedon10 Emphasis;}{\*\cs16 \additive \b\i0 Strong;}}")
+    body = r"\tab 1.\tab Each is a focus {\cs15 except} this {\cs16 one}. (24.1-1)\par "
+    paras = read_rtf((head + body + "}").encode("latin-1"))
+    runs = paras[0].runs
+    assert any(r.italic and r.text == "except" for r in runs)
+    assert any(r.bold and not r.italic and r.text == "one" for r in runs)
+    # direct \i0 after the style wins
+    paras = read_rtf((head + r"{\cs15\i0 plain}\par }").encode("latin-1"))
+    assert not paras[0].runs[0].italic
+
+
+def test_docx_italic_from_character_style_is_kept():
+    from docx.enum.style import WD_STYLE_TYPE
+    from app.domains.post_prod.eoc_builder.rtf_reader import read_docx
+    d = docx.Document()
+    st = d.styles.add_style("Ital", WD_STYLE_TYPE.CHARACTER)
+    st.font.italic = True
+    p = d.add_paragraph("1.\tEach is a focus ")
+    p.add_run("except", style="Ital")
+    buf = io.BytesIO(); d.save(buf)
+    runs = read_docx(buf.getvalue())[0].runs
+    assert any(r.italic and r.text == "except" for r in runs)
+
+
+def test_broken_learning_outcome_is_reported():
+    src = rtf(
+        r"Lesson 25.2 Review",
+        r"\tab 1.\tab Which category is reflected in this routine? (, 25.2-2)",
+        r"A.\tab Democracy", r"B.\tab Gender",
+    )
+    ex = extract(read_rtf(src))
+    key = read_answer_key(key_docx({"Lesson 25.2 Review": ["A"]}, "Chapter 25"), "x_ch25_txtanswerkey.docx")
+    log = BuildLog("ch25.rtf", "k", output_name(PREFIX, 25, 1), 25)
+    match_answers(ex, key, log)
+    assert any("Learning Outcome looks broken" in p for p in log.problems)

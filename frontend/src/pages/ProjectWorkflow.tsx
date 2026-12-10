@@ -9,6 +9,11 @@ import {
   Download, Upload, Mail, FolderOpen, Lock
 } from 'lucide-react'
 import { ViewSwitcher } from '@/components/ui/ViewSwitcher'
+import { IntakePanel } from '@/components/intake/IntakePanel'
+import { PathLine } from '@/components/intake/PathLine'
+import { NewChaptersByPath, type PathTrack } from '@/components/intake/NewChaptersByPath'
+import { IntakeChip } from '@/components/intake/IntakeChip'
+import { projectIntake } from '@/utils/intake'
 import { useViewMode } from '@/hooks/useViewMode'
 import { inputsApi, type MaBatchSummary } from '@/api/inputs'
 import { projectsApi } from '@/api/projects'
@@ -798,6 +803,12 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
         </div>
       </div>
 
+      {chapter.input_path && (
+        <div className="px-4 pb-2">
+          <PathLine path={chapter.input_path} note={chapter.input_note} />
+        </div>
+      )}
+
       {/* File Pipeline Status Badges */}
       {!chapter.chapters?.toLowerCase().includes('art') && chapter.workflow !== 'WF-11 Art Process' && (
         <div className="px-4 py-2 border-t border-border flex flex-wrap gap-1.5">
@@ -1157,8 +1168,8 @@ function ProjectInputCard({
           const isDone = b.step === 'done'
           const href = b.batch_no > 1 ? `${baseInputsHref}?batch=${b.batch_no}` : baseInputsHref
           return (
+            <div key={b.batch_no}>
             <div
-              key={b.batch_no}
               className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface/60 px-2.5 py-1.5 text-xs"
             >
               <Link to={href} className="inline-flex items-center gap-1.5 font-semibold text-text hover:text-primary min-w-0">
@@ -1208,6 +1219,8 @@ function ProjectInputCard({
                 />
               </div>
             </div>
+            <PathLine path={b.source_path} note={b.note} className="mt-1 ml-1" />
+            </div>
           )
         })}
 
@@ -1250,7 +1263,7 @@ export function ProjectWorkflow() {
   const location = useLocation()
   const id = Number(projectId)
 
-  const { roles, viewer, canAccess } = useRBAC()
+  const { roles, viewer, canAccess, isEstimation } = useRBAC()
   const showBatchButtons = roles.some(role => {
     const r = role.toLowerCase()
     return r === 'admin' || r === 'xml operator' || r === 'xml manager' || isPrivilegedRole(role)
@@ -1341,6 +1354,8 @@ export function ProjectWorkflow() {
   }, [batchModalType, templatesQuery.data, batchTemplateId])
 
   const [isAddChapterOpen, setIsAddChapterOpen] = useState(false)
+  // New chapters: upload the files, or give the path where they are (Manuscript → next MA batch; Art / Design rows)
+  const [chapterSource, setChapterSource] = useState<'upload' | 'path'>('upload')
   const [newChapterNumber, setNewChapterNumber] = useState('')
   const [newChapterFile, setNewChapterFile] = useState<File | null>(null)
   const [addingChapter, setAddingChapter] = useState(false)
@@ -2072,7 +2087,7 @@ export function ProjectWorkflow() {
         setIsAddChapterOpen(false)
         toast.success(`File uploaded to Design / ${newChapterCategory}`)
         if (project?.status === 'Active' || project?.status === 'Completed') {
-          navigate(`/projects/${id}/planning`)
+          navigate(`/projects/${id}/planning?track=design`)
         }
         return
       }
@@ -2115,7 +2130,7 @@ export function ProjectWorkflow() {
         }
         showPlanEmailDrafts(result.email_drafts)
         if (result.created.length > 0 && (project?.status === 'Active' || project?.status === 'Completed')) {
-          navigate(`/projects/${id}/planning`)
+          navigate(`/projects/${id}/planning?track=art`)
         }
         return
       }
@@ -2162,6 +2177,8 @@ export function ProjectWorkflow() {
   }
 
   const hasFilters = filterAssignee || filterStage || filterStatus || filterCustody
+
+  const usingChapterPath = chapterSource === 'path' && !(activeTab === 'manuscript' && isWeeklyProject && chapterAddMode === 'weekly')
 
   if (loading) return <FullPageSpinner />
   if (!project) return (
@@ -2322,6 +2339,7 @@ export function ProjectWorkflow() {
                   {project.status}
                 </span>
               )}
+              <IntakeChip fileDetails={project.file_details} className="shrink-0" />
               {project.priority === 'Fast Track' && (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200 shrink-0">
                   <Zap size={10} /> Fast Track
@@ -2447,6 +2465,24 @@ export function ProjectWorkflow() {
           )}
         </div>
       </div>
+
+      {/* Inputs · Manuscript → MA (projects created without inputs only) */}
+      {projectIntake(project.file_details) && projectIntake(project.file_details)?.manuscript?.state !== 'planned' && (
+        <div className="mx-6 mt-4">
+          <IntakePanel
+            projectId={project.id}
+            fileDetails={project.file_details}
+            canSend={!isEstimation && (
+              project.project_manager === viewer?.username
+              || project.hybrid_project_manager === viewer?.username
+              || canAccess(['admin', 'Project Manager', 'Senior Project Manager', 'Asst General Manager', 'Editorial Manager'])
+            )}
+            onSent={() => {
+              projectsApi.getById(project.id).then(r => setProject(r.project as unknown as Project)).catch(() => undefined)
+            }}
+          />
+        </div>
+      )}
 
       {/* Track Selection Tabs */}
       <div className="flex border-b border-border bg-card px-6 py-2 gap-4 flex-shrink-0">
@@ -3497,7 +3533,7 @@ export function ProjectWorkflow() {
                 ? 'Create or append to a weekly chapter (e.g. 02-Nov-26) with a weekly due date and multiple DOCX files — no planning schedule required.'
                 : 'Add multiple chapters at once from a zip file.'
         }
-        footer={
+        footer={usingChapterPath ? undefined : (
           <div className="flex gap-3 justify-end">
             <button
               onClick={() => setIsAddChapterOpen(false)}
@@ -3528,7 +3564,7 @@ export function ProjectWorkflow() {
                     : 'Create Chapters'}
             </button>
           </div>
-        }
+        )}
       >
         <div className="space-y-4">
           {activeTab === 'manuscript' && isWeeklyProject && (
@@ -3595,7 +3631,44 @@ export function ProjectWorkflow() {
             </p>
           </div>
 
-          {activeTab === 'manuscript' && isWeeklyProject && chapterAddMode === 'weekly' ? (
+          {!(activeTab === 'manuscript' && isWeeklyProject && chapterAddMode === 'weekly') && (
+            <div>
+              <label className="block text-xs font-semibold text-text mb-1">Files</label>
+              <div className="inline-flex rounded-lg border border-border overflow-hidden" role="group" aria-label="Files source">
+                {(['upload', 'path'] as const).map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={addingChapter}
+                    onClick={() => { setChapterSource(m); setAddChapterError(null) }}
+                    className={`px-3 py-1.5 text-xs font-medium ${chapterSource === m ? 'bg-primary text-white' : 'bg-card text-text hover:bg-surface'}`}
+                  >
+                    {m === 'upload' ? '⬆ Upload' : '🔗 Give path'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {usingChapterPath ? (
+            <NewChaptersByPath
+              key={activeTab}
+              projectId={id}
+              track={activeTab as PathTrack}
+              workflowName={selectedTrackWf || activeWorkflowName || undefined}
+              nextBatchNo={projectInputBatches.reduce((m, b) => Math.max(m, b.batch_no), 0) + 1}
+              defaultDue={batchMaDue}
+              onCancel={() => setIsAddChapterOpen(false)}
+              onDone={({ track }) => {
+                setIsAddChapterOpen(false)
+                if (track === 'manuscript') {
+                  void reloadProjectSnapshot()
+                  return
+                }
+                navigate(`${clientId ? `/clients/${clientId}` : ''}/projects/${id}/planning?track=${track}`)
+              }}
+            />
+          ) : activeTab === 'manuscript' && isWeeklyProject && chapterAddMode === 'weekly' ? (
             <>
               <div>
                 <label className="block text-xs font-medium text-muted mb-1">Upload Type</label>

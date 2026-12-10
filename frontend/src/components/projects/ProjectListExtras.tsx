@@ -17,7 +17,8 @@ const stop = (e: MouseEvent) => e.stopPropagation()
 /** True for a project created with "Manuscript Analysis first" (file_details.ma_first.enabled). */
 export function isMaFirstProject(project: { file_details?: Record<string, unknown> | null }): boolean {
   const ma = project.file_details?.ma_first as { enabled?: boolean } | undefined
-  return !!ma?.enabled
+  // Created without inputs (Estimation → PM): the project page holds the Inputs card the PM sends to MA from.
+  return !!ma?.enabled || !!project.file_details?.intake
 }
 
 /**

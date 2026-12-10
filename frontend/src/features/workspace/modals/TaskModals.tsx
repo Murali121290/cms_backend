@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
 
@@ -12,7 +12,7 @@ import { Avatar, CustodyBadge, LoadBar, Skeleton, ToneBadge } from "../component
 import type { PickerPerson } from "../components/AssigneePicker";
 import { ChecklistAnswers, checklistOf, emptyChecklistState, HandbackChecklist, openItems, toAnswers, type ChecklistState } from "../components/HandbackChecklist";
 import { HANDBACK_MIN_NOTES, PRIORITIES, REWORK_MIN_NOTES, WORKLOAD_CAPACITY } from "../constants";
-import type { AssignRequest, CustodyConflict, HandbackRequest, Priority, ReviewRequest, WorkspaceItem } from "../types";
+import type { AssignRequest, CustodyConflict, HandbackRequest, MoveNextPreview, Priority, ReviewRequest, WorkspaceItem } from "../types";
 import { dayKeyOf, dueInfo, fmtDateTime } from "../utils/dates";
 import { chapterOf, pagesOf, type NameOf } from "../utils/items";
 
@@ -384,10 +384,123 @@ export function ReviewModal({ item, preset, nameOf, onSubmit, onClose }: { item:
 
 // ── Move to next stage (with hand-off email preview) ────────────────────────
 
-export function MoveNextModal({ item, onConfirm, onClose }: { item: WorkspaceItem; onConfirm: () => void; onClose: () => void }) {
+/** Debounced value (the re-plan table is fetched as the count is typed). */
+function useDebounced<T>(value: T, ms = 350): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+const fmtDay = (iso: string | null) => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: "2-digit", month: "short" }) : "—");
+
+/** Corrections stage: "How many corrections?" + this chapter's remaining stages re-planned live. */
+export function CorrectionsReplan({ taskId, preview, value, onChange, current = false }: {
+  taskId: number;
+  preview: Pick<MoveNextPreview, "next_stage" | "corrections_estimate">;
+  value: string;
+  onChange: (v: string) => void;
+  /** Changing the count of the stage the chapter is in now (re-planned from the day it entered the stage). */
+  current?: boolean;
+}) {
+  const n = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
+  const debounced = useDebounced(n);
+  const replan = useQuery({
+    queryKey: ["workspace-move-replan", taskId, debounced, current],
+    queryFn: () => workspaceApi.replanPreview(taskId, debounced as number, current),
+    enabled: debounced != null,
+    staleTime: 30_000,
+  });
+  const r = replan.data;
+  const shift = r?.finish_shift_days ?? null;
+  return (
+    <div className="rounded-xl border border-orange-200 bg-orange-50/60 px-3 py-2.5 dark:border-orange-900 dark:bg-orange-950/20" data-testid="corrections-replan">
+      <label className={field}>
+        How many corrections did you mark / came back?
+        <input
+          className={cn(input, "w-40")}
+          inputMode="numeric"
+          aria-label="Number of corrections"
+          value={value}
+          onChange={(e) => onChange(e.target.value.replace(/[^0-9]/g, ""))}
+        />
+      </label>
+      <p className="mt-1 text-xs text-muted">
+        {preview.next_stage} is planned on the corrections count
+        {preview.corrections_estimate ? ` (estimate ${preview.corrections_estimate})` : ""}. This chapter&apos;s remaining stages are re-planned from {current ? "the day it entered the stage" : "today"}.
+      </p>
+      {n == null ? (
+        <p role="alert" className="mt-2 text-sm text-red-600">Enter the number of corrections.</p>
+      ) : replan.isError ? (
+        <p role="alert" className="mt-2 text-sm text-red-600">{getApiErrorMessage(replan.error, "The re-plan could not be worked out.")}</p>
+      ) : !r || (replan.isFetching && r.corrections !== n) ? (
+        <Skeleton className="mt-2 h-16" />
+      ) : (
+        <>
+          <p className="mt-2 text-sm font-semibold text-text" data-testid="corrections-how">{r.how}</p>
+          <table className="mt-1.5 w-full text-xs">
+            <thead>
+              <tr className="text-left text-muted"><th className="py-1 font-semibold">Stage</th><th className="font-semibold">Days</th><th className="font-semibold">Planned due</th><th className="font-semibold">New due</th></tr>
+            </thead>
+            <tbody>
+              {r.stages.map((s) => (
+                <tr key={s.stage_name} className="border-t border-border/60">
+                  <td className="py-1 pr-2">{s.stage_name}{s.estimated && <span className="ml-1 rounded border border-orange-200 bg-orange-50 px-1 text-[9px] font-semibold text-orange-700">Est.</span>}</td>
+                  <td title={s.how || undefined}>{s.days} d</td>
+                  <td className="text-muted">{fmtDay(s.old_due)}</td>
+                  <td className={cn(s.old_due && s.due > s.old_due ? "font-semibold text-red-600" : s.old_due && s.due < s.old_due ? "font-semibold text-green-700" : "")}>{fmtDay(s.due)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {shift != null && shift !== 0 && (
+            <p className="mt-1.5 text-sm text-text">Chapter finishes <b>{Math.abs(shift)} day{Math.abs(shift) > 1 ? "s" : ""} {shift > 0 ? "later" : "earlier"}</b>.</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** "Corrections: 600 · Change" on the chapter page: fix the count; the remaining stages are re-planned again. */
+export function ChangeCorrectionsModal({ item, count, estimate, onConfirm, onClose }: {
+  item: WorkspaceItem;
+  count: number | null;
+  estimate: number | null;
+  onConfirm: (corrections: number) => void;
+  onClose: () => void;
+}) {
+  const [value, setValue] = useState(String(count ?? estimate ?? 250));
+  const ok = /^\d+$/.test(value.trim());
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      size="xl"
+      title={`Corrections for “${chapterOf(item)}” in ${item.stage_name}`}
+      description="Re-plan this chapter's remaining stages"
+      footer={
+        <div className="flex w-full justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button disabled={!ok} onClick={() => onConfirm(Number(value))}>Save &amp; re-plan</Button>
+        </div>
+      }
+    >
+      <CorrectionsReplan taskId={item.id} preview={{ next_stage: item.stage_name, corrections_estimate: estimate }} value={value} onChange={setValue} current />
+    </Modal>
+  );
+}
+
+export function MoveNextModal({ item, onConfirm, onClose }: { item: WorkspaceItem; onConfirm: (corrections?: number) => void; onClose: () => void }) {
   const preview = useQuery({ queryKey: ["workspace-move-preview", item.id], queryFn: () => workspaceApi.moveNextPreview(item.id), staleTime: 0 });
   const p = preview.data;
   const final = p ? !p.next_stage : !item.next_stage;
+  const needsCount = Boolean(p?.corrections_required);
+  const [count, setCount] = useState<string | null>(null);
+  const countValue = count ?? String(p?.corrections_saved ?? p?.corrections_estimate ?? 250);
+  const countOk = /^\d+$/.test(countValue.trim());
   return (
     <Modal
       isOpen
@@ -399,7 +512,9 @@ export function MoveNextModal({ item, onConfirm, onClose }: { item: WorkspaceIte
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
           {!final && <span className="mr-auto text-xs text-muted">This sends an email and can&apos;t be undone.</span>}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={onConfirm} disabled={preview.isLoading}>{final ? "Mark complete" : "Move and notify"}</Button>
+          <Button onClick={() => onConfirm(needsCount ? Number(countValue) : undefined)} disabled={preview.isLoading || (needsCount && !countOk)}>
+            {final ? "Mark complete" : needsCount ? "Move & re-plan" : "Move and notify"}
+          </Button>
         </div>
       }
     >
@@ -422,6 +537,7 @@ export function MoveNextModal({ item, onConfirm, onClose }: { item: WorkspaceIte
               <div className="text-xs text-muted">{p.next_stage ? `Lands as Unassigned · owner ${p.next_owner_name ?? "not set"}` : "Final stage of the workflow"}</div>
             </div>
           </div>
+          {needsCount && <CorrectionsReplan taskId={item.id} preview={p} value={countValue} onChange={setCount} />}
           {p.late_days > 0 && (
             <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
               This stage finished <b>{p.late_days} day{p.late_days > 1 ? "s" : ""} late</b>. Later due dates for this chapter will shift by {p.late_days} day{p.late_days > 1 ? "s" : ""}.

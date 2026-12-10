@@ -1535,6 +1535,8 @@ class ChapterTaskResponse(BaseModel):
     can_write: bool = False               # may change the chapter's files: assignee / stage owner or lead / Admin
     owner_name: str | None = None
     people: list[ChapterTaskPerson] = []  # who can be assigned in this stage (roles + Admin), lightest load first
+    # In a Corrections stage: {count (None = estimate), estimate, can_change}
+    corrections: dict | None = None
 
 
 class ProjectTaskRow(BaseModel):
@@ -1680,6 +1682,12 @@ class WorkspaceSetQaRequest(BaseModel):
 class WorkspaceMoveNextRequest(BaseModel):
     notify: bool = True
     expected_custody_status: CustodyStatus | None = None
+    # Required when the next stage's TAT type is Corrections: the count re-plans this chapter's remaining stages.
+    corrections: int | None = Field(default=None, ge=0, le=100000)
+
+
+class WorkspaceCorrectionsRequest(BaseModel):
+    corrections: int = Field(ge=0, le=100000)
 
 
 class WorkspaceMoveEmail(BaseModel):
@@ -1707,6 +1715,8 @@ class WorkspaceBulkRequest(BaseModel):
     email: WorkspaceMoveEmail | None = None
     # handback: checklist answers per stage (selected chapters may span stages)
     checklist_by_stage: dict[str, list[HandbackChecklistAnswer]] | None = None
+    # move_next into a Corrections stage: count per task id
+    corrections: dict[int, int] | None = None
 
 
 class WorkspaceBulkResultItem(BaseModel):
@@ -1749,6 +1759,10 @@ class WorkspaceMoveNextPreview(BaseModel):
     cc: list[WorkspaceRecipient]
     subject: str
     late_days: int = 0                 # later planned dates shift by this many days
+    corrections_required: bool = False  # next stage is a Corrections stage: ask the count
+    corrections_estimate: int | None = None
+    corrections_per_days: float | None = None
+    corrections_saved: int | None = None
 
 
 class WorkspaceScheduleResponse(BaseModel):

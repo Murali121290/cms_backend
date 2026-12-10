@@ -204,6 +204,9 @@ export const projectsApi = {
     data: {
       tracks: { design?: string | null; manuscript?: string | null; art?: string | null }
       skipped_stages?: Record<string, string[]>
+      /** Art chapters the PM planned: chapter no → "Ch NN - Art" + art count. Omit for one per manuscript chapter. */
+      art_rows?: { no: string; art: number | null }[]
+      design_title?: string
     },
   ) =>
     api.post<ProjectSummary>(`/projects/${id}/apply-workflows`, data).then(r => r.data),
@@ -295,8 +298,8 @@ export const projectsApi = {
     return r.data
   },
 
-  getBookmap: async (projectId: number): Promise<{ project_id: number; project_code: string; bookmap: any }> => {
-    const r = await api.get<{ project_id: number; project_code: string; bookmap: any }>(`/projects/${projectId}/bookmap`)
+  getBookmap: async (projectId: number): Promise<BookmapResponse> => {
+    const r = await api.get<BookmapResponse>(`/projects/${projectId}/bookmap`)
     return r.data
   },
 
@@ -372,6 +375,16 @@ export const previewZip = projectsApi.previewZip
 export const resumeMapping = projectsApi.resumeMapping
 export const finalizeMapping = projectsApi.finalizeMapping
 export const getProjectDocuments = projectsApi.getDocuments
+export interface BookmapResponse {
+  project_id: number
+  project_code: string
+  bookmap: any
+  /** Art files the Art team uploaded per manuscript chapter ("01" → n), from the "Ch NN - Art" chapters. */
+  art_uploaded?: Record<string, number>
+  /** Art count the PM planned per manuscript chapter. */
+  art_planned?: Record<string, number>
+}
+
 export const getBookmap = projectsApi.getBookmap
 export const updateBookmap = projectsApi.updateBookmap
 export const getBulkFilesSummary = projectsApi.getBulkFilesSummary

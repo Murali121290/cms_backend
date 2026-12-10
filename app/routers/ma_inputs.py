@@ -10,7 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, File as FastAPIFile, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File as FastAPIFile, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -309,6 +309,10 @@ def _build_rows_payload(
         "owner": state.get("owner"),
         "assignee": state.get("assignee") or state.get("owner"),
         "qa_assignee": state.get("qa_assignee"),
+        # Where the PM said the files are (Give path); instructions only, the folder starts empty.
+        "source_path": state.get("source_path"),
+        "note": state.get("note"),
+        "sent_by": state.get("sent_by"),
         "blocked_by_batch": blocked_by_batch,
         "batches": batches_summary,
         "ma_first": project.file_details.get("ma_first") if isinstance(project.file_details, dict) else {},
@@ -401,6 +405,9 @@ async def upload_updated_inputs(
     if draft_fids:
         q = q.filter(models.File.id.in_(draft_fids))
     input_files = q.all()
+    if not draft_fids and (effective_batch > 1 or state.get("source_path")):
+        # Nothing in this batch yet: don't match against other batches' files in the shared Inputs folder.
+        input_files = [f for f in input_files if f"/{batch_folder}/" in (f.path or "").replace("\\", "/")]
     temp_dir, extracted = ma_intake._iter_extracted_uploads(files)
 
     client_folder = project.client_name or "unknown"
@@ -472,6 +479,14 @@ async def upload_updated_inputs(
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
+    if not input_files and unmatched:
+        # Empty folder (PM gave a path): these are the fresh inputs, nothing to match them against.
+        res = resolve_unmatched_inputs(
+            project_id,
+            [ResolveItem(name=u["name"], action="new", staging_id=u["staging_id"]) for u in unmatched],
+            batch=batch, db=db, user=viewer,
+        )
+        return {"matched": [], "unmatched": [], "added": res.get("added", 0)}
     return {"matched": matched, "unmatched": unmatched}
 
 
@@ -885,6 +900,75 @@ def assign_inputs_batch(
         "assignee": assignee,
         "qa_assignee": qa_assignee,
         "batches": ma_intake.list_ma_batches(project),
+    }
+
+
+@router.post("/send")
+def send_inputs_to_ma(
+    project_id: int,
+    background_tasks: BackgroundTasks,
+    path: Optional[str] = Form(None),
+    note: Optional[str] = Form(None),
+    ma_due: Optional[str] = Form(None),
+    files: Optional[list[UploadFile]] = FastAPIFile(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """PM → MA team: upload the manuscript files or give the path where they are (shown as instructions; the
+    system never reads the share). Creates Inputs/batch{N} (empty when only a path is given) and the MA task,
+    and emails the MA team with the path and note."""
+    from app.domains.workflow.api_v1 import queue_ma_triggered_email
+    from app.services import project_intake
+
+    viewer = _require_user(user)
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    if not access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the project's PM can send the manuscript to the MA team.")
+
+    uploads = [f for f in (files or []) if f and f.filename]
+    path = (path or "").strip() or None
+    note = (note or "").strip() or None
+    if not uploads and not path:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="Upload the files or give the path to them.")
+    open_batch = next((b for b in ma_intake.list_ma_batches(project) if b.get("step") != "done"), None)
+    if open_batch:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"{stage_service.batch_display(open_batch['batch_no'])} is still with the MA team.")
+
+    res = ma_intake.ingest_ma_batch(
+        db, project, uploads=uploads, ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username,
+    )
+    batch_no = int(res["batch_no"])
+    file_count = len(res.get("files") or [])
+
+    def _apply(st: dict[str, Any]):
+        st["source_path"] = path
+        st["note"] = note
+        st["sent_by"] = viewer.username
+    _save_batch_state(project, batch_no, _apply)
+    inputs_ci = res.get("inputs_chapter")
+    if inputs_ci is not None:
+        inputs_ci.input_path = path
+        inputs_ci.input_note = note
+    due_iso = res["ma_due"].date().isoformat() if res.get("ma_due") else ma_due
+    project_intake.mark_sent(project, by=viewer.username, path=path, note=note, due=due_iso, batch=batch_no,
+                             file_count=file_count)
+    db.commit()
+
+    queue_ma_triggered_email(background_tasks, project.id, batch_no=batch_no, file_count=file_count,
+                             ma_due=due_iso, triggered_by=viewer.username)
+    return {
+        "batch_no": batch_no,
+        "folder": res.get("batch_folder"),
+        "file_count": file_count,
+        "path": path,
+        "note": note,
+        "due": due_iso,
+        "intake": project_intake.get_intake(project),
     }
 
 

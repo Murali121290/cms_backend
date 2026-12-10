@@ -12,7 +12,7 @@ import { getUserDisplayName } from "@/utils/userUtils";
 import { workspaceApi } from "../api";
 import { DASHBOARD_QUERY_KEY, SCHEDULE_QUERY_KEY } from "../constants";
 import { ActivityDrawer } from "../modals/ActivityDrawer";
-import { AssignTaskModal, ChangeQaModal, HandbackModal, MoveNextModal, ReviewModal } from "../modals/TaskModals";
+import { AssignTaskModal, ChangeCorrectionsModal, ChangeQaModal, HandbackModal, MoveNextModal, ReviewModal } from "../modals/TaskModals";
 import type { ChapterTask, CustodyStatus, WorkspaceItem } from "../types";
 import { toDayKey } from "../utils/dates";
 import { chapterOf } from "../utils/items";
@@ -77,7 +77,7 @@ function waitingText(item: WorkspaceItem, task: ChapterTask, nameOf: (u: string 
   }
 }
 
-type Dialog = "assign" | "changeqa" | "handback" | "approve" | "rework" | "move" | "activity" | null;
+type Dialog = "assign" | "changeqa" | "handback" | "approve" | "rework" | "move" | "activity" | "corrections" | null;
 
 interface Props {
   chapterId: number;
@@ -176,6 +176,18 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
           </>
         )}
       </span>
+      {task.corrections && (
+        <span className="text-xs text-muted" data-testid="chapter-corrections">
+          Corrections: <b className="text-text">{task.corrections.count ?? task.corrections.estimate ?? "—"}</b>
+          {task.corrections.count == null && <span className="ml-1 rounded border border-orange-200 bg-orange-50 px-1 text-[9px] font-semibold text-orange-700">Est.</span>}
+          {task.corrections.can_change && (
+            <>
+              {" · "}
+              <button type="button" disabled={busy} className="font-semibold text-primary hover:underline" onClick={() => setDialog("corrections")}>Change</button>
+            </>
+          )}
+        </span>
+      )}
       {note && (
         <span title={note.text} className={cn("max-w-md truncate rounded border-l-[3px] bg-card px-2 py-0.5 text-xs text-muted", note.tone)}>
           <b className="text-text">{note.who}:</b> {note.text}
@@ -260,10 +272,24 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
         <MoveNextModal
           item={item}
           onClose={() => setDialog(null)}
-          onConfirm={() =>
+          onConfirm={(corrections) =>
             void run(item.next_stage ? `${chapterOf(item)} moved to ${item.next_stage}.` : `${chapterOf(item)} marked complete.`, (it) =>
-              workspaceApi.moveNext(it.id, { notify: true, expected_custody_status: expected }),
+              workspaceApi.moveNext(it.id, { notify: true, expected_custody_status: expected, ...(corrections != null ? { corrections } : {}) }),
             )
+          }
+        />
+      )}
+      {dialog === "corrections" && task.corrections && (
+        <ChangeCorrectionsModal
+          item={item}
+          count={task.corrections.count}
+          estimate={task.corrections.estimate}
+          onClose={() => setDialog(null)}
+          onConfirm={(n) =>
+            void run(`${chapterOf(item)}: ${n} corrections — remaining stages re-planned.`, async (it) => {
+              await workspaceApi.changeCorrections(it.id, n);
+              return it;
+            })
           }
         />
       )}

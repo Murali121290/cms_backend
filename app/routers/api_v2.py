@@ -278,6 +278,12 @@ def _get_filtered_projects_query(db: Session, user: models.User):
                 (Client.name_company.in_(allowed))
             )
 
+    from app.services import project_intake
+    if project_intake.is_estimation_user(user):
+        # Estimation Team: the Manager sees every project the team created, the Operator their own.
+        ids = [p.id for p in query.all() if project_intake.estimation_can_see(user, p)]
+        return query.filter(Project.id.in_(ids))
+
     if has_permission(user, "view_all_projects"):
         return query
 
@@ -2228,6 +2234,7 @@ def api_v2_project_bootstrap(
     ma_first: bool = Form(False),
     ma_due: str | None = Form(None),
     files: list[UploadFile] | None = FastAPIFile(None),
+    inputs_later: bool = Form(False),
     background_tasks: BackgroundTasks = None,
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
@@ -2239,6 +2246,23 @@ def api_v2_project_bootstrap(
             code="AUTH_REQUIRED",
             message="Authentication required.",
         )
+
+    # "PM adds later": no inputs, no workflows, no chapters; the PM sends the manuscript to MA from the project page.
+    # The Estimation Team always creates projects this way (it can't trigger MA or choose workflows).
+    from app.services import project_intake
+    if project_intake.is_estimation_user(viewer):
+        inputs_later = True
+    if inputs_later:
+        if not (project_manager or "").strip():
+            return _error_response(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="PROJECT_MANAGER_REQUIRED",
+                message="Choose the PM to send the project to.",
+            )
+        ma_first = True
+        files, zip_file, ma_due = None, None, None
+        workflow_name = design_workflow_name = manuscript_workflow_name = art_workflow_name = None
+        skip_planning = False
 
     # Check if a project with the same code already exists
     existing_project = db.query(Project).filter(Project.project_code == code).first()
@@ -2429,7 +2453,12 @@ def api_v2_project_bootstrap(
         all_ma_uploads = ([zip_file] if zip_file and zip_file.filename else []) + [
             u for u in (files or []) if u and u.filename
         ]
-        if all_ma_uploads:
+        if inputs_later:
+            # Nothing for MA yet: the PM sends the manuscript (files or a path) from the project page.
+            project_intake.start(project, viewer)
+            db.commit()
+            db.refresh(project)
+        elif all_ma_uploads:
             ma_res = ma_intake.ingest_inputs_for_ma(
                 db,
                 project,
@@ -2632,7 +2661,18 @@ def api_v2_update_project(
             message="Project not found.",
         )
 
+    from app.services import project_intake
+    is_est = project_intake.is_estimation_user(viewer)
+    if is_est:
+        # Estimation Team: edit details (incl. the PM) only until the PM sends the manuscript to MA; never plan.
+        if not project_intake.can_edit_estimation_project(viewer, project):
+            raise HTTPException(status_code=403, detail="This project is with the PM now; the Estimation Team can only view it.")
+        if payload.status is not None or payload.workflow_name is not None:
+            raise HTTPException(status_code=403, detail="The Estimation Team can't change the project's status or workflow.")
+
     if payload.status is not None:
+        if (payload.status or "").strip().lower() == "active" and project_intake.ms_state(project) == project_intake.WITH_PM:
+            project_intake.mark_planned(project, viewer.username)
         project.status = payload.status
     if payload.workflow_name is not None:
         project.workflow_name = payload.workflow_name
@@ -2645,7 +2685,7 @@ def api_v2_update_project(
 
     if payload.project_manager is not None or payload.hybrid_project_manager is not None:
         from app.domains.auth.rbac_config import has_permission
-        if not has_permission(viewer, "edit_assignee"):
+        if not is_est and not has_permission(viewer, "edit_assignee"):
             raise HTTPException(status_code=403, detail="Permission denied to edit assignee.")
 
     for _f in ("project_manager", "hybrid_project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
@@ -2755,9 +2795,17 @@ def api_v2_update_project(
     return _serialize_project_summary(project)
 
 
+class ArtPlanRow(BaseModel):
+    no: str                 # manuscript chapter number → "Ch NN - Art"
+    art: int | None = None  # planned art count (tat_counts.counts.art_planned)
+
+
 class ApplyWorkflowsRequest(BaseModel):
     tracks: dict[str, str | None] = {}
     skipped_stages: dict[str, list[str]] = {}
+    # Art chapters the PM planned (chapter no + art count). None = old behaviour: one per manuscript chapter.
+    art_rows: list[ArtPlanRow] | None = None
+    design_title: str | None = None
 
 
 @router.post("/projects/{project_id}/apply-workflows", response_model=schemas_v2.ProjectSummary)
@@ -2775,10 +2823,32 @@ def api_v2_apply_workflows(
     viewer = _require_cookie_user(user)
     if not viewer:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    from app.domains.workflow import access as _access
+    _access.ensure_not_estimation(viewer, "plan the project")
 
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    # Art rows: "Ch NN - Art" → planned art count. Validated before anything is saved.
+    art_plan: dict[str, int | None] = {}
+    if payload.art_rows is not None and (payload.tracks.get("art") or "").strip():
+        for r in payload.art_rows:
+            no = (r.no or "").strip()
+            if not no.isdigit() or int(no) <= 0:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"Art chapter number {r.no!r} must be a chapter number, e.g. 03.")
+            if r.art is not None and r.art < 0:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"Art count for chapter {no} can't be negative.")
+            label = f"Ch {no.zfill(2)} - Art"
+            if label in art_plan:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"Chapter {no.zfill(2)} is listed twice in Art.")
+            art_plan[label] = r.art
+        if not art_plan:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="Add at least one art chapter, or turn the Art track off.")
 
     fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
     has_batches = bool(fd.get("batches"))
@@ -2887,6 +2957,8 @@ def api_v2_apply_workflows(
         else:
             design_ci.workflow = wf_name
             design_ci.stage_name = start_stage
+        if (payload.design_title or "").strip():
+            design_ci.chapter_title = payload.design_title.strip()[:200]
 
         # Copy any category="Design" files from Inputs into Design (keep original copy inside Project Input)
         inputs_ids = [
@@ -2938,7 +3010,43 @@ def api_v2_apply_workflows(
     # Art track: update existing Art chapters and ensure Ch NN - Art exist if art workflow chosen
     art_wf = clean_tracks.get("art")
     all_chapters = db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all()
-    if art_wf:
+    if art_wf and art_plan:
+        # The PM's Art rows: exactly these art chapters, each with its planned art count (drives the Art TATs).
+        wf_a, st_a = resolve_track_workflow(db, project, "Ch 01 - Art")
+        by_label = {c.chapters: c for c in all_chapters if _ss.chapter_track(c.chapters) == "art"}
+        for label, art_n in art_plan.items():
+            ci = by_label.get(label)
+            if ci is None:
+                nn = label.split()[1]
+                ci = ChapterInfo(
+                    client=project.division_code or "",
+                    project=project_code,
+                    chapters=label,
+                    chapter_title=f"Chapter {nn} Art",
+                    workflow=wf_a,
+                    status="Received",
+                    complexity_level=getattr(project, "composition", None) or "Medium",
+                    stage_level=1,
+                    stage_name=st_a,
+                    published_status="Draft",
+                    priority=getattr(project, "priority", None) or "Normal",
+                    project_manager_name=getattr(project, "project_manager", None),
+                )
+                db.add(ci)
+            tc = dict(ci.tat_counts or {}) if isinstance(ci.tat_counts, dict) else {}
+            counts = dict(tc.get("counts") or {})
+            if art_n is None:
+                counts.pop("art_planned", None)
+            else:
+                counts["art_planned"] = int(art_n)
+            tc["counts"] = counts
+            ci.tat_counts = tc
+            flag_modified(ci, "tat_counts")
+        # Art chapters the PM removed (nothing planned on them yet; keep any that already hold files).
+        for label, ci in by_label.items():
+            if label not in art_plan and db.query(models.File.id).filter(models.File.chapter_id == ci.id).first() is None:
+                db.delete(ci)
+    elif art_wf:
         existing_art_labels = {c.chapters for c in all_chapters if _ss.chapter_track(c.chapters) == "art"}
         if not existing_art_labels:
             wf_a, st_a = resolve_track_workflow(db, project, "Ch 01 - Art")
@@ -2979,6 +3087,119 @@ def api_v2_apply_workflows(
     db.commit()
     db.refresh(project)
     return _serialize_project_summary(project)
+
+
+class PathArtRow(BaseModel):
+    no: str              # chapter number → "Ch NN - Art"
+    art: int = 0         # planned art count (tat_counts.counts.art_planned)
+    path: str            # where this chapter's art is (shown with Copy; the system never reads it)
+
+
+class ChaptersFromPathRequest(BaseModel):
+    track: str                           # "art" | "design"
+    workflow_name: str | None = None     # used when the track has no workflow yet
+    rows: list[PathArtRow] = []          # art
+    title: str | None = None             # design item
+    path: str | None = None              # design
+    note: str | None = None
+
+
+@router.post("/projects/{project_id}/chapters/from-path")
+def api_v2_chapters_from_path(
+    project_id: int,
+    payload: ChaptersFromPathRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """New Art chapters / a Design item whose files are at a path: created pending planning, the path saved on
+    the chapter (input_path / input_note). Never changes an existing chapter's stage or files."""
+    from app.domains.workflow import access as _access
+    from app.domains.workflow.models import ChapterInfo
+
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can add chapters.")
+    track = (payload.track or "").strip().lower()
+    if track not in ("art", "design"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Track must be art or design.")
+    code = project.project_code or project.code
+    note = (payload.note or "").strip()[:2000] or None
+
+    def _err(msg: str):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
+
+    # Validate everything before saving anything.
+    art_rows: list[tuple[str, int, str]] = []
+    if track == "art":
+        existing = {c.chapters for c in db.query(ChapterInfo.chapters).filter(ChapterInfo.project == code).all()}
+        for r in payload.rows:
+            no = (r.no or "").strip()
+            if not no.isdigit() or int(no) <= 0:
+                _err(f"Art chapter number {r.no!r} must be a chapter number, e.g. 04.")
+            label = f"Ch {no.zfill(2)} - Art"
+            if r.art is None or r.art < 0:
+                _err(f"Art count for chapter {no.zfill(2)} can't be negative.")
+            p = (r.path or "").strip()
+            if not p:
+                _err(f"Give the path for chapter {no.zfill(2)}.")
+            if label in existing:
+                _err(f"{label} already exists — upload its files on the chapter instead.")
+            if any(label == x[0] for x in art_rows):
+                _err(f"Chapter {no.zfill(2)} is listed twice.")
+            art_rows.append((label, int(r.art), p[:1000]))
+        if not art_rows:
+            _err("Add at least one Art chapter.")
+    else:
+        if not (payload.path or "").strip():
+            _err("Give the path to the design files.")
+
+    wf_in = (payload.workflow_name or "").strip()
+    if wf_in:
+        fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+        tw = dict(fd.get("track_workflows") or {}) if isinstance(fd.get("track_workflows"), dict) else {}
+        if not (tw.get(track) or "").strip():
+            tw[track] = wf_in
+            fd["track_workflows"] = tw
+            project.file_details = fd
+            flag_modified(project, "file_details")
+            db.flush()
+
+    def _new(label: str, title: str) -> ChapterInfo:
+        wf, start = resolve_track_workflow(db, project, label)
+        ci = ChapterInfo(
+            client=project.division_code or "", project=code, chapters=label, chapter_title=title,
+            workflow=wf, status="Received", complexity_level=getattr(project, "composition", None) or "Medium",
+            stage_level=1, stage_name=start, published_status="Draft",
+            priority=getattr(project, "priority", None) or "Normal",
+            project_manager_name=getattr(project, "project_manager", None),
+        )
+        db.add(ci)
+        return ci
+
+    created: list[str] = []
+    if track == "art":
+        for label, art_n, p in art_rows:
+            ci = _new(label, f"Chapter {label.split()[1]} Art")
+            ci.tat_counts = {"counts": {"art_planned": art_n}}
+            ci.input_path, ci.input_note = p, note
+            created.append(label)
+    else:
+        title = (payload.title or "").strip()[:200] or None
+        ci = db.query(ChapterInfo).filter(ChapterInfo.project == code, ChapterInfo.chapters == "Design").first()
+        if ci is None:
+            ci = _new("Design", title or "Design")
+            created.append("Design")
+        elif title:
+            ci.chapter_title = title
+        ci.input_path = payload.path.strip()[:1000]
+        ci.input_note = note
+    db.commit()
+    return {"track": track, "created": created, "redirect": f"/projects/{project.id}/planning?track={track}"}
 
 
 @router.post("/projects/{project_id}/intake")
@@ -10758,10 +10979,25 @@ def _ensure_workflow_stage_details_for_chapter(
     if not chapter.workflow:
         chapter.workflow = resolved_wf
 
-    stage_slas = {
-        sm.stage_name: max(1, int(sm.sla_level1)) if sm.sla_level1 else 1
-        for sm in db.query(_StageMaster).filter(_StageMaster.stage_name.in_(ordered_stages)).all()
-    }
+    import math
+    from app.services import tat as _tat
+
+    _lvl = _tat.level_index(getattr(project, "composition", None))
+    _tc = chapter.tat_counts or {}
+    _pages = chapter.manuscript_pages if getattr(chapter, "manuscript_pages", None) is not None else None
+    stage_slas = {}
+    for sm in db.query(_StageMaster).filter(_StageMaster.stage_name.in_(ordered_stages)).all():
+        _days, _how, _est = _tat.stage_days(
+            _tat.effective_rule(sm, project.division_code),
+            _lvl,
+            {
+                "pages": _pages,
+                "proof_pages": _tc.get("proof_pages"),
+                "counts": _tc.get("counts") or {},
+                "corrections": (_tc.get("corrections") or {}).get(sm.stage_name),
+            },
+        )
+        stage_slas[sm.stage_name] = max(1, int(math.ceil(_days))) if _days else 1
 
     existing_rows = {
         r.stage_name: r
@@ -11838,6 +12074,8 @@ def api_v2_update_track_workflow(
     viewer = _require_cookie_user(user)
     if not viewer:
         return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+    from app.domains.workflow import access as _access
+    _access.ensure_not_estimation(viewer, "choose workflows")
 
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
@@ -14430,7 +14668,29 @@ def api_v2_get_project_bookmap(
     bookmap_data = getattr(project, "bookmap_details", None)
     if not bookmap_data and project.file_details and isinstance(project.file_details, dict):
         bookmap_data = project.file_details.get("bookmap")
-    return {"project_id": project.id, "project_code": project.project_code, "bookmap": bookmap_data}
+
+    # Art per manuscript chapter from the "Ch NN - Art" chapters: files the Art team uploaded (category Art) and
+    # the count the PM planned. The Book Map shows the uploaded count once there is one.
+    import re as _re
+    from app.domains.workflow import stage_service as _ss
+    from app.domains.workflow.models import ChapterInfo
+    art_uploaded: dict[str, int] = {}
+    art_planned: dict[str, int] = {}
+    for ci in db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all():
+        if _ss.chapter_track(ci.chapters) != "art":
+            continue
+        m = _re.search(r"(\d+)", ci.chapters or "")
+        if not m:
+            continue
+        key = m.group(1).zfill(2)
+        n = ci.art_count
+        if n:
+            art_uploaded[key] = art_uploaded.get(key, 0) + n
+        planned = ((ci.tat_counts or {}).get("counts") or {}).get("art_planned") if isinstance(ci.tat_counts, dict) else None
+        if planned is not None:
+            art_planned[key] = int(planned)
+    return {"project_id": project.id, "project_code": project.project_code, "bookmap": bookmap_data,
+            "art_uploaded": art_uploaded, "art_planned": art_planned}
 
 
 @router.put("/projects/{project_id}/bookmap")

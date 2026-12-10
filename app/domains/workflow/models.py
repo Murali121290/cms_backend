@@ -94,7 +94,11 @@ class StageMaster(Base):
     pages_level1     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 1
     pages_level2     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 2
     pages_level3     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 3
-    roles            = Column(ARRAY(String),     nullable=False, server_default="{}")  # array of role names
+    # TAT rule {kind, levels, ...} (app.services.tat); NULL = derived from sla_level*/pages_level* (alembic 0091)
+    tat_rule         = Column(JSON,              nullable=True)
+    # TAT per client {client_code: tat_rule}; overrides tat_rule for that client's projects (alembic 0091)
+    client_tat       = Column(JSON,              nullable=False, default=dict, server_default="{}")
+    roles           = Column(ARRAY(String),     nullable=False, server_default="{}")  # array of role names
     processing_actions = Column(ARRAY(String),   nullable=False, server_default="{}")  # array of processing action keys
     # [{key, label, kind: confirm|question}] shown when handing a chapter back in this stage; [] = generic list
     handback_checklist = Column(JSON,            nullable=False, default=list, server_default="[]")
@@ -198,7 +202,12 @@ class ChapterInfo(Base):
     priority               = Column(String(20),  nullable=False, default="Normal")
     revision               = Column(Integer,     nullable=False, default=1, server_default='1')
     delayed_stages         = Column(String,      nullable=True)  # JSON stored as text
-    created_at             = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # Counts the stage TATs need {proof_pages, counts: {key: n}, corrections: {stage: n}} (alembic 0091)
+    tat_counts             = Column(JSON,        nullable=True)
+    # Share path + note the PM gave the MA team for an Inputs batch (alembic 0092; instructions only)
+    input_path             = Column(Text,        nullable=True)
+    input_note             = Column(Text,        nullable=True)
+    created_at            = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at             = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
     # Relationships

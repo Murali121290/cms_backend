@@ -235,11 +235,50 @@ def _validate_stage_client_owners(db: Session, value: Optional[dict],
     return out
 
 
+def _validate_stage_tat(db: Session, data, fields_set: Optional[set] = None) -> None:
+    """tat_rule / client_tat: each rule cleaned by app.services.tat.normalize_rule (422 on a bad rule);
+    client_tat keys must be existing client codes (stored canonical, like client_owners)."""
+    from app.domains.clients.models import Client
+    from app.domains.workflow.access import client_code_key
+    from app.services import tat
+    if fields_set is None or "tat_rule" in fields_set:
+        try:
+            data.tat_rule = tat.normalize_rule(data.tat_rule)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=f"TAT: {e}")
+    if (fields_set is None or "client_tat" in fields_set) and data.client_tat is not None:
+        canonical = {client_code_key(d): d.strip()
+                     for (d,) in db.query(Client.division).filter(Client.division.isnot(None)).all()}
+        out: dict = {}
+        for code, rule in (data.client_tat or {}).items():
+            real = canonical.get(client_code_key(code))
+            if not real:
+                raise HTTPException(status_code=422, detail=f"Client '{code}' does not exist.")
+            try:
+                clean = tat.normalize_rule(rule)
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=f"TAT for {real}: {e}")
+            if clean:
+                out[real] = clean
+        data.client_tat = out
+
+
+def _sync_stage_legacy_sla(db: Session, stage: StageMaster) -> StageMaster:
+    """Keep sla_level*/pages_level* in step with tat_rule for code that still reads them."""
+    from app.services import tat
+    if stage is not None and stage.tat_rule:
+        tat.sync_legacy_fields(stage, stage.tat_rule)
+        db.commit()
+        db.refresh(stage)
+    return stage
+
+
 @router.post("/stages", response_model=StageMasterResponse, status_code=status.HTTP_201_CREATED)
 def create_stage(data: StageMasterCreate, db: Session = Depends(get_db)):
     _validate_stage_owner_username(db, data.owner_username)
     data.client_owners = _validate_stage_client_owners(db, data.client_owners)
-    return crud.create_stage(db, data)
+    _validate_stage_tat(db, data)
+    return _sync_stage_legacy_sla(db, crud.create_stage(db, data))
 
 
 @router.get("/stages", response_model=List[StageMasterResponse])
@@ -353,7 +392,10 @@ def update_stage(stage_id_or_name: str, data: StageMasterUpdate, db: Session = D
         _validate_stage_owner_username(db, data.owner_username)
     if "client_owners" in data.model_fields_set:
         data.client_owners = _validate_stage_client_owners(db, data.client_owners, stage.client_owners)
-    updated =crud.update_stage(db, stage.id, data)
+    _validate_stage_tat(db, data, data.model_fields_set)
+    updated = crud.update_stage(db, stage.id, data)
+    if "tat_rule" in data.model_fields_set:
+        _sync_stage_legacy_sla(db, updated)
     return updated
 
 
@@ -1020,6 +1062,11 @@ def send_project_created_email(project_id: int, dry_run: bool = False):
         final_to, final_cc = _resolve_event_recipients(
             tpl.get("to") or ["{workflow_stage_owners}"], tpl.get("cc") or ["{project_manager_email}"],
             owner_emails, pm_email, hybrid_pm_email)
+        from app.services import project_intake
+        if not final_to and pm_email and project_intake.ms_state(project) == project_intake.AWAITING_PM:
+            # Created without inputs (no workflow, so no stage owners yet): the PM is the one who acts next.
+            final_to = [pm_email]
+            final_cc = [e for e in (final_cc or []) if e != pm_email]
         if not final_to:
             logger.warning("[send_project_created_email] No recipients resolved for project %s.", project.project_code)
             return None
@@ -1155,11 +1202,20 @@ def send_ma_triggered_email(
 
         effective_batch = max(1, int(batch_no or 1))
         batch_name = stage_service.batch_display(effective_batch)
-        summary_line = (
-            f"{batch_name} uploaded to Project Input/{batch_folder}/ with {file_count} file(s)."
-            if effective_batch > 1
-            else f"Project created with {file_count} input file(s) in Project Input/{batch_folder}/."
-        )
+        # Path + note the PM gave for this batch (the "Give path" option: the folder starts empty).
+        _batches = ma_meta.get("batches") if isinstance(ma_meta, dict) and isinstance(ma_meta.get("batches"), dict) else {}
+        _b = _batches.get(str(effective_batch)) if isinstance(_batches.get(str(effective_batch)), dict) else {}
+        source_path = (_b.get("source_path") or "").strip()
+        pm_note = (_b.get("note") or "").strip()
+        if source_path and not file_count:
+            summary_line = (f"{batch_name}: the manuscript is at the path below. Copy the files into "
+                            f"Project Input/{batch_folder}/ (empty for now), then analyse and create the chapters.")
+        else:
+            summary_line = (
+                f"{batch_name} uploaded to Project Input/{batch_folder}/ with {file_count} file(s)."
+                if effective_batch > 1
+                else f"Project created with {file_count} input file(s) in Project Input/{batch_folder}/."
+            )
         inline = {
             "{client_name}": client_name or "",
             "{project_code}": code or "",
@@ -1184,6 +1240,10 @@ def send_ma_triggered_email(
             ("Files Uploaded", str(file_count)),
             ("Triggered by (PM)", inline["{pm_name}"]),
         ]
+        if source_path:
+            detail_rows.insert(1, ("Input path", source_path))
+        if pm_note:
+            detail_rows.append(("Note from PM", pm_note))
         body_text, body_html = _render_event_body(
             raw_body, inline, {"{ma_details_table}": _details_table(detail_rows)}
         )
@@ -1463,6 +1523,27 @@ def plan_track_workflow(db: Session, project, track: str, main_wf: Optional[str]
     return None
 
 
+PLAN_TRACKS = ("manuscript", "art", "design")
+
+
+def _all_track_owner_emails(db: Session, project, main_wf: Optional[str], project_code: str) -> list[str]:
+    """{workflow_stage_owners} for the launch / plan-updated mail: owners + group emails of every stage of the
+    Manuscript, Art and Design workflows, in that order, each address once. A track without a workflow is skipped."""
+    out: list[str] = []
+    seen: set[str] = set()
+    done_wfs: set[str] = set()
+    for track in PLAN_TRACKS:
+        wf = plan_track_workflow(db, project, track, main_wf)
+        if not wf or wf in done_wfs:
+            continue
+        done_wfs.add(wf)
+        for em in _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, wf), project_code):
+            if em.lower() not in seen:
+                seen.add(em.lower())
+                out.append(em)
+    return out
+
+
 def _html_table(headers: Optional[list], rows: list, row_bg: Optional[list] = None) -> str:
     """rows: lists of already-escaped HTML cells."""
     head = ""
@@ -1625,8 +1706,11 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                 logger.warning("[send_plan_email] %s has no Art workflow; Art batch mail skipped.", code)
                 return None
         else:
-            rcpt_wf = main_wf
-        owner_emails = _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, rcpt_wf), code)
+            rcpt_wf = None
+        if kind in ("chapter_batch", "art_batch"):
+            owner_emails = _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, rcpt_wf), code)
+        else:  # launch / plan_updated: every track's workflow (Manuscript, Art, Design)
+            owner_emails = _all_track_owner_emails(db, project, main_wf, code)
         pm_email, pm_name, hybrid_pm_email = _project_pm_contacts(db, project)
         final_to, final_cc = _resolve_event_recipients(
             tpl.get("to") or ["{workflow_stage_owners}"], tpl.get("cc") or ["{project_manager_email}"],

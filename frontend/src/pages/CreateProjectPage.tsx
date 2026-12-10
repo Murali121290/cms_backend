@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
+import { useRBAC } from '@/hooks/useRBAC'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -480,6 +481,10 @@ export function CreateProjectPage() {
   const [maStage, setMaStage] = useState<Stage | null>(null)
   const [maFirst, setMaFirst] = useState(false)
   const [maDue, setMaDue] = useState(() => addDaysYmd(2))
+  // Inputs: "Upload now (ZIP)" or "PM adds later" (no inputs, no workflows; the PM sends to MA from the project).
+  // The Estimation Team always creates "PM adds later".
+  const { isEstimation } = useRBAC()
+  const [inputsLaterChoice, setInputsLaterChoice] = useState(false)
   const [namingFormats, setNamingFormats] = useState<FileNamingFormat[]>([])
   const [initLoad, setInitLoad] = useState(true)
 
@@ -772,7 +777,8 @@ export function CreateProjectPage() {
     }
   }
 
-  const effectiveMaFirst = !isWeeklyMode && maFirst && Boolean(maStage)
+  const effectiveInputsLater = !isWeeklyMode && (isEstimation || inputsLaterChoice)
+  const effectiveMaFirst = !isWeeklyMode && !effectiveInputsLater && maFirst && Boolean(maStage)
 
   const matchedNamingFormat = useMemo(() => {
     if (!namingFormats.length) return null
@@ -818,8 +824,10 @@ export function CreateProjectPage() {
   async function handleSubmit() {
     const primaryWf = effectiveMaFirst ? '' : (msWfName || designWfName || artWfName || '')
     const formWithWf = { ...form, workflow_name: primaryWf }
-    const errs = validate(formWithWf, isWeeklyMode, effectiveMaFirst)
-    if (!isWeeklyMode && !zipFile) {
+    const errs = validate(formWithWf, isWeeklyMode, effectiveMaFirst || effectiveInputsLater)
+    if (effectiveInputsLater) {
+      if (!form.project_manager) errs.project_manager = 'Choose the PM to send the project to'
+    } else if (!isWeeklyMode && !zipFile) {
       errs.zip_file = 'ZIP file is required'
     }
     if (Object.keys(errs).length) {
@@ -847,7 +855,9 @@ export function CreateProjectPage() {
       if (form.client_id) formData.append('client_id', String(form.client_id))
       if (form.client_name) formData.append('client_name', form.client_name)
 
-      if (effectiveMaFirst) {
+      if (effectiveInputsLater) {
+        formData.append('inputs_later', 'true')
+      } else if (effectiveMaFirst) {
         formData.append('ma_first', 'true')
         if (maDue) formData.append('ma_due', maDue)
         if (zipFile) formData.append('zip_file', zipFile)
@@ -903,6 +913,12 @@ export function CreateProjectPage() {
       if (poFile) formData.append('po_file', poFile)
 
       const response = await projectsApi.create(formData)
+
+      if (effectiveInputsLater) {
+        toast.success(`Project "${response.project.title ?? response.project.code}" created — sent to the PM for inputs`)
+        navigate(form.client_id ? `/clients/${form.client_id}/projects/${response.project.id}` : `/projects/${response.project.id}`)
+        return
+      }
 
       if (effectiveMaFirst || response.next === 'project') {
         toast.success(`Project "${response.project.title ?? response.project.code}" created — sent to Manuscript Analysis`)
@@ -1161,7 +1177,10 @@ export function CreateProjectPage() {
             />
 
             <Select
+              id="project_manager"
               label="Project Manager"
+              required={effectiveInputsLater}
+              error={errors.project_manager}
               value={form.project_manager ?? ''}
               onChange={e => set('project_manager', e.target.value || null)}
               options={pmUsers.map(u => ({ value: u.user_name, label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name }))}
@@ -1349,8 +1368,46 @@ export function CreateProjectPage() {
               </>
             )}
 
-            {/* ── Manuscript Analysis first ─────────── */}
+            {/* ── Inputs: upload now or the PM adds them later ─────────── */}
             {!isWeeklyMode && (
+              <>
+                <Section title="Inputs" icon={Upload} />
+                <div className="col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="inputs-choice">
+                  {([
+                    { later: false, title: 'Upload now (ZIP)', desc: 'Upload the inputs and choose the workflows now.' },
+                    { later: true, title: 'PM adds later', desc: 'No inputs or workflows now. The PM sends the manuscript to the MA team (files or a path) and plans after MA.' },
+                  ] as const).map(opt => {
+                    const active = effectiveInputsLater === opt.later
+                    const locked = isEstimation && !opt.later
+                    return (
+                      <label
+                        key={opt.title}
+                        className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${locked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'} ${active ? 'bg-accent/10 border-primary/30' : 'bg-surface border-border'}`}
+                      >
+                        <input
+                          type="radio"
+                          name="inputs_choice"
+                          checked={active}
+                          disabled={locked}
+                          onChange={() => setInputsLaterChoice(opt.later)}
+                          className="mt-0.5"
+                        />
+                        <span className="space-y-0.5">
+                          <span className="block text-sm font-semibold text-text">{opt.title}</span>
+                          <span className="block text-muted">{opt.desc}</span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                  {isEstimation && (
+                    <p className="sm:col-span-2 text-xs text-muted">The Estimation Team creates projects for the PM; the PM adds the inputs.</p>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* ── Manuscript Analysis first ─────────── */}
+            {!isWeeklyMode && !effectiveInputsLater && (
               <>
                 <Section title="Manuscript Analysis first" icon={Sparkles} />
                 <div className="col-span-2">
@@ -1413,7 +1470,7 @@ export function CreateProjectPage() {
             )}
 
             {/* ── Workflow Track Configurator ─────────── */}
-            {!effectiveMaFirst && (
+            {!effectiveMaFirst && !effectiveInputsLater && (
               <>
                 <Section title={isWeeklyMode ? 'Workflow Selection' : 'Workflow Track Configurator'} icon={Layers} />
 
@@ -1440,7 +1497,7 @@ export function CreateProjectPage() {
               </>
             )}
 
-            {!isWeeklyMode && (
+            {!isWeeklyMode && !effectiveInputsLater && (
               <>
                 {/* ── ZIP Upload ──────────────────────────── */}
                 <Section title="ZIP File Upload" icon={Upload} required />
@@ -1457,7 +1514,7 @@ export function CreateProjectPage() {
           <div className="flex justify-end gap-3 pt-4 border-t border-border">
             <Button variant="outline" onClick={handleCancel} disabled={saving}>Cancel</Button>
             <Button onClick={handleSubmit} disabled={saving}>
-              {saving ? <><Spinner size="sm" /> Saving…</> : 'Save Project'}
+              {saving ? <><Spinner size="sm" /> Saving…</> : effectiveInputsLater ? 'Create project & send to PM' : 'Save Project'}
             </Button>
           </div>
         </div>

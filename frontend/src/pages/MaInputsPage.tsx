@@ -131,10 +131,14 @@ export function MaInputsPage() {
     setBusy(true)
     try {
       const res = await inputsApi.uploadUpdated(id, Array.from(filesList), batch)
-      toast.success(
-        `${res.matched.length} file${res.matched.length === 1 ? '' : 's'} matched & versioned` +
-        (res.unmatched.length ? `; ${res.unmatched.length} unmatched need review` : ''),
-      )
+      if (res.added != null) {
+        toast.success(`${res.added} file${res.added === 1 ? '' : 's'} added to the Inputs folder`)
+      } else {
+        toast.success(
+          `${res.matched.length} file${res.matched.length === 1 ? '' : 's'} matched & versioned` +
+          (res.unmatched.length ? `; ${res.unmatched.length} unmatched need review` : ''),
+        )
+      }
       if (res.unmatched.length > 0) {
         setUnmatched(res.unmatched)
         const initRes: Record<string, { action: 'new' | 'replace'; file_id?: number }> = {}
@@ -465,6 +469,33 @@ export function MaInputsPage() {
         })}
       </div>
 
+      {/* Where the PM said the files are ("Give path"): instructions only, the folder starts empty */}
+      {payload.source_path && (
+        <div className="bg-sky-50/70 border border-sky-200 rounded-2xl px-5 py-3 text-xs space-y-1.5" data-testid="ma-source-path">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-sky-900">Files are at:</span>
+            <code className="font-mono text-text bg-card border border-border rounded px-2 py-0.5 break-all">{payload.source_path}</code>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                navigator.clipboard?.writeText(payload.source_path || '')
+                  .then(() => toast.success('Path copied'))
+                  .catch(() => toast.error('Could not copy the path'))
+              }}
+            >
+              Copy
+            </Button>
+          </div>
+          {payload.note && <div className="text-sky-900">Note from {payload.sent_by || 'the PM'}: <span className="text-text">{payload.note}</span></div>}
+          {payload.files.length === 0 && !isDone && (
+            <div className="font-semibold text-amber-800">
+              Folder is empty — copy the files from this path and add them with Upload Files below.
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Step ① Toolbar & Unmatched Resolution */}
       {step === 'analysis' && (
         <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-4">
@@ -493,7 +524,7 @@ export function MaInputsPage() {
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload size={13} className="mr-1.5" />
-                Upload Updated Files
+                {payload.files.length === 0 ? 'Upload Files' : 'Upload Updated Files'}
               </Button>
               <Button
                 size="sm"

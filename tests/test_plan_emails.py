@@ -130,6 +130,12 @@ def test_plan_save_drafts_per_kind_and_nothing_sent(world, client, mails):
     assert "Project launch" in html and "Batch 2" not in html
     assert mails == []
 
+    # launch goes to every track's stage owners + group mails (Manuscript, Art, Design), each address once
+    assert launch["to"] == ["pre_lead@example.com", "pre-team@example.com", "le_lead@example.com",
+                            "le-team@example.com", "art_lead@example.com", "art-team@example.com",
+                            "des_lead@example.com"]
+    assert launch["cc"] == ["pm_anna@example.com"]
+
     # 3. New Art chapter -> art_batch, Art workflow owners only
     res = _plan(client, _items("Ch 02 - Art", "ART", ART))
     assert [d["kind"] for d in res["email_drafts"]] == ["art_batch"]

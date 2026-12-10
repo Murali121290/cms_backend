@@ -45,6 +45,11 @@ def get_user_access_level(user) -> str:
 
     return "Employee"
 
+def _is_estimation_role(user) -> bool:
+    primary = (getattr(user, "role", None) or getattr(user, "designation", None) or "").strip().lower()
+    return primary in ("estimation manager", "estimation operator")
+
+
 def has_permission(user, permission_name: str) -> bool:
     if not user:
         return False
@@ -53,6 +58,9 @@ def has_permission(user, permission_name: str) -> bool:
 
     if level == "Admin":
         return True
+    # "Estimation Manager" reads as Manager level, but the Estimation Team sees only the projects it created.
+    if _is_estimation_role(user):
+        return False
     elif level == "Manager":
         if permission_name in ("view_all_projects", "view_all_chapters", "edit_assignee"):
             return True
