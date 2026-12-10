@@ -21,7 +21,7 @@ import {
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
   const navigate = useNavigate()
-  const { isAdmin, isManager } = useRBAC()
+  const { isAdmin, isManager, hasRole } = useRBAC()
   // What this user may do on the BOD page; the server decides (roles are set in config.py)
   const [bodPerms, setBodPerms] = useState<{ can_delete: boolean; can_fastrack: boolean }>({ can_delete: false, can_fastrack: false })
   const canDeleteBodJob = bodPerms.can_delete
@@ -1419,12 +1419,14 @@ export function BodInternalPage() {
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <button
-            onClick={() => navigate('/bod/report')}
-            className="p-1.5 text-muted hover:text-text hover:bg-white/5 rounded-md transition-colors"
-          >
-            <ArrowLeft size={18} />
-          </button>
+          {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
+            <button
+              onClick={() => navigate('/bod/report')}
+              className="p-1.5 text-muted hover:text-text hover:bg-white/5 rounded-md transition-colors"
+            >
+              <ArrowLeft size={18} />
+            </button>
+          )}
           <div className="flex items-center gap-3">
             <div className="p-2 bg-accent rounded-lg">
               <FolderOpen size={20} className="text-primary" />
