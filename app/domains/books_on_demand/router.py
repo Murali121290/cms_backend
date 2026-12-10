@@ -1380,9 +1380,10 @@ def unresolve_job_query(
     else:
         full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
 
+    now_iso = datetime.now(timezone.utc).isoformat()
     record["status"] = "Open"
     record["unresolved_by"] = full_name
-    record["unresolved_at"] = datetime.now(timezone.utc).isoformat()
+    record["unresolved_at"] = now_iso
     record["resolution_notes"] = None
     record["resolved_by"] = None
     record["resolved_at"] = None

@@ -634,7 +634,7 @@ export function BodInternalJobPage() {
     try {
       setIsResolvingQuery(true)
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/ask-customer`)
-      toast.success('Query sent to customer. Job is on Hold.')
+      // toast.success('Query sent to customer. Job is on Hold.')
       await fetchJob()
     } catch (err: any) {
       console.error('Failed to send query to customer:', err)
@@ -649,7 +649,7 @@ export function BodInternalJobPage() {
     try {
       setIsResolvingQuery(true)
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/resolve`, new FormData())
-      toast.success(`${record.query_key} closed`)
+      // toast.success(`${record.query_key} closed`)
       await fetchJob()
     } catch (err: any) {
       console.error('Failed to resolve query:', err)
@@ -700,7 +700,7 @@ export function BodInternalJobPage() {
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/resolve`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
-      toast.success(`${record.query_key} closed`)
+      // toast.success(`${record.query_key} closed`)
       setResolveReplyQueryId(null)
       setResolveReplyText('')
       await fetchJob()
@@ -717,7 +717,7 @@ export function BodInternalJobPage() {
     try {
       setIsResolvingQuery(true)
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/unresolve`, new FormData())
-      toast.success(`${record.query_key} reopened`)
+      // toast.success(`${record.query_key} reopened`)
       await fetchJob()
     } catch (err: any) {
       console.error('Failed to unresolve query:', err)
@@ -1947,8 +1947,8 @@ export function BodInternalJobPage() {
                               ? isQuery
                                 ? 'border-amber-400 ring-1 ring-amber-300/40'
                                 : isHold
-                                ? 'border-sky-400 ring-1 ring-sky-300/40'
-                                : 'border-blue-400 ring-1 ring-blue-300/40'
+                                  ? 'border-sky-400 ring-1 ring-sky-300/40'
+                                  : 'border-blue-400 ring-1 ring-blue-300/40'
                               : 'border-border'
                               }`}
                           >
@@ -1958,10 +1958,10 @@ export function BodInternalJobPage() {
                                 <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isQuery
                                   ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-200'
                                   : isHold
-                                  ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
-                                  : isSupport
-                                    ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
-                                    : 'bg-accent border-border text-text'
+                                    ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
+                                    : isSupport
+                                      ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
+                                      : 'bg-accent border-border text-text'
                                   }`}>
                                   {record.type}
                                 </span>
@@ -2756,7 +2756,7 @@ export function BodInternalJobPage() {
           { key: 'all', label: 'All queries', hint: 'Everything on this job', count: queryRows.length, idle: 'bg-background border-border text-text hover:bg-accent', active: 'bg-slate-700 text-white border-slate-700' },
           { key: 'notSent', label: 'Open', hint: 'Open, not yet sent to the customer', count: popupCounts.notSent, idle: 'bg-background border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40', active: 'bg-amber-600 text-white border-amber-600' },
           { key: 'waiting', label: 'Waiting on customer', hint: 'Sent and still open. Blocks the job', count: popupCounts.waiting, idle: 'bg-background border-sky-400 text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-950/40', active: 'bg-sky-600 text-white border-sky-600' },
-          { key: 'resolved', label: 'Closed', hint: 'Closed, with notes', count: popupCounts.resolved, idle: 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40', active: 'bg-emerald-600 text-white border-emerald-600' },
+          { key: 'resolved', label: 'Not Present', hint: 'Closed, with notes', count: popupCounts.resolved, idle: 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40', active: 'bg-emerald-600 text-white border-emerald-600' },
         ]
         const busy = isResolvingQuery || isSubmittingAskCustomer
         // Titles and default customer messages come from the backend query catalog (config.BOD_QUERY_CATALOG)
@@ -2864,7 +2864,7 @@ export function BodInternalJobPage() {
                                     title={hasResolutionNotes(record) ? 'Show the resolution notes' : 'No resolution notes'}
                                     className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 inline-flex items-center gap-1"
                                   >
-                                    ✓ Closed {expandedResolvedQueryId === record.id ? '▴' : '▾'}
+                                    ✓ Not Present {expandedResolvedQueryId === record.id ? '▴' : '▾'}
                                   </button>
                                   <div>
                                     <button
@@ -2914,7 +2914,7 @@ export function BodInternalJobPage() {
                                     onClick={() => quickResolveQuery(record)}
                                     className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 disabled:opacity-50"
                                   >
-                                    <CheckCircle size={13} /> Close
+                                    <CheckCircle size={13} /> Not Present
                                   </button>
                                 </div>
                               )}
