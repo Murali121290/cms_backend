@@ -3363,6 +3363,17 @@ def sync_job_to_validator(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    if job.current_stage_name == "QC":
+        history = dict(job.stage_history) if job.stage_history else {}
+        qc_data = dict(history.get("QC", {}) or {})
+        if not qc_data.get("qc_started"):
+            qc_data["qc_started"] = True
+            qc_data["qc_started_at"] = datetime.now(timezone.utc).isoformat()
+            history["QC"] = qc_data
+            job.stage_history = history
+            flag_modified(job, "stage_history")
+            db.commit()
+
     if not job.epub_filepath or not os.path.exists(job.epub_filepath):
         raise HTTPException(status_code=400, detail="Processed EPUB not found for this job. Please ensure EPUB is uploaded first.")
 
