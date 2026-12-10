@@ -1479,9 +1479,11 @@ export function BodInternalPage() {
             </button>
           </div>
 
-          <Button onClick={() => setShowAddJobModal(true)} leftIcon={<Plus size={15} />}>
-            Create Job
-          </Button>
+          {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
+            <Button onClick={() => setShowAddJobModal(true)} leftIcon={<Plus size={15} />}>
+              Create Job
+            </Button>
+          )}
         </div>
       </div>
 

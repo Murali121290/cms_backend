@@ -28,12 +28,25 @@ def validate_css_w3c(file_details, rule_config=None):
             return {"issues_count": 0, "issues": []}
         css_label = file_details["file_name"]
 
+        config_dict = (rule_config or {}).get("rule_config", {})
+        ignore_patterns = [str(p).lower() for p in (config_dict.get("ignore_patterns") or []) if p]
+
+        def _filter_ignored(issue_list):
+            if not ignore_patterns:
+                return issue_list
+            return [
+                iss for iss in issue_list
+                if not any(pat in str(iss.get("message", "")).lower() for pat in ignore_patterns)
+            ]
+
         if file_path in _CSS_CACHE:
-            return {"issues_count": len(_CSS_CACHE[file_path]), "issues": _CSS_CACHE[file_path]}
+            filtered = _filter_ignored(_CSS_CACHE[file_path])
+            return {"issues_count": len(filtered), "issues": filtered}
 
         try:
             issues = _call_w3c_css_validator(css_content, css_label)
             _CSS_CACHE[file_path] = issues
+            issues = _filter_ignored(issues)
         except requests.exceptions.Timeout:
             issues = [{
                 "type": "css_validation_failed",

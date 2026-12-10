@@ -684,10 +684,17 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
 
             # 2. Title matching check
             if expected_slug:
+                # Allow stripping leading chapter number, number+dot, or Roman numeral (e.g. '1 ', '1. ', 'I ', 'II ')
+                stripped_title = re.sub(r"^(?:\d+\.?|[IVXLCDM]+\.?)\s+", "", doc_title.strip(), flags=re.IGNORECASE)
+                stripped_slug = title_to_slug(stripped_title) if stripped_title else ""
                 # If title slug doesn't match name_part
                 # Allow fallback pattern e.g. chapter01 or ch01
                 fallback_ch_names = {f"chapter{num_str}", f"chap{num_str}", f"kapitel{num_str}", f"ch{num_str}", "xx"}
-                if name_part.lower() != expected_slug.lower() and name_part.lower() not in fallback_ch_names:
+                if (
+                    name_part.lower() != expected_slug.lower()
+                    and (not stripped_slug or name_part.lower() != stripped_slug.lower())
+                    and name_part.lower() not in fallback_ch_names
+                ):
                     issues.append({
                         "rule_name": "HTML file naming convention",
                         "type": "chapter_title_mismatch",
