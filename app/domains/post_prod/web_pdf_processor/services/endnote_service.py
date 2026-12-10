@@ -163,9 +163,9 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                 for span in line.get("spans", []):
                     flags = span.get("flags", 0)
                     text = span.get("text", "").strip()
-                    is_superscript = bool(flags & 1) or (span.get("size", 10.0) < 7.0 and re.match(r'^\d+(?:[,\-–]\d+)*$', text))
+                    is_superscript = bool(flags & 1) or (span.get("size", 10.0) < 7.0 and re.match(r'^\d+(?:[,\-–;]\s*\d+)*[,\-–;]?$', text))
 
-                    if is_superscript and re.match(r'^\d+(?:[,\-–;]\d+)*$', text):
+                    if is_superscript and re.match(r'^\d+(?:[,\-–;]\s*\d+)*[,\-–;]?$', text):
                         r = fitz.Rect(span["bbox"])
                         # Skip numbers inside images/vector figures or subscripts (e.g. S_10, S_11)
                         if any((r & fr).get_area() > 0 for fr in fig_rects):
