@@ -680,10 +680,7 @@ def _send_bod_receipt_table_email(
                 cell.font = data_font
                 if key in ("eisbn", "isbn"):
                     cell.number_format = "@"
-                cell_align = (
-                    "center" if key in ("rec_date", "pages", "version", "file_size_kb")
-                    else ("right" if key in ("s_no", "eisbn", "isbn") else "left")
-                )
+                cell_align = "left" if key == "title" else "center"
                 cell.alignment = Alignment(horizontal=cell_align, vertical="center")
                 cell.border = Border(
                     left=med_black if col_num == 1 else thin_black,
@@ -780,7 +777,7 @@ def send_bod_csv_fetch_acknowledgement_email(
         summary_rows=summary_rows,
         subject=title_text,
         header_title="Books on Demand \u2013 Job Receipt Acknowledgement Summary",
-        header_subtitle=f"Job receipt acknowledgement summary ({csv_filename}) matched with received book and cover files",
+        header_subtitle=f"Manifest: {csv_filename}",
         sheet_title="Job Receipt Acknowledgement",
         excel_filename=f"Books_on_Demand_Job_Receipt_Acknowledgement_Summary_{ack_date_label}.xlsx",
         excel_banner_title=title_text,
