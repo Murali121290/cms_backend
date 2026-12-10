@@ -52,10 +52,10 @@
     },
     {
       "area": "First-use rule",
-      "expected": "The patient was transferred to the postanesthesia care unit.",
+      "expected": "The patient was transferred to the postanesthesia care unit (PACU).",
       "id": "T-006",
       "input": "The patient was transferred to the PACU.",
-      "notes": "AB05 single use is spelled out",
+      "notes": "AB05 single use: introduce the abbreviation. A lone bare use with no definition is a missing introduction, so the suggestion is the workbook's paired first-use form ``expansion (ABBR)`` (the ``first_use_form`` column in Abbreviation_List) — not a bare expansion that silently discards the surface the author typed. Same shape AB01 would emit if usage count had reached minUses.",
       "settings": "audience=general; minUses=2",
       "test_type": "Should change"
     },

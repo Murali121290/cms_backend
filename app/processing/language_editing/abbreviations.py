@@ -2228,11 +2228,42 @@ def _expansion_cased(text: str, pos: int, expansion: str) -> str:
     return expansion
 
 
+# Country initialisms that APA 7 writes with periods when used as an
+# adjective (which is the only form that appears in expansions like
+# ``US Food and Drug Administration``). Non-APA profiles leave the bare
+# form alone. The lookbehind/lookahead guards keep the substitution from
+# touching ``USA`` / ``USSR`` / tokens that already carry periods.
+_APA_COUNTRY_INITIALISMS = ("US", "UK", "UN", "EU")
+_APA_COUNTRY_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(" + "|".join(_APA_COUNTRY_INITIALISMS) + r")(?![A-Za-z0-9.])"
+)
+
+
+def _profile_keys_include_apa(project_profile_keys: Optional[list[str]]) -> bool:
+    if not project_profile_keys:
+        return False
+    return any((k or "").strip().lower() == "apa" for k in project_profile_keys)
+
+
+def _apply_apa_country_style(
+    text: str, project_profile_keys: Optional[list[str]]
+) -> str:
+    """When the project's style profile stack includes APA, rewrite bare
+    country initialisms (US / UK / UN / EU) in a suggestion string to the
+    dotted form APA 7 uses as an adjective (U.S. / U.K. / U.N. / E.U.).
+    Returns ``text`` unchanged for every other profile — the workbook's
+    stored expansion wins for UK/US/AMA/Chicago/Canadian."""
+    if not text or not _profile_keys_include_apa(project_profile_keys):
+        return text
+    return _APA_COUNTRY_RE.sub(lambda m: ".".join(m.group(1)) + ".", text)
+
+
 def _emit_doc_scope_findings(
     text: str, para_idx: int, state: dict[str, _AbbrState],
     *, min_uses: int,
     rule_overrides: Optional[dict[str, dict[str, Any]]],
     para_roles: Optional[dict[int, dict]] = None,
+    project_profile_keys: Optional[list[str]] = None,
 ) -> list[Finding]:
     """Document-scope rule emission for AB01, AB02, AB04, AB05.
 
@@ -2333,6 +2364,7 @@ def _emit_doc_scope_findings(
                 _, s_, e_ = abbr_hit_at_fu
                 surface = text[s_:e_]
                 exp_cased = _expansion_cased(text, s_, entry.expansion)
+                exp_cased = _apply_apa_country_style(exp_cased, project_profile_keys)
                 suggestion = f"{exp_cased} ({surface})"
                 out.append(Finding(
                     rule_id="AB01",
@@ -2354,7 +2386,10 @@ def _emit_doc_scope_findings(
                     plural_abbr = _plural_abbr_for(entry)
                     if plural_abbr:
                         abbr_form = plural_abbr
-                suggestion = f"{exp_surface} ({abbr_form})"
+                exp_surface_styled = _apply_apa_country_style(
+                    exp_surface, project_profile_keys,
+                )
+                suggestion = f"{exp_surface_styled} ({abbr_form})"
                 out.append(Finding(
                     rule_id="AB01",
                     category="abbreviations",
@@ -2401,6 +2436,7 @@ def _emit_doc_scope_findings(
             if fa_para == para_idx:
                 fa_surface = text[fa_s:fa_e]
                 exp_cased = _expansion_cased(text, fa_s, entry.expansion)
+                exp_cased = _apply_apa_country_style(exp_cased, project_profile_keys)
                 out.append(Finding(
                     rule_id="AB03",
                     category="abbreviations",
@@ -2527,7 +2563,18 @@ def _emit_doc_scope_findings(
                 abbr_para, abbr_s, abbr_e = s.abbr_occurrences[0]
                 if abbr_para == para_idx:
                     surface = text[abbr_s:abbr_e]
-                    suggestion = _expansion_cased(text, abbr_s, entry.expansion)
+                    # A bare first use with no accompanying definition is
+                    # really a missing introduction — suggest the
+                    # workbook's paired first-use form ``expansion (ABBR)``
+                    # (same shape AB01 would emit if the usage count had
+                    # reached ``min_uses``) instead of silently discarding
+                    # the surface the author typed. Keeps the abbreviation
+                    # visible to the reader, matches the Abbreviation_List
+                    # ``first_use_form`` column, and lets the active style
+                    # profile (APA → U.S.) adjust the country initialism.
+                    exp_cased = _expansion_cased(text, abbr_s, entry.expansion)
+                    exp_cased = _apply_apa_country_style(exp_cased, project_profile_keys)
+                    suggestion = f"{exp_cased} ({surface})"
                     eff_tb = _effective_tool_behaviour("AB05", "flag", rule_overrides)
                     severity = "suggestion" if eff_tb == "auto_replace" else "warning"
                     out.append(Finding(
@@ -3219,6 +3266,7 @@ def analyze_abbreviations(
     rule_overrides: Optional[dict[str, dict[str, Any]]] = None,
     para_roles: Optional[dict[int, dict]] = None,
     scope_reset_on_section: bool = False,
+    project_profile_keys: Optional[list[str]] = None,
 ) -> list[Finding]:
     """Run every Phase-A + Phase-B rule over a single paragraph.
 
@@ -3255,6 +3303,7 @@ def analyze_abbreviations(
             text, para_idx, document_state,
             min_uses=min_uses, rule_overrides=rule_overrides,
             para_roles=para_roles,
+            project_profile_keys=project_profile_keys,
         ))
         out.extend(_analyze_article_agreement(
             text, document_state=document_state, rule_overrides=rule_overrides,

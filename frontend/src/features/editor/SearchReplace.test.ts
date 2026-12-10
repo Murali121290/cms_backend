@@ -18,6 +18,8 @@ import { describe, it, expect } from "vitest";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Highlight from "@tiptap/extension-highlight";
+import Superscript from "@tiptap/extension-superscript";
+import Subscript from "@tiptap/extension-subscript";
 import { SearchReplace } from "@/features/editor/SearchReplace";
 
 function makeEditor(html: string) {
@@ -347,5 +349,146 @@ describe("SearchReplace — pattern presets", () => {
     const storage = (editor as any).storage.searchReplace;
     expect(storage.emptyParagraphMode).toBe(false);
     expect(storage.results).toHaveLength(1);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------
+ * Advanced Find: ``^#`` shorthand + formatting filter
+ * ---------------------------------------------------------------------
+ *
+ * These tests pin the Word-style escape (``^#`` → any digit run) and the
+ * mark-based format filter (bold / italic / superscript / subscript).
+ * Both features read from the ProseMirror model: the filter checks text
+ * node marks directly, so results are independent of ``<strong>`` vs
+ * ``<b>`` and ``<em>`` vs ``<i>`` rendering.
+ */
+function makeFormatEditor(content: any) {
+  return new Editor({
+    extensions: [
+      SearchReplace,
+      StarterKit.configure({ history: false } as any),
+      Superscript,
+      Subscript,
+    ],
+    content,
+  });
+}
+
+describe("SearchReplace — ^# Word-style digit shorthand", () => {
+  it("matches a single digit run as one highlight", () => {
+    const editor = makeFormatEditor("<p>In 2026 we shipped v42 and 7 patches.</p>");
+    editor.commands.setSearchTerm("^#");
+    const storage = (editor as any).storage.searchReplace;
+    expect(storage.error).toBeNull();
+    // "2026", "42", "7" → three matches, each one contiguous.
+    expect(storage.results).toHaveLength(3);
+    const lens = storage.results.map((r: any) => r.to - r.from).sort();
+    expect(lens).toEqual([1, 2, 4]);
+  });
+
+  it("keeps a standalone ^ or # literal when not paired", () => {
+    const editor = makeFormatEditor("<p>price ^ fine # ok</p>");
+    editor.commands.setSearchTerm("^");
+    expect((editor as any).storage.searchReplace.results).toHaveLength(1);
+    editor.commands.setSearchTerm("#");
+    expect((editor as any).storage.searchReplace.results).toHaveLength(1);
+  });
+
+  it("is a no-op when Regex mode is on (user wants raw regex)", () => {
+    const editor = makeFormatEditor("<p>2026 only</p>");
+    editor.commands.setRegexMode(true);
+    editor.commands.setSearchTerm("^#");
+    // Raw regex ``^#`` is start-of-string followed by literal ``#`` — no
+    // match. User who opts into regex mode gets regex semantics.
+    expect((editor as any).storage.searchReplace.results).toHaveLength(0);
+  });
+});
+
+describe("SearchReplace — formatting filter", () => {
+  it("bold-only filter returns every contiguous bold run", () => {
+    const editor = makeFormatEditor(
+      '<p>plain <strong>first bold</strong> middle <strong>second</strong> end</p>'
+    );
+    editor.commands.setFormatFilter({ bold: true });
+    const storage = (editor as any).storage.searchReplace;
+    expect(storage.results).toHaveLength(2);
+  });
+
+  it("intersects a text search with the format filter", () => {
+    const editor = makeFormatEditor(
+      '<p>heart <strong>attack</strong> and heart failure</p>'
+    );
+    editor.commands.setFormatFilter({ bold: true });
+    editor.commands.setSearchTerm("heart");
+    // "heart" appears twice but neither sits inside the bold run.
+    expect((editor as any).storage.searchReplace.results).toHaveLength(0);
+    editor.commands.setSearchTerm("attack");
+    expect((editor as any).storage.searchReplace.results).toHaveLength(1);
+  });
+
+  it("Bold + Italic requires BOTH marks (AND semantics)", () => {
+    const editor = makeFormatEditor(
+      '<p><strong>bold only</strong> <em>italic only</em> <strong><em>both marks</em></strong> end</p>'
+    );
+    editor.commands.setFormatFilter({ bold: true, italic: true });
+    const storage = (editor as any).storage.searchReplace;
+    expect(storage.results).toHaveLength(1);
+    const match = editor.state.doc.textBetween(
+      storage.results[0].from, storage.results[0].to,
+    );
+    expect(match).toBe("both marks");
+  });
+
+  it("recognises <b> and <strong> as the same bold mark", () => {
+    const editor = makeFormatEditor('<p>a <b>one</b> b <strong>two</strong> c</p>');
+    editor.commands.setFormatFilter({ bold: true });
+    expect((editor as any).storage.searchReplace.results).toHaveLength(2);
+  });
+
+  it("superscript and subscript filters work independently", () => {
+    const editor = makeFormatEditor(
+      '<p>E = mc<sup>2</sup> and H<sub>2</sub>O at 25°C.</p>'
+    );
+    editor.commands.setFormatFilter({ superscript: true });
+    expect((editor as any).storage.searchReplace.results).toHaveLength(1);
+    editor.commands.setFormatFilter({ subscript: true });
+    expect((editor as any).storage.searchReplace.results).toHaveLength(1);
+  });
+
+  it("merges adjacent bold text nodes split by an inner highlight-like boundary", () => {
+    // Bold run that is internally split into two text nodes by a mark
+    // transition the format filter does NOT care about (italic), but
+    // the OUTER bold mark spans both halves.
+    const editor = makeFormatEditor(
+      '<p><strong>left <em>mid</em> right</strong></p>'
+    );
+    editor.commands.setFormatFilter({ bold: true });
+    const storage = (editor as any).storage.searchReplace;
+    expect(storage.results).toHaveLength(1);
+    const text = editor.state.doc.textBetween(
+      storage.results[0].from, storage.results[0].to,
+    );
+    expect(text).toBe("left mid right");
+  });
+
+  it("does NOT bleed across textblock boundaries", () => {
+    const editor = makeFormatEditor(
+      '<p><strong>first</strong></p><p><strong>second</strong></p>'
+    );
+    editor.commands.setFormatFilter({ bold: true });
+    // Two paragraphs → two independent matches, not one merged span.
+    expect((editor as any).storage.searchReplace.results).toHaveLength(2);
+  });
+
+  it("clearing the filter via setFormatFilter(null) restores text-only results", () => {
+    const editor = makeFormatEditor(
+      '<p>heart <strong>attack</strong></p>'
+    );
+    editor.commands.setSearchTerm("heart");
+    editor.commands.setFormatFilter({ bold: true });
+    expect((editor as any).storage.searchReplace.results).toHaveLength(0);
+    editor.commands.setFormatFilter(null);
+    expect((editor as any).storage.searchReplace.results).toHaveLength(1);
   });
 });
