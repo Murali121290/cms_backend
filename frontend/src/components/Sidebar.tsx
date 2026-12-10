@@ -18,7 +18,7 @@ import { cn } from '@/utils/cn'
 
 export function Sidebar() {
   const { collapsed, toggle } = useSidebarStore()
-  const { canAccess, hasPermission, viewer } = useRBAC()
+  const { canAccess, hasPermission, hasRole, isAdmin, viewer } = useRBAC()
   const location = useLocation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -87,7 +87,7 @@ export function Sidebar() {
       ? [{ to: '/post-production', icon: Layers, label: 'Backlist Hub' }]
       : []),
     ...(hasPermission('access_bod')
-      ? [{ to: '/bod/report', icon: BookOpen, label: 'BOD Production' }]
+      ? [{ to: (isAdmin || hasRole('Accessibility Specialist Manager')) ? '/bod/report' : '/bod/internal', icon: BookOpen, label: 'BOD Production' }]
       : []),
     ...(hasPermission('access_settings')
       ? [{ to: '/settings', icon: Settings, label: 'Settings' }]

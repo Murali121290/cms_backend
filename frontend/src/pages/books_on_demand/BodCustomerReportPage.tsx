@@ -10,9 +10,12 @@ import * as XLSX from 'xlsx'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, AreaChart, Area, PieChart, Pie, Cell } from 'recharts'
 import { formatDateTime as fmtUtcDateTime, formatDate, parseUtcDate } from '@/utils/dateUtils'
 import { resolveBodJobIsbn } from './bodTimelineUtils'
+import { useRBAC } from '@/hooks/useRBAC'
 
 export function BodCustomerReportPage() {
   const navigate = useNavigate()
+  const { hasRole } = useRBAC()
+  const isCustomer = hasRole('Customer')
   const [report, setReport] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [togglingFastrackId, setTogglingFastrackId] = useState<number | null>(null)
@@ -1018,12 +1021,14 @@ export function BodCustomerReportPage() {
               </button>
             </div>
 
-            <button
-              onClick={() => navigate('/bod/internal')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-card border border-border hover:bg-muted/30 text-text font-medium rounded-lg transition-colors shadow-sm text-sm"
-            >
-              <Layers size={16} className="text-primary" /> Productions
-            </button>
+            {!isCustomer && (
+              <button
+                onClick={() => navigate('/bod/internal')}
+                className="flex items-center gap-2 px-4 py-2.5 bg-card border border-border hover:bg-muted/30 text-text font-medium rounded-lg transition-colors shadow-sm text-sm"
+              >
+                <Layers size={16} className="text-primary" /> Productions
+              </button>
+            )}
             <button onClick={downloadReport} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-lg font-medium text-sm transition-colors shadow-sm">
               <Download size={16} /> Export Report
             </button>
