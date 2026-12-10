@@ -790,7 +790,8 @@ class PageLinkEditRequest(BaseModel):
     link_index: Optional[int] = None
     rect: Optional[List[float]] = None  # [x0, y0, x1, y1] in PyMuPDF top-left points
     kind: Optional[str] = None  # 'goto' | 'uri'
-    target_page: Optional[int] = None  # 1-based destination page for 'goto'
+    target_page: Optional[int] = None
+    target_label: Optional[str] = None  # 1-based destination page for 'goto'
     uri: Optional[str] = None  # destination URL for 'uri'
 
 
@@ -802,12 +803,17 @@ def _serialize_page_links(page_obj: fitz.Page) -> list[dict]:
             continue
         kind_num = l.get("kind")
         kind_str = "goto" if kind_num == fitz.LINK_GOTO else ("uri" if kind_num == fitz.LINK_URI else "other")
+        tp_idx = l.get("page")
+        t_lbl = None
+        if tp_idx is not None and page_obj.parent is not None and 0 <= tp_idx < len(page_obj.parent):
+            t_lbl = (page_obj.parent[tp_idx].get_label() or "").strip() or str(tp_idx + 1)
         items.append({
             "link_index": idx,
             "xref": l.get("xref"),
             "rect": [round(float(r.x0), 2), round(float(r.y0), 2), round(float(r.x1), 2), round(float(r.y1), 2)],
             "kind": kind_str,
-            "target_page": (l["page"] + 1) if l.get("page") is not None else None,
+            "target_page": (tp_idx + 1) if tp_idx is not None else None,
+            "target_label": t_lbl,
             "uri": l.get("uri"),
         })
     return items
@@ -908,12 +914,19 @@ def update_page_link(
                 new_link["uri"] = payload.uri or target.get("uri") or ""
                 new_link.pop("page", None)
                 new_link.pop("to", None)
-            elif payload.target_page is not None:
-                if payload.target_page < 1 or payload.target_page > total:
+            elif payload.target_page is not None or payload.target_label:
+                tp = payload.target_page
+                if payload.target_label:
+                    lbl = payload.target_label.strip().lower()
+                    for idx in range(total):
+                        if (doc[idx].get_label() or "").strip().lower() == lbl:
+                            tp = idx + 1
+                            break
+                if not tp or tp < 1 or tp > total:
                     doc.close()
-                    raise HTTPException(status_code=400, detail=f"Target page {payload.target_page} out of range")
+                    raise HTTPException(status_code=400, detail=f"Target page/label '{payload.target_label or payload.target_page}' not found")
                 new_link["kind"] = fitz.LINK_GOTO
-                new_link["page"] = payload.target_page - 1
+                new_link["page"] = tp - 1
                 new_link.pop("uri", None)
             p.delete_link(target)
             p.insert_link(new_link)
@@ -927,6 +940,12 @@ def update_page_link(
                 new_link["uri"] = payload.uri or ""
             else:
                 tp = payload.target_page or 1
+                if payload.target_label:
+                    lbl = payload.target_label.strip().lower()
+                    for idx in range(total):
+                        if (doc[idx].get_label() or "").strip().lower() == lbl:
+                            tp = idx + 1
+                            break
                 if tp < 1 or tp > total:
                     doc.close()
                     raise HTTPException(status_code=400, detail=f"Target page {tp} out of range")
@@ -1044,7 +1063,8 @@ def update_document_properties(
             "producer": payload.producer,
         })
         doc.set_metadata(meta)
-        _push_undo_snapshot(project["folder_name"])
+        if payload.action != "update":
+            _push_undo_snapshot(project["folder_name"])
         if doc.can_save_incrementally():
             doc.saveIncr()
             doc.close()
@@ -1599,6 +1619,191 @@ def get_existing_toc_links_info(
         return {"has_existing_links": goto_links > 0, "count": goto_links}
     except Exception:
         return {"has_existing_links": False, "count": 0}
+
+
+@router.post("/projects/{project_id}/validate-toc-links")
+def validate_project_toc_links(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Validate actual TOC forward and back-link annotations in the saved project PDF."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    base_dir = project["folder_name"]
+    output_pdf = os.path.join(base_dir, "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    return toc_service.validate_toc_links(output_pdf)
+
+
+@router.get("/projects/{project_id}/all-links")
+def get_project_all_links(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Return all link annotations across the project PDF with category and one-way/two-way status."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    output_pdf = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    links = toc_service.get_all_pdf_links(output_pdf)
+    return {"total": len(links), "links": links}
+
+
+@router.post("/projects/{project_id}/custom-range-link")
+def create_project_custom_range_link(
+    project_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Create a one-way or two-way link between from_page and to_page."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    output_pdf = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    from_page = int(payload.get("from_page", 0))
+    to_page = int(payload.get("to_page", 0))
+    link_mode = str(payload.get("link_mode", "one_way"))
+    if link_mode not in ("one_way", "two_way"):
+        link_mode = "one_way"
+
+    res = toc_service.create_custom_range_link(output_pdf, from_page, to_page, link_mode)
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail="Invalid page numbers")
+    return res
+
+
+@router.post("/projects/{project_id}/validate-stage-links")
+def validate_project_stage_links(
+    project_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Validate actual link annotations in the saved PDF for a given stage."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    output_pdf = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    stage = str(payload.get("stage", "url"))
+    custom_labels = payload.get("custom_labels")
+    return toc_service.validate_stage_links(output_pdf, stage, custom_labels=custom_labels)
+
+
+@router.post("/projects/{project_id}/scoped-section-link")
+def scoped_project_section_link(
+    project_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Analyze or fix links for a section scoped to field_range and target_range."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    output_pdf = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    return toc_service.scoped_section_link(
+        pdf_path=output_pdf,
+        section=str(payload.get("section", "toc")),
+        field_range=str(payload.get("field_range", "")),
+        target_range=str(payload.get("target_range", "")),
+        link_mode=str(payload.get("link_mode", "two_way")),
+        analyze_only=bool(payload.get("analyze_only", True)),
+    )
+
+
+@router.post("/projects/{project_id}/convert-range-link-mode")
+def convert_project_range_link_mode(
+    project_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Add two-way back-links for all existing LINK_GOTO annotations in [from_page..to_page]."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    output_pdf = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    from_page = int(payload.get("from_page", 0))
+    to_page = int(payload.get("to_page", 0))
+    link_mode = str(payload.get("link_mode", "two_way"))
+    res = toc_service.convert_range_link_mode(output_pdf, from_page, to_page, link_mode)
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail="Invalid page range")
+    return res
+
+
+@router.post("/projects/{project_id}/validate-stage-links")
+def validate_project_stage_links(
+    project_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Validate actual link annotations in the saved PDF for a given stage."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    output_pdf = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    stage = str(payload.get("stage", "url"))
+    custom_labels = payload.get("custom_labels")
+    return toc_service.validate_stage_links(output_pdf, stage, custom_labels=custom_labels)
+
+
+@router.post("/projects/{project_id}/scoped-section-link")
+def scoped_project_section_link(
+    project_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Analyze or fix links for a section scoped to field_range and target_range."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    output_pdf = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    return toc_service.scoped_section_link(
+        pdf_path=output_pdf,
+        section=str(payload.get("section", "toc")),
+        field_range=str(payload.get("field_range", "")),
+        target_range=str(payload.get("target_range", "")),
+        link_mode=str(payload.get("link_mode", "two_way")),
+        analyze_only=bool(payload.get("analyze_only", True)),
+    )
 
 
 @router.post("/projects/{project_id}/accept-existing-toc-links")
