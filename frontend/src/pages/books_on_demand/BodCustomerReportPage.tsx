@@ -47,7 +47,7 @@ export function BodCustomerReportPage() {
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
 
   // Date Filter states (identical to internal page)
-  const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'day_3' | 'day_4' | 'day_5' | 'week' | 'month' | 'custom'>('today')
+  const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'month' | 'custom'>('month')
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
   const [yearInput, setYearInput] = useState<string>(() => String(new Date().getFullYear()))
   const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth())
@@ -426,20 +426,12 @@ export function BodCustomerReportPage() {
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
     const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
     const startOfAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0)
-    const startOfDay4 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3, 0, 0, 0, 0)
-    const startOfDay5 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 4, 0, 0, 0, 0)
-    const startOfDay6 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 5, 0, 0, 0, 0)
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
-    const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, 0, 0, 0, 0)
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 0, 0, 0, 0)
 
     if (preset === 'today') return d >= startOfToday && d < startOfTomorrow
     if (preset === 'yesterday') return d >= startOfYesterday && d < startOfToday
     if (preset === 'tomorrow') return d >= startOfTomorrow && d < startOfAfterTomorrow
-    if (preset === 'day_3') return d >= startOfAfterTomorrow && d < startOfDay4
-    if (preset === 'day_4') return d >= startOfDay4 && d < startOfDay5
-    if (preset === 'day_5') return d >= startOfDay5 && d < startOfDay6
-    if (preset === 'week') return d >= startOfWeek && d < startOfTomorrow
     if (preset === 'month') return d >= startOfMonth && d < startOfTomorrow
     if (preset === 'custom') {
       if (customFromDate) {
@@ -462,11 +454,7 @@ export function BodCustomerReportPage() {
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
     const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
     const startOfAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0)
-    const startOfDay4 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3, 0, 0, 0, 0)
-    const startOfDay5 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 4, 0, 0, 0, 0)
-    const startOfDay6 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 5, 0, 0, 0, 0)
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
-    const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, 0, 0, 0, 0)
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 0, 0, 0, 0)
 
     const dateMatchesPreset = (dateStr: string | null | undefined): boolean => {
@@ -477,10 +465,6 @@ export function BodCustomerReportPage() {
       if (datePreset === 'today') return d >= startOfToday && d < startOfTomorrow
       if (datePreset === 'yesterday') return d >= startOfYesterday && d < startOfToday
       if (datePreset === 'tomorrow') return d >= startOfTomorrow && d < startOfAfterTomorrow
-      if (datePreset === 'day_3') return d >= startOfAfterTomorrow && d < startOfDay4
-      if (datePreset === 'day_4') return d >= startOfDay4 && d < startOfDay5
-      if (datePreset === 'day_5') return d >= startOfDay5 && d < startOfDay6
-      if (datePreset === 'week') return d >= startOfWeek && d < startOfTomorrow
       if (datePreset === 'month') {
         const mStart = new Date(selectedYear, selectedMonth, 1)
         const endDay = getMonthEndDay(selectedMonth, selectedYear, now)
@@ -517,7 +501,7 @@ export function BodCustomerReportPage() {
     }
 
     // For tomorrow and future days, no jobs completed in the future
-    if (datePreset === 'tomorrow' || datePreset === 'day_3' || datePreset === 'day_4' || datePreset === 'day_5') {
+    if (datePreset === 'tomorrow') {
       return false
     }
 
@@ -531,7 +515,7 @@ export function BodCustomerReportPage() {
   const getOverdueDateRef = (): Date | null => {
     const now = new Date()
     now.setHours(0, 0, 0, 0)
-    if (datePreset === 'tomorrow' || datePreset === 'day_3' || datePreset === 'day_4' || datePreset === 'day_5') {
+    if (datePreset === 'tomorrow') {
       return null
     }
     if (datePreset === 'today' || datePreset === 'all') {
@@ -1047,9 +1031,9 @@ export function BodCustomerReportPage() {
         </div>
 
         {/* Action Bar (Search + Date Presets like internal page) */}
-        <div className="relative z-30 flex flex-col lg:flex-row items-stretch lg:items-center justify-end gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
+        <div className="relative z-30 flex flex-col lg:flex-row items-stretch lg:items-center justify-start gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
           {/* Date Presets Toolbar */}
-          <div className="flex items-center gap-2 flex-wrap ml-auto">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center gap-1 bg-background/80 border border-border/80 rounded-lg p-1">
               <div className="flex items-center gap-1 px-1.5 text-muted">
                 <Calendar size={13} className="text-primary" />
@@ -1102,7 +1086,7 @@ export function BodCustomerReportPage() {
                       </button>
 
                       {monthMenuOpen && (
-                        <div className="absolute right-0 top-[calc(100%+6px)] w-[238px] bg-card border border-border/90 rounded-xl shadow-[0_12px_36px_-8px_rgba(0,0,0,0.22)] p-2 z-50 backdrop-blur-xl ring-1 ring-black/5">
+                        <div className="absolute left-0 top-[calc(100%+6px)] w-[238px] bg-card border border-border/90 rounded-xl shadow-[0_12px_36px_-8px_rgba(0,0,0,0.22)] p-2 z-50 backdrop-blur-xl ring-1 ring-black/5">
                           <div className="flex items-center justify-between gap-1 px-0.5 pb-1.5 mb-1.5 border-b border-border/60">
                             <div className="inline-flex items-center bg-background/80 border border-border/70 rounded-lg px-0.5 py-0.5">
                               <button
