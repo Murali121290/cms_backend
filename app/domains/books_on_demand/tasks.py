@@ -773,6 +773,22 @@ def _sweep_auto_queries(db) -> int:
 @celery_app.task(acks_late=True)
 def watch_ftp_for_new_pdfs():
     logger.info("Starting FTP watch for Books on Demand PDFs...")
+    settings = get_settings()
+
+    # Ensure only one worker runs the FTP watch at a time
+    ftp_lock = None
+    try:
+        import redis
+        redis_url = getattr(settings, "REDIS_URL", None) or "redis://localhost:6379/0"
+        redis_client = redis.Redis.from_url(redis_url)
+        ftp_lock = redis_client.lock("bod:watch_ftp_for_new_pdfs:lock", timeout=300, blocking=False)
+        if not ftp_lock.acquire(blocking=False):
+            logger.info("Another worker is already running BOD FTP watch. Skipping.")
+            return
+    except Exception as lock_err:
+        logger.warning(f"Could not acquire Redis lock for BOD FTP watch, proceeding without lock: {lock_err}")
+        ftp_lock = None
+
     db = SessionLocal()
     try:
         swept = _sweep_auto_queries(db)
@@ -781,7 +797,6 @@ def watch_ftp_for_new_pdfs():
     except Exception:
         db.rollback()
         logger.exception("Failed sweeping default BOD queries")
-    settings = get_settings()
     upload_dir = getattr(settings, "UPLOAD_FOLDER", None) or BOD_DEFAULT_UPLOAD_FOLDER
     bod_upload_dir = os.path.join(upload_dir, BOD_UPLOAD_SUBDIR)
     os.makedirs(bod_upload_dir, exist_ok=True)
@@ -815,6 +830,16 @@ def watch_ftp_for_new_pdfs():
                 except Exception as e:
                     logger.error(f"Failed to change directory to BOD on FTP {settings.BOD_FTP_HOST}: {str(e)}")
                     return
+
+                subdir_fmt = (getattr(settings, "BOD_FTP_DAILY_SUBDIR_FORMAT", "frontlist_%Y_%m_%d") or "").strip()
+                if subdir_fmt:
+                    today_subdir = datetime.now(KOLKATA_TZ).strftime(subdir_fmt)
+                    try:
+                        ftp.ftp.cwd(today_subdir)
+                        target_dir = f"{target_dir.rstrip('/')}/{today_subdir}" if target_dir != "/" else f"/{today_subdir}"
+                        logger.info(f"Switched to today's BOD FTP folder: {target_dir}")
+                    except Exception:
+                        logger.info(f"Today's BOD subfolder '{today_subdir}' not found in '{target_dir}'; checking base path.")
                     
                 state_path = _ftp_state_path(bod_upload_dir)
                 last_fetch_dt, seen_at_last_ts = _load_ftp_fetch_state(db, state_path)
@@ -1249,6 +1274,11 @@ def watch_ftp_for_new_pdfs():
             logger.error(f"Error processing FTP for BOD: {str(e)}")
     finally:
         db.close()
+        if ftp_lock is not None:
+            try:
+                ftp_lock.release()
+            except Exception:
+                pass
 
 
 def _get_file_size_kb(file_path: str | None) -> str:
@@ -1360,9 +1390,9 @@ def _send_fetched_csv_acknowledgements(
     fetched_csv_batches: list[tuple[str, list[dict]]],
 ):
     """Send an acknowledgement summary email for each CSV fetched in the current poll."""
-    manager_email = getattr(settings, "BOD_MANAGER_EMAIL", None)
-    if not manager_email:
-        logger.warning("BOD_MANAGER_EMAIL is not configured. Skipping CSV fetch acknowledgement email.")
+    customer_email = getattr(settings, "BOD_CUSTOMER_EMAIL", None)
+    if not customer_email:
+        logger.warning("BOD_CUSTOMER_EMAIL is not configured. Skipping CSV fetch acknowledgement email.")
         return
 
     kolkata_tz = BOD_TIMEZONE
@@ -1427,10 +1457,10 @@ def _send_fetched_csv_acknowledgements(
             db.commit()
 
             logger.info(
-                f"Sending BOD CSV fetch acknowledgement for '{csv_name}' to {manager_email} ({len(ack_rows)} rows)..."
+                f"Sending BOD CSV fetch acknowledgement for '{csv_name}' to {customer_email} ({len(ack_rows)} rows)..."
             )
             send_bod_csv_fetch_acknowledgement_email(
-                manager_email=manager_email,
+                manager_email=customer_email,
                 csv_filename=csv_name,
                 report_date_str=display_date,
                 summary_rows=ack_rows,

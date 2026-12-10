@@ -1,13 +1,15 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
-import { Loader2, Search, Calendar, FileText, CheckCircle2, Clock, Download, Layers, RefreshCw, BarChart2, AlertCircle, ArrowUpDown, ArrowUp, ArrowDown, X, Filter, Zap, PauseCircle, RotateCcw, MessageSquare, Paperclip, File, CheckCircle, ExternalLink, Table, Image as ImageIcon, FileSpreadsheet, Eye, Info } from 'lucide-react'
+import { Dropdown } from '@/components/ui/Dropdown'
+import { Loader2, Search, Calendar, FileText, CheckCircle2, Clock, Download, Layers, RefreshCw, BarChart2, AlertCircle, ArrowUpDown, ArrowUp, ArrowDown, X, Filter, Zap, PauseCircle, RotateCcw, MessageSquare, Paperclip, File, CheckCircle, ExternalLink, Table, Image as ImageIcon, FileSpreadsheet, Eye, Info, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import api from '@/api/client'
 import { toast } from '@/store/useToastStore'
 import * as XLSX from 'xlsx'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, AreaChart, Area, PieChart, Pie, Cell } from 'recharts'
 import { formatDateTime as fmtUtcDateTime, formatDate, parseUtcDate } from '@/utils/dateUtils'
+import { resolveBodJobIsbn } from './bodTimelineUtils'
 
 export function BodCustomerReportPage() {
   const navigate = useNavigate()
@@ -41,11 +43,43 @@ export function BodCustomerReportPage() {
 
   // Filters
   const [search, setSearch] = useState('')
-  type QuickFilter = 'all' | 'total_all' | 'total_intake' | 'total_backlog' | 'yts' | 'yts_fresh' | 'yts_other' | 'in_progress' | 'hold' | 'reopen' | 'completed' | 'completed_ahead' | 'completed_ontime' | 'completed_delay' | 'overdue'
+  type QuickFilter = 'all' | 'total_all' | 'total_intake' | 'total_backlog' | 'yts' | 'yts_fresh' | 'yts_other' | 'in_progress' | 'in_progress_wip' | 'hold' | 'reopen' | 'completed' | 'completed_ahead' | 'completed_ontime' | 'completed_delay' | 'overdue'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
 
   // Date Filter states (identical to internal page)
   const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'day_3' | 'day_4' | 'day_5' | 'week' | 'month' | 'custom'>('today')
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
+  const [yearInput, setYearInput] = useState<string>(() => String(new Date().getFullYear()))
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth())
+  const [monthMenuOpen, setMonthMenuOpen] = useState(false)
+  const monthMenuRef = useRef<HTMLDivElement>(null)
+  const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  const updateYear = (y: number) => {
+    const clamped = Math.max(2000, Math.min(2100, y))
+    setSelectedYear(clamped)
+    setYearInput(String(clamped))
+  }
+  const getMonthEndDay = (month: number, year: number, now: Date) => {
+    const isCurrentMonth = month === now.getMonth() && year === now.getFullYear()
+    return isCurrentMonth ? now.getDate() : new Date(year, month + 1, 0).getDate()
+  }
+  useEffect(() => {
+    if (!monthMenuOpen) return
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (monthMenuRef.current && !monthMenuRef.current.contains(e.target as Node)) {
+        setMonthMenuOpen(false)
+      }
+    }
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMonthMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [monthMenuOpen])
   const [customFromDate, setCustomFromDate] = useState('')
   const [customToDate, setCustomToDate] = useState('')
 
@@ -57,6 +91,7 @@ export function BodCustomerReportPage() {
     language: 'all',
     created: '',
     dueDate: '',
+    delivered: '',
     prodStatus: 'all',
     prodTiming: '',
     qcStatus: 'all',
@@ -100,6 +135,7 @@ export function BodCustomerReportPage() {
       language: 'all',
       created: '',
       dueDate: '',
+      delivered: '',
       prodStatus: 'all',
       prodTiming: '',
       qcStatus: 'all',
@@ -445,7 +481,12 @@ export function BodCustomerReportPage() {
       if (datePreset === 'day_4') return d >= startOfDay4 && d < startOfDay5
       if (datePreset === 'day_5') return d >= startOfDay5 && d < startOfDay6
       if (datePreset === 'week') return d >= startOfWeek && d < startOfTomorrow
-      if (datePreset === 'month') return d >= startOfMonth && d < startOfTomorrow
+      if (datePreset === 'month') {
+        const mStart = new Date(selectedYear, selectedMonth, 1)
+        const endDay = getMonthEndDay(selectedMonth, selectedYear, now)
+        const mEnd = new Date(selectedYear, selectedMonth, endDay + 1)
+        return d >= mStart && d < mEnd
+      }
       if (datePreset === 'custom') {
         if (customFromDate) {
           const from = new Date(`${customFromDate}T00:00:00`)
@@ -530,9 +571,9 @@ export function BodCustomerReportPage() {
     } else {
       if (overdueRefDate && isOverdue(job.due_date, overdueRefDate)) {
         finalStatus = 'Overdue'
-      } else if (job.current_stage === 'Add job' || job.current_stage === 'Job Analysis') {
+      } else if (job.current_stage === 'Add job') {
         finalStatus = 'YTS'
-      } else if (job.current_stage === 'Production' || job.current_stage === 'QC' || job.current_stage === 'Ready to Dispatch') {
+      } else if (job.current_stage === 'Job Analysis' || job.current_stage === 'Production' || job.current_stage === 'QC' || job.current_stage === 'Ready to Dispatch') {
         finalStatus = 'In-progress'
       }
     }
@@ -576,6 +617,9 @@ export function BodCustomerReportPage() {
     if (cardFilter === 'in_progress') {
       return !completed && job.status !== 'Hold' && !isJobRevised(job) && (job.current_stage === 'Job Analysis' || job.current_stage === 'Production' || job.current_stage === 'QC' || job.current_stage === 'Ready to Dispatch')
     }
+    if (cardFilter === 'in_progress_wip') {
+      return !completed && job.status !== 'Hold' && !isJobRevised(job) && (job.current_stage === 'Job Analysis' || job.current_stage === 'Production' || job.current_stage === 'QC' || job.current_stage === 'Ready to Dispatch') && !(overdueRefDate && isOverdue(job.due_date, overdueRefDate))
+    }
     if (cardFilter === 'hold') {
       return !completed && job.status === 'Hold'
     }
@@ -610,6 +654,8 @@ export function BodCustomerReportPage() {
 
   // In-Progress (Production): Job Analysis, Production, QC, Ready to Dispatch (excludes Add job, Hold and Revise)
   const inProgressJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && !isJobRevised(j) && (j.current_stage === 'Job Analysis' || j.current_stage === 'Production' || j.current_stage === 'QC' || j.current_stage === 'Ready to Dispatch')).length
+  const productionOverdueJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && !isJobRevised(j) && (j.current_stage === 'Job Analysis' || j.current_stage === 'Production' || j.current_stage === 'QC' || j.current_stage === 'Ready to Dispatch') && Boolean(overdueRefDate && isOverdue(j.due_date, overdueRefDate))).length
+  const productionWipJobs = inProgressJobs - productionOverdueJobs
 
   // Hold: Active jobs on Hold (Customer Query)
   const holdJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
@@ -748,6 +794,10 @@ export function BodCustomerReportPage() {
     // 6. Due Date
     if (colFilters.dueDate) {
       if (getDateKey(job.due_date) !== colFilters.dueDate) return false
+    }
+    if (colFilters.delivered) {
+      const delivDate = isJobCompleted(job) ? getCompletedDate(job) : null
+      if (!delivDate || getDateKey(delivDate) !== colFilters.delivered) return false
     }
 
     // 7. Production Status
@@ -997,56 +1047,9 @@ export function BodCustomerReportPage() {
         </div>
 
         {/* Action Bar (Search + Date Presets like internal page) */}
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
-          {/* Search */}
-          <div className="relative flex-none w-full lg:w-[280px]">
-            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-              <Search className="h-4 w-4 text-muted/70" />
-            </div>
-            <input
-              type="text"
-              placeholder="Search by Job name..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-8 py-1.5 bg-background border-border border rounded-lg text-xs text-text placeholder:text-muted focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all"
-            />
-            {search && (
-              <button
-                onClick={() => setSearch('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text"
-              >
-                <X size={12} />
-              </button>
-            )}
-          </div>
-
+        <div className="relative z-30 flex flex-col lg:flex-row items-stretch lg:items-center justify-end gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
           {/* Date Presets Toolbar */}
           <div className="flex items-center gap-2 flex-wrap ml-auto">
-            {/* Fastrack Filter Pills */}
-            <div className="flex items-center gap-1 bg-background/80 border border-border/80 rounded-lg p-1">
-              <div className="flex items-center gap-1 px-1.5 text-muted">
-                <Zap size={12} className="text-amber-500 fill-amber-500" />
-                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 hidden sm:inline">Fastrack:</span>
-              </div>
-              {[
-                { id: 'all', label: 'All' },
-                { id: 'fastrack', label: 'Fastrack' },
-                { id: 'normal', label: 'Normal' },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setColFilters(prev => ({ ...prev, fastrack: f.id }))}
-                  className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${colFilters.fastrack === f.id
-                    ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
-                    : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
-                    }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
             <div className="flex items-center gap-1 bg-background/80 border border-border/80 rounded-lg p-1">
               <div className="flex items-center gap-1 px-1.5 text-muted">
                 <Calendar size={13} className="text-primary" />
@@ -1057,13 +1060,11 @@ export function BodCustomerReportPage() {
                 { id: 'yesterday', label: 'Yesterday' },
                 { id: 'today', label: 'Today' },
                 { id: 'tomorrow', label: 'Tomorrow' },
-                { id: 'month', label: 'Month' },
-                { id: 'custom', label: 'Custom' },
               ].map((p) => (
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => setDatePreset(p.id as any)}
+                  onClick={() => { setDatePreset(p.id as any); setMonthMenuOpen(false) }}
                   className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === p.id
                     ? 'bg-primary text-white border-primary shadow-xs'
                     : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
@@ -1072,6 +1073,155 @@ export function BodCustomerReportPage() {
                   {p.label}
                 </button>
               ))}
+
+              <div className="relative" ref={monthMenuRef}>
+                {(() => {
+                  const now = new Date()
+                  const activeEndDay = getMonthEndDay(selectedMonth, selectedYear, now)
+                  const isMonthActive = datePreset === 'month'
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setMonthMenuOpen((o) => !o)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all border cursor-pointer ${isMonthActive
+                          ? 'bg-primary text-white border-primary shadow-xs'
+                          : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
+                          }`}
+                        title="Filter by month & year (current month counts from day 1 up to today)"
+                      >
+                        <span>
+                          {isMonthActive
+                            ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} (1–${activeEndDay})`
+                            : 'Month'}
+                        </span>
+                        <ChevronDown
+                          size={10}
+                          className={`transition-transform duration-150 ${monthMenuOpen ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+
+                      {monthMenuOpen && (
+                        <div className="absolute right-0 top-[calc(100%+6px)] w-[238px] bg-card border border-border/90 rounded-xl shadow-[0_12px_36px_-8px_rgba(0,0,0,0.22)] p-2 z-50 backdrop-blur-xl ring-1 ring-black/5">
+                          <div className="flex items-center justify-between gap-1 px-0.5 pb-1.5 mb-1.5 border-b border-border/60">
+                            <div className="inline-flex items-center bg-background/80 border border-border/70 rounded-lg px-0.5 py-0.5">
+                              <button
+                                type="button"
+                                onClick={() => updateYear(selectedYear - 1)}
+                                className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                                title="Previous year"
+                              >
+                                <ChevronLeft size={12} />
+                              </button>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={yearInput}
+                                onChange={(e) => {
+                                  const digits = e.target.value.replace(/\D/g, '').slice(0, 4)
+                                  setYearInput(digits)
+                                  if (digits.length === 4) {
+                                    const parsed = Number(digits)
+                                    if (parsed >= 2000 && parsed <= 2100) {
+                                      setSelectedYear(parsed)
+                                    }
+                                  }
+                                }}
+                                onBlur={() => {
+                                  const parsed = Number(yearInput)
+                                  if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
+                                    setSelectedYear(parsed)
+                                  } else {
+                                    setYearInput(String(selectedYear))
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    const parsed = Number(yearInput)
+                                    if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
+                                      setSelectedYear(parsed)
+                                    } else {
+                                      setYearInput(String(selectedYear))
+                                    }
+                                    e.currentTarget.blur()
+                                  } else if (e.key === 'ArrowUp') {
+                                    e.preventDefault()
+                                    updateYear(selectedYear + 1)
+                                  } else if (e.key === 'ArrowDown') {
+                                    e.preventDefault()
+                                    updateYear(selectedYear - 1)
+                                  }
+                                }}
+                                aria-label="Year"
+                                className="w-11 text-center text-[11px] font-bold text-text bg-transparent focus:outline-none focus:bg-accent/50 rounded px-0.5"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => updateYear(selectedYear + 1)}
+                                className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                                title="Next year"
+                              >
+                                <ChevronRight size={12} />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const n = new Date()
+                                updateYear(n.getFullYear())
+                                setSelectedMonth(n.getMonth())
+                                setDatePreset('month')
+                                setMonthMenuOpen(false)
+                              }}
+                              className="px-2 py-1 rounded-md text-[10px] font-semibold text-primary bg-primary/10 hover:bg-primary/20 transition-colors cursor-pointer"
+                            >
+                              This Month
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1">
+                            {MONTH_NAMES.map((mName, idx) => {
+                              const isSelected = isMonthActive && selectedMonth === idx
+                              const isCurrent = idx === now.getMonth() && selectedYear === now.getFullYear()
+                              return (
+                                <button
+                                  key={mName}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedMonth(idx)
+                                    setDatePreset('month')
+                                    setMonthMenuOpen(false)
+                                  }}
+                                  className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${isSelected
+                                    ? 'bg-primary text-white shadow-xs'
+                                    : isCurrent
+                                      ? 'bg-primary/10 text-primary hover:bg-primary/20'
+                                      : 'text-text hover:bg-accent/70'
+                                    }`}
+                                >
+                                  {mName}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )
+                })()}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => { setDatePreset('custom'); setMonthMenuOpen(false) }}
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === 'custom'
+                  ? 'bg-primary text-white border-primary shadow-xs'
+                  : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
+                  }`}
+              >
+                Custom
+              </button>
             </div>
 
             {datePreset === 'custom' && (
@@ -1111,103 +1261,28 @@ export function BodCustomerReportPage() {
         </div>
 
         {/* Metrics Row: Total Books, YTS, Production, Completed, Overdue, Hold, Revise */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 xl:grid-cols-[5.5fr_3.5fr_3.5fr_6.5fr_5fr_3.5fr_3.5fr] gap-2.5">
-          {/* 1. Total (Intake + Backlogs) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-[3.5fr_6.5fr_5fr_3.5fr_3.5fr_3.5fr] gap-2.5">
+          {/* 1. Total Books */}
           <div
-            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${(cardFilter === 'all' || cardFilter === 'total_all' || cardFilter === 'total_intake' || cardFilter === 'total_backlog') && cardFilter !== 'all' ? 'border-primary/60 ring-2 ring-primary/20' : 'border-border/80 hover:border-primary/40'}`}
+            onClick={() => setCardFilter(cardFilter === 'total_all' ? 'all' : 'total_all')}
+            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'total_all' ? 'border-primary/60 ring-2 ring-primary/20' : 'border-border/80 hover:border-primary/40'}`}
           >
-            <div className="flex items-center justify-between pb-1 border-b border-border/50">
-              <div
-                onClick={() => setCardFilter(cardFilter === 'total_all' ? 'all' : 'total_all')}
-                className="flex items-center gap-1.5 cursor-pointer select-none group/title"
-                title="Show all jobs"
-              >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
                 <div className="p-1 bg-primary/10 text-primary rounded-md">
                   <Layers size={13} />
                 </div>
-                <span className="text-[10px] font-bold text-primary uppercase tracking-wider group-hover/title:underline">Total Books</span>
+                <span className="text-[10px] text-primary font-bold uppercase tracking-wider">Total Books</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setCardFilter(cardFilter === 'total_all' ? 'all' : 'total_all')}
-                className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-colors ${cardFilter === 'total_all' ? 'bg-primary text-white' : 'bg-primary/10 text-primary hover:bg-primary/20'}`}
-              >
-                Total {totalJobs}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5 pt-1.5">
-              <button
-                type="button"
-                onClick={() => setCardFilter(cardFilter === 'total_intake' ? 'all' : 'total_intake')}
-                className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'total_intake' ? 'bg-primary/10 border-primary/40 ring-1 ring-primary/30' : 'bg-background/60 border-border/60 hover:border-primary/30 hover:bg-accent/40'}`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[8px] font-bold uppercase tracking-wider text-primary flex items-center gap-1 truncate">
-                    <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse shrink-0"></span>
-                    {datePreset === 'yesterday' ? 'Yest Intake' : datePreset === 'tomorrow' ? 'Tmrw Intake' : datePreset === 'today' ? 'Today Intake' : 'Intake'}
-                  </span>
-                  <span className="text-xs font-bold text-text ml-1 shrink-0">{totalIntakeJobs}</span>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCardFilter(cardFilter === 'total_backlog' ? 'all' : 'total_backlog')}
-                className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'total_backlog' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[8px] font-bold uppercase tracking-wider text-amber-600/80 dark:text-amber-400/80 flex items-center gap-1 truncate">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400/60 shrink-0"></span>
-                    Backlogs
-                  </span>
-                  <span className="text-xs font-bold text-text ml-1 shrink-0">{totalBacklogJobs}</span>
-                </div>
-              </button>
-            </div>
-          </div>
-
-          {/* 2. YTS (Add job stage) */}
-          <div
-            onClick={() => setCardFilter(cardFilter === 'yts' ? 'all' : 'yts')}
-            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'yts' ? 'border-amber-500/60 ring-2 ring-amber-500/20' : 'border-border/80 hover:border-amber-500/40'}`}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <div className="p-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-md">
-                  <Clock size={13} />
-                </div>
-                <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold uppercase tracking-wider">YTS</span>
-              </div>
-              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400">Intake</span>
+              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-primary/10 text-primary">Total</span>
             </div>
             <div className="flex items-baseline justify-between mt-2">
-              <span className="text-xl font-bold text-amber-600 dark:text-amber-400 leading-none">{ytsJobs}</span>
-              <span className="text-[9px] text-amber-600/80 dark:text-amber-400/80 truncate">Awaiting CSV</span>
+              <span className="text-xl font-bold text-primary leading-none">{totalJobs}</span>
+              <span className="text-[9px] text-primary/80 truncate">All Books</span>
             </div>
           </div>
 
-          {/* 3. Production (Job Analysis, Production, QC, Dispatch) */}
-          <div
-            onClick={() => setCardFilter(cardFilter === 'in_progress' ? 'all' : 'in_progress')}
-            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'in_progress' ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-border/80 hover:border-purple-500/40'}`}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <div className="p-1 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-md">
-                  <RefreshCw size={13} />
-                </div>
-                <span className="text-[10px] text-purple-600 dark:text-purple-400 font-bold uppercase tracking-wider">Production</span>
-              </div>
-              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-purple-500/10 text-purple-600 dark:text-purple-400">Active</span>
-            </div>
-            <div className="flex items-baseline justify-between mt-2">
-              <span className="text-xl font-bold text-purple-600 dark:text-purple-400 leading-none">{inProgressJobs}</span>
-              <span className="text-[9px] text-purple-600/80 dark:text-purple-400/80 truncate">In Progress</span>
-            </div>
-          </div>
-
-          {/* 4. Completed: 3 split (Ahead, On-time, Delay) */}
+          {/* 2. Delivered: 3 split (Ahead, On-time, Delay) */}
           <div
             className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${(cardFilter === 'completed' || cardFilter.startsWith('completed_')) ? 'border-emerald-500/60 ring-2 ring-emerald-500/20' : 'border-border/80 hover:border-emerald-500/30'}`}
           >
@@ -1215,12 +1290,12 @@ export function BodCustomerReportPage() {
               <div
                 onClick={() => setCardFilter(cardFilter === 'completed' ? 'all' : 'completed')}
                 className="flex items-center gap-1.5 cursor-pointer select-none group/title"
-                title="Show all Completed jobs"
+                title="Show all Delivered jobs"
               >
                 <div className="p-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-md">
                   <CheckCircle2 size={13} />
                 </div>
-                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider group-hover/title:underline">Completed</span>
+                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider group-hover/title:underline">Delivered</span>
               </div>
               <button
                 type="button"
@@ -1236,7 +1311,7 @@ export function BodCustomerReportPage() {
                 type="button"
                 onClick={() => setCardFilter(cardFilter === 'completed_ahead' ? 'all' : 'completed_ahead')}
                 className={`px-1 py-1 rounded text-left transition-all border ${cardFilter === 'completed_ahead' ? 'bg-emerald-500/10 border-emerald-500/40 ring-1 ring-emerald-500/30' : 'bg-background/60 border-border/60 hover:border-emerald-500/30 hover:bg-accent/40'}`}
-                title="Completed ahead of schedule"
+                title="Delivered ahead of schedule"
               >
                 <div className="flex items-center justify-between gap-0.5">
                   <span className="text-[7.5px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5 truncate">
@@ -1251,7 +1326,7 @@ export function BodCustomerReportPage() {
                 type="button"
                 onClick={() => setCardFilter(cardFilter === 'completed_ontime' ? 'all' : 'completed_ontime')}
                 className={`px-1 py-1 rounded text-left transition-all border ${cardFilter === 'completed_ontime' ? 'bg-blue-500/10 border-blue-500/40 ring-1 ring-blue-500/30' : 'bg-background/60 border-border/60 hover:border-blue-500/30 hover:bg-accent/40'}`}
-                title="Completed on time"
+                title="Delivered on time"
               >
                 <div className="flex items-center justify-between gap-0.5">
                   <span className="text-[7.5px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-0.5 truncate">
@@ -1266,7 +1341,7 @@ export function BodCustomerReportPage() {
                 type="button"
                 onClick={() => setCardFilter(cardFilter === 'completed_delay' ? 'all' : 'completed_delay')}
                 className={`px-1 py-1 rounded text-left transition-all border ${cardFilter === 'completed_delay' ? 'bg-rose-500/10 border-rose-500/40 ring-1 ring-rose-500/30' : 'bg-background/60 border-border/60 hover:border-rose-500/30 hover:bg-accent/40'}`}
-                title="Completed with delay"
+                title="Delivered with delay"
               >
                 <div className="flex items-center justify-between gap-0.5">
                   <span className="text-[7.5px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-0.5 truncate">
@@ -1279,27 +1354,84 @@ export function BodCustomerReportPage() {
             </div>
           </div>
 
-          {/* 4. Overdue */}
+          {/* 3. Production: 2 split (WIP, Overdue) */}
           <div
-            onClick={() => setCardFilter(cardFilter === 'overdue' ? 'all' : 'overdue')}
-            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'overdue' ? 'border-red-500/60 ring-2 ring-red-500/20' : 'border-border/80 hover:border-red-500/40'}`}
+            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${(cardFilter === 'in_progress' || cardFilter === 'in_progress_wip' || cardFilter === 'overdue') ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-border/80 hover:border-purple-500/40'}`}
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <div className="p-1 bg-red-500/10 text-red-600 dark:text-red-400 rounded-md">
-                  <AlertCircle size={13} />
+            <div className="flex items-center justify-between pb-1 border-b border-border/50">
+              <div
+                onClick={() => setCardFilter(cardFilter === 'in_progress' ? 'all' : 'in_progress')}
+                className="flex items-center gap-1.5 cursor-pointer select-none group/title"
+                title="Show all Production jobs"
+              >
+                <div className="p-1 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-md">
+                  <RefreshCw size={13} />
                 </div>
-                <span className="text-[10px] text-red-500 font-bold uppercase tracking-wider">Overdue</span>
+                <span className="text-[10px] text-purple-600 dark:text-purple-400 font-bold uppercase tracking-wider group-hover/title:underline">Production</span>
               </div>
-              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-red-500/10 text-red-600 dark:text-red-400">Pending</span>
+              <button
+                type="button"
+                onClick={() => setCardFilter(cardFilter === 'in_progress' ? 'all' : 'in_progress')}
+                className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-colors ${cardFilter === 'in_progress' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20'}`}
+              >
+                Total {inProgressJobs}
+              </button>
             </div>
-            <div className="flex items-baseline justify-between mt-2">
-              <span className="text-xl font-bold text-red-600 dark:text-red-400 leading-none">{overdueJobs}</span>
-              <span className="text-[9px] text-red-500/80 truncate">Past customer due</span>
+
+            <div className="grid grid-cols-2 gap-1.5 pt-1.5">
+              <button
+                type="button"
+                onClick={() => setCardFilter(cardFilter === 'in_progress_wip' ? 'all' : 'in_progress_wip')}
+                className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'in_progress_wip' ? 'bg-purple-500/10 border-purple-500/40 ring-1 ring-purple-500/30' : 'bg-background/60 border-border/60 hover:border-purple-500/30 hover:bg-accent/40'}`}
+                title="Work in progress"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[8px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 flex items-center gap-1 truncate">
+                    <span className="w-1.5 h-1.5 rounded-full bg-purple-500 shrink-0"></span>
+                    WIP
+                  </span>
+                  <span className="text-xs font-bold text-text ml-1 shrink-0">{productionWipJobs}</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCardFilter(cardFilter === 'overdue' ? 'all' : 'overdue')}
+                className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'overdue' ? 'bg-red-500/10 border-red-500/40 ring-1 ring-red-500/30' : 'bg-background/60 border-border/60 hover:border-red-500/30 hover:bg-accent/40'}`}
+                title="Past customer due"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[8px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400 flex items-center gap-1 truncate">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"></span>
+                    Overdue
+                  </span>
+                  <span className="text-xs font-bold text-text ml-1 shrink-0">{productionOverdueJobs}</span>
+                </div>
+              </button>
             </div>
           </div>
 
-          {/* 5. Hold */}
+          {/* 5. YTS (Add job stage) */}
+          <div
+            onClick={() => setCardFilter(cardFilter === 'yts' ? 'all' : 'yts')}
+            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'yts' ? 'border-amber-500/60 ring-2 ring-amber-500/20' : 'border-border/80 hover:border-amber-500/40'}`}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <div className="p-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-md">
+                  <Clock size={13} />
+                </div>
+                <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold uppercase tracking-wider">YTS</span>
+              </div>
+              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400">Intake</span>
+            </div>
+            <div className="flex items-baseline justify-between mt-2">
+              <span className="text-xl font-bold text-amber-600 dark:text-amber-400 leading-none">{ytsJobs}</span>
+              <span className="text-[9px] text-amber-600/80 dark:text-amber-400/80 truncate">Awaiting</span>
+            </div>
+          </div>
+
+          {/* 6. Hold */}
           <div
             onClick={() => setCardFilter(cardFilter === 'hold' ? 'all' : 'hold')}
             className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'hold' ? 'border-sky-400 ring-2 ring-sky-300/40 dark:bg-sky-950/30' : 'border-border/80 hover:border-sky-300'}`}
@@ -1315,7 +1447,7 @@ export function BodCustomerReportPage() {
             </div>
             <div className="flex items-baseline justify-between mt-2">
               <span className="text-xl font-bold text-sky-900 dark:text-sky-200 leading-none">{holdJobs}</span>
-              <span className="text-[9px] text-sky-700/80 dark:text-sky-400/80 truncate">Customer Hold</span>
+              <span className="text-[9px] text-sky-700/80 dark:text-sky-400/80 truncate">Awaiting response</span>
             </div>
           </div>
 
@@ -1331,7 +1463,7 @@ export function BodCustomerReportPage() {
                 </div>
                 <span className="text-[10px] text-[#9A3412] dark:text-[#FED7AA] font-bold uppercase tracking-wider">Revise</span>
               </div>
-              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-[#FCE4D6] text-[#9A3412] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA]">Revise</span>
+              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-[#FCE4D6] text-[#9A3412] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA]">WIP</span>
             </div>
             <div className="flex items-baseline justify-between mt-2">
               <span className="text-xl font-bold text-[#7C2D12] dark:text-[#FFEDD5] leading-none">{reopenJobs}</span>
@@ -1385,7 +1517,7 @@ export function BodCustomerReportPage() {
                 <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Customer Queries (Hold)</span>
                 <div className="flex items-baseline gap-2 mt-1">
                   <span className="text-2xl font-bold text-sky-900 dark:text-sky-200">{holdJobs}</span>
-                  <span className="text-xs text-muted">awaiting answer</span>
+                  <span className="text-xs text-muted">Awaiting response</span>
                 </div>
                 <p className="text-[10px] text-sky-700/80 dark:text-sky-400/80 m-0 mt-2">Requires customer clarification</p>
               </div>
@@ -1558,7 +1690,7 @@ export function BodCustomerReportPage() {
                   <tr className="bg-muted/30 border-b border-border/50 backdrop-blur-md">
                     <th onClick={() => handleSort('job')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[16%]">
                       <div className="flex items-center gap-1">
-                        <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">File Name</span>
+                        <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">ISBN</span>
                         {renderSortIcon('job')}
                       </div>
                     </th>
@@ -1599,6 +1731,9 @@ export function BodCustomerReportPage() {
                         {renderSortIcon('dueDate')}
                       </div>
                     </th>
+                    <th className="px-2 py-2.5 select-none w-[10%]">
+                      <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Delivered On</span>
+                    </th>
                     <th onClick={() => handleSort('finalStatus')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[15%]">
                       <div className="flex items-center gap-1">
                         <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Status</span>
@@ -1633,15 +1768,17 @@ export function BodCustomerReportPage() {
 
                     {/* Fastrack filter */}
                     <th className="px-1.5 py-1.5 font-normal">
-                      <select
+                      <Dropdown
+                        variant="inline"
                         value={colFilters.fastrack}
-                        onChange={(e) => setColFilters(prev => ({ ...prev, fastrack: e.target.value }))}
-                        className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[11px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer truncate"
-                      >
-                        <option value="all">All</option>
-                        <option value="fastrack">⚡ Fastrack</option>
-                        <option value="normal">Normal</option>
-                      </select>
+                        onChange={(v) => setColFilters(prev => ({ ...prev, fastrack: v }))}
+                        className="w-full text-[11px] h-6 px-1.5"
+                        options={[
+                          { value: 'all', label: 'All' },
+                          { value: 'fastrack', label: '⚡ Fastrack' },
+                          { value: 'normal', label: 'Normal' },
+                        ]}
+                      />
                     </th>
 
                     {/* Pages */}
@@ -1668,30 +1805,31 @@ export function BodCustomerReportPage() {
 
                     {/* Type */}
                     <th className="px-1.5 py-1.5 font-normal">
-                      <select
+                      <Dropdown
+                        variant="inline"
                         value={colFilters.type}
-                        onChange={(e) => setColFilters(prev => ({ ...prev, type: e.target.value }))}
-                        className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[11px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer truncate"
-                      >
-                        <option value="all">All Types</option>
-                        {uniqueTypes.map(t => (
-                          <option key={t} value={t}>{t}</option>
-                        ))}
-                      </select>
+                        onChange={(v) => setColFilters(prev => ({ ...prev, type: v }))}
+                        className="w-full text-[11px] h-6 px-1.5"
+                        options={[
+                          { value: 'all', label: 'All Types' },
+                          ...uniqueTypes.map(t => ({ value: t, label: t })),
+                        ]}
+                      />
                     </th>
 
                     {/* Language */}
                     <th className="px-1.5 py-1.5 font-normal">
-                      <select
+                      <Dropdown
+                        variant="inline"
                         value={colFilters.language}
-                        onChange={(e) => setColFilters(prev => ({ ...prev, language: e.target.value }))}
-                        className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[11px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer truncate"
-                      >
-                        <option value="all">All Langs</option>
-                        {uniqueLanguages.map(l => (
-                          <option key={l} value={l}>{l}</option>
-                        ))}
-                      </select>
+                        onChange={(v) => setColFilters(prev => ({ ...prev, language: v }))}
+                        className="w-full text-[11px] h-6 px-1.5"
+                        searchable={uniqueLanguages.length > 6}
+                        options={[
+                          { value: 'all', label: 'All Langs' },
+                          ...uniqueLanguages.map(l => ({ value: l, label: l })),
+                        ]}
+                      />
                     </th>
 
                     {/* Created At */}
@@ -1738,31 +1876,54 @@ export function BodCustomerReportPage() {
                       </div>
                     </th>
 
+                    {/* Delivered */}
+                    <th className="px-1.5 py-1.5 font-normal">
+                      <div className="relative">
+                        <input
+                          type="date"
+                          value={colFilters.delivered}
+                          onChange={(e) => setColFilters(prev => ({ ...prev, delivered: e.target.value }))}
+                          className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[11px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal"
+                        />
+                        {colFilters.delivered && (
+                          <button
+                            onClick={() => setColFilters(prev => ({ ...prev, delivered: '' }))}
+                            className="absolute right-1 top-1/2 -translate-y-1/2 text-muted hover:text-text bg-background"
+                            title="Clear"
+                          >
+                            <X size={10} />
+                          </button>
+                        )}
+                      </div>
+                    </th>
+
                     {/* Final Status */}
                     <th className="px-1.5 py-1.5 font-normal">
-                      <select
+                      <Dropdown
+                        variant="inline"
                         value={colFilters.finalStatus}
-                        onChange={(e) => setColFilters(prev => ({ ...prev, finalStatus: e.target.value }))}
-                        className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[11px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer truncate"
-                      >
-                        <option value="all">All</option>
-                        <option value="Completed">Completed (All)</option>
-                        <option value="Ahead">Completed (Ahead)</option>
-                        <option value="On-time">Completed (On-time)</option>
-                        <option value="Delay">Completed (Delay)</option>
-                        <option value="In-progress">In-progress</option>
-                        <option value="Hold">Hold</option>
-                        <option value="Revise">Revise</option>
-                        <option value="Overdue">Overdue</option>
-                        <option value="YTS">YTS</option>
-                      </select>
+                        onChange={(v) => setColFilters(prev => ({ ...prev, finalStatus: v }))}
+                        className="w-full text-[11px] h-6 px-1.5"
+                        options={[
+                          { value: 'all', label: 'All' },
+                          { value: 'Completed', label: 'Delivered (All)' },
+                          { value: 'Ahead', label: 'Delivered (Ahead)' },
+                          { value: 'On-time', label: 'Delivered (On-time)' },
+                          { value: 'Delay', label: 'Delivered (Delay)' },
+                          { value: 'In-progress', label: 'In-progress' },
+                          { value: 'Hold', label: 'Hold' },
+                          { value: 'Revise', label: 'Revise' },
+                          { value: 'Overdue', label: 'Overdue' },
+                          { value: 'YTS', label: 'YTS' },
+                        ]}
+                      />
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50">
                   {loading ? (
                     <tr>
-                      <td colSpan={8} className="px-6 py-12 text-center">
+                      <td colSpan={9} className="px-6 py-12 text-center">
                         <div className="flex flex-col items-center justify-center text-muted">
                           <Loader2 className="h-8 w-8 animate-spin mb-2 text-primary" />
                           <p>Loading report data...</p>
@@ -1771,7 +1932,7 @@ export function BodCustomerReportPage() {
                     </tr>
                   ) : tableJobs.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="px-6 py-12 text-center text-muted">
+                      <td colSpan={9} className="px-6 py-12 text-center text-muted">
                         No matching records found.
                       </td>
                     </tr>
@@ -1795,8 +1956,8 @@ export function BodCustomerReportPage() {
                         <tr key={job.id} className="hover:bg-muted/5 transition-colors group">
                           <td className="px-2 py-3">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-medium text-text break-all whitespace-normal max-w-[260px]" title={job.pdf_filename}>
-                                {job.pdf_filename}
+                              <span className="font-sans text-[11px] font-medium text-text break-words whitespace-normal max-w-[260px]" title={job.pdf_filename}>
+                                {resolveBodJobIsbn(job) || '-'}
                               </span>
                               {job.revision && (
                                 <button
@@ -1860,7 +2021,7 @@ export function BodCustomerReportPage() {
                             {job.pdf_type || '-'}
                           </td>
                           <td className="px-2 py-3 text-[10px] font-medium text-muted">
-                            {job.pdf_language || '-'}
+                            {job.pdf_language && job.pdf_language !== 'None' ? job.pdf_language : '-'}
                           </td>
                           <td className="px-2 py-3 text-[10px] text-muted whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
@@ -1885,6 +2046,16 @@ export function BodCustomerReportPage() {
                               )}
                             </div>
                           </td>
+                          <td className="px-2 py-3 text-[10px] text-muted whitespace-nowrap">
+                            {isJobCompleted(job) && getCompletedDate(job) ? (
+                              <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                                <CheckCircle2 size={10} />
+                                {formatDate(getCompletedDate(job))}
+                              </div>
+                            ) : (
+                              '-'
+                            )}
+                          </td>
                           <td className="px-2 py-3 whitespace-nowrap">
                             <div className="flex items-center gap-2">
                               <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border shadow-sm ${getStatusColor(finalStatus)}`}>
@@ -1906,7 +2077,7 @@ export function BodCustomerReportPage() {
                                   title="Click to review query and provide customer answer to resume job"
                                 >
                                   <MessageSquare size={11} />
-                                  <span>Answer Query</span>
+                                  <span>Query</span>
                                 </button>
                               )}
 
