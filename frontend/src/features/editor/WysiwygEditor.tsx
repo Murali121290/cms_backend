@@ -109,6 +109,7 @@ import { SdtInline } from "./SdtInline";
 import { ImageNode, readFileAsDataUrl, normalizeWordClipboardHtml } from "./ImageNode";
 import { SpecialSpaceMarks } from "./SpecialSpaceMarks";
 import { SpecialCharPicker, insertSpecialChar } from "./SpecialCharPicker";
+import { MerriamWebsterContextMenu } from "./MerriamWebsterContextMenu";
 
 
 /**
@@ -3243,6 +3244,11 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                   </div>
                 )}
                 <EditorContent editor={editor} />
+                {/* Right-click "Look up in Merriam-Webster" menu.
+                    Lives at the editor root (not inside TipTap) so
+                    the lookup never modifies the document, Track
+                    Changes, or caret position — it's pure read. */}
+                <MerriamWebsterContextMenu editor={editor as any} />
 
                 {/* Gutter Style Selector Popup */}
                 {activeGutter && (
