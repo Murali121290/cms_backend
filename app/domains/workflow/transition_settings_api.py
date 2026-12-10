@@ -297,6 +297,15 @@ AVAILABLE_VARIABLES = [
      "sample": "3 new chapters", "category": "Plan Emails"},
     {"key": "{chapter_count}", "label": "Chapters in Batch", "description": "Number of chapters in this batch",
      "sample": "3", "category": "Plan Emails"},
+    {"key": "{batch_name}", "label": "Batch Name", "description": "'Project launch' for the first delivery, else 'Batch 1', 'Batch 2', ...",
+     "sample": "Batch 1", "category": "Plan Emails"},
+    {"key": "{client_short}", "label": "Client Short Name", "description": "Initials of the client name, e.g. WKH for Wolters Kluwer Health",
+     "sample": "WKH", "category": "Plan Emails"},
+    {"key": "{project_title_line}", "label": "Project Title Line",
+     "description": "Code: title, edition. The title is left out when it equals the code",
+     "sample": "Hashemi_190827: MRI: The Basics, 5e", "category": "Plan Emails"},
+    {"key": "{edition_short}", "label": "Edition (short)", "description": "Edition as 5e; empty for a first edition",
+     "sample": "5e", "category": "Plan Emails"},
     {"key": "{project_line}", "label": "Project Line", "description": "Short project line: code, title, client and PM",
      "sample": "{project_line}", "category": "Layout"},
     {"key": "{track_summary}", "label": "Track Summary", "description": "Chips: Batch 1 chapters, Design, Art batch, first / final due",
@@ -397,19 +406,24 @@ class CustomerConfigResponse(BaseModel):
     is_in_db: bool = False
     stages: Dict[str, StageEmailConfig]
     all_system_stages: List[StageInfo]
+    # Stages of the chosen workflow that were not configured yet: listed with the default transition mail
+    # (recipients from Stage Management), stored on the next Save.
+    auto_added: List[str] = Field(default_factory=list)
 
 
 # ── Event templates (not workflow stages) ──────────────────────────────────────
 
 PLANNING_APPROVED_KEY = "Planning Approved"
 PROJECT_CREATED_KEY = "Project Created"
+MA_TRIGGERED_KEY = "Manuscript Analysis Triggered"
+MA_COMPLETED_KEY = "Manuscript Analysis Completed"
 PROJECT_LAUNCH_KEY = "Project Launch"
 CHAPTER_BATCH_KEY = "Chapter Batch Planned"
 ART_BATCH_KEY = "Art Batch Planned"
 PLAN_UPDATED_KEY = "Plan Updated"
 # The three planning emails (+ re-approval) that replace the single "Planning Approved" template.
 PLAN_EVENT_KEYS = (PROJECT_LAUNCH_KEY, CHAPTER_BATCH_KEY, ART_BATCH_KEY, PLAN_UPDATED_KEY)
-EVENT_TEMPLATE_KEYS = (PLANNING_APPROVED_KEY, PROJECT_CREATED_KEY, *PLAN_EVENT_KEYS)
+EVENT_TEMPLATE_KEYS = (PLANNING_APPROVED_KEY, PROJECT_CREATED_KEY, MA_TRIGGERED_KEY, MA_COMPLETED_KEY, *PLAN_EVENT_KEYS)
 
 _MAIL_FOOTER = "Regards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply."
 
@@ -421,7 +435,7 @@ PLAN_EVENT_DEFAULT_ENTRIES: Dict[str, Dict[str, Any]] = {
         "custom_message": "",
         "to": ["{workflow_stage_owners}"],
         "cc": ["{project_manager_email}"],
-        "subject": "New title - {client_name} - {project_code} : {project_title} - Project launch",
+        "subject": "New Title: {client_short} | {project_title_line} | Launch",
         "body": (
             "Hi Team,\n\n"
             "A new project has been created and its plan is approved. Your stages and dates are below.\n"
@@ -481,6 +495,37 @@ PLAN_EVENT_DEFAULT_ENTRIES: Dict[str, Dict[str, Any]] = {
             + _MAIL_FOOTER
         ),
     },
+    MA_TRIGGERED_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{ma_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "{client_name} - {project_code} : {batch_name} - Manuscript Analysis Triggered",
+        "body": (
+            "Hi {ma_owner},\n\n"
+            "Manuscript Analysis has been triggered for {project_code} ({project_title}).\n"
+            "{summary_line}\n\n"
+            "{ma_details_table}\n\n"
+            "Please open Project Input/{batch_folder}/ to analyse, rename, create chapters, and complete the task.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    MA_COMPLETED_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{project_manager_email}"],
+        "cc": ["{ma_stage_owners}"],
+        "subject": "{client_name} - {project_code} : {batch_label}Manuscript Analysis Completed",
+        "body": (
+            "Hi {pm_name},\n\n"
+            "Manuscript Analysis has been completed for {project_code} ({project_title}) — Project Input/{batch_folder}/.\n"
+            "{summary_line}\n\n"
+            "{ma_details_table}\n\n"
+            "{created_chapters_table}\n\n"
+            "Please open the Planning page to choose workflows & stages and approve the schedule.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
 }
 
 
@@ -510,6 +555,19 @@ def _derived_plan_entry(key: str, legacy: Dict[str, Any]) -> Dict[str, Any]:
     return base
 
 
+_OLD_LAUNCH_SUBJECT = "New title - {client_name} - {project_code} : {project_title} - Project launch"
+_OLD_MA_DETAILS_LINES = (
+    "Folder: Project Input/{batch_folder}/\n"
+    "Stage: Manuscript Analysis\n"
+    "Due Date: {ma_due_date}\n"
+    "Files Uploaded: {file_count}\n"
+    "Triggered by (PM): {pm_name}\n"
+)
+_OLD_MA_COMPLETED_LINES = "{created_chapters_table}\n\nCompleted by: {actor}\n"
+_NEW_MA_COMPLETED_LINES = "{ma_details_table}\n\n{created_chapters_table}\n\n"
+_OLD_MA_TRIGGERED_SUBJECT ="{client_name} - {project_code} : Project Input/{batch_folder}/ - Manuscript Analysis Triggered"
+
+
 def migrate_planning_event_templates(db: Session) -> int:
     """One-time (idempotent) upgrade: every stored config holding "Planning Approved" gets the four plan email
     keys with the same enabled state / To / CC. Never overwrites a key that is already stored. Returns the number
@@ -518,14 +576,39 @@ def migrate_planning_event_templates(db: Session) -> int:
     changed = 0
     for rec in db.query(StageTransitionConfig).all():
         cfg = rec.stages_config
-        if not isinstance(cfg, dict) or not isinstance(cfg.get(PLANNING_APPROVED_KEY), dict):
-            continue
-        missing = [k for k in PLAN_EVENT_KEYS if k not in cfg]
-        if not missing:
+        if not isinstance(cfg, dict):
             continue
         new_cfg = dict(cfg)
-        for k in missing:
-            new_cfg[k] = _derived_plan_entry(k, cfg[PLANNING_APPROVED_KEY])
+        dirty = False
+        if isinstance(cfg.get(PLANNING_APPROVED_KEY), dict):
+            for k in [k for k in PLAN_EVENT_KEYS if k not in cfg]:
+                new_cfg[k] = _derived_plan_entry(k, cfg[PLANNING_APPROVED_KEY])
+                dirty = True
+        launch = new_cfg.get(PROJECT_LAUNCH_KEY)
+        # The launch subject moves to the new format only when nobody edited the old default.
+        if isinstance(launch, dict) and (launch.get("subject") or "").strip() == _OLD_LAUNCH_SUBJECT:
+            new_cfg[PROJECT_LAUNCH_KEY] = {**launch, "subject": PLAN_EVENT_DEFAULT_ENTRIES[PROJECT_LAUNCH_KEY]["subject"]}
+            dirty = True
+        trig = new_cfg.get(MA_TRIGGERED_KEY)
+        if isinstance(trig, dict) and (trig.get("subject") or "").strip() == _OLD_MA_TRIGGERED_SUBJECT:
+            new_cfg[MA_TRIGGERED_KEY] = trig = {**trig, "subject": PLAN_EVENT_DEFAULT_ENTRIES[MA_TRIGGERED_KEY]["subject"]}
+            dirty = True
+        # The Folder / Stage / Due Date / Files / Triggered-by lines become one table, wherever they are unedited.
+        if isinstance(trig, dict) and _OLD_MA_DETAILS_LINES in (trig.get("body") or "").replace("\r\n", "\n"):
+            new_cfg[MA_TRIGGERED_KEY] = {
+                **trig,
+                "body": trig["body"].replace("\r\n", "\n").replace(_OLD_MA_DETAILS_LINES, "{ma_details_table}\n"),
+            }
+            dirty = True
+        done = new_cfg.get(MA_COMPLETED_KEY)
+        if isinstance(done, dict) and _OLD_MA_COMPLETED_LINES in (done.get("body") or "").replace("\r\n", "\n"):
+            new_cfg[MA_COMPLETED_KEY] = {
+                **done,
+                "body": done["body"].replace("\r\n", "\n").replace(_OLD_MA_COMPLETED_LINES, _NEW_MA_COMPLETED_LINES),
+            }
+            dirty = True
+        if not dirty:
+            continue
         rec.stages_config = new_cfg
         flag_modified(rec, "stages_config")
         changed += 1
@@ -613,6 +696,29 @@ def _stage_owner_view(db: Session) -> Dict[str, Dict[str, Optional[str]]]:
     except Exception as e:
         logger.warning(f"Could not resolve stage owners from Stage Management: {e}")
     return out
+
+
+def default_stage_entry() -> Dict[str, Any]:
+    """The transition mail a workflow stage gets by default: TO the next stage's owners (+ group mail),
+    CC the PM and this stage's owners."""
+    return {
+        "enabled": True,
+        "custom_message": "The {current_stage} stage has been completed. The chapter has been moved to the {next_stage} stage.",
+        "to": ["{next_stage_owner_emails}"],
+        "cc": ["{project_manager_email}", "{stage_owner_emails}"],
+        "subject": "{client_name}-- {project_code} - {stage_transition} | Stage Transition Notification",
+        "body": "Hi,\n\nBelow Files are Completed {current_stage} for your review and processing.\n\nClient Name: {client_name}\n\nProject Name: {project_code}\n\n{chapter_table}\n\nRegards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply.",
+    }
+
+
+def workflow_stage_names(db: Session, workflow_name: str) -> List[str]:
+    """The workflow's stages in order (Workflow Management)."""
+    from app.domains.workflow.api_v1 import _ordered_workflow_rows
+    try:
+        return [w.stage_name for w in _ordered_workflow_rows(db, workflow_name) if w.stage_name]
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Could not read workflow {workflow_name}: {e}")
+        return []
 
 
 def _normalize_template(stage_name: str, subject: str, body: str) -> tuple[str, str]:
@@ -921,10 +1027,22 @@ def get_customer_transition_config(
     if PROJECT_CREATED_KEY not in stages_data:
         # Listed (disabled) until saved, like "Planning Approved"; not stored, so nothing is sent.
         stages_data[PROJECT_CREATED_KEY] = dict(PROJECT_CREATED_DEFAULT_ENTRY)
+    for ma_key in (MA_TRIGGERED_KEY, MA_COMPLETED_KEY):
+        if ma_key not in stages_data:
+            stages_data[ma_key] = dict(PLAN_EVENT_DEFAULT_ENTRIES[ma_key])
     for key in PLAN_EVENT_KEYS:
         if key not in stages_data:
             # Always listed: inherits "Planning Approved" when that is configured, else the disabled default.
             stages_data[key] = plan_event_entry(stages_data, key) or dict(PLAN_EVENT_DEFAULT_ENTRIES[key])
+
+    # Every stage of the chosen workflow is listed: a stage not configured yet gets the default transition mail
+    # (TO next stage owners, CC PM + stage owners; owner and group mail come from Stage Management).
+    auto_added: List[str] = []
+    if wf_name and safe_code != "default":
+        for st in workflow_stage_names(db, wf_name):
+            if st not in stages_data:
+                stages_data[st] = default_stage_entry()
+                auto_added.append(st)
 
     # Stage owner + group email are read-only here: computed from Stage Management, not the stored JSON.
     owner_view = _stage_owner_view(db)
@@ -935,7 +1053,11 @@ def get_customer_transition_config(
     parsed_stages: Dict[str, StageEmailConfig] = {}
     for stage_name, cfg in stages_data.items():
         if isinstance(cfg, dict):
-            owner = owner_view.get(stage_name, empty_owner)
+            owner = owner_view.get(stage_name)
+            if owner is None and stage_name in (MA_TRIGGERED_KEY, MA_COMPLETED_KEY):
+                owner = owner_view.get("Manuscript Analysis", empty_owner)
+            elif owner is None:
+                owner = empty_owner
 
             stage_subject, stage_body = _normalize_template(stage_name, cfg.get("subject", ""), cfg.get("body", ""))
 
@@ -963,7 +1085,8 @@ def get_customer_transition_config(
         is_custom=is_custom,
         is_in_db=is_in_db,
         stages=parsed_stages,
-        all_system_stages=all_stages
+        all_system_stages=all_stages,
+        auto_added=auto_added,
     )
 
 
@@ -1043,13 +1166,14 @@ def add_stage_to_config(
     existing, _, _ = _get_raw_config_for_client(db, safe_code)
 
     # Stage owner / group email are not stored here (Stage Management owns them).
+    base = default_stage_entry()
     default_template = {
         "enabled": payload.enabled,
-        "custom_message": payload.custom_message or "The {current_stage} stage has been completed. The chapter has been moved to the {next_stage} stage.",
-        "to": [t.strip() for t in (payload.to or ["{next_stage_owner_emails}"]) if t and t.strip()],
-        "cc": [c.strip() for c in (payload.cc or ["{project_manager_email}", "{stage_owner_emails}"]) if c and c.strip()],
-        "subject": payload.subject or "{client_name}-- {project_code} - {stage_transition} | Stage Transition Notification",
-        "body": payload.body or "Hi,\n\nBelow Files are Completed {current_stage} for your review and processing.\n\nClient Name: {client_name}\n\nProject Name: {project_code}\n\n{chapter_table}\n\nRegards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply."
+        "custom_message": payload.custom_message or base["custom_message"],
+        "to": [t.strip() for t in (payload.to or base["to"]) if t and t.strip()],
+        "cc": [c.strip() for c in (payload.cc or base["cc"]) if c and c.strip()],
+        "subject": payload.subject or base["subject"],
+        "body": payload.body or base["body"],
     }
     if stage_name == PROJECT_CREATED_KEY or stage_name in PLAN_EVENT_DEFAULT_ENTRIES:
         defaults = PLAN_EVENT_DEFAULT_ENTRIES.get(stage_name) or PROJECT_CREATED_DEFAULT_ENTRY

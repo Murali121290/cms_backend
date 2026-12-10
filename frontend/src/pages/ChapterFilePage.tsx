@@ -218,6 +218,13 @@ function fileToFolderKey(
   chapterName: string,
 ): FolderKey {
   if (isConvertedImage(file)) return 'converted'
+  if (chapterName.toLowerCase().startsWith('inputs') && file.category.toLowerCase() === 'input') {
+    const ext = file.filename.split('.').pop()?.toLowerCase() || ''
+    if (['doc', 'docx', 'rtf', 'txt'].includes(ext)) return 'manuscript'
+    if (['eps', 'tif', 'tiff', 'png', 'jpg', 'jpeg', 'svg', 'gif', 'bmp', 'webp', 'psd', 'ai'].includes(ext)) return 'art'
+    if (['indd', 'idml', 'indt'].includes(ext)) return 'indesign'
+    return 'misc'
+  }
   return categoryToFolderKey(file.category, chapterName)
 }
 
@@ -280,6 +287,8 @@ type ConfirmStep = {
   // instead of silently leaving the user with only the "started" message.
   pollFileId?: number
   pollProcessType?: string
+  // Shown in the confirm box / toasts when the step runs on several files at once.
+  fileLabel?: string
 }
 
 const POLL_INTERVAL_MS = 5_000
@@ -321,11 +330,14 @@ function IconTooltipButton({
 }
 
 function ProcessingActionsMenu({
-  row, activeFolder, folderFiles, onOpenReferenceCheck, onOpenXmlToIndesign, onOpenWordToIndesign, onOpenArtValidation, stageName, isAssigned, projectId, chapterId, clientName,
+  row, activeFolder, folderFiles, docxTargets = [], onOpenReferenceCheck, onOpenXmlToIndesign, onOpenWordToIndesign, onOpenArtValidation, stageName, isAssigned, projectId, chapterId, clientName,
 }: {
   row: FileRow | null
   activeFolder?: string
   folderFiles?: FileRow[]
+  /** .docx files a whole-manuscript tool (Manuscript Analysis / QA) runs on when one file isn't picked:
+   *  the ticked .docx files, or — nothing ticked — every .docx in the open folder and its sub-folders. */
+  docxTargets?: { id: number; name: string }[]
   onOpenReferenceCheck: (file: FileRecord) => void
   onOpenXmlToIndesign: (fileId: number, fileName: string) => void
   onOpenWordToIndesign?: (fileId: number, fileName: string) => void
@@ -369,8 +381,20 @@ function ProcessingActionsMenu({
 
   const btnCls = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border border-primary/30 text-primary hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors'
 
-  async function fire(label: string, fn: () => Promise<unknown>, pollFileId?: number, pollProcessType?: string) {
-    const fileName = row?.file_name || 'file'
+  // Manuscript Analysis / QA: the one picked .docx, else the ticked .docx files, else every .docx in this folder.
+  const maTargets = fid && fname.endsWith('.docx') ? [{ id: fid, name: row!.file_name }] : docxTargets
+  const maStep = (actionName: string, start: (id: number) => Promise<unknown>, processType: string): ConfirmStep =>
+    maTargets.length === 1
+      ? { actionName, jobFn: () => start(maTargets[0].id), pollFileId: maTargets[0].id, pollProcessType: processType, fileLabel: maTargets[0].name }
+      : {
+          actionName,
+          jobFn: async () => { for (const t of maTargets) await start(t.id) },
+          fileLabel: `${maTargets.length} .docx files`,
+        }
+  const maDisabledTitle = maTargets.length === 0 ? 'No .docx files in this folder' : undefined
+
+  async function fire(label: string, fn: () => Promise<unknown>, pollFileId?: number, pollProcessType?: string, fileLabel?: string) {
+    const fileName = fileLabel || row?.file_name || 'file'
     try {
       await fn()
       toast.success(`${label} started for ${fileName}`)
@@ -521,14 +545,10 @@ function ProcessingActionsMenu({
 
         {showAction('manuscriptAnalysis') && (
           <button
-            disabled={!fid || !fname.endsWith('.docx')}
+            disabled={maTargets.length === 0}
+            title={maDisabledTitle}
             className={btnCls}
-            onClick={() => fid && setConfirmStep({
-              actionName: 'Manuscript Analysis',
-              jobFn: () => startPpdGeneration(fid),
-              pollFileId: fid,
-              pollProcessType: 'ppd'
-            })}
+            onClick={() => maTargets.length && setConfirmStep(maStep('Manuscript Analysis', startPpdGeneration, 'ppd'))}
           >
             <FileOutput size={12} /> Manuscript Analysis
           </button>
@@ -536,14 +556,10 @@ function ProcessingActionsMenu({
 
         {showAction('manuscriptAnalysisQa') && (
           <button
-            disabled={!fid || !fname.endsWith('.docx')}
+            disabled={maTargets.length === 0}
+            title={maDisabledTitle}
             className={btnCls}
-            onClick={() => fid && setConfirmStep({
-              actionName: 'Manuscript Analysis QA',
-              jobFn: () => startManuscriptAnalysisQa(fid),
-              pollFileId: fid,
-              pollProcessType: 'manuscript_analysis_qa'
-            })}
+            onClick={() => maTargets.length && setConfirmStep(maStep('Manuscript Analysis QA', startManuscriptAnalysisQa, 'manuscript_analysis_qa'))}
           >
             <ShieldCheck size={12} className="text-sky-600" /> Manuscript Analysis QA
           </button>
@@ -768,7 +784,7 @@ function ProcessingActionsMenu({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={() => setConfirmStep(null)}>
           <div className="bg-card rounded-xl shadow-xl border border-border p-4 w-72" onClick={e => e.stopPropagation()}>
             <p className="text-[11px] text-muted mb-1">{confirmStep.actionName} on:</p>
-            <p className="text-[11px] font-mono text-text truncate mb-3" title={row?.file_name}>{row?.file_name}</p>
+            <p className="text-[11px] font-mono text-text truncate mb-3" title={confirmStep.fileLabel ?? row?.file_name}>{confirmStep.fileLabel ?? row?.file_name}</p>
             <div className="flex gap-2">
               <button
                 className="flex-1 py-1.5 rounded-lg bg-surface border border-border text-[11px] text-muted hover:bg-accent"
@@ -779,7 +795,7 @@ function ProcessingActionsMenu({
                 onClick={() => {
                   const s = confirmStep
                   setConfirmStep(null)
-                  void fire(s.actionName, s.jobFn, s.pollFileId, s.pollProcessType)
+                  void fire(s.actionName, s.jobFn, s.pollFileId, s.pollProcessType, s.fileLabel)
                 }}
               >
                 Confirm <ChevronRight size={11} />
@@ -2205,6 +2221,13 @@ export function ChapterFilePage({
               {resolvedIsAssigned && (
                 <ProcessingActionsMenu
                   row={selectedCount === 1 ? selectedRows[0] : null}
+                  docxTargets={(selectedCount > 0
+                    ? selectedRows.filter(r => r.db_id).map(r => ({ id: r.db_id!, name: r.file_name }))
+                    : (filesQuery.data?.files ?? [])
+                        // Source files only — skip outputs a tool derived from another file.
+                        .filter(f => fileToFolderKey(f, resolvedChapterName) === activeFolder && f.source_file_id == null)
+                        .map(f => ({ id: f.id, name: f.filename })))
+                    .filter(t => t.name.toLowerCase().endsWith('.docx'))}
                   activeFolder={activeFolder}
                   folderFiles={table.getFilteredRowModel().rows.map(r => r.original)}
                   onOpenReferenceCheck={setRefCheckFile}

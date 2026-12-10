@@ -404,7 +404,8 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                 quads = page.search_for(part_core[:30])
                 cite_rect = quads[0] if quads else None
 
-                # Prefer references in the same chapter or nearest following reference section
+                # Scope citations to the nearest following chapter reference section
+                # when the book has multiple chapter-level reference sections.
                 candidate_bib = bibliography
                 if sorted_ref_starts:
                     # Find the first ref section that is >= pno
@@ -413,7 +414,7 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                         nearest_ref_page = following_refs[0] + 1
                         chapter_bib = [b for b in bibliography if abs(b["page"] - nearest_ref_page) <= 2]
                         if chapter_bib:
-                            candidate_bib = chapter_bib + bibliography
+                            candidate_bib = chapter_bib if len(sorted_ref_starts) > 1 else chapter_bib + bibliography
 
                 # Match against bibliography
                 matched_ref, match_type, score = _match_citation_to_bib(author_raw, year_raw, candidate_bib)

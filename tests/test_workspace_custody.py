@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import text
 
 from app import models
-from app.domains.workflow.models import ChapterInfo, StageDetail, WorkflowMaster
+from app.domains.workflow.models import ChapterInfo, StageDetail, StageMaster, WorkflowMaster
 
 
 # ── fixtures ──────────────────────────────────────────────────────────────────
@@ -102,6 +102,8 @@ def test_full_lifecycle_assign_handback_approve_move(world, as_user, mails):
     assert "pm_marcus@example.com" in cc
     assert p["late_days"] >= 2
 
+    ts_plan = (world["db"].get(StageDetail, world["ts"].id).planned_start_date,
+               world["db"].get(StageDetail, world["ts"].id).planned_end_date)
     mails.clear()
     r = lead.post(f"/api/v2/workspace/tasks/{t}/move-next", json={"expected_custody_status": "qa_approved"})
     assert r.status_code == 200, r.text
@@ -114,7 +116,8 @@ def test_full_lifecycle_assign_handback_approve_move(world, as_user, mails):
     ts = db.get(StageDetail, world["ts"].id)
     assert ts.custody_status == "unassigned"          # arrives in the next owner's Inbound
     assert ts.assignee_name == "ts_lead"              # legacy: owner holds it
-    assert ts.planned_end_date.date() >= (datetime.now(timezone.utc) + timedelta(days=5)).date()  # cascade shift (+2)
+    # a delay stays a delay: the next stage keeps its approved dates
+    assert (ts.planned_start_date, ts.planned_end_date) == ts_plan
     assert db.query(ChapterInfo).filter_by(project="P1", chapters="Ch01").one().stage_name == "Typesetting"
 
     acts = lead.get(f"/api/v2/workspace/tasks/{t}/activity").json()["events"]
@@ -484,7 +487,8 @@ def test_group_move_with_edited_email_sends_one_mail(world, as_user, mails):
     assert len(mails) == 1                                              # one edited mail, not one per chapter
     m = mails[0]
     assert m["to_email"] == "ts-owner@example.com"                      # unresolved placeholders dropped
-    assert m["cc_emails"] == ["pm@example.com"]
+    # edited CC kept, plus the stage owner (who moved them) and the chapters' assignee — always copied
+    assert m["cc_emails"] == ["pm@example.com", "ce_lead@example.com", "ce_priya@example.com"]
     assert "Edited subject" in m["subject"]
     assert "Batch 1" in (m["html_body"] or "") or "Batch 1" in m["text_body"]
 
@@ -517,9 +521,9 @@ def test_direct_stage_moves_from_any_status_without_qa(world, as_user, mails):
     _make_direct(world)
     db, t = world["db"], world["task"].id               # fixture task is Unassigned in Copyediting
     lead, emp = as_user(world["lead"]), as_user(world["emp"])
-    # assign / hand back / review don't apply here
-    r = lead.post(f"/api/v2/workspace/tasks/{t}/assign", json={"assignee": "ce_priya", "qa_assignee": "ce_david"})
-    assert r.status_code == 409 and "moves chapters directly" in r.text
+    # hand back / review don't apply here
+    r = emp.post(f"/api/v2/workspace/tasks/{t}/handback", json={"notes": "Done with all of it now.", "checklist_confirmed": True})
+    assert r.status_code in (403, 409)
     assert emp.post(f"/api/v2/workspace/tasks/{t}/move-next", json={}).status_code == 403   # owner only
     r = lead.get("/api/v2/dashboard/workspaces").json()
     assert any(i["id"] == t and i["direct_move"] for i in r["pipeline"]["items"])
@@ -549,9 +553,34 @@ def test_direct_stage_group_move_mixed_statuses(world, as_user, mails):
                                                         "email": {"to": ["ts@example.com"], "subject": "JI done", "body": "{chapter_table}"}})
     assert [x["status"] for x in r.json()["results"]] == ["ok", "ok", "ok"]
     assert len(mails) == 1
-    # other group actions are skipped in a direct stage
-    r = lead.post("/api/v2/workspace/tasks/bulk", json={"action": "assign", "task_ids": [world["task"].id], "assignee": "ce_priya", "qa_assignee": "ce_david"})
+    # hand back / QA group actions are skipped in a direct stage
+    r = lead.post("/api/v2/workspace/tasks/bulk", json={"action": "handback", "task_ids": [world["task"].id],
+                                                        "notes": "Done with all of it now.", "checklist_confirmed": True})
     assert r.json()["results"][0]["status"] == "skipped"
+
+
+def test_direct_stage_owner_group_assigns_without_qa_and_worker_moves_on(world, as_user, mails):
+    _make_direct(world)
+    db = world["db"]
+    rows = [StageDetail(client="CUP", project="P1", chapters=f"3{i}", stage_name="Copyediting", workflow="WF",
+                        stage_status="In-progress", custody_status="unassigned") for i in range(3)]
+    db.add_all(rows)
+    for r in rows:
+        db.add(ChapterInfo(client="CUP", project="P1", chapters=r.chapters, workflow="WF", stage_name="Copyediting", status="In-progress"))
+    db.commit()
+    lead, emp = as_user(world["lead"]), as_user(world["emp"])
+    # stage owner assigns 3 chapters to one team member — no QA person needed
+    r = lead.post("/api/v2/workspace/tasks/bulk", json={"action": "assign", "task_ids": [x.id for x in rows], "assignee": "ce_priya"})
+    assert [x["status"] for x in r.json()["results"]] == ["ok", "ok", "ok"], r.text
+    db.expire_all()
+    assert all(db.get(StageDetail, x.id).assignee_name == "ce_priya" and db.get(StageDetail, x.id).qa_assignee is None for x in rows)
+    # single reassign works too, still no QA
+    r = lead.post(f"/api/v2/workspace/tasks/{rows[0].id}/assign", json={"assignee": "ce_david"})
+    assert r.status_code == 200, r.text
+    # the team member moves their finished chapter straight to the next stage
+    assert emp.post(f"/api/v2/workspace/tasks/{rows[1].id}/move-next", json={"notify": False}).status_code == 200
+    db.expire_all()
+    assert db.query(ChapterInfo).filter(ChapterInfo.chapters == rows[1].chapters).first().stage_name == "Typesetting"
 
 
 def test_direct_stage_assignee_moves_own_chapters(world, as_user, mails):
@@ -567,7 +596,10 @@ def test_direct_stage_assignee_moves_own_chapters(world, as_user, mails):
     # someone else can't move Priya's chapters
     assert other.post(f"/api/v2/workspace/tasks/{mine[0].id}/move-next", json={}).status_code == 403
     # Priya moves one, then the rest as a group with an edited email (stage owner copied)
-    assert emp.post(f"/api/v2/workspace/tasks/{mine[0].id}/move-next", json={"notify": False}).status_code == 200
+    mails.clear()
+    assert emp.post(f"/api/v2/workspace/tasks/{mine[0].id}/move-next", json={}).status_code == 200
+    single_cc = " ".join(mails[-1]["cc_emails"] or [])
+    assert "ce_lead@example.com" in single_cc and "ce_priya@example.com" in single_cc   # owner + the person who moved it
     mails.clear()
     r = emp.post("/api/v2/workspace/tasks/bulk", json={"action": "move_next", "task_ids": [mine[1].id, mine[2].id, world["task"].id],
                                                        "email": {"to": ["ts@example.com"], "subject": "MA done", "body": "{chapter_table}"}})
@@ -575,6 +607,7 @@ def test_direct_stage_assignee_moves_own_chapters(world, as_user, mails):
     assert res[mine[1].id] == "ok" and res[mine[2].id] == "ok"
     assert res[world["task"].id] == "forbidden"                      # not hers (unassigned)
     assert len(mails) == 1 and "ce_lead@example.com" in (mails[0]["cc_emails"] or [])
+    assert "ce_priya@example.com" in (mails[0]["cc_emails"] or [])
 
 
 def test_employee_cannot_move_in_worker_qa_stage(world, as_user):
@@ -919,12 +952,12 @@ def test_pm_owned_stage_is_owned_by_each_projects_pm(world, as_user):
     assert can == {"P1": False, "P2": True, "P3": False}
 
     pm_ann = as_user(ann)
-    r = pm_ann.post(f"/api/v2/workspace/tasks/{rows['P1'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "boss"})
+    r = pm_ann.post(f"/api/v2/workspace/tasks/{rows['P1'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "pm_lead"})
     assert r.status_code == 403, r.text                    # another PM's project
-    assert pm_ann.post(f"/api/v2/workspace/tasks/{rows['P2'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "boss"}).status_code == 200
+    assert pm_ann.post(f"/api/v2/workspace/tasks/{rows['P2'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "pm_lead"}).status_code == 200
     # Senior PM / Admin aren't limited to their own projects
-    assert as_user(spm).post(f"/api/v2/workspace/tasks/{rows['P1'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "boss"}).status_code == 200
-    assert as_user(world["admin"]).post(f"/api/v2/workspace/tasks/{rows['P3'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "boss"}).status_code == 200
+    assert as_user(spm).post(f"/api/v2/workspace/tasks/{rows['P1'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "pm_lead"}).status_code == 200
+    assert as_user(world["admin"]).post(f"/api/v2/workspace/tasks/{rows['P3'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "pm_lead"}).status_code == 200
 
     ch = {c.project: c for c in db.query(ChapterInfo).filter_by(chapters="J1").all()}
     assert access.can_write_chapter(db, world["pm"], ch["P1"]) is True     # owner of P1's Job Initiation
@@ -949,13 +982,26 @@ def test_assignee_role_must_be_one_of_the_stage_roles(world, as_user):
     assert r.status_code == 200, r.text
 
 
-def test_admin_role_can_be_assigned_to_any_stage(world, as_user):
-    # Copyediting's roles don't list Admin, but the Admin role is eligible for every stage
+def test_admin_role_is_assignable_only_where_the_stage_lists_it(world, as_user, db_session):
+    # Only people whose Role is in the stage's Stage Management Roles may be assigned — no Admin exception.
     t = world["task"].id
     lead = as_user(world["lead"])
     pipe = lead.get("/api/v2/dashboard/workspaces").json()["pipeline"]
-    boss = next(p for p in pipe["people"] if p["username"] == "boss")
-    assert "Copyediting" in boss["stage_names"]
+    assert "Copyediting" not in next((p["stage_names"] for p in pipe["people"] if p["username"] == "boss"), [])
+    r = lead.post(f"/api/v2/workspace/tasks/{t}/assign", json={"assignee": "boss", "qa_assignee": "ce_priya", "expected_custody_status": "unassigned"})
+    assert r.status_code == 422, r.text
+    assert "isn't one of the roles for Copyediting" in r.json()["detail"]
+
+    # Listing Admin on the stage makes the Admin role assignable there.
+    st = db_session.query(StageMaster).filter(StageMaster.stage_name == "Copyediting").one()
+    from app.domains.workflow.access import parse_stage_roles
+    import json
+    db_session.execute(text("UPDATE stage_master SET roles = :r WHERE id = :i"),
+                       {"r": json.dumps(parse_stage_roles(st.roles) + ["Admin"]), "i": st.id})
+    db_session.commit()
+    db_session.expire_all()
+    pipe = lead.get("/api/v2/dashboard/workspaces").json()["pipeline"]
+    assert "Copyediting" in next(p["stage_names"] for p in pipe["people"] if p["username"] == "boss")
     r = lead.post(f"/api/v2/workspace/tasks/{t}/assign", json={"assignee": "boss", "qa_assignee": "ce_priya", "expected_custody_status": "unassigned"})
     assert r.status_code == 200, r.text
 
@@ -995,7 +1041,8 @@ def test_future_stage_rows_are_hidden_until_the_chapter_arrives(world, as_user):
     # ... and it left Copyediting's open work
     ce = lead.get("/api/v2/dashboard/workspaces").json()["pipeline"]["items"]
     assert all(i["stage_status"] == "Completed" for i in ce if i["chapters"] == "Ch01" and i["stage_name"] == "Copyediting")
-    assert ts_lead.post(f"/api/v2/workspace/tasks/{ts}/assign", json={"assignee": "ts_lead", "qa_assignee": "boss"}).status_code == 200
+    _user(world["db"], "ts_op", "Typesetter", team="Production Team"); world["db"].commit()  # QA must hold a Typesetting role
+    assert ts_lead.post(f"/api/v2/workspace/tasks/{ts}/assign", json={"assignee": "ts_lead", "qa_assignee": "ts_op"}).status_code == 200
 
 
 def test_employee_desk_excludes_early_assignments_and_cleanup_clears_them(world, as_user):
@@ -1060,7 +1107,8 @@ def test_chapter_page_task_endpoint_drives_the_same_workflow(world, as_user):
     assert r["stage_name"] == "Copyediting" and r["can_manage"] is True
     assert r["item"]["id"] == world["task"].id and r["item"]["chapter_id"] == ch.id and r["item"]["live"] is True
     names = [p["username"] for p in r["people"]]
-    assert {"ce_priya", "ce_david", "boss"} <= set(names) and "pm_marcus" not in names and "gone" not in names
+    assert {"ce_priya", "ce_david"} <= set(names) and "pm_marcus" not in names and "gone" not in names
+    assert "boss" not in names  # Admin role, but Copyediting's roles don't list Admin
 
     assert emp.get(f"/api/v2/workspace/chapters/{ch.id}/task").status_code == 403   # not assigned yet
     lead.post(f"/api/v2/workspace/tasks/{world['task'].id}/assign", json={"assignee": "ce_priya", "qa_assignee": "ce_david"})

@@ -89,12 +89,14 @@ describe("board moves and actions", () => {
     expect(bulkActionsFor(makeItem({ custody_status: "qa_approved", qa_assignee: "david.miller" }), { viewer: "david.miller", canManage: false })).toEqual([]);
   });
 
-  it("direct-move stages: the owner can only move on, from any open status; nobody else does anything", () => {
+  it("direct-move stages: the owner group-assigns (no QA) and moves on from any open status; nobody else does anything", () => {
     const owner = { viewer: "emily", canManage: true };
     for (const s of ["unassigned", "in_progress", "returned_for_review", "qa_approved"] as const) {
       const it = makeItem({ custody_status: s, direct_move: true, assignee_name: "priya.nair" });
-      expect(availableActions(it, owner)).toEqual(["move_next"]);
-      expect(bulkActionsFor(it, owner)).toEqual(["move_next"]);
+      const own = s === "unassigned" ? ["assign"] : s === "in_progress" ? ["reassign"] : [];
+      expect(availableActions(it, owner)).toEqual([...own, "move_next"]);
+      const assignable = s === "unassigned" || s === "in_progress";
+      expect(bulkActionsFor(it, owner)).toEqual(assignable ? ["assign", "move_next"] : ["move_next"]);
       // the person the chapter is with moves it on too; anyone else can't
       expect(availableActions(it, { viewer: "priya.nair", canManage: false })).toEqual(["move_next"]);
       expect(bulkActionsFor(it, { viewer: "priya.nair", canManage: false })).toEqual(["move_next"]);
@@ -219,19 +221,19 @@ describe("409 handling", () => {
 });
 
 describe("team per stage", () => {
-  it("lists people mapped to the stage or holding its work; Admins only where they hold work", async () => {
+  it("lists people mapped to the stage or holding its work; Admins only where the stage lists Admin", async () => {
     const { stagePeople } = await import("../components/TeamTable");
     const { makeItem } = await import("./fixtures");
     const person = (username: string, role: string, stage_names: string[]) => ({ username, display_name: username, role, stage_names, open_count: 0, open_pages: 0, completed_count: 0 });
     const people = [
       person("priya", "Pre-editor", ["Pre-editing"]),
       person("vinoth", "Copyeditor", ["Language Editing"]),
-      person("admin", "Admin", ["Pre-editing", "Language Editing"]),
-      person("admin_hema", "Admin", ["Pre-editing", "Language Editing"]),
+      person("admin", "Admin", ["Language Editing"]), // the server lists only stages whose Roles include Admin
+      person("admin_hema", "Admin", []),
       person("pm", "Project Manager", []),
     ];
     const items = [makeItem({ stage_name: "Pre-editing", assignee_name: "admin_hema" }), makeItem({ stage_name: "Pre-editing", assignee_name: "pm" })];
     expect(stagePeople(people, items, "Pre-editing").map((p) => p.username)).toEqual(["priya", "admin_hema", "pm"]);
-    expect(stagePeople(people, items, "Language Editing").map((p) => p.username)).toEqual(["vinoth"]);
+    expect(stagePeople(people, items, "Language Editing").map((p) => p.username)).toEqual(["vinoth", "admin"]);
   });
 });

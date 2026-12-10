@@ -2510,7 +2510,13 @@ def generate_bookmarks_for_pdf(pdf_path: str, output_path: str = None, include_s
             target_page_1based = entry['target_p_idx'] + 1
             if final_bookmarks and final_bookmarks[-1][1] == entry['title'] and final_bookmarks[-1][2] == target_page_1based:
                 continue
-            final_bookmarks.append([level, entry['title'], target_page_1based])
+            bm_title = entry['title']
+            m_num = re.match(r'^(\d+)\s+(.+)$', bm_title)
+            if m_num and toc_pages:
+                num_dot = f"{m_num.group(1)}."
+                if any(num_dot in doc[tp].get_text("text") for tp in toc_pages if 0 <= tp < len(doc)):
+                    bm_title = f"{m_num.group(1)}. {m_num.group(2)}"
+            final_bookmarks.append([level, bm_title, target_page_1based])
 
     if back_cover:
         final_bookmarks.append(back_cover)
@@ -3109,6 +3115,14 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
                     "target_page": lp_target_idx + 1,
                     "is_linked": already_linked or not analyze_only,
                 })
+    for item in link_details:
+        sp = item.get("source_page")
+        tp = item.get("target_page")
+        if sp and 1 <= sp <= len(doc):
+            item["source_label"] = doc[sp - 1].get_label() or str(sp)
+        if tp and 1 <= tp <= len(doc):
+            item["target_label"] = doc[tp - 1].get_label() or str(tp)
+
     if not analyze_only and (one_way_count > 0 or two_way_count > 0):
         temp_path = pdf_path.replace('.pdf', '_temp.pdf')
         doc.save(temp_path, incremental=False, garbage=0, deflate=True)
@@ -3157,3 +3171,614 @@ def create_manual_link(pdf_path: str, source_page: int, target_page: int) -> boo
     import os
     os.replace(temp_path, pdf_path)
     return True
+
+
+def validate_toc_links(pdf_path: str) -> dict:
+    """
+    Validates actual LINK_GOTO annotations in the saved PDF for every TOC entry.
+    Checks both Forward (TOC -> Chapter) and Back-Link (Chapter -> TOC).
+    """
+    analysis = create_links_in_pdf(
+        pdf_path,
+        link_type="two_way",
+        analyze_only=True,
+        preserve_existing=False,
+    )
+    details = analysis.get("details") or []
+
+    doc = fitz.open(pdf_path)
+    total_pages = len(doc)
+    goto_cache: dict[int, list[tuple[fitz.Rect, int]]] = {}
+
+    def _get_goto_links(page_1based: int) -> list[tuple[fitz.Rect, int]]:
+        p_idx = page_1based - 1
+        if p_idx < 0 or p_idx >= total_pages:
+            return []
+        if p_idx not in goto_cache:
+            goto_cache[p_idx] = [
+                (fitz.Rect(link["from"]), link.get("page"))
+                for link in doc[p_idx].get_links()
+                if link.get("kind") == fitz.LINK_GOTO and link.get("page") is not None and link.get("from") is not None
+            ]
+        return goto_cache[p_idx]
+
+    entries = []
+    valid_two_way = 0
+    missing_back_link = 0
+    missing_forward = 0
+    wrong_target = 0
+
+    for item in details:
+        if item.get("type") != "one_way":
+            continue
+        title = item.get("title", "")
+        toc_page = int(item.get("source_page", 0))
+        target_page = int(item.get("target_page", 0))
+
+        if toc_page < 1 or toc_page > total_pages or target_page < 1 or target_page > total_pages:
+            status = "wrong_target"
+            wrong_target += 1
+            has_forward = False
+            has_back = False
+        else:
+            has_forward = any(p == (target_page - 1) for _, p in _get_goto_links(toc_page))
+
+            # Check back-link on target_page by matching the text inside each LINK_GOTO rect
+            target_p_obj = doc[target_page - 1]
+            back_links_to_toc = [r for r, p in _get_goto_links(target_page) if p == (toc_page - 1)]
+            norm_title = re.sub(r'[^a-z0-9]+', '', (title or '').lower())
+            title_no_prefix = re.sub(r'^(?:chapter|part|section)\s*[ivxlcdm\d]+[:.\-\s]*', '', (title or '').strip(), flags=re.IGNORECASE)
+            norm_title_no_prefix = re.sub(r'[^a-z0-9]+', '', title_no_prefix.lower())
+            has_back = False
+            if norm_title and back_links_to_toc:
+                for lr in back_links_to_toc:
+                    padded_lr = fitz.Rect(lr.x0 - 2, lr.y0 - 2, lr.x1 + 2, lr.y1 + 2)
+                    norm_box = re.sub(r'[^a-z0-9]+', '', target_p_obj.get_textbox(padded_lr).lower())
+                    if norm_title in norm_box or (len(norm_box) >= 4 and norm_box in norm_title) or (norm_box and norm_title.startswith(norm_box)) or (len(norm_title_no_prefix) >= 4 and norm_title_no_prefix in norm_box):
+                        has_back = True
+                        break
+
+            if has_forward and has_back:
+                status = "valid"
+                valid_two_way += 1
+            elif has_forward and not has_back:
+                status = "missing_back_link"
+                missing_back_link += 1
+            else:
+                status = "missing_forward"
+                missing_forward += 1
+
+        toc_label = (doc[toc_page - 1].get_label() or "").strip() if 1 <= toc_page <= total_pages else ""
+        target_label = (doc[target_page - 1].get_label() or "").strip() if 1 <= target_page <= total_pages else ""
+        entries.append({
+            "title": title,
+            "toc_page": toc_page,
+            "target_page": target_page,
+            "toc_label": toc_label or str(toc_page),
+            "target_label": target_label or str(target_page),
+            "has_forward": has_forward,
+            "has_back_link": has_back,
+            "status": status,
+        })
+
+    doc.close()
+
+    return {
+        "total_entries": len(entries),
+        "valid_two_way": valid_two_way,
+        "missing_back_link": missing_back_link,
+        "missing_forward": missing_forward,
+        "wrong_target": wrong_target,
+        "entries": entries,
+    }
+
+
+def get_all_pdf_links(pdf_path: str) -> list[dict]:
+    """
+    Scans all pages of the PDF and returns a grouped summary by section:
+    Contents (TOC), URL, Email, Endnotes / References, Cross-References, Index, Glossary.
+    """
+    from app.domains.post_prod.web_pdf_processor.services.index_service import find_index_pages
+
+    doc = fitz.open(pdf_path)
+    total_pages = len(doc)
+    toc_pages = set(get_toc_page_indices(doc))
+    try:
+        index_pages = set(find_index_pages(doc))
+    except Exception:
+        index_pages = set()
+
+    # Pre-index internal LINK_GOTO targets per page for two-way detection
+    goto_targets_by_page: dict[int, set[int]] = {}
+    for p_idx in range(total_pages):
+        goto_targets_by_page[p_idx] = {
+            link.get("page")
+            for link in doc[p_idx].get_links()
+            if link.get("kind") == fitz.LINK_GOTO and link.get("page") is not None
+        }
+
+    buckets: dict[str, dict] = {}
+
+    def _add(section: str, from_p: int, to_p: int | None, is_two_way: bool):
+        b = buckets.setdefault(section, {
+            "from_pages": set(),
+            "to_pages": set(),
+            "count": 0,
+            "two_way_count": 0,
+        })
+        b["from_pages"].add(from_p)
+        if to_p is not None:
+            b["to_pages"].add(to_p)
+        b["count"] += 1
+        if is_two_way:
+            b["two_way_count"] += 1
+
+    for p_idx in range(total_pages):
+        page = doc[p_idx]
+        for link in page.get_links():
+            kind = link.get("kind")
+            if kind == fitz.LINK_URI:
+                uri = link.get("uri", "")
+                sec = "Email" if uri.lower().startswith("mailto:") else "URL"
+                _add(sec, p_idx + 1, None, False)
+            elif kind == fitz.LINK_GOTO:
+                target_idx = link.get("page")
+                if target_idx is None:
+                    continue
+                is_two_way = p_idx in goto_targets_by_page.get(target_idx, set())
+                rect = link.get("from")
+                text = page.get_textbox(fitz.Rect(rect)).strip() if rect else ""
+
+                if p_idx in toc_pages:
+                    _add("Contents (TOC)", p_idx + 1, target_idx + 1, is_two_way)
+                elif target_idx in toc_pages:
+                    # Back-link (Ch -> TOC): count toward Two-Way without polluting TOC From/To ranges
+                    b = buckets.setdefault("Contents (TOC)", {
+                        "from_pages": set(),
+                        "to_pages": set(),
+                        "count": 0,
+                        "two_way_count": 0,
+                    })
+                    b["two_way_count"] += 1
+                elif p_idx in index_pages:
+                    _add("Index", p_idx + 1, target_idx + 1, is_two_way)
+                elif target_idx in index_pages:
+                    b = buckets.setdefault("Index", {
+                        "from_pages": set(),
+                        "to_pages": set(),
+                        "count": 0,
+                        "two_way_count": 0,
+                    })
+                    b["two_way_count"] += 1
+                elif re.search(r'\b(fig|figure|table|tab|eq|equation|sec|section|chapter|ch)\b', text, re.I):
+                    _add("Cross-References", p_idx + 1, target_idx + 1, is_two_way)
+                elif re.match(r'^\[?\d+\]?$', text) or len(text) <= 4:
+                    _add("Endnotes / References", p_idx + 1, target_idx + 1, is_two_way)
+                else:
+                    _add("Glossary", p_idx + 1, target_idx + 1, is_two_way)
+
+    doc.close()
+
+    order = [
+        "Contents (TOC)",
+        "URL",
+        "Email",
+        "Endnotes / References",
+        "Cross-References",
+        "Index",
+        "Glossary",
+    ]
+    results = []
+    for sec in order:
+        if sec not in buckets:
+            continue
+        b = buckets[sec]
+        pages = b["from_pages"]
+        from_p = str(min(pages)) if pages else "—"
+        to_p = str(max(pages)) if pages else "—"
+        results.append({
+            "text": sec,
+            "from_page": from_p,
+            "to_page": to_p,
+            "category": sec,
+            "count": b["count"],
+            "mode": "two_way" if b["two_way_count"] > 0 else "one_way",
+        })
+    return results
+
+
+def create_custom_range_link(
+    pdf_path: str,
+    from_page: int,
+    to_page: int,
+    link_mode: str = "one_way",
+) -> dict:
+    """
+    Creates a one-way or two-way LINK_GOTO annotation between from_page and to_page (1-based).
+    """
+    ok_forward = create_manual_link(pdf_path, from_page, to_page)
+    if not ok_forward:
+        return {"success": False, "created": 0}
+
+    created = 1
+    if link_mode == "two_way":
+        ok_back = create_manual_link(pdf_path, to_page, from_page)
+        if ok_back:
+            created += 1
+
+    return {"success": True, "created": created, "link_mode": link_mode}
+
+
+def convert_range_link_mode(
+    pdf_path: str,
+    from_page: int,
+    to_page: int,
+    link_mode: str = "two_way",
+) -> dict:
+    """
+    For all existing LINK_GOTO annotations on pages [from_page..to_page] (1-based),
+    creates reverse back-links on their target pages when link_mode == 'two_way'.
+    """
+    doc = fitz.open(pdf_path)
+    total_pages = len(doc)
+    start_idx = max(0, from_page - 1)
+    end_idx = min(total_pages - 1, to_page - 1)
+    if start_idx > end_idx:
+        doc.close()
+        return {"success": False, "updated": 0}
+
+    updated = 0
+    if link_mode == "two_way":
+        for p_idx in range(start_idx, end_idx + 1):
+            src_page = doc[p_idx]
+            for link in src_page.get_links():
+                if link.get("kind") != fitz.LINK_GOTO:
+                    continue
+                target_idx = link.get("page")
+                if target_idx is None or not (0 <= target_idx < total_pages) or target_idx == p_idx:
+                    continue
+
+                t_page = doc[target_idx]
+                link_rect = fitz.Rect(link["from"]) if link.get("from") else None
+
+                # Try to extract the index/heading term on the same line to the left of the page number
+                term = ""
+                if link_rect:
+                    line_rect = fitz.Rect(max(0, link_rect.x0 - 220), link_rect.y0 - 2, link_rect.x0, link_rect.y1 + 2)
+                    line_text = src_page.get_textbox(line_rect).strip()
+                    # Take the last non-empty segment if two-column index
+                    if line_text:
+                        parts = [s.strip() for s in line_text.splitlines() if s.strip()]
+                        if parts:
+                            term = re.sub(r'[\s,.\d–-]+$', '', parts[-1]).strip()
+
+                target_rects = []
+                if len(term) >= 3:
+                    target_rects = find_title_on_page(t_page, term) or find_subheading_on_page(t_page, term) or t_page.search_for(term)
+                    if isinstance(target_rects, fitz.Rect):
+                        target_rects = [target_rects]
+                if not target_rects:
+                    continue
+
+                existing_back_rects = [
+                    fitz.Rect(l["from"])
+                    for l in t_page.get_links()
+                    if l.get("kind") == fitz.LINK_GOTO and l.get("page") == p_idx and l.get("from")
+                ]
+
+                for tr in target_rects:
+                    if any(tr.intersects(eb) for eb in existing_back_rects):
+                        continue
+                    t_page.insert_link({"kind": fitz.LINK_GOTO, "from": tr, "page": p_idx})
+                    existing_back_rects.append(tr)
+                    updated += 1
+    elif link_mode == "one_way":
+        source_pages = set(range(start_idx, end_idx + 1))
+        for p_idx in range(start_idx, end_idx + 1):
+            for link in doc[p_idx].get_links():
+                if link.get("kind") != fitz.LINK_GOTO:
+                    continue
+                target_idx = link.get("page")
+                if target_idx is None or not (0 <= target_idx < total_pages) or target_idx == p_idx:
+                    continue
+                t_page = doc[target_idx]
+                for back_link in list(t_page.get_links()):
+                    if back_link.get("kind") == fitz.LINK_GOTO and back_link.get("page") in source_pages:
+                        t_page.delete_link(back_link)
+                        updated += 1
+
+    if updated > 0:
+        import os
+        temp_path = pdf_path.replace(".pdf", "_temp.pdf")
+        doc.save(temp_path, incremental=False, garbage=0, deflate=True)
+        doc.close()
+        os.replace(temp_path, pdf_path)
+    else:
+        doc.close()
+
+    return {"success": True, "updated": updated, "link_mode": link_mode}
+
+
+def validate_stage_links(pdf_path: str, stage: str, custom_labels: list[str] | None = None) -> dict:
+    """
+    Validates actual link annotations in the saved PDF for a given stage:
+    'url', 'email', 'endnotes', 'crossref', 'index', 'glossary'.
+    Uses each stage's analyze_only=True scanner so both linked and unlinked items are reported.
+    """
+    entries = []
+
+    if stage == "url":
+        import ssl
+        import urllib.request
+        import urllib.error
+        from app.domains.post_prod.web_pdf_processor.services.url_service import find_urls_in_pdf
+        ctx = ssl._create_unverified_context()
+        res = find_urls_in_pdf(pdf_path, analyze_only=True)
+        for item in res.get("details") or []:
+            u = item.get("url") or item.get("text") or ""
+            http_status = None
+            if u.lower().startswith(("http://", "https://")):
+                for method in ("HEAD", "GET"):
+                    try:
+                        req = urllib.request.Request(u, method=method, headers={"User-Agent": "Mozilla/5.0"})
+                        with urllib.request.urlopen(req, timeout=3, context=ctx) as resp:
+                            http_status = resp.status
+                        break
+                    except urllib.error.HTTPError as he:
+                        http_status = he.code
+                        break
+                    except Exception:
+                        continue
+            entries.append({
+                "label": u or "URL",
+                "page": int(item.get("page", 0)),
+                "target_page": None,
+                "http_status": http_status,
+                "status": "valid" if item.get("is_linked") else "missing",
+            })
+    elif stage == "email":
+        from app.domains.post_prod.web_pdf_processor.services.email_service import find_emails_in_pdf
+        res = find_emails_in_pdf(pdf_path, analyze_only=True)
+        for item in res.get("details") or []:
+            entries.append({
+                "label": item.get("email") or item.get("text") or "Email",
+                "page": int(item.get("page", 0)),
+                "target_page": None,
+                "status": "valid" if item.get("is_linked") else "missing",
+            })
+    elif stage == "endnotes":
+        from app.domains.post_prod.web_pdf_processor.services.endnote_service import find_endnotes_in_pdf
+        res = find_endnotes_in_pdf(pdf_path, analyze_only=True)
+        doc = fitz.open(pdf_path)
+        total_pages = len(doc)
+        goto_cache: dict[int, set[int]] = {}
+
+        def _gotos(p1: int) -> set[int]:
+            idx = p1 - 1
+            if idx < 0 or idx >= total_pages:
+                return set()
+            if idx not in goto_cache:
+                goto_cache[idx] = {
+                    l.get("page")
+                    for l in doc[idx].get_links()
+                    if l.get("kind") == fitz.LINK_GOTO and l.get("page") is not None
+                }
+            return goto_cache[idx]
+
+        details_list = res.get("details") or []
+        valid_back_keys: set[tuple[str, int]] = set()
+        for item in details_list:
+            cite_p = int(item.get("reference_page") or item.get("page") or 0)
+            def_p = item.get("definition_page") or item.get("target_page")
+            note_lbl = str(item.get("note_number") or item.get("label") or item.get("text") or "Note")
+            if def_p is not None and (cite_p - 1) in _gotos(int(def_p)):
+                valid_back_keys.add((note_lbl, int(def_p)))
+
+        for item in details_list:
+            cite_p = int(item.get("reference_page") or item.get("page") or 0)
+            def_p = item.get("definition_page") or item.get("target_page")
+            note_lbl = str(item.get("note_number") or item.get("label") or item.get("text") or "Note")
+            has_fwd = bool(item.get("is_linked")) or (def_p is not None and (int(def_p) - 1) in _gotos(cite_p))
+            has_back = def_p is not None and ((cite_p - 1) in _gotos(int(def_p)) or (note_lbl, int(def_p)) in valid_back_keys)
+            if has_fwd and has_back:
+                st = "valid"
+                detail_st = None
+            elif has_fwd and not has_back:
+                st = "missing"
+                detail_st = "Missing Back-Link"
+            else:
+                st = "missing"
+                detail_st = "Missing Forward"
+            entries.append({
+                "label": str(item.get("note_number") or item.get("label") or item.get("text") or "Note"),
+                "page": cite_p,
+                "target_page": def_p,
+                "status": st,
+                "detail_status": detail_st,
+            })
+        doc.close()
+    elif stage == "crossref":
+        from app.domains.post_prod.web_pdf_processor.services.crossref_service import find_crossrefs_in_pdf
+        res = find_crossrefs_in_pdf(pdf_path, analyze_only=True, custom_keywords=custom_labels)
+        for item in res.get("details") or []:
+            entries.append({
+                "label": item.get("reference_text") or item.get("label") or item.get("text") or "Cross-Ref",
+                "page": int(item.get("reference_page") or item.get("page") or 0),
+                "target_page": item.get("target_page"),
+                "status": "valid" if item.get("is_linked") else "missing",
+            })
+    elif stage == "index":
+        from app.domains.post_prod.web_pdf_processor.services.index_service import find_index_pages
+        doc = fitz.open(pdf_path)
+        total_pages = len(doc)
+        try:
+            idx_pages = sorted(set(find_index_pages(doc)))
+        except Exception:
+            idx_pages = []
+        for p_idx in idx_pages:
+            if not (0 <= p_idx < total_pages):
+                continue
+            page = doc[p_idx]
+            page_h = page.rect.height
+            goto_rects = [
+                fitz.Rect(l["from"])
+                for l in page.get_links()
+                if l.get("kind") == fitz.LINK_GOTO and l.get("from") is not None
+            ]
+            # Independent word-level scan: find every page number token on the index page
+            for w in page.get_text("words"):
+                x0, y0, x1, y1, word_txt = w[0], w[1], w[2], w[3], w[4]
+                # Skip top/bottom running header/footer folios
+                if y0 < page_h * 0.07 or y1 > page_h * 0.93:
+                    continue
+                for part in re.split(r'[,¸;]', word_txt):
+                    clean_w = part.strip(".,;:()")
+                    if not re.match(r'^\d{1,4}(?:[–-]\d{1,4})?$', clean_w):
+                        continue
+                    w_rect = fitz.Rect(x0, y0, x1, y1)
+                    w_area = max(1.0, w_rect.get_area())
+                    is_linked = any((w_rect & gr).get_area() >= 0.2 * w_area for gr in goto_rects)
+                    entries.append({
+                        "label": clean_w,
+                        "page": p_idx + 1,
+                        "target_page": int(re.split(r'[–-]', clean_w)[0]),
+                        "status": "valid" if is_linked else "missing",
+                    })
+        doc.close()
+    elif stage == "glossary":
+        from app.domains.post_prod.web_pdf_processor.services.glossary_service import find_glossary_terms_in_pdf
+        res = find_glossary_terms_in_pdf(pdf_path, analyze_only=True)
+        for item in res.get("details") or []:
+            entries.append({
+                "label": item.get("term") or item.get("body_term") or "Term",
+                "page": int(item.get("body_page") or 0),
+                "target_page": item.get("glossary_page"),
+                "status": "valid" if item.get("is_linked") else "missing",
+            })
+
+    # Enrich all entries with printed page labels (e.g. 'xvii', '383')
+    try:
+        lbl_doc = fitz.open(pdf_path)
+        lbl_total = len(lbl_doc)
+        for e in entries:
+            p = e.get("page")
+            if isinstance(p, int) and 1 <= p <= lbl_total:
+                e["page_label"] = (lbl_doc[p - 1].get_label() or "").strip() or str(p)
+            tp = e.get("target_page")
+            if isinstance(tp, int) and 1 <= tp <= lbl_total:
+                e["target_label"] = (lbl_doc[tp - 1].get_label() or "").strip() or str(tp)
+        lbl_doc.close()
+    except Exception:
+        pass
+
+    valid_count = sum(1 for e in entries if e["status"] == "valid")
+    missing_count = len(entries) - valid_count
+    return {
+        "stage": stage,
+        "total": len(entries),
+        "valid": valid_count,
+        "missing": missing_count,
+        "entries": entries,
+    }
+
+
+def _parse_page_range(range_str: str, total_pages: int) -> tuple[int, int]:
+    s = (range_str or "").strip()
+    if not s:
+        return 1, total_pages
+    m = re.match(r'^(\d+)(?:\s*[-–]\s*(\d+))?$', s)
+    if not m:
+        return 1, total_pages
+    a = max(1, min(total_pages, int(m.group(1))))
+    b = max(a, min(total_pages, int(m.group(2) or a)))
+    return a, b
+
+
+def scoped_section_link(
+    pdf_path: str,
+    section: str,
+    field_range: str,
+    target_range: str,
+    link_mode: str = "two_way",
+    analyze_only: bool = True,
+) -> dict:
+    """
+    Analyzes or fixes links for a specific section ('toc', 'endnotes', 'crossref', 'index', 'glossary')
+    scoped to field_range (e.g. '5-6') and target_range (e.g. '10-50').
+    """
+    doc = fitz.open(pdf_path)
+    total_pages = len(doc)
+    doc.close()
+
+    f_start, f_end = _parse_page_range(field_range, total_pages)
+    t_start, t_end = _parse_page_range(target_range, total_pages)
+
+    if section == "toc":
+        res = create_links_in_pdf(
+            pdf_path,
+            link_type=link_mode if link_mode in ("one_way", "two_way") else "two_way",
+            analyze_only=analyze_only,
+            preserve_existing=True,
+        )
+        raw_details = res.get("details") or []
+    elif section == "endnotes":
+        from app.domains.post_prod.web_pdf_processor.services.endnote_service import find_endnotes_in_pdf
+        res = find_endnotes_in_pdf(pdf_path, analyze_only=analyze_only)
+        raw_details = res.get("details") or []
+    elif section == "crossref":
+        from app.domains.post_prod.web_pdf_processor.services.crossref_service import find_crossrefs_in_pdf
+        res = find_crossrefs_in_pdf(pdf_path, analyze_only=analyze_only)
+        raw_details = res.get("details") or []
+    elif section == "index":
+        from app.domains.post_prod.web_pdf_processor.services.index_service import find_index_links_in_pdf
+        res = find_index_links_in_pdf(pdf_path, analyze_only=analyze_only)
+        raw_details = res.get("details") or []
+    elif section == "glossary":
+        from app.domains.post_prod.web_pdf_processor.services.glossary_service import find_glossary_terms_in_pdf
+        res = find_glossary_terms_in_pdf(pdf_path, analyze_only=analyze_only)
+        raw_details = res.get("details") or []
+    else:
+        raw_details = []
+
+    if not analyze_only and section != "toc" and link_mode == "two_way":
+        convert_range_link_mode(pdf_path, f_start, f_end, "two_way")
+
+    filtered = []
+    for item in raw_details:
+        src_p = int(
+            item.get("source_page")
+            or item.get("reference_page")
+            or item.get("index_page")
+            or item.get("body_page")
+            or item.get("page")
+            or 0
+        )
+        tgt_p = item.get("target_page") or item.get("definition_page") or item.get("glossary_page")
+        if src_p and not (f_start <= src_p <= f_end):
+            continue
+        if tgt_p is not None and not (t_start <= int(tgt_p) <= t_end):
+            continue
+        title = (
+            item.get("title")
+            or item.get("reference_text")
+            or item.get("term")
+            or item.get("text")
+            or str(item.get("note_number") or "")
+        )
+        filtered.append({
+            "title": title,
+            "from_page": src_p,
+            "to_page": tgt_p,
+            "is_linked": bool(item.get("is_linked")),
+        })
+
+    linked_cnt = sum(1 for d in filtered if d["is_linked"])
+    return {
+        "section": section,
+        "field_range": f"{f_start}-{f_end}",
+        "target_range": f"{t_start}-{t_end}",
+        "total": len(filtered),
+        "linked": linked_cnt,
+        "unlinked": len(filtered) - linked_cnt,
+        "details": filtered,
+    }

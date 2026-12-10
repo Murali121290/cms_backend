@@ -179,6 +179,140 @@ export interface ExistingTocLinksInfo {
   toc_pages_count?: number;
 }
 
+export interface TocValidationEntry {
+  title: string;
+  toc_page: number;
+  target_page: number;
+  toc_label?: string;
+  target_label?: string;
+  has_forward: boolean;
+  has_back_link: boolean;
+  status: 'valid' | 'missing_back_link' | 'missing_forward' | 'wrong_target';
+}
+
+export interface TocValidationResult {
+  total_entries: number;
+  valid_two_way: number;
+  missing_back_link: number;
+  missing_forward: number;
+  wrong_target: number;
+  entries: TocValidationEntry[];
+}
+
+export async function validateTocLinks(projectId: number): Promise<TocValidationResult> {
+  const { data } = await api.post<TocValidationResult>(
+    `/post-prod/web-pdf-processor/projects/${projectId}/validate-toc-links`
+  );
+  return data;
+}
+
+export interface PdfLinkItem {
+  text: string;
+  from_page: string;
+  to_page: string;
+  category: string;
+  count: number;
+  mode: 'one_way' | 'two_way';
+}
+
+export async function getAllPdfLinks(projectId: number): Promise<{ total: number; links: PdfLinkItem[] }> {
+  const { data } = await api.get<{ total: number; links: PdfLinkItem[] }>(
+    `/post-prod/web-pdf-processor/projects/${projectId}/all-links`
+  );
+  return data;
+}
+
+export async function createCustomRangeLink(
+  projectId: number,
+  fromPage: number,
+  toPage: number,
+  linkMode: 'one_way' | 'two_way'
+): Promise<{ success: boolean; created: number; link_mode: string }> {
+  const { data } = await api.post<{ success: boolean; created: number; link_mode: string }>(
+    `/post-prod/web-pdf-processor/projects/${projectId}/custom-range-link`,
+    { from_page: fromPage, to_page: toPage, link_mode: linkMode }
+  );
+  return data;
+}
+
+export interface StageValidationEntry {
+  label: string;
+  page: number;
+  target_page: number | null;
+  page_label?: string;
+  target_label?: string;
+  http_status?: number | null;
+  detail_status?: string | null;
+  status: 'valid' | 'missing';
+}
+
+export interface StageValidationResult {
+  stage: string;
+  total: number;
+  valid: number;
+  missing: number;
+  entries: StageValidationEntry[];
+}
+
+export async function validateStageLinks(
+  projectId: number,
+  stage: 'url' | 'email' | 'endnotes' | 'crossref' | 'index' | 'glossary',
+  customLabels?: string[]
+): Promise<StageValidationResult> {
+  const { data } = await api.post<StageValidationResult>(
+    `/post-prod/web-pdf-processor/projects/${projectId}/validate-stage-links`,
+    { stage, custom_labels: customLabels }
+  );
+  return data;
+}
+
+export interface ScopedSectionLinkDetail {
+  title: string;
+  from_page: number;
+  to_page: number | null;
+  is_linked: boolean;
+}
+
+export interface ScopedSectionLinkResult {
+  section: string;
+  field_range: string;
+  target_range: string;
+  total: number;
+  linked: number;
+  unlinked: number;
+  details: ScopedSectionLinkDetail[];
+}
+
+export async function scopedSectionLink(
+  projectId: number,
+  payload: {
+    section: 'toc' | 'endnotes' | 'crossref' | 'index' | 'glossary';
+    field_range: string;
+    target_range: string;
+    link_mode: 'one_way' | 'two_way';
+    analyze_only: boolean;
+  }
+): Promise<ScopedSectionLinkResult> {
+  const { data } = await api.post<ScopedSectionLinkResult>(
+    `/post-prod/web-pdf-processor/projects/${projectId}/scoped-section-link`,
+    payload
+  );
+  return data;
+}
+
+export async function convertRangeLinkMode(
+  projectId: number,
+  fromPage: number,
+  toPage: number,
+  linkMode: 'one_way' | 'two_way'
+): Promise<{ success: boolean; updated: number; link_mode: string }> {
+  const { data } = await api.post<{ success: boolean; updated: number; link_mode: string }>(
+    `/post-prod/web-pdf-processor/projects/${projectId}/convert-range-link-mode`,
+    { from_page: fromPage, to_page: toPage, link_mode: linkMode }
+  );
+  return data;
+}
+
 export async function getExistingTocLinksInfo(projectId: number): Promise<ExistingTocLinksInfo> {
   try {
     const { data } = await api.get<ExistingTocLinksInfo>(`/post-prod/web-pdf-processor/projects/${projectId}/toc-links-info`);

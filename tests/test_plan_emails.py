@@ -100,9 +100,13 @@ def test_plan_save_drafts_per_kind_and_nothing_sent(world, client, mails):
     assert isinstance(res["items"], list) and len(res["items"]) == 6
     assert [d["kind"] for d in res["email_drafts"]] == ["launch"]
     launch = res["email_drafts"][0]
-    assert "Project launch" in launch["subject"]
+    assert launch["subject"] == "New Title: CUP | P1: Book One | Launch"
+    assert "New Title: CUP | P1: Book One | Launch" in launch["html"]
+    assert "Project Code:" not in launch["html"]
+    assert "Project Title" not in launch["html"]  # already in the header
     assert "At a glance" in launch["html"] and "Planning schedule" in launch["html"]
-    assert "Batch 1 · Chapters 01 – 02" in launch["html"] and "Art batch 1" in launch["html"]
+    assert "Manuscript · Chapters 01 – 02" in launch["html"] and "Art ·" in launch["html"]
+    assert "Batch 1" not in launch["html"]
     assert "Owner" in launch["html"]  # Stage · Start · Due · Owner
     assert mails == []
     p = _project(db)
@@ -114,23 +118,30 @@ def test_plan_save_drafts_per_kind_and_nothing_sent(world, client, mails):
     assert [d["kind"] for d in res["email_drafts"]] == ["chapter_batch"]
     cb = res["email_drafts"][0]
     assert cb["chapters"] == ["03"]
-    assert "Batch 2 - 1 new chapter - Plan updated" in cb["subject"]
+    assert "Batch 1 - 1 new chapter - Plan updated" in cb["subject"]  # first delivery = Project launch
     assert set(cb["to"]) == {"pre_lead@example.com", "pre-team@example.com", "le_lead@example.com", "le-team@example.com"}
     assert "art_lead@example.com" not in cb["to"] + cb["cc"] and "des_lead@example.com" not in cb["to"]
     assert cb["cc"] == ["pm_anna@example.com"]
     html = cb["html"]
-    assert "Chapters in Batch 2" in html and "Schedule for Batch 2" in html and "Batch history" in html
+    assert "Chapters in Batch 1" in html and "Schedule for Batch 1" in html and "Batch history" in html
     assert "Art Assessment" not in html and "Design" not in html
     assert "Plan changes" not in html
-    assert "Project now has <b>3 chapters</b> in <b>2 batches</b>" in html
+    assert "Project now has <b>3 chapters</b> (<b>Project launch + 1 batch</b>)" in html
+    assert "Project launch" in html and "Batch 2" not in html
     assert mails == []
+
+    # launch goes to every track's stage owners + group mails (Manuscript, Art, Design), each address once
+    assert launch["to"] == ["pre_lead@example.com", "pre-team@example.com", "le_lead@example.com",
+                            "le-team@example.com", "art_lead@example.com", "art-team@example.com",
+                            "des_lead@example.com"]
+    assert launch["cc"] == ["pm_anna@example.com"]
 
     # 3. New Art chapter -> art_batch, Art workflow owners only
     res = _plan(client, _items("Ch 02 - Art", "ART", ART))
     assert [d["kind"] for d in res["email_drafts"]] == ["art_batch"]
     ab = res["email_drafts"][0]
     assert set(ab["to"]) == {"art_lead@example.com", "art-team@example.com"}
-    assert "Art batch 2" in ab["subject"] and "Art schedule" in ab["html"] and "Pre-editing" not in ab["html"]
+    assert "Art batch 1" in ab["subject"] and "Art schedule" in ab["html"] and "Pre-editing" not in ab["html"]
 
     # 4. Date-only change on an existing chapter -> plan_updated with old -> new
     moved = _items("01", "WF", MS)
@@ -163,7 +174,7 @@ def test_send_endpoint_same_batch_and_overrides(world, client, auth_cookie_clien
         "project_code": "P1", "kind": draft["kind"], "chapters": draft["chapters"]})
     assert r.status_code == 200, r.text
     assert r.json()["sent"] is True and r.json()["subject"] == draft["subject"]
-    assert len(mails) == 1 and "Batch 2" in mails[0]["subject"]
+    assert len(mails) == 1 and "Batch 1" in mails[0]["subject"]
     assert len(stage_service.project_batches(_project(db))) == n_batches  # no new batch
 
     r = c.post("/api/v1/stage-details/plan-email/send", json={
@@ -207,7 +218,7 @@ def test_preview_kinds(world, client, auth_cookie_client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert {"subject", "to", "cc", "html_body", "body_text"} <= set(body)
-    assert "Art batch 2" in body["subject"] and set(body["to"]) == {"art_lead@example.com", "art-team@example.com"}
+    assert "Art batch 1" in body["subject"] and set(body["to"]) == {"art_lead@example.com", "art-team@example.com"}
     assert "03 – 04" in body["html_body"]
     # default (no kind) keeps working
     assert c.get("/api/v1/stage-details/planning-email-preview", params={"project": "P1"}).status_code == 200
@@ -343,3 +354,120 @@ def test_ensure_rows_writes_history_used_by_plan_updated(world):
     changes = plan_due_changes(sds)
     old, new = changes[("manuscript", "Language Editing")]
     assert old.date().isoformat() == "2026-12-20" and new.date().isoformat() == "2026-12-27"
+
+
+# ── launch title: no repeated project code ──────────────────────────────────
+
+def test_title_helpers():
+    from app.domains.workflow.api_v1 import _client_short, _edition_short, _title_line
+    assert _client_short("Wolters Kluwer Health", "KLUPA02") == "WKH"
+    assert _client_short("Common Ground Research Networks", "CGRN 001") == "CGRN"
+    assert _client_short("Business Expert Press") == "BEP"
+    assert _client_short("", "KLUPA02") == "KLUPA"
+    assert _edition_short("5th Edition") == "5e"
+    assert _edition_short("3") == "3e"
+    assert _edition_short("Fifth") == "5e"
+    assert _edition_short("1") == "" and _edition_short(None) == "" and _edition_short("First Edition") == ""
+    assert _edition_short("Revised") == "Revised"
+    assert _title_line("Hashemi_190827", "MRI: The Basics", "5th Edition") == "Hashemi_190827: MRI: The Basics, 5e"
+    assert _title_line("Test_Dec_12345", "Test_Dec_12345") == "Test_Dec_12345"
+    assert _title_line("Test_Dec_12345", " test_dec_12345 ") == "Test_Dec_12345"
+    assert _title_line("P1", "", "2") == "P1, 2e"
+    assert _title_line("T1", "Study Guide, 11e: Patient Care", "11th Edition") == "T1: Study Guide, 11e: Patient Care"
+    assert _title_line("T1", "Basics, 3rd Edition", "3") == "T1: Basics, 3rd Edition"
+
+
+def test_ma_first_inputs_row_does_not_turn_launch_into_batch(world, client):
+    """An MA-first project already has its 'Inputs' Manuscript Analysis row before the PM's first plan."""
+    db = world
+    _stage(db, "Manuscript Analysis", "pre_lead", None)
+    db.commit()
+    db.add(StageDetail(project="P1", chapters="Inputs", stage_name="Manuscript Analysis", client="CUP",
+                       workflow="", stage_status="Completed"))
+    db.commit()
+    _config(db, {"Planning Approved": ENABLED})
+    res = _plan(client, _items("01", "WF", MS) + _items("02", "WF", MS))
+    assert [d["kind"] for d in res["email_drafts"]] == ["launch"]
+    assert "Batch 0" not in res["email_drafts"][0]["html"]
+    res = _plan(client, _items("03", "WF", MS))
+    cb = res["email_drafts"][0]
+    assert cb["kind"] == "chapter_batch" and "Batch 1" in cb["subject"]
+
+
+def test_art_batch_name_when_no_art_at_launch(world, client):
+    db = world
+    _config(db, {"Planning Approved": ENABLED})
+    _plan(client, _items("01", "WF", MS))                      # launch without Art
+    ab = _plan(client, _items("Ch 01 - Art", "ART", ART))["email_drafts"][0]
+    assert ab["kind"] == "art_batch" and "Art batch 1" in ab["subject"] and "Project launch" not in ab["subject"]
+    p = _project(db)
+    assert stage_service.batch_name(p, "art", 1) == "Art batch 1"
+    assert stage_service.batch_name(p, "chapter", 1) == "Project launch"
+
+
+def test_launch_title_when_title_equals_code(world, client):
+    db = world
+    p = _project(db)
+    p.project_title = "P1"
+    p.edition = "5th Edition"
+    db.commit()
+    _config(db, {"Planning Approved": ENABLED})
+    launch = _plan(client, _items("01", "WF", MS))["email_drafts"][0]
+    assert launch["subject"] == "New Title: CUP | P1, 5e | Launch"
+    header = launch["html"].split("Hi Team")[0]
+    assert header.count("P1") == 1
+
+
+def test_launch_project_table_mirrors_project_details(world, client):
+    db = world
+    p = _project(db)
+    p.composition, p.project_type, p.billing_type, p.alt_text = "Medium", "FB", "full", "yes"
+    p.customer_contact, p.edition = "ed@example.com", "5th Edition"
+    db.commit()
+    _config(db, {"Planning Approved": ENABLED})
+    html = _plan(client, _items("01", "WF", MS))["email_drafts"][0]["html"]
+    body = html.split("Hi Team")[1]
+    assert body.upper().count("PROJECT INFORMATION") == 1 and "Publication Details" in body
+    assert body.index("Customer Name") < body.index("Division Code") < body.index("Customer Contact") < body.index("Workflow")
+    assert ">Medium<" in body and "Level 2" not in body          # composition as stored, like Project Details
+    assert "Full Book-FB" in body and ">Full<" in body and ">Yes<" in body
+    assert "Project Code" not in body and "Project Title" not in body and "Edition" not in body  # in the header
+    assert "Priority" not in body and "Copyediting Level" not in body
+
+
+def test_upgrade_rewrites_only_untouched_launch_subject(world):
+    from app.domains.workflow.transition_settings_api import migrate_planning_event_templates
+    db = world
+    old = "New title - {client_name} - {project_code} : {project_title} - Project launch"
+    _config(db, {"Project Launch": {"enabled": True, "subject": old}})
+    _config(db, {"Project Launch": {"enabled": True, "subject": "My own {project_code}"}}, client="OTHER")
+    assert migrate_planning_event_templates(db) == 1
+    db.expire_all()
+    rows = {r.client_code: r.stages_config for r in db.query(StageTransitionConfig).all()}
+    assert rows["CUP"]["Project Launch"]["subject"] == "New Title: {client_short} | {project_title_line} | Launch"
+    assert rows["CUP"]["Project Launch"]["enabled"] is True
+    assert rows["OTHER"]["Project Launch"]["subject"] == "My own {project_code}"
+
+
+def test_upgrade_turns_ma_triggered_detail_lines_into_table(world):
+    from app.domains.workflow.transition_settings_api import (
+        _OLD_MA_DETAILS_LINES,
+        migrate_planning_event_templates,
+    )
+    db = world
+    body = "Hi {ma_owner},\n\n" + _OLD_MA_DETAILS_LINES + "\nThanks"
+    done = "Hi {pm_name},\n{summary_line}\n\n{created_chapters_table}\n\nCompleted by: {actor}\nPlease plan."
+    _config(db, {
+        "Manuscript Analysis Triggered": {"enabled": True, "body": body},
+        "Manuscript Analysis Completed": {"enabled": True, "body": done},
+    })
+    _config(db, {"Manuscript Analysis Triggered": {"enabled": True, "body": "Folder: mine\nThanks"}}, client="OTHER")
+    assert migrate_planning_event_templates(db) == 1
+    db.expire_all()
+    rows = {r.client_code: r.stages_config for r in db.query(StageTransitionConfig).all()}
+    assert rows["CUP"]["Manuscript Analysis Triggered"]["body"] == "Hi {ma_owner},\n\n{ma_details_table}\n\nThanks"
+    assert rows["CUP"]["Manuscript Analysis Completed"]["body"] == (
+        "Hi {pm_name},\n{summary_line}\n\n{ma_details_table}\n\n{created_chapters_table}\n\nPlease plan."
+    )
+    assert rows["OTHER"]["Manuscript Analysis Triggered"]["body"] == "Folder: mine\nThanks"
+    assert migrate_planning_event_templates(db) == 0

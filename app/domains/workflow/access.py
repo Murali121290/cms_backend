@@ -73,7 +73,8 @@ def is_admin(user: Optional[User]) -> bool:
 
 
 def is_manager_level(user: Optional[User]) -> bool:
-    return bool(user) and get_user_access_level(user) in ("Admin", "Manager")
+    # "Estimation Manager" reads as Manager level but manages no stages.
+    return bool(user) and get_user_access_level(user) in ("Admin", "Manager") and not is_estimation_user(user)
 
 
 @dataclass
@@ -279,6 +280,22 @@ def restricted_to_own_projects(stage: Optional[StageMaster], user: Optional[User
     return bool(user) and owner_is_project_pm(stage) and stage_owner_matches(stage, user) and not _is_admin_role(user)
 
 
+def _has_open_inputs_manage_access(db: Session, user: Optional[User], project_code: Optional[str],
+                                   client: Optional[str] = None) -> bool:
+    """True when the project has an open Inputs row (Manuscript Analysis stage) and `user` can manage it."""
+    if not user or not project_code:
+        return False
+    from app.domains.workflow.models import ChapterInfo
+    open_inputs = db.query(ChapterInfo).filter(
+        ChapterInfo.project == project_code,
+        ChapterInfo.stage_name == "Manuscript Analysis",
+    ).all()
+    for ch in open_inputs:
+        if (ch.chapters or "").strip().lower().startswith("inputs"):
+            return can_manage_row(db, user, "Manuscript Analysis", project_code, client or getattr(ch, "client", None))
+    return False
+
+
 def can_manage_row(db: Session, user: Optional[User], stage_name: str, project_code: Optional[str],
                    client: Optional[str] = None) -> bool:
     """can_manage_stage for one chapter: on a per-project stage a PM manages only their own projects' chapters."""
@@ -289,6 +306,15 @@ def can_manage_row(db: Session, user: Optional[User], stage_name: str, project_c
     # emails, so they may act on the stage's rows too.
     if is_named_stage_owner(db, stage, user, project_code, client):
         return True
+    # Project's PM can also act on the Inputs / Manuscript Analysis row when an Inputs row exists.
+    if stage_name == "Manuscript Analysis" and is_user_project_pm(db, user, project_code):
+        from app.domains.workflow.models import ChapterInfo
+        has_inputs = any(
+            (c.chapters or "").strip().lower().startswith("inputs")
+            for c in db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all()
+        )
+        if has_inputs:
+            return True
     if restricted_to_own_projects(stage, user):
         return is_user_project_pm(db, user, project_code)
     return can_manage_stage(db, user, stage_name)
@@ -396,8 +422,16 @@ def can_view_chapter(db: Session, user: Optional[User], chapter) -> bool:
         return False
     if sees_all_chapters(user) or chapter.current_assignee_name == user.username:
         return True
-    return bool(chapter.stage_name) and can_manage_row(db, user, chapter.stage_name, chapter.project,
-                                                       getattr(chapter, "client", None))
+    if (chapter.chapters or "").strip().lower().startswith("inputs"):
+        from app.domains.projects.models import Project
+        from app.services import ma_intake
+        proj = db.query(Project).filter(Project.project_code == chapter.project).first()
+        if proj and ma_intake.is_assigned_to_batch(db, proj, user.username):
+            return True
+    if bool(chapter.stage_name) and can_manage_row(db, user, chapter.stage_name, chapter.project,
+                                                   getattr(chapter, "client", None)):
+        return True
+    return _has_open_inputs_manage_access(db, user, chapter.project, getattr(chapter, "client", None))
 
 
 def _is_admin_role(user: User) -> bool:
@@ -416,6 +450,13 @@ def can_write_chapter(db: Session, user: Optional[User], chapter) -> bool:
         return True
     if chapter.current_assignee_name == user.username or _is_admin_role(user):
         return True
+    if (chapter.chapters or "").strip().lower().startswith("inputs") and chapter.stage_name == "Manuscript Analysis":
+        from app.domains.projects.models import Project
+        from app.services import ma_intake
+        proj = db.query(Project).filter(Project.project_code == chapter.project).first()
+        if proj and ma_intake.is_assigned_to_batch(db, proj, user.username):
+            return True
+        return can_manage_row(db, user, chapter.stage_name, chapter.project, getattr(chapter, "client", None))
     return bool(chapter.stage_name) and leads_stage(db, user, chapter.stage_name, chapter.project)
 
 
@@ -450,6 +491,9 @@ def ensure_can_write_chapter(db: Session, user: Optional[User], chapter) -> None
     if not can_write_chapter(db, user, chapter):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail={"code": "CHAPTER_READ_ONLY", "message": write_denied_message(db, chapter)})
+    # On hold (chapter or whole project): the chapter's files are frozen, except for the project's PM and Admin.
+    from app.services import chapter_hold
+    chapter_hold.ensure_not_frozen(db, chapter, user)
 
 
 def ensure_can_write_file(db: Session, user: Optional[User], file_record) -> None:
@@ -496,3 +540,32 @@ def ensure_can_manage(db: Session, user: User, stage_names: Iterable[str]) -> No
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"You don't manage the stage{'s' if len(denied) > 1 else ''}: {', '.join(denied)}.",
         )
+
+
+# ── Project intake (Estimation Team) ────────────────────────────────────────────────────────────────────────────
+
+def is_estimation_user(user: Optional[User]) -> bool:
+    from app.services import project_intake
+    return project_intake.is_estimation_user(user)
+
+
+def can_edit_estimation_project(user: Optional[User], project) -> bool:
+    """Estimation Manager: any Estimation Team project; Operator: own projects; both only until the PM sends the
+    manuscript to MA. Admins always."""
+    from app.services import project_intake
+    return project_intake.can_edit_estimation_project(user, project)
+
+
+def can_send_inputs(db: Session, user: Optional[User], project) -> bool:
+    """Send the manuscript to MA / plan: the project's PM, an Admin, or a PM-level manager. Never the Estimation Team."""
+    if not user or is_estimation_user(user):
+        return False
+    if is_admin(user) or is_user_project_pm(db, user, project.project_code):
+        return True
+    return primary_role(user) in MANAGER_ROLES
+
+
+def ensure_not_estimation(user: Optional[User], action: str = "do this") -> None:
+    if is_estimation_user(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"The Estimation Team can't {action}; the project's PM does.")

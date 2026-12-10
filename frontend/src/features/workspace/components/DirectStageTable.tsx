@@ -339,6 +339,10 @@ export function DirectStageTable({ items, canMove, selected, onSelected, onExpor
                 const move = canMove(i);
                 const pending = ui.pending.has(i.id);
                 const link = i.project_id && i.chapter_id ? uiPaths.chapterDetail(i.project_id, i.chapter_id) : null;
+                const inputsMatch = /^inputs(?:\s+b(\d+))?$/i.exec((i.chapters || "").trim());
+                const inputsLink = i.project_id && inputsMatch
+                  ? `/projects/${i.project_id}/inputs${inputsMatch[1] ? `?batch=${inputsMatch[1]}` : ""}`
+                  : link;
                 return (
                   <tr
                     key={i.id}
@@ -365,8 +369,8 @@ export function DirectStageTable({ items, canMove, selected, onSelected, onExpor
                       ) : null}
                     </td>
                     <td className="px-3 py-2 font-semibold whitespace-nowrap text-text">
-                      {link ? (
-                        <Link to={link} className="hover:text-primary hover:underline" title="Open chapter folder">{chapterOf(i)}</Link>
+                      {inputsLink ? (
+                        <Link to={inputsLink} className="hover:text-primary hover:underline" title={inputsMatch ? "Open Inputs MA workspace" : "Open chapter folder"}>{chapterOf(i)}</Link>
                       ) : (
                         chapterOf(i)
                       )}
@@ -374,6 +378,7 @@ export function DirectStageTable({ items, canMove, selected, onSelected, onExpor
                     <td className="px-3 py-2 font-mono text-xs whitespace-nowrap text-text">{i.project || "—"}</td>
                     <td className="max-w-64 truncate px-3 py-2 text-muted" title={titleOf(i)}>
                       {titleOf(i)}
+                      {i.ma_substatus && <span className="block text-[11px] font-medium text-blue-700 dark:text-blue-300">{i.ma_substatus}</span>}
                       {showStage && <span className="block text-[11px]">{i.stage_name}</span>}
                     </td>
                     <td className="px-3 py-2 text-text" title={i.client}>{clientOf(i)}</td>
@@ -398,6 +403,12 @@ export function DirectStageTable({ items, canMove, selected, onSelected, onExpor
                     </td>
                     <td className="px-3 py-2 text-right">
                       <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        {/* Stage owner hands the chapter to a team member (no QA); that person moves it on when done. */}
+                        {ui.canManage(i.stage_name, i) && (i.custody_status === "unassigned" || i.custody_status === "in_progress") && (
+                          <Button size="sm" variant="ghost" disabled={pending} onClick={() => ui.open.assign(i)}>
+                            {i.custody_status === "unassigned" ? "Assign" : "Reassign"}
+                          </Button>
+                        )}
                         {move && (
                           <Button size="sm" variant="secondary" disabled={pending} onClick={() => ui.open.moveNext(i)}>
                             {i.next_stage ? `Move to ${i.next_stage}` : "Mark complete"} →

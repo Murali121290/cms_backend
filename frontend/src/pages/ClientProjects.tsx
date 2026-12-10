@@ -1,4 +1,5 @@
 import { pmCandidates } from '@/utils/pmRoles'
+import { IntakeChip } from '@/components/intake/IntakeChip'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
@@ -27,7 +28,7 @@ import { formatDate, formatDateTime } from '@/utils/dateUtils'
 import { uiPaths } from '@/utils/appPaths'
 import {
   ChapterStatusBlock, PageChips, ExtraTableCells, EXTRA_TABLE_HEADERS, RowLink,
-  HISTORY_TOOLTIP, PAGES_TOOLTIP,
+  HISTORY_TOOLTIP, PAGES_TOOLTIP, blockedByPlanning,
 } from '@/components/projects/ProjectListExtras'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -517,6 +518,7 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
           {project.status && (
             <Badge variant={statusV} className="flex-shrink-0">{project.status}</Badge>
           )}
+          <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
         </div>
 
         {/* Fast Track toggle + workflow */}
@@ -1024,7 +1026,7 @@ export function ClientProjects() {
                   onEditInfo={() => setEditProject(project)}
                   onOpenHistory={() => setHistoryProject(project)}
                   onOpenWorkflow={() => {
-                    if (project.status === 'Planning') { toast.error('Planning not approved yet.'); return }
+                    if (blockedByPlanning(project)) { toast.error('Planning not approved yet.'); return }
                     navigate(`/clients/${clientId}/projects/${project.id}`)
                   }}
                   onOpenPlanning={() => {
@@ -1051,7 +1053,7 @@ export function ClientProjects() {
                 const statusV = project.status ? statusToBadge(project.status.toLowerCase()) : 'default'
                 return (
                   <div key={project.id}
-                    onClick={() => { if (project.status === 'Planning') { toast.error('Planning not approved yet.'); return } navigate(`/clients/${clientId}/projects/${project.id}`) }}
+                    onClick={() => { if (blockedByPlanning(project)) { toast.error('Planning not approved yet.'); return } navigate(`/clients/${clientId}/projects/${project.id}`) }}
                     className="bg-card rounded-xl border border-border shadow-sm hover:shadow-md hover:border-primary/30 transition-all cursor-pointer flex flex-col gap-2 p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
@@ -1059,6 +1061,7 @@ export function ClientProjects() {
                         <p className="text-sm font-semibold text-text truncate leading-snug"><RowLink to={uiPaths.clientProject(clientId, project.id)} title={projectLabel(project)}>{projectLabel(project)}</RowLink></p>
                       </div>
                       {project.status && <Badge variant={statusV} className="flex-shrink-0 text-[10px]">{project.status}</Badge>}
+                      <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {project.project_type && (
@@ -1107,7 +1110,7 @@ export function ClientProjects() {
                 const statusV = project.status ? statusToBadge(project.status.toLowerCase()) : 'default'
                 return (
                   <div key={project.id}
-                    onClick={() => { if (project.status === 'Planning') { toast.error('Planning not approved yet.'); return } navigate(`/clients/${clientId}/projects/${project.id}`) }}
+                    onClick={() => { if (blockedByPlanning(project)) { toast.error('Planning not approved yet.'); return } navigate(`/clients/${clientId}/projects/${project.id}`) }}
                     className={`flex items-center gap-4 px-5 py-3 cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''}`}>
                     <div className="min-w-0 flex-1 flex items-center gap-3">
                       <span className="text-[10px] font-mono text-muted w-24 flex-shrink-0 truncate"><RowLink to={uiPaths.clientProject(clientId, project.id)}>{project.project_code}</RowLink></span>
@@ -1118,6 +1121,7 @@ export function ClientProjects() {
                       </div>
                     </div>
                     {project.status && <Badge variant={statusV} className="flex-shrink-0">{project.status}</Badge>}
+                    <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
                     <div className="flex items-center gap-4 text-xs text-muted flex-shrink-0">
                       {project.project_manager && <span>PM: {useUsersStore.getState().getUserDisplayNameByUsername(project.project_manager)}</span>}
                       {project.due_date && (
@@ -1166,7 +1170,7 @@ export function ClientProjects() {
                     const statusV = project.status ? statusToBadge(project.status.toLowerCase()) : 'default'
                     return (
                       <tr key={project.id}
-                        onClick={() => { if (project.status === 'Planning') { toast.error('Planning not approved yet.'); return } navigate(`/clients/${clientId}/projects/${project.id}`) }}
+                        onClick={() => { if (blockedByPlanning(project)) { toast.error('Planning not approved yet.'); return } navigate(`/clients/${clientId}/projects/${project.id}`) }}
                         className={`cursor-pointer hover:bg-surface transition-colors ${i > 0 ? 'border-t border-border' : ''}`}>
                         <td className="px-4 py-3 font-mono text-xs text-muted whitespace-nowrap">{project.project_code ? <RowLink to={uiPaths.clientProject(clientId, project.id)}>{project.project_code}</RowLink> : '—'}</td>
                         <td className="px-4 py-3 font-semibold text-text max-w-xs truncate"><RowLink to={uiPaths.clientProject(clientId, project.id)} title={projectLabel(project)}>{projectLabel(project)}</RowLink></td>

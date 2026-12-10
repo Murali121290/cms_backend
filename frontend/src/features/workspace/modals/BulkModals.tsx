@@ -93,8 +93,9 @@ export function BulkConfirmModal({ action, items, assignee, assigneeLoad, nameOf
   const maxDue = todayKey ? maxDueFor(go, todayKey) : undefined;
   const [due, setDue] = useState(maxDue ?? "");
   const dueBad = showDue && Boolean(due) && Boolean((todayKey && due < todayKey) || (maxDue && due > maxDue));
-  const showQa = action === "assign" && Boolean(assignee) && Boolean(qaPeople);
-  const needQa = showQa && go.some((i) => !i.qa_assignee || i.qa_assignee === assignee);
+  // Direct-move (single-person) stages have no QA step, so no QA person is asked for them.
+  const showQa = action === "assign" && Boolean(assignee) && Boolean(qaPeople) && go.some((i) => !i.direct_move);
+  const needQa = showQa && go.some((i) => !i.direct_move && (!i.qa_assignee || i.qa_assignee === assignee));
   const [qa, setQa] = useState<string | null>(null);
   const qaBad = needQa && !qa;
   const title =

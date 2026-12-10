@@ -43,6 +43,12 @@ from app.routers import file_locks
 app.include_router(file_locks.router, prefix="/api/v2", tags=["File Locks"])  # download-with-lock, editor sessions
 from app.routers import chapter_folders
 app.include_router(chapter_folders.router, prefix="/api/v2", tags=["Chapter Folders"])  # sub-folders inside chapter categories
+from app.routers import file_naming
+app.include_router(file_naming.router, prefix="/api/v2", tags=["File Naming Formats"])
+from app.routers import ma_inputs
+app.include_router(ma_inputs.router, prefix="/api/v2", tags=["MA Inputs"])
+from app.routers import stage_import as stage_import_router
+app.include_router(stage_import_router.router, prefix="/api/v2", tags=["Stage Import"])
 
 
 @app.on_event("startup")
@@ -293,6 +299,13 @@ def init_data():
                 "ALTER TABLE files ADD COLUMN IF NOT EXISTS page_count INTEGER",
                 # Stage owner per client {client_code: username} (alembic 0089)
                 "ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS client_owners JSON NOT NULL DEFAULT '{}'",
+                # Stage TAT rules (alembic 0091)
+                "ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS tat_rule JSON",
+                "ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS client_tat JSON NOT NULL DEFAULT '{}'",
+                "ALTER TABLE chapter_details ADD COLUMN IF NOT EXISTS tat_counts JSON",
+                # Project intake: path + note the PM gave the MA team (alembic 0092)
+                "ALTER TABLE chapter_details ADD COLUMN IF NOT EXISTS input_path TEXT",
+                "ALTER TABLE chapter_details ADD COLUMN IF NOT EXISTS input_note TEXT",
             ]:
                 try:
                     db.execute(text(stmt))
@@ -359,7 +372,10 @@ def init_data():
             {"role_name": "admin", "team": "Admin Team", "description": "Full system access — all modules and settings"},
             {"role_name": "viewer", "team": "General", "description": "Read-only access across all permitted modules"},
             {"role_name": "manager", "team": "General", "description": "General management access"},
-            {"role_name": "copyeditor", "team": "Copyediting Team", "description": "Language and style editing of manuscript content"}
+            {"role_name": "copyeditor", "team": "Copyediting Team", "description": "Language and style editing of manuscript content"},
+            # Estimation Team: create projects without inputs and hand them to the PM.
+            {"role_name": "Estimation Manager", "team": "Estimation Team", "description": "Creates projects and sends them to the PM; edits any Estimation Team project until hand-off"},
+            {"role_name": "Estimation Operator", "team": "Estimation Team", "description": "Creates projects and sends them to the PM; edits own projects until hand-off"},
         ]
         
         for r_data in roles:

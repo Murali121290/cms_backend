@@ -104,7 +104,14 @@ def test_lone_bare_abbreviation_still_fires_ab05(
 ) -> None:
     """A bare abbreviation used once with no definition anywhere in
     the document is the exact case AB05 is designed for — the fix
-    must not silence it."""
+    must not silence it.
+
+    Suggestion shape is the workbook's paired first-use form
+    ``expansion (ABBR)`` (matches ``first_use_form`` in
+    Abbreviation_List and mirrors AB01's output), not a bare
+    expansion — a lone bare use is a missing introduction, so the
+    reviewer needs to see both the expansion and the ABBR together.
+    """
     findings = _collect([(0, sentence)])
     hits = [f for f in findings if f[2] == abbr]
     assert hits, (
@@ -112,7 +119,7 @@ def test_lone_bare_abbreviation_still_fires_ab05(
     )
     (_pi, _rid, orig, sug) = hits[0]
     assert orig == abbr
-    assert sug.lower() == expansion.lower()
+    assert sug.lower() == f"{expansion.lower()} ({abbr.lower()})"
 
 
 # ---------------------------------------------------------------------------
@@ -189,3 +196,124 @@ def test_no_ab05_finding_targets_a_parenthetical_definition_surface() -> None:
     assert bad == [], (
         f"AB05 is still proposing to drop ``(ABBR)``: {bad}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Style-profile country formatting on the AB05 first-use suggestion.
+#
+# The Abbreviation_List workbook stores country initialisms in their bare
+# form (``US Food and Drug Administration``). When the project's active
+# style profile stack includes APA, AB05 must present the suggestion in
+# APA 7's dotted-adjective form (``U.S. Food and Drug Administration``).
+# All other profiles keep the workbook spelling verbatim.
+# ---------------------------------------------------------------------------
+
+
+def _collect_with_profile(
+    paragraphs: list[tuple[int, str]],
+    *,
+    project_profile_keys: list[str],
+) -> list[tuple[int, str, str, str]]:
+    state = ab.build_document_state(paragraphs, audience="general", min_uses=2)
+    out = []
+    for pi, t in paragraphs:
+        for f in ab.analyze_abbreviations(
+            t, para_idx=pi, document_state=state,
+            project_profile_keys=project_profile_keys,
+        ):
+            if f.rule_id == "AB05":
+                out.append((pi, f.rule_id, f.original, f.suggestion))
+    return out
+
+
+def test_ab05_non_apa_profile_keeps_workbook_country_form() -> None:
+    """Non-APA style profiles emit the workbook's bare ``US Food and
+    Drug Administration (FDA)`` first-use form."""
+    sentence = "The approval was granted by the FDA last year."
+    for profile in (["uk"], ["us"], ["ama"], ["chicago"], ["canadian"], []):
+        findings = _collect_with_profile([(0, sentence)], project_profile_keys=profile)
+        fda = [f for f in findings if f[2] == "FDA"]
+        assert fda, f"AB05 missing for profile {profile}: {findings}"
+        assert fda[0][3] == "US Food and Drug Administration (FDA)", (
+            f"profile {profile} produced {fda[0][3]!r}"
+        )
+
+
+def test_ab05_apa_profile_uses_dotted_country_form() -> None:
+    """APA profile rewrites the leading ``US`` to ``U.S.``."""
+    sentence = "The approval was granted by the FDA last year."
+    findings = _collect_with_profile(
+        [(0, sentence)], project_profile_keys=["apa"],
+    )
+    fda = [f for f in findings if f[2] == "FDA"]
+    assert fda, f"AB05 missing under APA profile: {findings}"
+    assert fda[0][3] == "U.S. Food and Drug Administration (FDA)", fda
+
+
+def test_ab05_apa_profile_does_not_touch_usa_or_unrelated_tokens() -> None:
+    """The APA country rewrite is scoped to bare US/UK/UN/EU — longer
+    initialisms (USA, USSR) and lookalikes stay unchanged."""
+    import re
+    from app.processing.language_editing.abbreviations import _apply_apa_country_style
+    cases = [
+        ("US Food and Drug Administration", "U.S. Food and Drug Administration"),
+        ("UK Medicines and Healthcare products Regulatory Agency",
+         "U.K. Medicines and Healthcare products Regulatory Agency"),
+        ("United Nations (UN)", "United Nations (U.N.)"),
+        ("European Union (EU) member", "European Union (E.U.) member"),
+        # Do not touch longer initialisms or already-dotted forms.
+        ("USA Today", "USA Today"),
+        ("USSR era", "USSR era"),
+        ("U.S. Centers for Disease Control", "U.S. Centers for Disease Control"),
+        # Only runs under APA — a no-op for other profiles proven below.
+    ]
+    for original, expected in cases:
+        assert _apply_apa_country_style(original, ["apa"]) == expected, original
+    for original, _expected in cases:
+        assert _apply_apa_country_style(original, ["us"]) == original, original
+        assert _apply_apa_country_style(original, None) == original, original
+    # Case-sensitive: ``us`` the pronoun stays untouched.
+    assert _apply_apa_country_style("Tell us about it.", ["apa"]) == "Tell us about it."
+    # Profile key matching is case-insensitive.
+    assert _apply_apa_country_style("US agency", ["APA"]) == "U.S. agency"
+
+
+# ---------------------------------------------------------------------------
+# AB05 does not conflict with AB01 / AB02 / AB04.
+#
+# When the abbreviation is used enough times to trigger AB01 (first-use
+# introduction), AB05 must stay silent — otherwise both rules would land
+# a finding on the same first abbreviation occurrence.
+# ---------------------------------------------------------------------------
+
+
+def test_ab05_silent_when_ab01_handles_first_use() -> None:
+    """Two uses of FDA → AB01 owns the first-use finding, AB05 silent."""
+    paragraphs = [(0, "The FDA approved it. Later the FDA revised the label.")]
+    state = ab.build_document_state(paragraphs, audience="general", min_uses=2)
+    all_findings = []
+    for pi, t in paragraphs:
+        all_findings.extend(ab.analyze_abbreviations(t, para_idx=pi, document_state=state))
+    rules = {f.rule_id for f in all_findings}
+    assert "AB05" not in rules, [
+        (f.rule_id, f.original, f.suggestion) for f in all_findings
+    ]
+    ab01 = [f for f in all_findings if f.rule_id == "AB01"]
+    assert ab01, "AB01 should fire for a reused abbreviation"
+    assert ab01[0].suggestion == "US Food and Drug Administration (FDA)"
+
+
+def test_ab01_apa_profile_also_applies_country_formatting() -> None:
+    """Consistency check: AB01's first-use pair gets the same APA
+    country-style treatment as AB05."""
+    paragraphs = [(0, "The FDA approved it. Later the FDA revised the label.")]
+    state = ab.build_document_state(paragraphs, audience="general", min_uses=2)
+    findings: list = []
+    for pi, t in paragraphs:
+        findings.extend(ab.analyze_abbreviations(
+            t, para_idx=pi, document_state=state,
+            project_profile_keys=["apa"],
+        ))
+    ab01 = [f for f in findings if f.rule_id == "AB01"]
+    assert ab01, findings
+    assert ab01[0].suggestion == "U.S. Food and Drug Administration (FDA)"

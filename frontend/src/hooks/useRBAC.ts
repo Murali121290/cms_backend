@@ -60,8 +60,14 @@ export function useRBAC() {
     return roles.map(x => x.toLowerCase().replace(/[\s-]/g, '')).includes(target)
   }
 
+  // Estimation Team (Estimation Manager / Operator): creates projects for the PM; never sends to MA or plans.
+  // "Estimation Manager" reads as Manager level, so PM-only actions must check this too.
+  const primaryRole = String(roles[0] ?? (viewer as any)?.designation ?? '').toLowerCase().replace(/[\s-]/g, '')
+  const isEstimation = accessLevel !== 'Admin' && ['estimationmanager', 'estimationoperator'].includes(primaryRole)
+
   return {
     viewer,
+    isEstimation,
     roles,
     accessLevel,
     permissions,

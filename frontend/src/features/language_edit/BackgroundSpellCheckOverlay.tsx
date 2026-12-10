@@ -235,10 +235,19 @@ export function BackgroundSpellCheckOverlay() {
   if (visible.length === 0) return null
 
   const onReview = (job: BackgroundSpellCheckJob) => {
-    if (job.projectId == null || job.chapterId == null) return
+    // Stale localStorage entries (pre-chapter-id persistence) can have
+    // null projectId/chapterId. Fall back to the chapter-detail route
+    // rather than silently doing nothing, which previously left the
+    // user confused ("I clicked Review Findings and nothing happened").
+    if (job.projectId == null) {
+      dismissJob(job.bgToken)
+      return
+    }
     // Mounted beside <RouterProvider> (not inside it), so useNavigate() is not available here:
     // use the registered router navigation bridge to avoid an import cycle with @/routes.
-    const to = uiPaths.languageReview(job.projectId, job.chapterId, job.fileId) + '?tab=typo'
+    const to = job.chapterId != null
+      ? uiPaths.languageReview(job.projectId, job.chapterId, job.fileId) + '?tab=typo'
+      : uiPaths.chapterDetail(job.projectId, 0)
     navigateApp(to)
     dismissJob(job.bgToken)
   }

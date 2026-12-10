@@ -12,6 +12,8 @@ export interface TemplateVariable {
 export const EVENT_TEMPLATE_KEYS = [
   'Planning Approved',
   'Project Created',
+  'Manuscript Analysis Triggered',
+  'Manuscript Analysis Completed',
   'Project Launch',
   'Chapter Batch Planned',
   'Art Batch Planned',
@@ -84,6 +86,8 @@ export interface CustomerConfigResponse {
   is_in_db?: boolean
   stages: Record<string, StageEmailConfig>
   all_system_stages: StageInfo[]
+  /** Workflow stages not configured yet, listed with the default transition mail (stored on Save). */
+  auto_added?: string[]
 }
 
 export interface TestEmailRequest {

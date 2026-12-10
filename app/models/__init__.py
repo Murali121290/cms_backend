@@ -212,7 +212,7 @@ class FileLockSession(Base):
 
 # Import all other domain models to register them in Base.metadata for foreign keys
 from app.domains.projects.models import Project  # noqa: F401
-from app.domains.clients.models import Client  # noqa: F401
+from app.domains.clients.models import Client, FileNamingFormat  # noqa: F401
 from app.domains.workflow.models import (  # noqa: F401
     RolesMaster,
     StageMaster,

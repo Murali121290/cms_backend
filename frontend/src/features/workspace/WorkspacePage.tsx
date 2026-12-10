@@ -111,7 +111,8 @@ export function WorkspacePage() {
     async (item: WorkspaceItem, username: string | null) => {
       if ((item.assignee_name ?? null) === username) return;
       // A first assignment needs a QA person too (and the QA can't become the worker): use the full dialog.
-      if (username && (item.custody_status === "unassigned" || !item.qa_assignee || item.qa_assignee === username)) {
+      // (Direct-move stages have no QA, so the pick is saved straight away.)
+      if (username && !item.direct_move && (item.custody_status === "unassigned" || !item.qa_assignee || item.qa_assignee === username)) {
         setDialog({ kind: "assign", item, worker: username });
         return;
       }
@@ -312,10 +313,10 @@ export function WorkspacePage() {
           <MoveNextModal
             item={dialog.item}
             onClose={close}
-            onConfirm={async () => {
+            onConfirm={async (corrections) => {
               const item = dialog.item;
               close();
-              const r = await actions.moveNext(item, { notify: true });
+              const r = await actions.moveNext(item, { notify: true, ...(corrections != null ? { corrections } : {}) });
               if (r) toast.success(item.next_stage ? `${chapterOf(item)} moved to ${item.next_stage}. The next stage was emailed.` : `${chapterOf(item)} marked complete.`);
             }}
           />

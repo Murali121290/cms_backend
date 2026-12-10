@@ -235,11 +235,50 @@ def _validate_stage_client_owners(db: Session, value: Optional[dict],
     return out
 
 
+def _validate_stage_tat(db: Session, data, fields_set: Optional[set] = None) -> None:
+    """tat_rule / client_tat: each rule cleaned by app.services.tat.normalize_rule (422 on a bad rule);
+    client_tat keys must be existing client codes (stored canonical, like client_owners)."""
+    from app.domains.clients.models import Client
+    from app.domains.workflow.access import client_code_key
+    from app.services import tat
+    if fields_set is None or "tat_rule" in fields_set:
+        try:
+            data.tat_rule = tat.normalize_rule(data.tat_rule)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=f"TAT: {e}")
+    if (fields_set is None or "client_tat" in fields_set) and data.client_tat is not None:
+        canonical = {client_code_key(d): d.strip()
+                     for (d,) in db.query(Client.division).filter(Client.division.isnot(None)).all()}
+        out: dict = {}
+        for code, rule in (data.client_tat or {}).items():
+            real = canonical.get(client_code_key(code))
+            if not real:
+                raise HTTPException(status_code=422, detail=f"Client '{code}' does not exist.")
+            try:
+                clean = tat.normalize_rule(rule)
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=f"TAT for {real}: {e}")
+            if clean:
+                out[real] = clean
+        data.client_tat = out
+
+
+def _sync_stage_legacy_sla(db: Session, stage: StageMaster) -> StageMaster:
+    """Keep sla_level*/pages_level* in step with tat_rule for code that still reads them."""
+    from app.services import tat
+    if stage is not None and stage.tat_rule:
+        tat.sync_legacy_fields(stage, stage.tat_rule)
+        db.commit()
+        db.refresh(stage)
+    return stage
+
+
 @router.post("/stages", response_model=StageMasterResponse, status_code=status.HTTP_201_CREATED)
 def create_stage(data: StageMasterCreate, db: Session = Depends(get_db)):
     _validate_stage_owner_username(db, data.owner_username)
     data.client_owners = _validate_stage_client_owners(db, data.client_owners)
-    return crud.create_stage(db, data)
+    _validate_stage_tat(db, data)
+    return _sync_stage_legacy_sla(db, crud.create_stage(db, data))
 
 
 @router.get("/stages", response_model=List[StageMasterResponse])
@@ -353,7 +392,10 @@ def update_stage(stage_id_or_name: str, data: StageMasterUpdate, db: Session = D
         _validate_stage_owner_username(db, data.owner_username)
     if "client_owners" in data.model_fields_set:
         data.client_owners = _validate_stage_client_owners(db, data.client_owners, stage.client_owners)
-    updated =crud.update_stage(db, stage.id, data)
+    _validate_stage_tat(db, data, data.model_fields_set)
+    updated = crud.update_stage(db, stage.id, data)
+    if "tat_rule" in data.model_fields_set:
+        _sync_stage_legacy_sla(db, updated)
     return updated
 
 
@@ -693,11 +735,13 @@ def _project_pm_contacts(db: Session, project) -> tuple[Optional[str], Optional[
 
 
 def _resolve_event_recipients(configured_to: list, configured_cc: list, stage_owner_emails: list[str],
-                              pm_email: Optional[str], hybrid_pm_email: Optional[str]) -> tuple[list[str], list[str]]:
-    """TO / CC lists of an event email: expands {workflow_stage_owners} / {project_manager_email}, keeps literal
-    addresses, dedupes (TO wins), and always CCs the PM + hybrid PM."""
+                              pm_email: Optional[str], hybrid_pm_email: Optional[str],
+                              ma_owner_emails: Optional[list[str]] = None) -> tuple[list[str], list[str]]:
+    """TO / CC lists of an event email: expands {workflow_stage_owners} / {project_manager_email} /
+    {ma_stage_owners}, keeps literal addresses, dedupes (TO wins), and always CCs the PM + hybrid PM."""
     final_to: list[str] = []
     seen: set[str] = set()
+    ma_emails = ma_owner_emails or []
 
     def _add(target: list[str], em: Optional[str]) -> None:
         if em and "@" in em and "{" not in em and em.strip().lower() not in seen:
@@ -708,6 +752,9 @@ def _resolve_event_recipients(configured_to: list, configured_cc: list, stage_ow
     for item in configured_to:
         if item == "{workflow_stage_owners}":
             for em in stage_owner_emails:
+                _add(final_to, em)
+        elif item == "{ma_stage_owners}":
+            for em in ma_emails:
                 _add(final_to, em)
         elif item == "{project_manager_email}":
             for em in pm_emails:
@@ -722,11 +769,50 @@ def _resolve_event_recipients(configured_to: list, configured_cc: list, stage_ow
         elif item == "{workflow_stage_owners}":
             for em in stage_owner_emails:
                 _add(final_cc, em)
+        elif item == "{ma_stage_owners}":
+            for em in ma_emails:
+                _add(final_cc, em)
         else:
             _add(final_cc, item)
     for em in pm_emails:
         _add(final_cc, em)
     return final_to, final_cc
+
+
+def _ma_stage_contacts(db: Session, project) -> tuple[list[str], str]:
+    """Return ([owner_email, group_email], owner_display_name) for the Manuscript Analysis stage."""
+    from app.domains.workflow.models import StageMaster
+    from app.domains.workflow import stage_service
+
+    ma_stage = (
+        db.query(StageMaster)
+        .filter(StageMaster.stage_name == "Manuscript Analysis", StageMaster.active_status == True)  # noqa: E712
+        .first()
+    )
+    owner_user = stage_service.stage_owner_user(
+        db,
+        ma_stage or "Manuscript Analysis",
+        project_code=getattr(project, "project_code", None) or getattr(project, "code", None),
+        client=getattr(project, "division_code", None),
+    )
+    emails: list[str] = []
+    seen: set[str] = set()
+    if owner_user and getattr(owner_user, "email", None):
+        em = owner_user.email.strip()
+        if "@" in em and em.lower() not in seen:
+            seen.add(em.lower())
+            emails.append(em)
+    if ma_stage and getattr(ma_stage, "group_email", None):
+        for part in str(ma_stage.group_email).replace(";", ",").split(","):
+            em = part.strip()
+            if "@" in em and em.lower() not in seen:
+                seen.add(em.lower())
+                emails.append(em)
+    owner_name = "Manuscript Analysis Team"
+    if owner_user:
+        full = f"{getattr(owner_user, 'first_name', '') or ''} {getattr(owner_user, 'last_name', '') or ''}".strip()
+        owner_name = full or owner_user.username
+    return emails, owner_name
 
 
 def _fmt_email_date(dt, default: Optional[str] = None):
@@ -746,61 +832,167 @@ def _fmt_composition(comp: Optional[str]) -> Optional[str]:
     return comp_map.get(comp_clean.lower(), comp_clean)
 
 
-def _build_project_info_tables(project, pm_name: Optional[str], extra_fields: Optional[list] = None) -> tuple[str, str]:
-    """(html, text) Project Information table used by the planning-approved and project-created emails.
-    Empty fields are left out."""
+_ORDINAL_WORDS = {
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8,
+    "ninth": 9, "tenth": 10, "eleventh": 11, "twelfth": 12, "thirteenth": 13, "fourteenth": 14, "fifteenth": 15,
+}
+
+
+def _client_short(company: Optional[str], division: Optional[str] = None) -> str:
+    """Short client label for email titles: initials of the company name (Wolters Kluwer Health -> WKH),
+    else the division code without trailing digits (KLUPA02 -> KLUPA)."""
+    import re
+    words = re.findall(r"[A-Za-z0-9]+", company or "")
+    skip = {"of", "and", "the", "for", "&"}
+    initials = "".join(w[0].upper() for w in words if w.lower() not in skip)
+    if len(initials) >= 2:
+        return initials
+    if words and len(words) == 1:
+        return words[0]
+    div = re.sub(r"[\s\d]+$", "", (division or "").strip())
+    return div or (company or "").strip()
+
+
+def _edition_short(edition) -> str:
+    """'5th Edition' -> '5e', '3' -> '3e', 'Fifth' -> '5e'. First edition / empty -> ''. Unparsed -> as stored."""
+    import re
+    s = str(edition or "").strip()
+    if not s or s in ("—", "-"):
+        return ""
+    m = re.match(r"^\s*(\d+)", s)
+    n = int(m.group(1)) if m else None
+    if n is None:
+        first = re.findall(r"[a-z]+", s.lower())
+        n = _ORDINAL_WORDS.get(first[0]) if first else None
+    if n is None:
+        return s
+    return "" if n <= 1 else f"{n}e"
+
+
+def _title_line(code: str, title: Optional[str], edition=None) -> str:
+    """'{code}: {title}, {5e}' -- the title is left out when empty or the same as the code."""
+    norm = lambda v: "".join(str(v or "").split()).lower()
+    t = (title or "").strip()
+    import re
+    line = code if (not t or norm(t) == norm(code)) else f"{code}: {t}"
+    ed = _edition_short(edition)
+    if ed and re.fullmatch(r"\d+e", ed):
+        n = ed[:-1]
+        # The title already names the edition ("..., 11e", "11th Edition"): don't add it twice.
+        if re.search(rf"\b{n}e\b|\b{n}(st|nd|rd|th)\s+ed(ition)?\b|\bedition\s+{n}\b", t, re.I):
+            ed = ""
+    return f"{line}, {ed}" if ed else line
+
+
+_PROJECT_TYPE_LABELS = {"TX": "Text-TX", "FB": "Full Book-FB", "ANC": "Ancillary content - ANC", "PPT": "PPT", "ART": "ART"}
+
+
+def _build_project_info_tables(project, pm_name: Optional[str], extra_fields: Optional[list] = None,
+                               skip_keys: Optional[set] = None) -> tuple[str, str]:
+    """(html, text) project table for the project emails. Mirrors the project's "Project Details" view
+    (ProjectInfoModal.tsx): same sections, labels, order and formatting. Empty fields are left out, and so are
+    `skip_keys` (values already shown elsewhere in the email, e.g. code / title / edition in the launch header)."""
     import html
-    from app.domains.chapters.service import count_book_chapters
+    from sqlalchemy import or_
+    from sqlalchemy.orm import object_session
+    from app.domains.chapters.service import count_book_chapters, is_countable_chapter
+    from app.domains.workflow.models import ChapterInfo
 
-    proj_fields_raw = [
-        ("project_title", "Project Title", project.project_title),
-        ("category", "Category", project.category),
-        ("priority", "Priority", project.priority),
-        ("copyediting_level", "Copyediting Level", project.copyediting_level),
-        ("composition", "Composition", _fmt_composition(project.composition)),
-        ("due_date", "Due Date", _fmt_email_date(project.due_date, default=None)),
-        ("project_manager", "Project Manager", pm_name or project.project_manager),
-        ("edition", "Edition", project.edition),
-        ("color", "Color", project.color),
-        ("trim_size", "Trim Size", project.trim_size),
-        ("copyright_year", "Copyright Year", project.copyright_year),
-        ("manuscript_pages", "Manuscript Pages", project.manuscript_pages),
-        ("estimated_pages", "Estimated Pages", project.estimated_pages),
-        ("chapter_count", "Chapter Count", count_book_chapters(project.chapters) if project.chapters else project.chapter_count),
-        ("isbn_no", "ISBN No", project.isbn_no),
-        ("billing_type", "Billing Type", project.billing_type),
-        ("alt_text", "Alt Text", project.alt_text),
-        ("accessibility", "Accessibility", project.accessibility),
-        ("project_type", "Project Type", project.project_type),
+    db = object_session(project)
+
+    def _person(ident):
+        if not ident:
+            return None
+        u = db.query(User).filter(or_(User.username == ident, User.email == ident)).first() if db is not None else None
+        name = f"{u.first_name or ''} {u.last_name or ''}".strip() if u is not None else ""
+        return name or ident
+
+    def _cap(v):
+        s = str(v or "").strip()
+        return s[:1].upper() + s[1:] if s else None
+
+    # Pages as on the Project Details view: chapter sums when chapters have them, else the project values.
+    ms_pages, words, n_chapters = project.manuscript_pages, 0, None
+    if db is not None:
+        chs = [c for c in db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all()
+               if is_countable_chapter(c.chapters)]
+        if chs:
+            n_chapters = len(chs)
+            if any(c.manuscript_pages for c in chs):
+                ms_pages = sum(int(c.manuscript_pages or 0) for c in chs)
+            words = sum(int(c.word_count or 0) for c in chs)
+    if n_chapters is None:
+        n_chapters = count_book_chapters(project.chapters) if project.chapters else project.chapter_count
+
+    sections = [
+        ("Project Information", [
+            ("project_code", "Project Code", project.project_code),
+            ("project_title", "Project Title", project.project_title),
+            ("client_name", "Customer Name", project.client_name),
+            ("division_code", "Division Code", project.division_code),
+            ("customer_contact", "Customer Contact", project.customer_contact),
+            ("category", "Category", project.category),
+            ("project_type", "Project Type", _PROJECT_TYPE_LABELS.get(project.project_type or "", project.project_type)),
+            ("workflow", "Workflow", project.workflow_name),
+            ("project_manager", "Project Manager", pm_name or _person(project.project_manager)),
+            ("hybrid_project_manager", "Hybrid Project Manager", _person(getattr(project, "hybrid_project_manager", None))),
+            ("sales_person", "Sales Person", _person(project.sales_person)),
+            ("billing_location", "Billing Location", project.billing_location),
+            ("billing_type", "Billing Type", _cap(project.billing_type)),
+            ("alt_text", "Alt Text", _cap(project.alt_text)),
+            ("accessibility", "Accessibility", _cap(project.accessibility)),
+            ("isbn_no", "ISBN No", project.isbn_no),
+            *(extra_fields or []),
+        ]),
+        ("Publication Details", [
+            ("composition", "Composition", project.composition),
+            ("edition", "Edition", project.edition),
+            ("color", "Color", project.color),
+            ("trim_size", "Trim Size", project.trim_size),
+            ("copyright_year", "Copyright Year", project.copyright_year),
+            ("actual_pages", "Actual Pages", project.actual_pages or None),
+            ("due_date", "Due Date", _fmt_email_date(project.due_date, default=None)),
+            ("manuscript_pages", "Manuscript Pages", ms_pages),
+            ("ce_pages", "CE Pages", (words // 250) or None),
+            ("estimated_pages", "Estimated Pages", project.estimated_pages),
+            ("chapter_count", "Chapter Count", n_chapters or None),
+        ]),
     ]
-    proj_fields_raw.extend(extra_fields or [])
 
-    proj_fields = []
-    for key, label, val in proj_fields_raw:
-        if val is not None and str(val).strip() != "" and str(val).strip() != "—":
-            proj_fields.append((key, label, str(val).strip()))
-
-    proj_html_rows = "".join(
-        f"""<tr>
-                <td style="padding: 7px 12px; font-weight: 600; color: #4b5563; background-color: #f9fafb; border: 1px solid #e5e7eb; width: 30%; font-size: 13px;">{html.escape(label)}</td>
-                <td style="padding: 7px 12px; color: #111827; border: 1px solid #e5e7eb; font-size: 13px;">{html.escape(val)}</td>
-            </tr>"""
-        for _, label, val in proj_fields
-    )
-    proj_info_html = f"""<table style="width: 100%; border-collapse: collapse; margin: 12px 0 20px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">{proj_html_rows}</table>"""
-    proj_info_text = "\n".join(f"{label:22}: {val}" for _, label, val in proj_fields)
+    td_l = ("padding: 7px 12px; font-weight: 600; color: #4b5563; background-color: #f9fafb; border: 1px solid #e5e7eb; "
+            "width: 30%; font-size: 13px;")
+    td_v = "padding: 7px 12px; color: #111827; border: 1px solid #e5e7eb; font-size: 13px;"
+    td_h = ("padding: 8px 12px; font-weight: 700; color: #2f6f7e; background-color: #eef6f7; border: 1px solid #e5e7eb; "
+            "font-size: 12px; text-transform: uppercase; letter-spacing: .04em;")
+    html_rows, text_parts = [], []
+    for title, fields in sections:
+        rows = [(label, str(val).strip()) for key, label, val in fields
+                if not (skip_keys and key in skip_keys)
+                and val is not None and str(val).strip() not in ("", "—")]
+        if not rows:
+            continue
+        # The email's own "Project information" heading already names the first section.
+        first = not html_rows
+        if not first:
+            html_rows.append(f'<tr><td colspan="2" style="{td_h}">{html.escape(title)}</td></tr>')
+        html_rows.extend(f'<tr><td style="{td_l}">{html.escape(label)}</td><td style="{td_v}">{html.escape(val)}</td></tr>'
+                         for label, val in rows)
+        text_parts.append(("" if first else f"[{title}]\n") + "\n".join(f"{label:22}: {val}" for label, val in rows))
+    proj_info_html = ('<table style="width: 100%; border-collapse: collapse; margin: 12px 0 20px 0; font-family: '
+                      "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;\">"
+                      + "".join(html_rows) + "</table>")
+    proj_info_text = "\n\n".join(text_parts)
     return proj_info_html, proj_info_text
 
 
 def _wrap_event_html(title: str, project_code: str, client_name: str, body_html_content: str, *,
                      color: Optional[str] = None, kicker: Optional[str] = None,
                      template_name: Optional[str] = None) -> str:
-    """Event email page. With `color`: a coloured header (kicker + title) per plan email kind and a footer naming
-    the Transition Notifications template."""
+    """Event email page. With `color`: a coloured header showing the email's subject line (callers pass the
+    subject as `title`). No footer: the template body already ends with the "automated mail" note. `kicker` and
+    `template_name` are accepted for older callers and not shown (the subject already says it)."""
     import html
     if color:
-        tpl_note = (f' · Template "{html.escape(template_name)}", editable in Settings › Transition Notifications'
-                    if template_name else "")
         return f"""
         <!DOCTYPE html>
         <html>
@@ -808,14 +1000,9 @@ def _wrap_event_html(title: str, project_code: str, client_name: str, body_html_
         <body style="margin: 0; padding: 20px; background-color: #eef1f4; font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; line-height: 1.5; font-size: 13px;">
             <div style="max-width: 760px; margin: 0 auto; background: #ffffff; border: 1px solid #e4e7eb; border-radius: 10px; overflow: hidden;">
                 <div style="padding: 16px 20px; color: #ffffff; background: {html.escape(color)};">
-                    <div style="font-size: 12px; opacity: .85;">{html.escape(kicker or '')}</div>
-                    <div style="margin: 2px 0 0; font-size: 19px; font-weight: 700;">{html.escape(title)}</div>
-                    <div style="font-size: 12px; opacity: .85;">Project Code: <strong>{html.escape(project_code or '')}</strong> | Client: <strong>{html.escape(client_name or '')}</strong></div>
+                    <div style="font-size: 19px; font-weight: 700;">{html.escape(title)}</div>
                 </div>
                 <div style="padding: 18px 20px;">{body_html_content}</div>
-                <div style="font-size: 11.5px; color: #6b7280; border-top: 1px solid #e5e7eb; padding: 10px 20px; background: #fafafa;">
-                    Sent by S4C Ninja Inkflow{tpl_note}. This is an automated notification; please do not reply directly to this email.
-                </div>
             </div>
         </body>
         </html>
@@ -836,9 +1023,6 @@ def _wrap_event_html(title: str, project_code: str, client_name: str, body_html_
                     <p style="margin: 4px 0 0 0; color: #6b7280; font-size: 13px;">Project Code: <strong>{html.escape(project_code or '')}</strong> | Client: <strong>{html.escape(client_name or '')}</strong></p>
                 </div>
                 <div>{body_html_content}</div>
-                <div style="margin-top: 28px; padding-top: 14px; border-top: 1px solid #e5e7eb; font-size: 11px; color: #9ca3af; text-align: center;">
-                    This is an automated notification from S4C Ninja Inkflow CMS. Please do not reply directly to this email.
-                </div>
             </div>
         </body>
         </html>
@@ -878,11 +1062,17 @@ def send_project_created_email(project_id: int, dry_run: bool = False):
         final_to, final_cc = _resolve_event_recipients(
             tpl.get("to") or ["{workflow_stage_owners}"], tpl.get("cc") or ["{project_manager_email}"],
             owner_emails, pm_email, hybrid_pm_email)
+        from app.services import project_intake
+        if not final_to and pm_email and project_intake.ms_state(project) == project_intake.AWAITING_PM:
+            # Created without inputs (no workflow, so no stage owners yet): the PM is the one who acts next.
+            final_to = [pm_email]
+            final_cc = [e for e in (final_cc or []) if e != pm_email]
         if not final_to:
             logger.warning("[send_project_created_email] No recipients resolved for project %s.", project.project_code)
             return None
 
-        proj_info_html, proj_info_text = _build_project_info_tables(project, pm_name)
+        # The page header already shows the project code and client.
+        proj_info_html, proj_info_text = _build_project_info_tables(project, pm_name, skip_keys={"project_code", "client_name"})
         replacements = {
             "{client_name}": client_name or "",
             "{customer_name}": client_name or "",
@@ -943,6 +1133,325 @@ def queue_project_created_email(background_tasks: Optional[BackgroundTasks], pro
     except Exception as e:  # pragma: no cover - never block project creation on mail
         import logging
         logging.getLogger(__name__).warning("Could not queue project-created email for %s: %s", project_id, e)
+
+
+def send_ma_triggered_email(
+    project_id: int,
+    *,
+    batch_no: int = 1,
+    file_count: int = 0,
+    ma_due: Optional[str] = None,
+    triggered_by: Optional[str] = None,
+    dry_run: bool = False,
+    db: Optional[Session] = None,
+) -> Optional[dict]:
+    """Send 'Manuscript Analysis Triggered' email when PM creates a project or uploads a batch with MA first."""
+    import logging
+    import app.database as _app_db
+    from app.domains.projects.models import Project
+    from app.domains.clients.models import Client
+    from app.domains.notifications.email_service import send_email
+    from app.domains.workflow.transition_settings_api import (
+        MA_TRIGGERED_KEY,
+        PLAN_EVENT_DEFAULT_ENTRIES,
+        _get_raw_config_for_client,
+    )
+
+    logger = logging.getLogger(__name__)
+    owns_session = db is None
+    if db is None:
+        db = _app_db.SessionLocal()
+    try:
+        project = db.query(Project).filter(Project.id == project_id).first()
+        if not project:
+            return None
+        code = getattr(project, "project_code", None) or getattr(project, "code", "")
+        client_div = getattr(project, "division_code", None) or "default"
+        client_obj = db.query(Client).filter(Client.id == project.client_id).first() if getattr(project, "client_id", None) else None
+        client_name = getattr(project, "client_name", None) or (client_obj.company if client_obj else client_div)
+        wf_name = getattr(project, "workflow_name", None) or ""
+
+        cfg, _, _ = _get_raw_config_for_client(db, client_div, workflow_name=wf_name)
+        entry = cfg.get(MA_TRIGGERED_KEY) if isinstance(cfg, dict) else None
+        if not isinstance(entry, dict):
+            entry = dict(PLAN_EVENT_DEFAULT_ENTRIES[MA_TRIGGERED_KEY])
+        if entry.get("enabled", True) is False:
+            return None
+
+        ma_emails, ma_owner_name = _ma_stage_contacts(db, project)
+        pm_email, pm_name, hybrid_pm_email = _project_pm_contacts(db, project)
+        final_to, final_cc = _resolve_event_recipients(
+            entry.get("to") or ["{ma_stage_owners}"],
+            entry.get("cc") or ["{project_manager_email}"],
+            [],
+            pm_email,
+            hybrid_pm_email,
+            ma_owner_emails=ma_emails,
+        )
+        if not final_to:
+            logger.warning("[send_ma_triggered_email] No MA recipient emails resolved for %s.", code)
+            return None
+
+        batch_folder = f"batch{max(1, int(batch_no or 1))}"
+        fd = getattr(project, "file_details", None) or {}
+        ma_meta = fd.get("ma_first") if isinstance(fd, dict) else {}
+        if not ma_due and isinstance(ma_meta, dict):
+            batches = ma_meta.get("batches") if isinstance(ma_meta.get("batches"), dict) else {}
+            b_entry = batches.get(str(batch_no)) if isinstance(batches, dict) else None
+            ma_due = (b_entry or {}).get("due") if isinstance(b_entry, dict) else ma_meta.get("due")
+
+        effective_batch = max(1, int(batch_no or 1))
+        batch_name = stage_service.batch_display(effective_batch)
+        # Path + note the PM gave for this batch (the "Give path" option: the folder starts empty).
+        _batches = ma_meta.get("batches") if isinstance(ma_meta, dict) and isinstance(ma_meta.get("batches"), dict) else {}
+        _b = _batches.get(str(effective_batch)) if isinstance(_batches.get(str(effective_batch)), dict) else {}
+        source_path = (_b.get("source_path") or "").strip()
+        pm_note = (_b.get("note") or "").strip()
+        if source_path and not file_count:
+            summary_line = (f"{batch_name}: the manuscript is at the path below. Copy the files into "
+                            f"Project Input/{batch_folder}/ (empty for now), then analyse and create the chapters.")
+        else:
+            summary_line = (
+                f"{batch_name} uploaded to Project Input/{batch_folder}/ with {file_count} file(s)."
+                if effective_batch > 1
+                else f"Project created with {file_count} input file(s) in Project Input/{batch_folder}/."
+            )
+        inline = {
+            "{client_name}": client_name or "",
+            "{project_code}": code or "",
+            "{project_title}": getattr(project, "project_title", None) or code or "",
+            "{batch_folder}": batch_folder,
+            "{batch_no}": str(stage_service.batch_display_no(effective_batch)),
+            "{batch_name}": batch_name,
+            "{ma_due_date}": _fmt_email_date(ma_due, default="As per SLA") or "As per SLA",
+            "{ma_owner}": ma_owner_name,
+            "{file_count}": str(file_count),
+            "{pm_name}": triggered_by or pm_name or "Project Manager",
+            "{summary_line}": summary_line,
+        }
+        subj = entry.get("subject") or PLAN_EVENT_DEFAULT_ENTRIES[MA_TRIGGERED_KEY]["subject"]
+        for k, v in inline.items():
+            subj = subj.replace(k, str(v))
+        raw_body = entry.get("body") or PLAN_EVENT_DEFAULT_ENTRIES[MA_TRIGGERED_KEY]["body"]
+        detail_rows = [
+            ("Folder", f"Project Input/{batch_folder}/"),
+            ("Stage", "Manuscript Analysis"),
+            ("Due Date", inline["{ma_due_date}"]),
+            ("Files Uploaded", str(file_count)),
+            ("Triggered by (PM)", inline["{pm_name}"]),
+        ]
+        if source_path:
+            detail_rows.insert(1, ("Input path", source_path))
+        if pm_note:
+            detail_rows.append(("Note from PM", pm_note))
+        body_text, body_html = _render_event_body(
+            raw_body, inline, {"{ma_details_table}": _details_table(detail_rows)}
+        )
+        html_body = _wrap_event_html(
+            subj,  # the heading repeats the subject line
+            code,
+            client_name or "",
+            body_html,
+            color="#2f6f7e",
+            kicker=(
+                f"{batch_name} · Manuscript Analysis"
+                if effective_batch > 1
+                else "Project launch · Manuscript Analysis"
+            ),
+            template_name=MA_TRIGGERED_KEY,
+        )
+        res = {"to": final_to, "cc": final_cc, "subject": subj, "body_text": body_text, "html_body": html_body}
+        if dry_run:
+            return res
+        send_email(
+            to_email=", ".join(final_to),
+            subject=subj,
+            text_body=body_text,
+            html_body=html_body,
+            cc_emails=final_cc or None,
+        )
+        return res
+    except Exception as exc:
+        logger.error("[send_ma_triggered_email] Failed for project id %s: %s", project_id, exc, exc_info=True)
+        return None
+    finally:
+        if owns_session and db is not None:
+            db.close()
+
+
+def queue_ma_triggered_email(
+    background_tasks: Optional[BackgroundTasks],
+    project_id: Optional[int],
+    *,
+    batch_no: int = 1,
+    file_count: int = 0,
+    ma_due: Optional[str] = None,
+    triggered_by: Optional[str] = None,
+) -> None:
+    """Queue 'Manuscript Analysis Triggered' email after the HTTP response."""
+    if not project_id:
+        return
+    try:
+        if background_tasks is not None:
+            background_tasks.add_task(
+                send_ma_triggered_email,
+                project_id,
+                batch_no=batch_no,
+                file_count=file_count,
+                ma_due=ma_due,
+                triggered_by=triggered_by,
+            )
+        else:
+            import threading
+            threading.Thread(
+                target=send_ma_triggered_email,
+                args=(project_id,),
+                kwargs={"batch_no": batch_no, "file_count": file_count, "ma_due": ma_due, "triggered_by": triggered_by},
+                daemon=True,
+            ).start()
+    except Exception as exc:  # pragma: no cover
+        import logging
+        logging.getLogger(__name__).warning("Could not queue MA triggered email for %s: %s", project_id, exc)
+
+
+def send_ma_completed_email(
+    db: Session,
+    project,
+    *,
+    batch_no: Optional[int] = None,
+    summary_line: str = "",
+    actor: Optional[str] = None,
+) -> Optional[dict]:
+    """Directly send the 'Manuscript Analysis Completed' email to the PM (TO {project_manager_email})."""
+    import html
+    import logging
+    from app.domains.clients.models import Client
+    from app.domains.notifications.email_service import send_email
+    from app.domains.workflow.models import ChapterInfo
+    from app.domains.workflow import stage_service as _ss
+    from app.domains.workflow.transition_settings_api import (
+        MA_COMPLETED_KEY,
+        PLAN_EVENT_DEFAULT_ENTRIES,
+        _get_raw_config_for_client,
+    )
+
+    logger = logging.getLogger(__name__)
+    code = getattr(project, "project_code", None) or getattr(project, "code", "")
+    client_div = getattr(project, "division_code", None) or "default"
+    client_obj = db.query(Client).filter(Client.id == project.client_id).first() if getattr(project, "client_id", None) else None
+    client_name = getattr(project, "client_name", None) or (client_obj.company if client_obj else client_div)
+    wf_name = getattr(project, "workflow_name", None) or ""
+
+    cfg, _, _ = _get_raw_config_for_client(db, client_div, workflow_name=wf_name)
+    entry = cfg.get(MA_COMPLETED_KEY) if isinstance(cfg, dict) else None
+    if not isinstance(entry, dict):
+        entry = dict(PLAN_EVENT_DEFAULT_ENTRIES[MA_COMPLETED_KEY])
+    if entry.get("enabled", True) is False:
+        return None
+
+    ma_emails, _ = _ma_stage_contacts(db, project)
+    pm_email, pm_name, hybrid_pm_email = _project_pm_contacts(db, project)
+    to_tpl = entry.get("to") or ["{project_manager_email}"]
+    # Always CC the Manuscript Analysis stage owner (+ the stage's group email) so they see it reached the PM,
+    # whatever CC the saved template has. Here "the stage" is Manuscript Analysis, so the generic stage-owner
+    # placeholders resolve to the MA owner too.
+    cc_tpl = [
+        "{ma_stage_owners}" if c in ("{stage_owner_emails}", "{workflow_stage_owners}") else c
+        for c in (entry.get("cc") or [])
+    ] + ["{ma_stage_owners}"]
+    final_to, final_cc = _resolve_event_recipients(
+        to_tpl, cc_tpl, ma_emails, pm_email, hybrid_pm_email, ma_owner_emails=ma_emails
+    )
+    if not final_to:
+        logger.warning("[send_ma_completed_email] No PM email resolved for %s.", code)
+        return None
+
+    effective_batch = int(batch_no) if (batch_no and int(batch_no) >= 1) else 1
+    batch_folder = f"batch{effective_batch}"
+    batch_name = _ss.batch_display(effective_batch)
+    batch_label = f"{batch_name} ready for planning - " if effective_batch > 1 else ""
+    if not summary_line:
+        summary_line = (
+            f"{batch_name} chapters are ready for planning."
+            if effective_batch > 1
+            else f"Chapters have been created from Project Input/{batch_folder}/ (source copies kept) and are awaiting planning."
+        )
+
+    all_chs = [
+        c for c in db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
+        if _ss.chapter_track(c.chapters) != "intake"
+    ]
+    all_chs.sort(key=lambda c: _ss.chapter_sort_key(c.chapters))
+    if all_chs:
+        rows_html = "".join(
+            f'<tr><td style="{_TD}">{html.escape(c.chapters)}</td>'
+            f'<td style="{_TD}">{html.escape(_ss.chapter_track(c.chapters).title())}</td>'
+            f'<td style="{_TD}">{c.manuscript_pages or 0}</td>'
+            f'<td style="{_TD}">Copy kept in Project Input/{html.escape(batch_folder)}/</td></tr>'
+            for c in all_chs
+        )
+        tbl_html = (
+            '<table style="width:100%;border-collapse:collapse;margin:8px 0;">'
+            f'<tr><th style="{_TH}">Chapter</th><th style="{_TH}">Track</th><th style="{_TH}">Pages</th><th style="{_TH}">Input Folder</th></tr>'
+            f"{rows_html}</table>"
+        )
+        tbl_text = "\n".join(f"- {c.chapters} ({_ss.chapter_track(c.chapters)}, {c.manuscript_pages or 0} pp)" for c in all_chs)
+    else:
+        tbl_html = ""
+        tbl_text = ""
+
+    inline = {
+        "{client_name}": client_name or "",
+        "{project_code}": code or "",
+        "{project_title}": getattr(project, "project_title", None) or code or "",
+        "{pm_name}": pm_name or "Project Manager",
+        "{batch_folder}": batch_folder,
+        "{batch_label}": batch_label,
+        "{batch_name}": batch_name,
+        "{summary_line}": summary_line,
+        "{actor}": actor or "MA Team",
+    }
+    subj = entry.get("subject") or "{client_name} - {project_code} : {batch_label}Manuscript Analysis Completed"
+    for k, v in inline.items():
+        subj = subj.replace(k, str(v))
+    raw_body = entry.get("body") or PLAN_EVENT_DEFAULT_ENTRIES[MA_COMPLETED_KEY]["body"]
+    from datetime import datetime as _dt
+    detail_rows = [
+        ("Folder", f"Project Input/{batch_folder}/"),
+        ("Stage", "Manuscript Analysis"),
+        ("Status", "Completed · ready for planning"),
+        ("Chapters Created", str(len(all_chs))),
+        ("Completed by", inline["{actor}"]),
+        ("Completed on", _fmt_email_date(_dt.now()) or ""),
+    ]
+    body_text, body_html = _render_event_body(
+        raw_body, inline, {
+            "{created_chapters_table}": (tbl_html, tbl_text),
+            "{ma_details_table}": _details_table(detail_rows),
+        }
+    )
+    html_body = _wrap_event_html(
+        subj,  # the heading repeats the subject line
+        code,
+        client_name or "",
+        body_html,
+        color="#065f46",
+        kicker=(
+            f"{batch_name} · Ready for Planning"
+            if effective_batch > 1
+            else "Project launch · Ready for Planning"
+        ),
+        template_name=MA_COMPLETED_KEY,
+    )
+
+    send_email(
+        to_email=", ".join(final_to),
+        subject=subj,
+        text_body=body_text,
+        html_body=html_body,
+        cc_emails=final_cc or None,
+    )
+    return {"to": final_to, "cc": final_cc, "subject": subj}
 
 
 # ── plan emails: Project launch · New chapter batch · New Art batch · Plan updated ─────────────────────────
@@ -1014,6 +1523,27 @@ def plan_track_workflow(db: Session, project, track: str, main_wf: Optional[str]
     return None
 
 
+PLAN_TRACKS = ("manuscript", "art", "design")
+
+
+def _all_track_owner_emails(db: Session, project, main_wf: Optional[str], project_code: str) -> list[str]:
+    """{workflow_stage_owners} for the launch / plan-updated mail: owners + group emails of every stage of the
+    Manuscript, Art and Design workflows, in that order, each address once. A track without a workflow is skipped."""
+    out: list[str] = []
+    seen: set[str] = set()
+    done_wfs: set[str] = set()
+    for track in PLAN_TRACKS:
+        wf = plan_track_workflow(db, project, track, main_wf)
+        if not wf or wf in done_wfs:
+            continue
+        done_wfs.add(wf)
+        for em in _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, wf), project_code):
+            if em.lower() not in seen:
+                seen.add(em.lower())
+                out.append(em)
+    return out
+
+
 def _html_table(headers: Optional[list], rows: list, row_bg: Optional[list] = None) -> str:
     """rows: lists of already-escaped HTML cells."""
     head = ""
@@ -1026,6 +1556,20 @@ def _html_table(headers: Optional[list], rows: list, row_bg: Optional[list] = No
         body.append("<tr>" + "".join(f'<td style="{td}">{c}</td>' for c in r) + "</tr>")
     return ('<table style="width:100%;border-collapse:collapse;margin:4px 0 12px 0;font-family:-apple-system,'
             'BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">' + head + "".join(body) + "</table>")
+
+
+def _details_table(rows: list[tuple[str, str]]) -> tuple[str, str]:
+    """(html, text) of a two-column label / value table — the {ma_details_table} block of the MA emails."""
+    import html as _h
+    html_tbl = (
+        '<table style="border-collapse:collapse;margin:4px 0 12px 0;min-width:360px;">'
+        + "".join(
+            f'<tr><th style="{_TH}width:160px;">{_h.escape(k)}</th><td style="{_TD}">{_h.escape(str(v))}</td></tr>'
+            for k, v in rows
+        )
+        + "</table>"
+    )
+    return html_tbl, "\n".join(f"{k}: {v}" for k, v in rows)
 
 
 def _text_table(headers: list, rows: list) -> str:
@@ -1162,8 +1706,11 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                 logger.warning("[send_plan_email] %s has no Art workflow; Art batch mail skipped.", code)
                 return None
         else:
-            rcpt_wf = main_wf
-        owner_emails = _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, rcpt_wf), code)
+            rcpt_wf = None
+        if kind in ("chapter_batch", "art_batch"):
+            owner_emails = _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, rcpt_wf), code)
+        else:  # launch / plan_updated: every track's workflow (Manuscript, Art, Design)
+            owner_emails = _all_track_owner_emails(db, project, main_wf, code)
         pm_email, pm_name, hybrid_pm_email = _project_pm_contacts(db, project)
         final_to, final_cc = _resolve_event_recipients(
             tpl.get("to") or ["{workflow_stage_owners}"], tpl.get("cc") or ["{project_manager_email}"],
@@ -1261,7 +1808,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             h_rows, t_rows, bgs = [], [], []
             for b in of_kind:
                 is_this = this_batch is not None and int(b.get("no") or 0) == int(this_batch.get("no") or 0)
-                name = f"{word} {b.get('no')}"
+                name = stage_service.batch_name(project, kind_, b.get("no"), word)
                 added = _fmt_email_date(_iso_to_dt(b.get("created_at")), "—")
                 rng = _chapter_range(b.get("chapters") or [])
                 h_rows.append([f"<b>{html.escape(name)}</b> (this batch)" if is_this else html.escape(name),
@@ -1273,16 +1820,21 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
 
         # project line (+ reason when given)
         pm_display = pm_name or project.project_manager or "—"
-        line_h = (f'<p style="margin:0 0 6px"><b>{html.escape(code)}</b> · {html.escape(project.project_title or "")}<br>'
+        client_short = _client_short(client_obj.company if client_obj else client_name, client_div)
+        title_line = _title_line(code, project.project_title, project.edition)
+        line_h = (f'<p style="margin:0 0 6px"><b>{html.escape(title_line)}</b><br>'
                   f'<span style="color:#6b7280">{html.escape(client_name or "")} · PM {html.escape(pm_display)}</span>')
-        line_t = f"{code} · {project.project_title or ''}\n{client_name or ''} · PM {pm_display}"
+        line_t = f"{title_line}\n{client_name or ''} · PM {pm_display}"
         if reason and kind != "plan_updated":
             line_h += f'<br><span style="color:#92400e">Reason: {html.escape(reason)}</span>'
             line_t += f"\nReason: {reason}"
         line_h += "</p>"
 
         extra_fields = [("adjustment_reason", "Adjustment Reason", reason)] if reason else []
-        proj_info_html, proj_info_text = _build_project_info_tables(project, pm_name, extra_fields)
+        # The launch header already carries the title and edition.
+        proj_info_html, proj_info_text = _build_project_info_tables(
+            project, pm_name, extra_fields,
+            skip_keys={"project_code", "project_title", "edition"} if kind == "launch" else None)
 
         empty = ("", "")
         blocks: dict = {
@@ -1311,25 +1863,27 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                 chips_t.append(text_)
 
             def _batch_chip(kind_, chs, word):
-                no, _, b = stage_service.plan_batches(db, project, kind_, chs)
+                no, _, _b = stage_service.plan_batches(db, project, kind_, chs)
                 rng = _chapter_range(chs)
                 if all(_chapter_display(c).isdigit() for c in chs):
                     rng = f"Chapters {rng}"
-                return f"{word} {no or 1} · {rng}"
+                if not no or no <= 1:
+                    return f"{word} · {rng}"
+                return f"{word} {no} · {rng}"
 
             if ms:
-                _chip(_batch_chip("chapter", ms, "Batch"), "#e7f2f3", "#2f6f7e")
+                _chip(_batch_chip("chapter", ms, "Manuscript"), "#e7f2f3", "#2f6f7e")
             if design:
                 _chip(f"Design · {len(design)}", "#f3e8ff", "#7e22ce")
             if art:
-                _chip(_batch_chip("art", art, "Art batch"), "#fff7ed", "#c2410c")
+                _chip(_batch_chip("art", art, "Art"), "#fff7ed", "#c2410c")
             dues = [s.planned_end_date for s in sds if s.planned_end_date]
             if dues:
                 final = _fmt_email_date(project.due_date, None) or _fmt_email_date(max(dues))
                 _chip(f"First due {_fmt_email_date(min(dues))} · Final {final}", "#f1f5f9", "#334155")
             blocks["{track_summary}"] = ("<div>" + "".join(chips_h) + "</div>", " · ".join(chips_t))
-            header_kicker = "Project launch · Batch 1"
-            header_title = f"{code} : {project.project_title or ''}"
+            header_kicker = "Project launch"
+            header_title = f"New Title: {client_short} | {title_line} | Launch"
 
         elif kind == "chapter_batch":
             sds = [s for s in all_sds if s.chapters in chapter_set and track_of(s) == "manuscript"]
@@ -1350,15 +1904,16 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             hh, ht, of_kind = _history_table("chapter")
             blocks["{batch_history_table}"] = (hh, ht)
             total = len({c for b in of_kind for c in (b.get("chapters") or [])})
-            n_b = len(of_kind)
+            n_b = max(0, len(of_kind) - stage_service.launch_offset(project, "chapter"))  # launch is not a batch
+            parts_t = f"Project launch + {n_b} batch{'es' if n_b != 1 else ''}"
             blocks["{batch_totals}"] = (
-                f'<p style="margin-top:12px">Project now has <b>{total} chapter{"s" if total != 1 else ""}</b> in '
-                f'<b>{n_b} batch{"es" if n_b != 1 else ""}</b>.</p>',
-                f"Project now has {total} chapter{'s' if total != 1 else ''} in {n_b} batch{'es' if n_b != 1 else ''}.")
+                f'<p style="margin-top:12px">Project now has <b>{total} chapter{"s" if total != 1 else ""}</b> '
+                f'(<b>{html.escape(parts_t)}</b>).</p>',
+                f"Project now has {total} chapter{'s' if total != 1 else ''} ({parts_t}).")
             n = len(chapter_set)
             batch_summary = f"{n} new chapter{'s' if n != 1 else ''}"
-            header_kicker = f"New chapter batch · Batch {batch_no}" + (f" ({batch_label})" if batch_label else "")
-            header_title = f"{code} · Batch {batch_no}: {batch_summary} planned"
+            header_kicker = f"New chapter batch · {stage_service.batch_name(project, 'chapter', batch_no)}" + (f" ({batch_label})" if batch_label else "")
+            header_title = f"{code} · {stage_service.batch_name(project, 'chapter', batch_no)}: {batch_summary} planned"
 
         elif kind == "art_batch":
             sds = [s for s in all_sds if s.chapters in chapter_set and track_of(s) == "art"]
@@ -1392,17 +1947,20 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             hh, ht, of_kind = _history_table("art")
             blocks["{batch_history_table}"] = (hh, ht)
             art_total = len({c for b in of_kind for c in (b.get("chapters") or [])})
-            n_b = len(of_kind)
+            n_b = max(0, len(of_kind) - stage_service.launch_offset(project, "art"))  # Art planned at launch is not an Art batch
+            art_parts = (("Project launch + " if stage_service.launch_offset(project, "art") else "")
+                         + f"{n_b} Art batch{'es' if n_b != 1 else ''}")
             fig_total = db.query(_models.File).filter(_models.File.project_id == project.id,
                                                       _models.File.category == "Art").count()
             blocks["{batch_totals}"] = (
-                f'<p style="margin-top:12px">Art chapters now <b>{art_total}</b> in <b>{n_b} Art batch'
-                f'{"es" if n_b != 1 else ""}</b> · {fig_total} figures in total.</p>',
-                f"Art chapters now {art_total} in {n_b} Art batch{'es' if n_b != 1 else ''} · {fig_total} figures in total.")
+                f'<p style="margin-top:12px">Art chapters now <b>{art_total}</b> (<b>{html.escape(art_parts)}</b>) · '
+                f'{fig_total} figures in total.</p>',
+                f"Art chapters now {art_total} ({art_parts}) · {fig_total} figures in total.")
             n = len(chapter_set)
             batch_summary = f"{n} chapter{'s' if n != 1 else ''}, {figures_total_batch} figure{'s' if figures_total_batch != 1 else ''}"
-            header_kicker = f"New Art batch · Art batch {batch_no}" + (f" ({batch_label})" if batch_label else "")
-            header_title = f"{code} · Art batch {batch_no}: Art for {n} chapter{'s' if n != 1 else ''} planned"
+            header_kicker = f"New Art batch · {stage_service.batch_name(project, 'art', batch_no)}" + (f" ({batch_label})" if batch_label else "")
+            header_title = (f"{code} · {stage_service.batch_name(project, 'art', batch_no)}: "
+                            f"Art for {n} chapter{'s' if n != 1 else ''} planned")
 
         else:  # plan_updated
             sds = [s for s in all_sds if not chapter_set or s.chapters in chapter_set]
@@ -1430,6 +1988,9 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             "{customer_name}": client_name or "",
             "{project_code}": code,
             "{project_title}": project.project_title or "",
+            "{client_short}": client_short,
+            "{project_title_line}": title_line,
+            "{edition_short}": _edition_short(project.edition),
             "{workflow_name}": rcpt_wf or main_wf or "",
             "{composition}": _fmt_composition(project.composition) or "Level 2",
             "{priority}": project.priority or "Normal",
@@ -1440,7 +2001,8 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             "{project_manager_name}": pm_name or project.project_manager or "Project Manager",
             "{workflow_stage_owners}": ", ".join(final_to),
             "{chapter_table}": "",
-            "{batch_no}": str(batch_no or ""),
+            "{batch_no}": (str(max(0, int(batch_no) - stage_service.launch_offset(project, batch_kind)))
+                           if batch_no and batch_kind else ""),
             "{batch_label}": batch_label,
             "{batch_summary}": batch_summary,
             "{chapter_count}": str(len(chapter_set)),
@@ -1455,7 +2017,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
         for k in blocks:
             subj = subj.replace(k, "")
         body_text, body_html = _render_event_body(raw_body, inline, blocks)
-        html_body = _wrap_event_html(header_title, code, client_name or "", body_html,
+        html_body = _wrap_event_html(subj, code, client_name or "", body_html,  # heading = subject line
                                      color=_PLAN_KIND_COLOR[kind], kicker=header_kicker, template_name=template_key)
 
         result = {"kind": kind, "template_key": template_key, "batch_no": batch_no or None,
@@ -1701,7 +2263,9 @@ def create_planning_rows(
     before_chapters = {
         (r[0] or "").strip()
         for r in db.query(StageDetail.chapters).filter(StageDetail.project == payload.project).distinct().all()
-        if r[0] and stage_service.chapter_track(r[0]) != "support"
+        # CE support and the Manuscript Analysis "Inputs" rows are not plan rows: a "Manuscript Analysis first"
+        # project has its Inputs row before the PM's first plan, which is still the Project launch.
+        if r[0] and stage_service.chapter_track(r[0]) not in ("support", "intake")
     }
     any_existing_changed = False
 

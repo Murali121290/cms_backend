@@ -31,7 +31,11 @@ _MAX_LAZY_PAGE_COUNTS = 50
 
 
 def _is_chapter(name: str | None) -> bool:
-    return (name or "").strip().lower() not in _NON_CHAPTER_NAMES
+    from app.domains.workflow import stage_service
+    low = (name or "").strip().lower()
+    if low in _NON_CHAPTER_NAMES:
+        return False
+    return stage_service.chapter_track(name) != "intake"
 
 
 def _empty() -> dict:

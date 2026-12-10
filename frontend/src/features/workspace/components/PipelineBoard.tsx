@@ -114,8 +114,10 @@ export function PipelineBoard({ items, filtered, readOnly, selected, onSelected,
     return (
       <>
         <p className="mb-2 rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-          <b>Direct-move stage</b> — one person does the work, no assign / hand back / QA.
-          {readOnly ? " Read only — you don't manage this stage." : ` Tick chapters and move them to ${nextStage ?? "the next stage"}.`}
+          <b>Direct-move stage</b> — one person does the work, no hand back / QA.
+          {readOnly
+            ? " Read only — you don't manage this stage."
+            : ` Assign a team member (no QA person); they move the chapter to ${nextStage ?? "the next stage"} when done — or tick chapters and move them yourself.`}
         </p>
         <DirectStageTable
           items={items}

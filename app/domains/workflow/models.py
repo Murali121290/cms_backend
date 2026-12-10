@@ -94,7 +94,11 @@ class StageMaster(Base):
     pages_level1     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 1
     pages_level2     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 2
     pages_level3     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 3
-    roles            = Column(ARRAY(String),     nullable=False, server_default="{}")  # array of role names
+    # TAT rule {kind, levels, ...} (app.services.tat); NULL = derived from sla_level*/pages_level* (alembic 0091)
+    tat_rule         = Column(JSON,              nullable=True)
+    # TAT per client {client_code: tat_rule}; overrides tat_rule for that client's projects (alembic 0091)
+    client_tat       = Column(JSON,              nullable=False, default=dict, server_default="{}")
+    roles           = Column(ARRAY(String),     nullable=False, server_default="{}")  # array of role names
     processing_actions = Column(ARRAY(String),   nullable=False, server_default="{}")  # array of processing action keys
     # [{key, label, kind: confirm|question}] shown when handing a chapter back in this stage; [] = generic list
     handback_checklist = Column(JSON,            nullable=False, default=list, server_default="[]")
@@ -160,6 +164,29 @@ class StageDetail(Base):
     updated_at            = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
+class ChapterHold(Base):
+    """A hold on one chapter (scope "chapter") or on a whole project (scope "project", chapters NULL).
+
+    Open while resolved_at is NULL. Holding never changes planned dates; resuming re-plans the not-completed
+    stages (only that chapter, or every chapter of the project). Kept as history (alembic 0093).
+    """
+    __tablename__ = "chapter_holds"
+
+    id              = Column(Integer, primary_key=True, autoincrement=True)
+    scope           = Column(String(10),  nullable=False, default="chapter")
+    project         = Column(String(200), nullable=False, index=True)
+    chapters        = Column(String(100), nullable=True)
+    stage_name      = Column(String(255), nullable=True)   # stage the chapter was in when held
+    reason          = Column(Text,        nullable=False)
+    prev_status     = Column(String(50),  nullable=True)   # chapter / project status before the hold
+    held_by         = Column(String(150), nullable=True)
+    held_at         = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    resolved_by     = Column(String(150), nullable=True)
+    resolved_at     = Column(DateTime(timezone=True), nullable=True)
+    resume_date     = Column(DateTime(timezone=True), nullable=True)
+    resolution_note = Column(Text,        nullable=True)
+
+
 class WorkflowMaster(Base):
     __tablename__ = "workflow_master"
 
@@ -198,7 +225,12 @@ class ChapterInfo(Base):
     priority               = Column(String(20),  nullable=False, default="Normal")
     revision               = Column(Integer,     nullable=False, default=1, server_default='1')
     delayed_stages         = Column(String,      nullable=True)  # JSON stored as text
-    created_at             = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # Counts the stage TATs need {proof_pages, counts: {key: n}, corrections: {stage: n}} (alembic 0091)
+    tat_counts             = Column(JSON,        nullable=True)
+    # Share path + note the PM gave the MA team for an Inputs batch (alembic 0092; instructions only)
+    input_path             = Column(Text,        nullable=True)
+    input_note             = Column(Text,        nullable=True)
+    created_at            = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at             = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
     # Relationships

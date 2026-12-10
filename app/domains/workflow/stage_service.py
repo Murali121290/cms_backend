@@ -184,9 +184,31 @@ def completion_delay_days(sd: StageDetail) -> Optional[int]:
     return max(0, (local_date(sd.actual_end_date) - local_date(sd.planned_end_date)).days)
 
 
+def batch_display_no(no) -> int:
+    """Shown number of a stored batch number. The first delivery (stored 1) is the Project launch, not a batch,
+    so stored 2 is shown as Batch 1, stored 3 as Batch 2, ... Stored numbers / folders (batch1/, batch2/) unchanged."""
+    try:
+        n = int(no or 1)
+    except (TypeError, ValueError):
+        n = 1
+    return max(0, n - 1)
+
+
+def batch_display(no, word: str = "Batch") -> str:
+    """'Project launch' for the first delivery, else f'{word} {n-1}' (e.g. stored 2 -> 'Batch 1')."""
+    shown = batch_display_no(no)
+    return "Project launch" if shown < 1 else f"{word} {shown}"
+
+
 def chapter_label(chapters: Optional[str]) -> str:
-    """Display name for a chapter: "01" -> "Chapter 01", "00"/"0" -> "Book"; anything else unchanged."""
+    """Display name for a chapter: "01" -> "Chapter 01", "00"/"0" -> "Book", "Inputs" -> "Inputs (whole project)"."""
+    import re
     raw = (chapters or "").strip()
+    if raw.lower() == "inputs":
+        return "Inputs (whole project)"
+    m = re.match(r"^inputs\s+b(\d+)$", raw, re.IGNORECASE)
+    if m:
+        return f"Inputs · {batch_display(m.group(1))}"
     if raw.isdigit():
         return "Book" if int(raw) == 0 else f"Chapter {raw}"
     return raw
@@ -224,7 +246,8 @@ def validate_assignee(db: Session, username: Optional[str]) -> Optional[User]:
 
 def ensure_role_allowed(db: Session, person: Optional[User], stage_name: str) -> None:
     """The assignee's Role (User Management) must be one of the stage's Roles (Stage Management).
-    The Admin role may be assigned to any stage. A stage with no roles configured has no restriction."""
+    No Admin exception: Admin is assignable only where the stage lists it. A stage with no roles configured
+    has no restriction."""
     if person is None:
         return
     from app.domains.workflow.access import parse_stage_roles
@@ -232,7 +255,7 @@ def ensure_role_allowed(db: Session, person: Optional[User], stage_name: str) ->
     st = db.execute(select(StageMaster).where(StageMaster.stage_name == stage_name)).scalars().first()
     norm = lambda v: "".join((v or "").lower().split())  # noqa: E731 — same normalisation as the project page
     allowed = {norm(r) for r in parse_stage_roles(st.roles)} if st else set()
-    if allowed and norm(person.role) not in allowed and norm(person.role) != "admin":  # Admin role: every stage
+    if allowed and norm(person.role) not in allowed:
         name = " ".join(p for p in (person.first_name, person.last_name) if p) or person.username
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -341,9 +364,47 @@ def downstream_stages(rows: dict[str, WorkflowMaster], stage_name: str) -> list[
     return out
 
 
-def next_stage_name(db: Session, workflow: Optional[str], stage_name: str) -> Optional[str]:
-    row = workflow_rows(db, workflow).get(stage_name)
-    return row.next_stage if row else None
+def project_skipped_stages(db: Session, project_code: Optional[str], chapter: Optional[str] = None) -> set[str]:
+    """Return the set of stage names skipped for this chapter's track on `project_code`."""
+    if not project_code:
+        return set()
+    from app.domains.projects.models import Project
+    proj = db.query(Project).filter(Project.project_code == project_code).first()
+    if not proj:
+        return set()
+    fd = getattr(proj, "file_details", None) or {}
+    if not isinstance(fd, dict):
+        return set()
+    skipped_cfg = fd.get("skipped_stages") or {}
+    if not isinstance(skipped_cfg, dict):
+        return set()
+    track = chapter_track(chapter)
+    raw = skipped_cfg.get(track)
+    if raw is None and track == "manuscript":
+        raw = skipped_cfg.get("manuscript")
+    return {str(st).strip() for st in (raw or []) if st}
+
+
+def next_stage_name(
+    db: Session,
+    workflow: Optional[str],
+    stage_name: str,
+    *,
+    project_code: Optional[str] = None,
+    chapter: Optional[str] = None,
+) -> Optional[str]:
+    rows = workflow_rows(db, workflow)
+    row = rows.get(stage_name)
+    if not row:
+        return None
+    skipped = project_skipped_stages(db, project_code, chapter) if project_code else set()
+    nxt = row.next_stage
+    seen: set[str] = {stage_name}
+    while nxt and nxt in skipped and nxt not in seen:
+        seen.add(nxt)
+        nxt_row = rows.get(nxt)
+        nxt = nxt_row.next_stage if nxt_row else None
+    return nxt
 
 
 # ── stage owner ───────────────────────────────────────────────────────────────
@@ -640,6 +701,8 @@ def transition_stage(db: Session, *, project: str, chapters: str, from_stage: st
     """
     if from_stage == to_stage:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="from_stage and to_stage are the same.")
+    from app.services import chapter_hold
+    chapter_hold.ensure_movable(db, project, chapters)   # chapter / whole project on hold: 409
     require_stage(db, to_stage)
     when = parse_client_dt(dt) or utc_now()
     from_detail = get_detail(db, project, chapters, from_stage)
@@ -671,18 +734,8 @@ def transition_stage(db: Session, *, project: str, chapters: str, from_stage: st
         custody.record_event(from_detail, "move_next" if before == custody.APPROVED else "legacy_transition", actor,
                              from_status=before, to_status=custody.TRANSITIONED, extra={"to_stage": to_stage}, at=when)
 
-        if from_detail.delay_days and from_detail.delay_days > 0:
-            rows = workflow_rows(db, from_detail.workflow)
-            later = [to_stage] + downstream_stages(rows, to_stage) if to_stage in rows else []
-            if later:
-                shift = timedelta(days=from_detail.delay_days)
-                for sd in db.execute(select(StageDetail).where(
-                        StageDetail.project == project, StageDetail.chapters == chapters,
-                        StageDetail.stage_name.in_(later))).scalars().all():
-                    if sd.planned_start_date:
-                        sd.planned_start_date += shift
-                    if sd.planned_end_date:
-                        sd.planned_end_date += shift
+        # Once approved, a delay stays a delay: later stages keep their planned dates (only the PM's
+        # Adjust Planning / a hold resume re-plans). The delay is recorded above and in delayed_stages.
 
         info = chapter_info(db, project, chapters)
         if info:
@@ -769,9 +822,11 @@ _BATCH_TRACK = {"chapter": "manuscript", "art": "art"}
 
 
 def chapter_track(label: Optional[str]) -> str:
-    """Track of a chapter label: "design" | "art" | "support" (CE support) | "manuscript"."""
+    """Track of a chapter label: "intake" (Inputs / Inputs B2) | "design" | "art" | "support" (CE support) | "manuscript"."""
     import re
     low = (label or "").strip().lower()
+    if low == "inputs" or re.match(r"^inputs(?:\s+b\d+|\s*·\s*batch\s*\d+)$", low):
+        return "intake"
     if low == "design":
         return "design"
     if low == "ce support":
@@ -877,11 +932,58 @@ def record_batch(db: Session, project, kind: str, chapters: Iterable[str], label
 
 
 def record_launch_batches(db: Session, project, created_by: Optional[str] = None) -> None:
-    """Batch 1 (and Art batch 1) = the chapters planned at project launch. Does not commit."""
+    """Batch 1 (and Art batch 1) = the chapters planned at project launch, marked `launch: True` so they are
+    shown as "Project launch", not as a batch. Does not commit."""
+    from sqlalchemy.orm.attributes import flag_modified
     for kind in BATCH_KINDS:
         chs = _planned_track_chapters(db, project.project_code, _BATCH_TRACK[kind])
         if chs:
-            record_batch(db, project, kind, chs, label=None, created_by=created_by)
+            no = record_batch(db, project, kind, chs, label=None, created_by=created_by)
+            fd = dict(_project_fd(project))
+            batches = [dict(b) for b in (fd.get("batches") or []) if isinstance(b, dict)]
+            for b in batches:
+                if b.get("kind") == kind and int(b.get("no") or 0) == no and not b.get("launch"):
+                    b["launch"] = True
+                    fd["batches"] = batches
+                    project.file_details = fd
+                    try:
+                        flag_modified(project, "file_details")
+                    except Exception:  # transient object
+                        pass
+
+
+def launch_offset(project, kind: str) -> int:
+    """1 when batch 1 of `kind` is the Project launch (so stored batch 2 is shown as "Batch 1"), else 0.
+    Chapter batch 1 is always the launch. Art batch 1 is the launch only when the Art was planned at launch:
+    marked `launch`, recorded as "Existing chapters", or recorded with chapter batch 1 (older projects)."""
+    if kind == "chapter":
+        return 1
+    of_kind = project_batches(project, kind)
+    first = next((b for b in of_kind if int(b.get("no") or 0) == 1), None)
+    if first is None:
+        return 0
+    if first.get("launch") or first.get("label") == "Existing chapters":
+        return 1
+    ch1 = next((b for b in project_batches(project, "chapter") if int(b.get("no") or 0) == 1), None)
+    if (ch1 or {}).get("launch"):
+        return 0  # launch batches are marked now: an unmarked Art batch 1 came after the launch
+    # Older projects (no marks): Art batch 1 recorded together with chapter batch 1 was planned at launch.
+    try:
+        t_art = datetime.fromisoformat(str(first.get("created_at")))
+        t_ch = datetime.fromisoformat(str((ch1 or {}).get("created_at")))
+        return 1 if abs((t_art - t_ch).total_seconds()) <= 120 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def batch_name(project, kind: str, no, word: Optional[str] = None) -> str:
+    """Display name of plan batch `no` of `kind`: "Project launch", else "Batch N" / "Art batch N"."""
+    word = word or ("Art batch" if kind == "art" else "Batch")
+    try:
+        shown = int(no or 0) - launch_offset(project, kind)
+    except (TypeError, ValueError):
+        shown = 0
+    return "Project launch" if shown < 1 else f"{word} {shown}"
 
 
 def is_first_plan(db: Session, project, chapters: Iterable[str]) -> bool:
