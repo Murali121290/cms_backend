@@ -2372,6 +2372,97 @@ def assign_job(
     return {"message": "User assigned successfully", "job": job}
 
 
+class SuspendJobPayload(BaseModel):
+    reason: str
+
+
+@router.post("/jobs/{job_id}/suspend")
+def suspend_job(
+    job_id: int,
+    payload: SuspendJobPayload,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Mark a BOD job as Suspended with a reason so it cannot proceed further."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Suspension reason is required")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    job.status = "Suspended"
+    job.current_assignee = None
+
+    history = dict(job.stage_history) if job.stage_history else {}
+    stage_data = dict(history.get(job.current_stage_name, {}) or {})
+    stage_data["assignee"] = None
+    suspensions = list(stage_data.get("suspensions") or [])
+    suspensions.append({
+        "reason": reason,
+        "suspended_by": full_name,
+        "suspended_at": now_iso,
+        "revoked_by": None,
+        "revoked_at": None,
+    })
+    stage_data["suspensions"] = suspensions
+    history[job.current_stage_name] = stage_data
+    job.stage_history = history
+    flag_modified(job, "stage_history")
+
+    db.commit()
+    db.refresh(job)
+    return {"status": "success", "job_id": job.id, "job_status": job.status}
+
+
+@router.post("/jobs/{job_id}/revoke-suspend")
+def revoke_suspend_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Revoke Suspended status on a BOD job and return it to Active."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    job.status = "Active"
+
+    history = dict(job.stage_history) if job.stage_history else {}
+    stage_data = dict(history.get(job.current_stage_name, {}) or {})
+    suspensions = list(stage_data.get("suspensions") or [])
+    for s in reversed(suspensions):
+        if not s.get("revoked_at"):
+            s["revoked_by"] = full_name
+            s["revoked_at"] = now_iso
+            break
+    stage_data["suspensions"] = suspensions
+    history[job.current_stage_name] = stage_data
+    job.stage_history = history
+    flag_modified(job, "stage_history")
+
+    db.commit()
+    db.refresh(job)
+    return {"status": "success", "job_id": job.id, "job_status": job.status}
+
+
 @router.post("/jobs/{job_id}/advance")
 def advance_job_stage(job_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """Advance job to the next stage (e.g., Add job -> Production -> QC -> Archive)."""
@@ -2391,6 +2482,9 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     except ValueError:
         curr_idx = job.current_stage_index
     
+    if job.status == "Suspended":
+        raise HTTPException(status_code=400, detail="Job is Suspended and cannot proceed further.")
+
     if curr_idx >= len(stages) - 1:
         raise HTTPException(status_code=400, detail="Job is already at the final stage")
         
