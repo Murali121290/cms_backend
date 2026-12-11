@@ -298,6 +298,7 @@ def send_bod_bulk_dispatch_summary_email(
     contact = (customer_contact or os.getenv("BOD_CUSTOMER_CONTACT") or "Customer").strip()
     date_str = datetime.now(BOD_TIMEZONE).strftime(BOD_REPORT_DATE_FORMAT)
     subject = _format_bod_subject("Books on Demand - Dispatch Summary")
+    title_phrase = "title has" if len(dispatched_jobs) == 1 else "titles have"
 
     lines = [
         f"- ISBN: {j.get('isbn') or '-'} | Title: {j.get('title') or j.get('project_name') or '-'} | Pages: {j.get('pages') if j.get('pages') is not None else '-'}"
@@ -307,7 +308,7 @@ def send_bod_bulk_dispatch_summary_email(
     text_body = (
         f"Books on Demand – Dispatch Summary (Date: {date_str})\n\n"
         f"Dear {contact},\n\n"
-        f"The following Title have been dispatched via {dispatch_mode}\n"
+        f"The following {title_phrase} been dispatched via {dispatch_mode}:\n"
         f"{path_line_text}\n"
         + "\n".join(lines)
         + "\n\nBest regards,\nS4Carlisle Ninja Inkflow Automated System\n"
@@ -341,7 +342,7 @@ def send_bod_bulk_dispatch_summary_email(
           </div>
           <div style="padding: 20px 24px;">
             <p style="margin-top: 0;">Dear {contact},</p>
-            <p>The following Title have been dispatched via {dispatch_mode}</p>
+            <p>The following {title_phrase} been dispatched via {dispatch_mode}:</p>
             <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
               <thead>
                 <tr style="background-color: #f8fafc;">

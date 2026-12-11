@@ -3655,7 +3655,9 @@ export function BodInternalPage() {
                             </div>
                             <div className="p-2.5 space-y-1.5 text-[11px] text-text">
                               <div>Dear {manualCustomerContact},</div>
-                              <div>The following Title have been dispatched via FTP</div>
+                              <div>
+                                The following {(confirmDispatchModal.jobIds?.length ?? 0) === 1 ? 'title has' : 'titles have'} been dispatched via FTP:
+                              </div>
                               <div className="max-h-28 overflow-y-auto border border-border rounded">
                                 <table className="w-full text-[10px] border-collapse">
                                   <thead className="bg-muted/30">
