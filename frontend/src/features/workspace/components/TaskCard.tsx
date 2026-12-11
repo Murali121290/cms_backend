@@ -61,7 +61,20 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, on
             className="size-4 cursor-pointer accent-primary"
           />
         )}
-        {chapterOf(item)}
+        {item.project_id && item.chapter_id ? (
+          <Link
+            to={
+              /^inputs(\s+b(\d+))?$/i.test(item.chapters || '')
+                ? `/projects/${item.project_id}/inputs${(() => { const m = /^inputs\s+b(\d+)$/i.exec(item.chapters || ''); return m ? `?batch=${m[1]}` : '' })()}`
+                : uiPaths.chapterDetail(item.project_id, item.chapter_id)
+            }
+            draggable={false}
+            className="hover:underline"
+            title={chapterOf(item)}
+          >
+            {chapterOf(item)}
+          </Link>
+        ) : chapterOf(item)}
       </div>
       <div className="text-xs text-muted">
         {item.project} · {clientOf(item)}
@@ -69,6 +82,7 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, on
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <PriorityBadge priority={item.priority} />
+        {item.ma_substatus && <ToneBadge tone="info">{item.ma_substatus}</ToneBadge>}
         {item.rework_count > 0 && <ToneBadge tone="warn">Rework ×{item.rework_count}</ToneBadge>}
         <DueLabel info={dueInfo(item, ui.todayKey)} />
         <span className="text-xs text-muted">· {pagesOf(item)} pp</span>

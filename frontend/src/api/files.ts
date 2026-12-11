@@ -1,4 +1,5 @@
 import { apiClient } from "@/api/client";
+import { getDownloadFilename } from "@/utils/download";
 import type {
   ChapterTimeReport,
   FileCheckoutResponse,
@@ -62,23 +63,8 @@ export interface ParseAssessmentExcelResponse {
 }
 
 
-export function getDownloadFilename(contentDisposition: string | undefined, fallbackFilename: string) {
-  if (!contentDisposition) {
-    return fallbackFilename;
-  }
-
-  const utf8Match = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i);
-  if (utf8Match?.[1]) {
-    return decodeURIComponent(utf8Match[1]);
-  }
-
-  const basicMatch = contentDisposition.match(/filename="?([^"]+)"?/i);
-  if (basicMatch?.[1]) {
-    return basicMatch[1];
-  }
-
-  return fallbackFilename;
-}
+// One parser for Content-Disposition (RFC 6266), shared with saveBlob().
+export { getDownloadFilename };
 
 export interface BulkDownloadProjectFilesPayload {
   chapter_ids: number[];
@@ -117,6 +103,19 @@ export async function downloadFile(fileId: number, fallbackFilename: string) {
   return {
     blob: response.data,
     filename: getDownloadFilename(response.headers["content-disposition"], fallbackFilename),
+  };
+}
+
+/** "Download with links": an .indd zipped with a Links/ folder built from the chapter's Art folder. */
+export async function downloadIndesignPackage(fileId: number, inddFilename: string) {
+  const response = await apiClient.get<Blob>(`/files/${fileId}/download`, {
+    params: { package: 1 },
+    responseType: "blob",
+  });
+  const stem = inddFilename.replace(/\.[^/.]+$/, "") || `file_${fileId}`;
+  return {
+    blob: response.data,
+    filename: getDownloadFilename(response.headers["content-disposition"], `${stem}_package.zip`),
   };
 }
 
@@ -186,19 +185,36 @@ export async function deleteFile(fileId: number) {
   return response.data;
 }
 
+export interface FileRenameResponse {
+  file_id: number;
+  filename: string;
+  version: number;
+}
+
+/** Rename a file and keep its history: vN is archived under the old name, the renamed file becomes vN+1.
+ *  Pass the base name only; the extension is kept. */
+export async function renameFile(fileId: number, newName: string) {
+  const response = await apiClient.patch<FileRenameResponse>(`/files/${fileId}/rename`, { new_name: newName });
+  return response.data;
+}
+
 export async function uploadChapterFiles({
   projectId,
   chapterId,
   category,
   files,
+  folderId,
 }: {
   projectId: number;
   chapterId: number;
   category: string;
   files: File[];
+  /** Upload into this chapter sub-folder (must be a folder of `category`). */
+  folderId?: number | null;
 }) {
   const formData = new FormData();
   formData.append("category", category);
+  if (folderId != null) formData.append("folder_id", String(folderId));
   files.forEach((file) => {
     formData.append("files", file);
   });

@@ -32,6 +32,7 @@ const renderAt = (entry = "/workspace") => renderRoute({ path: "/workspace", ini
 describe("WorkspacePage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem("workspace.overview");
     api.schedule.mockResolvedValue({ stage_name: "Copyediting", date_from: "", date_to: "", items: [], truncated: false });
   });
 
@@ -108,7 +109,10 @@ describe("WorkspacePage", () => {
     });
     renderAt();
     const overview = await screen.findByRole("region", { name: "Stage overview" });
-    const cards = () => within(overview).getAllByRole("button", { name: /active/ }).map((b) => b.textContent ?? "");
+    const cards = () => within(overview).getAllByRole("button").filter((b) => b.hasAttribute("aria-current")).map((b) => b.textContent ?? "");
+    // "With work" is the default: idle stages fold into one line
+    expect(cards()).toHaveLength(1);
+    await userEvent.click(within(overview).getByRole("button", { name: /All stages \(3\)/ }));
     expect(cards()).toHaveLength(3);
     await userEvent.selectOptions(within(overview).getByLabelText(/Process/), "Books");
     expect(cards()[0]).toMatch(/^1\.Quality Control/);
@@ -371,6 +375,24 @@ describe("WorkspacePage", () => {
     );
   });
 
+  it("a direct-move stage owner assigns a team member without a QA person", async () => {
+    const a = makeItem({ chapters: "Ch01 Intro", custody_status: "unassigned", direct_move: true, next_stage: "Manuscript Analysis" });
+    api.getDashboard.mockResolvedValue(leadDashboard([a], { stages: [stage("Copyediting", { direct_move: true })] }));
+    api.assign.mockResolvedValue({ ...a, custody_status: "in_progress", assignee_name: "priya.nair" });
+    renderAt();
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("Ch01 Intro").closest("tr") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Assign" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("group", { name: /QA person/ })).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/no QA step/)).toBeInTheDocument();
+    await userEvent.click(within(within(dialog).getByRole("group", { name: /^Worker/ })).getByRole("radio", { name: /Priya Nair/ }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+    await waitFor(() =>
+      expect(api.assign).toHaveBeenCalledWith(a.id, expect.objectContaining({ assignee: "priya.nair", qa_assignee: null })),
+    );
+  });
+
   it("the QA person sees handed-back chapters under To QA and can review them", async () => {
     const qaItem = makeItem({
       chapters: "Ch04 Matrices", custody_status: "returned_for_review", assignee_name: "priya.nair", qa_assignee: "david.miller",
@@ -438,18 +460,21 @@ describe("WorkspacePage", () => {
     await waitFor(() => expect(api.bulk).toHaveBeenCalledWith(expect.objectContaining({ action: "move_next", notify: false })));
   });
 
-  it("a direct-move stage shows one In stage column with Move to next stage", async () => {
+  it("a direct-move stage shows a chapter table with Move to next stage", async () => {
     const a = makeItem({ chapters: "Ch01 Intro", custody_status: "unassigned", direct_move: true, next_stage: "Manuscript Analysis" });
     const b = makeItem({ chapters: "Ch02 Body", custody_status: "unassigned", direct_move: true, next_stage: "Manuscript Analysis" });
     api.getDashboard.mockResolvedValue(leadDashboard([a, b], { stages: [stage("Copyediting", { direct_move: true })] }));
     renderAt();
-    const col = await screen.findByRole("region", { name: /In stage, 2 items/ });
+    const table = await screen.findByRole("table");
     expect(screen.queryByRole("region", { name: /Assigned to QA/ })).not.toBeInTheDocument();
-    const card = within(col).getByRole("article", { name: "Ch01 Intro" });
-    expect(within(card).getByRole("button", { name: /Move to Manuscript Analysis/ })).toBeInTheDocument();
-    expect(within(card).queryByRole("button", { name: "Assign" })).not.toBeInTheDocument();
-    await userEvent.click(within(col).getByRole("button", { name: "Select all (2)" }));
-    expect(within(screen.getByRole("region", { name: "Bulk actions" })).getByRole("button", { name: /Move to next stage \(2\)/ })).toBeEnabled();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    const row = within(table).getByText("Ch01 Intro").closest("tr") as HTMLElement;
+    expect(within(row).getByRole("button", { name: /Move to Manuscript Analysis/ })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Assign" })).toBeInTheDocument();   // stage owner assigns a team member
+    await userEvent.click(screen.getByRole("button", { name: "Select all (2)" }));
+    const bar = screen.getByRole("region", { name: "Bulk actions" });
+    expect(within(bar).getByRole("button", { name: /Move to next stage \(2\)/ })).toBeEnabled();
+    expect(within(bar).getByRole("button", { name: /Assign to/ })).toBeEnabled();   // owner assigns a team member, no QA
   });
 
   it("group move across two stages asks which stage to move and moves only that one", async () => {

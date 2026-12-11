@@ -36,6 +36,10 @@ export interface WorkspaceItem {
   chapter_label?: string | null;
   /** Client company name (`client` holds the code, e.g. KLUPA02). Optional for older backends. */
   client_name?: string | null;
+  /** Book title of the project. */
+  project_title?: string | null;
+  /** Chapter title, when set. */
+  chapter_title?: string | null;
   /** PM first name (falls back to username). */
   project_manager_display?: string | null;
   assignee_name: string | null;
@@ -69,6 +73,8 @@ export interface WorkspaceItem {
   /** Ids for linking to the chapter folder page (uiPaths.chapterDetail). */
   project_id?: number | null;
   chapter_id?: number | null;
+  /** Sub-status for MA intake rows (e.g. 'Analysis · 3/6 updated', 'Prepare files', 'Done'). */
+  ma_substatus?: string | null;
 }
 
 export interface WorkspaceStats {
@@ -175,6 +181,8 @@ export interface WorkspaceDashboardResponse {
   manager_workspace: ManagerWorkspaceData | null;
   pipeline: WorkspacePipeline | null;
   generated_at?: string | null;
+  /** No stage or project is mapped to the viewer in Stage Management: only their own tasks are shown. */
+  no_mapped_stages?: boolean;
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
@@ -226,6 +234,8 @@ export interface ReviewRequest {
 export interface MoveNextRequest {
   notify: boolean;
   expected_custody_status?: CustodyStatus;
+  /** Required when the next stage's TAT type is Corrections; re-plans this chapter's remaining stages. */
+  corrections?: number;
 }
 
 export interface MoveEmail {
@@ -256,6 +266,8 @@ export interface BulkRequest {
   email?: MoveEmail | null;
   /** handback: checklist answers per stage (selected chapters may span stages). */
   checklist_by_stage?: Record<string, ChecklistAnswer[]> | null;
+  /** move_next into a Corrections stage: count per task id. */
+  corrections?: Record<number, number> | null;
 }
 
 export type BulkResultStatus = "ok" | "skipped" | "conflict" | "forbidden" | "error";
@@ -300,6 +312,32 @@ export interface MoveNextPreview {
   cc: Recipient[];
   subject: string;
   late_days: number;
+  /** Next stage is a Corrections stage: ask the count before moving. */
+  corrections_required?: boolean;
+  corrections_estimate?: number | null;
+  corrections_per_days?: number | null;
+  corrections_saved?: number | null;
+}
+
+export interface ReplanStage {
+  stage_name: string;
+  days: number;
+  how: string;
+  estimated: boolean;
+  start: string;
+  due: string;
+  old_due: string | null;
+}
+
+export interface ReplanPreview {
+  stage_name: string;
+  corrections: number;
+  days: number | null;
+  how: string;
+  stages: ReplanStage[];
+  finish_old: string | null;
+  finish_new: string | null;
+  finish_shift_days: number | null;
 }
 
 export interface ScheduleResponse {
@@ -329,6 +367,8 @@ export interface ChapterTask {
   can_write: boolean;
   owner_name: string | null;
   people: ChapterTaskPerson[];
+  /** In a Corrections stage: the entered count (null = still on the estimate). */
+  corrections?: { count: number | null; estimate: number | null; can_change: boolean } | null;
 }
 
 /** GET /workspace/projects/{id}/tasks — every chapter's current-stage task (project chapter page). */

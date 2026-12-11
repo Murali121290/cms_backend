@@ -1,4 +1,5 @@
 import api from './client'
+import type { PlanEmailDraft } from './stageDetails'
 import {
   ProjectsListResponse,
   ProjectDetailResponse,
@@ -116,6 +117,8 @@ export interface ProjectCreate {
   due_date?: string | null
   xml_standard?: string | null
   sample_chapter?: string | null
+  ma_first?: boolean | null
+  ma_due?: string | null
 }
 
 export interface POExtractionResponse {
@@ -195,6 +198,19 @@ export const projectsApi = {
 
   update: (id: number, data: ProjectUpdate) =>
     api.put<Project>(`/projects/${id}`, data).then(r => r.data),
+
+  applyWorkflows: (
+    id: number,
+    data: {
+      tracks: { design?: string | null; manuscript?: string | null; art?: string | null }
+      skipped_stages?: Record<string, string[]>
+      /** Art chapters the PM planned: chapter no → "Ch NN - Art" (00 → "Book 00 - Art") + art count + where the
+       *  files are. Omit for one per manuscript chapter. */
+      art_rows?: { no: string; art: number | null; path?: string }[]
+      design_title?: string
+    },
+  ) =>
+    api.post<ProjectSummary>(`/projects/${id}/apply-workflows`, data).then(r => r.data),
 
   // Chapter operations
   getProjectChapters: (projectId: number) =>
@@ -283,8 +299,8 @@ export const projectsApi = {
     return r.data
   },
 
-  getBookmap: async (projectId: number): Promise<{ project_id: number; project_code: string; bookmap: any }> => {
-    const r = await api.get<{ project_id: number; project_code: string; bookmap: any }>(`/projects/${projectId}/bookmap`)
+  getBookmap: async (projectId: number): Promise<BookmapResponse> => {
+    const r = await api.get<BookmapResponse>(`/projects/${projectId}/bookmap`)
     return r.data
   },
 
@@ -301,8 +317,8 @@ export const projectsApi = {
   sendPlanApprovalEmail: async (
     projectId: number,
     payload?: { chapter_label?: string | null; reason?: string | null },
-  ): Promise<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string }> => {
-    const r = await api.post<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string }>(
+  ): Promise<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string; email_drafts?: PlanEmailDraft[] }> => {
+    const r = await api.post<{ status: string; project_code: string; workflow_name: string; chapter_filter: string | null; message: string; email_drafts?: PlanEmailDraft[] }>(
       `/projects/${projectId}/send-plan-approval-email`,
       payload ?? {},
     )
@@ -360,6 +376,16 @@ export const previewZip = projectsApi.previewZip
 export const resumeMapping = projectsApi.resumeMapping
 export const finalizeMapping = projectsApi.finalizeMapping
 export const getProjectDocuments = projectsApi.getDocuments
+export interface BookmapResponse {
+  project_id: number
+  project_code: string
+  bookmap: any
+  /** Art files the Art team uploaded per manuscript chapter ("01" → n), from the "Ch NN - Art" chapters. */
+  art_uploaded?: Record<string, number>
+  /** Art count the PM planned per manuscript chapter. */
+  art_planned?: Record<string, number>
+}
+
 export const getBookmap = projectsApi.getBookmap
 export const updateBookmap = projectsApi.updateBookmap
 export const getBulkFilesSummary = projectsApi.getBulkFilesSummary

@@ -637,15 +637,40 @@ class XhtmlToDocxDeltaEngine:
         if not os.path.exists(out_docx_path):
             raise RuntimeError(f"Target DOCX not found: {out_docx_path}")
 
+        # ── SAVE PROFILE (delta engine) ─────────────────────────────
+        # Phase timings logged for every save so we can tell whether
+        # the bottleneck is HTML parsing, paragraph matching, the
+        # doc.save ZIP write, ``write_comment_parts``, or the
+        # ``enable_track_revisions`` extract+rezip. Grep key:
+        # ``save.profile.delta phase=<name> ms=<int>``.
+        import time as _time
+        _d_t0 = _time.perf_counter()
+        _d_phases: list[tuple[str, int]] = []
+
+        def _d_phase(name: str, start: float) -> None:
+            dt_ms = int((_time.perf_counter() - start) * 1000)
+            _d_phases.append((name, dt_ms))
+            logger.info("save.profile.delta phase=%s ms=%d", name, dt_ms)
+
+        _t = _time.perf_counter()
         # Parse saved HTML content
         with open(html_path, "r", encoding="utf-8") as f:
             html_content = f.read()
+        _d_phase("read_html_file", _t)
 
+        _t = _time.perf_counter()
         # lxml does not accept XML encoding declaration in unicode strings
         html_cleaned = re.sub(r'^\s*<\?xml[^>]*\?>', '', html_content)
         root = lxml.html.fromstring(html_cleaned)
+        _d_phase("lxml_parse_html", _t)
+
+        _t = _time.perf_counter()
         doc = Document(out_docx_path)
+        _d_phase("python_docx_open", _t)
+
+        _t = _time.perf_counter()
         self._doc_drawings = snapshot_document_drawings(doc)
+        _d_phase("snapshot_drawings", _t)
         patched = 0
         # Comment plumbing — shared state across all paragraph patches.
         # `_comment_state` tracks:
@@ -680,8 +705,10 @@ class XhtmlToDocxDeltaEngine:
         self.note_events = []
         self._notes = self._prepare_notes(root, doc)
 
+        _t = _time.perf_counter()
         # Build bookmark paragraph index for O(1) lookups
         para_index = _build_bookmark_para_index(doc)
+        _d_phase("bookmark_para_index", _t)
 
         # Collect all table cell w:p elements so non-table matching never targets a table cell
         claimed_target_paras = set()
@@ -691,11 +718,13 @@ class XhtmlToDocxDeltaEngine:
                     for p in cell.paragraphs:
                         claimed_target_paras.add(p._p)
 
+        _t = _time.perf_counter()
         # 1. Structural table patching: matches HTML tables to DOCX tables,
         # aligns cells via grid coordinates, and updates paragraphs directly inside each w:tc.
         tbl_patched, tbl_claimed_paras = self._patch_tables(root, doc, username)
         patched += tbl_patched
         claimed_target_paras.update(tbl_claimed_paras)
+        _d_phase("patch_tables", _t)
 
         # Build positional paragraph list matching docx_to_xhtml_runs body_p_map (includes body, table cell, and SDT paragraphs)
         import docx.text.paragraph
@@ -732,6 +761,8 @@ class XhtmlToDocxDeltaEngine:
 
         last_target_para = None
         last_doc_body_idx = -1
+        _t_patch = _time.perf_counter()
+        _n_html_blocks = len(html_blocks)
 
         for idx, block_el in enumerate(html_blocks):
             is_page_break = block_el.tag in ("div", "hr") and "page-break" in (block_el.get("class") or "")
@@ -907,6 +938,13 @@ class XhtmlToDocxDeltaEngine:
             except Exception as exc:
                 logger.warning(f"Failed to patch runs for paragraph bookmark {bm_name}: {exc}", exc_info=True)
 
+        _d_phases.append(("match_and_patch_paragraphs", int((_time.perf_counter() - _t_patch) * 1000)))
+        logger.info(
+            "save.profile.delta phase=match_and_patch_paragraphs ms=%d html_blocks=%d",
+            _d_phases[-1][1], _n_html_blocks,
+        )
+
+        _t = _time.perf_counter()
         try:
             patched += self._patch_notes(doc, username)
         except Exception as note_err:
@@ -915,9 +953,11 @@ class XhtmlToDocxDeltaEngine:
             self._finalize_notes(doc)
         except Exception as note_err:
             logger.warning(f"Footnote/endnote clean-up failed: {note_err}", exc_info=True)
+        _d_phase("patch_notes", _t)
 
         logger.info(f"Lossless Bookmark Delta patch: {patched} paragraph(s) updated in-place.")
 
+        _t = _time.perf_counter()
         # Insert unanchored top-level images pasted into the editor (if any fell
         # outside bookmarked paragraphs). Images inside paragraphs/table cells are
         # restored or embedded in-place by _patch_paragraph_runs.
@@ -927,19 +967,23 @@ class XhtmlToDocxDeltaEngine:
             )
         except Exception as img_err:
             logger.warning(f"Failed to insert pasted images: {img_err}", exc_info=True)
+        _d_phase("insert_unanchored_images", _t)
 
+        _t = _time.perf_counter()
         # Renumber every drawing's non-visual property ID sequentially so no two
         # pictures collide (Word for Mac paints duplicates as blank rectangles).
         try:
             renumber_drawing_ids(doc)
         except Exception as id_err:
             logger.warning(f"Failed to renumber drawing IDs: {id_err}", exc_info=True)
+        _d_phase("renumber_drawing_ids", _t)
 
         # Guarantee every citation/bibliography character style referenced by
         # the just-rebuilt runs has a highlight fill in styles.xml. Without
         # this, spans authored in the editor (e.g. class="cite_bib") emit a
         # <w:rStyle w:val="citebib"/> that resolves to a style with no shading
         # and Word renders the run plainly — losing the highlight the user saw.
+        _t = _time.perf_counter()
         try:
             from app.processing.reference_char_style_applicator import (
                 ensure_reference_char_style_highlights,
@@ -947,14 +991,18 @@ class XhtmlToDocxDeltaEngine:
             ensure_reference_char_style_highlights(doc)
         except Exception as ref_err:
             logger.warning(f"Failed to ensure reference char style highlights: {ref_err}")
+        _d_phase("ensure_ref_char_styles", _t)
 
+        _t = _time.perf_counter()
         # Apply final manuscript formatting (Times New Roman, 12pt, double spacing)
         # to all styles (paragraph, character, table) and docDefaults.
         try:
             apply_final_docx_formatting(doc)
         except Exception as fmt_err:
             logger.warning(f"Failed to apply final document formatting in delta: {fmt_err}")
+        _d_phase("apply_final_docx_formatting", _t)
 
+        _t = _time.perf_counter()
         # Comment markers: drop deleted comments, re-anchor comments the edited HTML
         # lost (to the paragraph that held them), one range per comment.
         records = self._comment_state.get("records") or {}
@@ -963,10 +1011,13 @@ class XhtmlToDocxDeltaEngine:
                 self._finalize_comment_markers(doc)
             except Exception as cm_err:
                 logger.warning(f"Comment marker cleanup failed: {cm_err}", exc_info=True)
+        _d_phase("finalize_comment_markers", _t)
 
         # Save atomically
+        _t = _time.perf_counter()
         tmp_path = out_docx_path + ".delta.tmp"
         doc.save(tmp_path)
+        _d_phase("doc_save_zip", _t)
 
         # Flush any Query-created AQ comments into word/comments.xml so the
         # <w:commentRangeStart/End> + <w:commentReference> markers emitted
@@ -976,6 +1027,7 @@ class XhtmlToDocxDeltaEngine:
         # through python-docx's XmlPart because the XmlPart computes its
         # blob from an internal element tree, so any change to `_blob`
         # after loading is lost on re-save.
+        _t = _time.perf_counter()
         try:
             if records:
                 from app.processing.word_comments import write_comment_parts
@@ -984,15 +1036,27 @@ class XhtmlToDocxDeltaEngine:
                 _flush_comments_into_docx_zip(tmp_path, self._comment_state, author=username)
         except Exception as cmt_err:
             logger.warning(f"Failed to flush comments part: {cmt_err}", exc_info=True)
-        
+        _d_phase("write_comment_parts", _t)
+
         # Ensure revision tracking is enabled
+        _t = _time.perf_counter()
         try:
             from app.processing.manuscript_core.fixer import enable_track_revisions
             enable_track_revisions(Path(tmp_path))
         except Exception as exc:
             logger.warning(f"Could not enable track revisions: {exc}")
-            
+        _d_phase("enable_track_revisions", _t)
+
+        _t = _time.perf_counter()
         os.replace(tmp_path, out_docx_path)
+        _d_phase("os_replace_final", _t)
+
+        _total_ms = int((_time.perf_counter() - _d_t0) * 1000)
+        logger.info(
+            "save.profile.delta phase=total ms=%d breakdown=%s",
+            _total_ms, ",".join(f"{n}:{ms}" for n, ms in _d_phases),
+        )
+
         logger.info(f"Lossless Delta-patched DOCX saved: {out_docx_path}")
         return out_docx_path
 

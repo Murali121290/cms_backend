@@ -20,15 +20,14 @@ interface Props {
   stage: string;
 }
 
-const isAdminRole = (role: string | null) => (role ?? "").replace(/\s+/g, "").toLowerCase() === "admin";
 
 /**
  * People involved in a stage: their role is mapped to it in Stage Management, or they hold work in it.
- * Admin-role accounts can be assigned anywhere, so they only show where they actually hold work.
+ * Admin-role accounts show only on stages whose Roles list Admin.
  */
 export function stagePeople(people: WorkspacePerson[], items: WorkspaceItem[], stage: string): WorkspacePerson[] {
   const holders = new Set(items.filter((i) => i.stage_name === stage && i.assignee_name).map((i) => i.assignee_name as string));
-  return people.filter((p) => holders.has(p.username) || (p.stage_names.includes(stage) && !isAdminRole(p.role)));
+  return people.filter((p) => holders.has(p.username) || p.stage_names.includes(stage));
 }
 
 export function TeamTable({ people, legacyMembers, stage }: Props) {
@@ -122,7 +121,7 @@ export function TeamTable({ people, legacyMembers, stage }: Props) {
                           <span><span className="block font-semibold text-text">{p.display_name}</span><span className="text-xs text-muted">{p.role ?? "—"}</span></span>
                         </span>
                       </td>
-                      {scope === "all" && <td className="px-3 py-2 text-muted">{isAdminRole(p.role) ? "All stages (Admin)" : p.stage_names.join(", ") || "—"}</td>}
+                      {scope === "all" && <td className="px-3 py-2 text-muted">{p.stage_names.join(", ") || "—"}</td>}
                       <td className="px-3 py-2"><span className="flex min-w-28 items-center gap-2"><LoadBar open={load} /><span className="text-xs text-muted">{load}/{WORKLOAD_CAPACITY}</span></span></td>
                       <td className="px-3 py-2 text-right tabular-nums">{pages}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{open.filter((i) => i.custody_status === "returned_for_review").length}</td>

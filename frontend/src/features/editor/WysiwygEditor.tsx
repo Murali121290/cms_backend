@@ -109,6 +109,7 @@ import { SdtInline } from "./SdtInline";
 import { ImageNode, readFileAsDataUrl, normalizeWordClipboardHtml } from "./ImageNode";
 import { SpecialSpaceMarks } from "./SpecialSpaceMarks";
 import { SpecialCharPicker, insertSpecialChar } from "./SpecialCharPicker";
+import { MerriamWebsterContextMenu } from "./MerriamWebsterContextMenu";
 
 
 /**
@@ -615,6 +616,8 @@ export interface AppliedChange {
 export interface ReplaceOccurrenceOptions {
   asTrackChanges?: boolean;
   highlightOnly?: boolean;
+  /** Author stamped on tool-driven revisions (defaults to stage author, e.g. S4c_TE / S4c_LE). */
+  author?: string;
   /** Formatting the chosen option sets (p value italic/roman, bold part labels). */
   format?: ReplaceFormat | null;
   /** An empty replacement deletes the text (the "Delete" option, e.g. a removed ®). */
@@ -696,8 +699,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
   ) {
     const sidebarCollapsed = useSidebarStore((s) => s.collapsed);
     const ctxStage = useReviewStage();
-    // Word author for new tracked changes and comments: the review stage name
-    const tcAuthor = stageAuthor(stageProp ?? ctxStage) ?? currentUser ?? "Unknown";
+    // Tool/tab edits and comments carry the stage author (S4c_TE, S4c_LE, ...);
+    // human/manual edits carry the signed-in user's author (S4c_<first_name>).
+    const toolAuthor = stageAuthor(stageProp ?? ctxStage) ?? currentUser ?? "Unknown";
+    const manualAuthor = currentUser || stageAuthor(stageProp ?? ctxStage) || "Unknown";
     const [tcEnabled, setTcEnabled] = useState(trackChangesEnabled);
 
     useEffect(() => {
@@ -735,6 +740,13 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
     const [showFindOptions, setShowFindOptions] = useState(false);
     const [findTerm, setFindTerm] = useState("");
     const [replaceTerm, setReplaceTerm] = useState("");
+    // Draggable Find-panel position relative to the editor workspace
+    // (the ``relative`` flex-row that hosts the popover). ``null`` =
+    // default top-right anchor; once the user drags the header we
+    // persist the pixel position so subsequent opens reappear in place.
+    const [findPanelPos, setFindPanelPos] = useState<{ x: number; y: number } | null>(null);
+    const findPanelRef = useRef<HTMLDivElement | null>(null);
+    const findDragOffsetRef = useRef<{ x: number; y: number } | null>(null);
     // Link dialog state
     const [showLinkDialog, setShowLinkDialog] = useState(false);
     const [linkUrl, setLinkUrl] = useState("");
@@ -1066,15 +1078,15 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       }
     }, [tcEnabled, editor, onTrackChangesToggle]);
 
-    // Handle track changes author
+    // Handle track changes author (manual typing, Backspace/Delete, Cut, SpecialChar, toolbar Find & Replace)
     useEffect(() => {
       if (editor) {
         const store = (editor as any).storage?.trackChanges;
         if (store) {
-          store.author = tcAuthor;
+          store.author = manualAuthor;
         }
       }
-    }, [tcAuthor, editor]);
+    }, [manualAuthor, editor]);
 
     // Helpers for routing formatting to a selected math node vs. text ranges.
     // Detects two cases:
@@ -1297,6 +1309,99 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       return () => window.removeEventListener("keydown", handleKeyDown, true);
     }, [showFindReplace, editor]);
 
+    // Drag the Find-in-Document panel by its header. Only the title bar
+    // is a drag source; clicks on any control inside the bar (close
+    // button, future icons) bail out so interactive elements keep their
+    // native click behaviour. The pointer offset is captured once per
+    // drag so the panel tracks the cursor without jumping, and the
+    // computed left/top is clamped to the parent container so the panel
+    // can never be dragged off the visible editor workspace.
+    const handleFindDragStart = (e: React.MouseEvent | React.TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest("button, input, select, textarea, a, label, [role='button'], [role='checkbox'], [role='menuitem']")) {
+        return;
+      }
+      const panel = findPanelRef.current;
+      if (!panel) return;
+      const parent = panel.offsetParent as HTMLElement | null;
+      if (!parent) return;
+      const parentRect = parent.getBoundingClientRect();
+      const panelRect = panel.getBoundingClientRect();
+      const pointer = "touches" in e
+        ? { x: e.touches[0].clientX, y: e.touches[0].clientY }
+        : { x: e.clientX, y: e.clientY };
+      findDragOffsetRef.current = {
+        x: pointer.x - panelRect.left,
+        y: pointer.y - panelRect.top,
+      };
+      // Prevent native text selection / drag-image while the header is
+      // held. ``preventDefault`` on touchstart also suppresses the
+      // simulated mouse events that would otherwise double-fire.
+      if ("preventDefault" in e) e.preventDefault();
+
+      const moveTo = (clientX: number, clientY: number) => {
+        const p = findPanelRef.current;
+        if (!p || !findDragOffsetRef.current) return;
+        const pr = (p.offsetParent as HTMLElement | null)?.getBoundingClientRect();
+        const rr = p.getBoundingClientRect();
+        if (!pr) return;
+        const maxX = Math.max(0, pr.width - rr.width);
+        const maxY = Math.max(0, pr.height - rr.height);
+        const nextX = clientX - findDragOffsetRef.current.x - pr.left;
+        const nextY = clientY - findDragOffsetRef.current.y - pr.top;
+        setFindPanelPos({
+          x: Math.min(Math.max(nextX, 0), maxX),
+          y: Math.min(Math.max(nextY, 0), maxY),
+        });
+      };
+      const onMouseMove = (ev: MouseEvent) => moveTo(ev.clientX, ev.clientY);
+      const onTouchMove = (ev: TouchEvent) => {
+        if (ev.touches.length === 0) return;
+        // Avoid scrolling the page while dragging on touch devices.
+        ev.preventDefault();
+        moveTo(ev.touches[0].clientX, ev.touches[0].clientY);
+      };
+      const onEnd = () => {
+        findDragOffsetRef.current = null;
+        document.removeEventListener("mousemove", onMouseMove);
+        document.removeEventListener("mouseup", onEnd);
+        document.removeEventListener("touchmove", onTouchMove);
+        document.removeEventListener("touchend", onEnd);
+        document.removeEventListener("touchcancel", onEnd);
+      };
+      document.addEventListener("mousemove", onMouseMove);
+      document.addEventListener("mouseup", onEnd);
+      document.addEventListener("touchmove", onTouchMove, { passive: false });
+      document.addEventListener("touchend", onEnd);
+      document.addEventListener("touchcancel", onEnd);
+    };
+
+    // Re-clamp the Find panel when the viewport (and therefore the
+    // editor workspace) shrinks, so a previously-valid position can't
+    // leave the panel partly off-screen.
+    useEffect(() => {
+      if (!findPanelPos) return;
+      const onResize = () => {
+        const panel = findPanelRef.current;
+        if (!panel) return;
+        const parent = panel.offsetParent as HTMLElement | null;
+        if (!parent) return;
+        const parentRect = parent.getBoundingClientRect();
+        const panelRect = panel.getBoundingClientRect();
+        setFindPanelPos((cur) => {
+          if (!cur) return cur;
+          const maxX = Math.max(0, parentRect.width - panelRect.width);
+          const maxY = Math.max(0, parentRect.height - panelRect.height);
+          const nx = Math.min(Math.max(cur.x, 0), maxX);
+          const ny = Math.min(Math.max(cur.y, 0), maxY);
+          if (nx === cur.x && ny === cur.y) return cur;
+          return { x: nx, y: ny };
+        });
+      };
+      window.addEventListener("resize", onResize);
+      return () => window.removeEventListener("resize", onResize);
+    }, [findPanelPos]);
+
     // (Removed: a per-keystroke pass that measured every comment mark with
     // coordsAtPos and stored the result in state that nothing ever read.
     // It forced a layout and a full re-render of this component on every
@@ -1337,6 +1442,32 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
     const regexMode = (editor?.storage as any)?.searchReplace?.regexMode ?? false;
     const caseSensitive = (editor?.storage as any)?.searchReplace?.caseSensitive ?? false;
     const searchError: string | null = (editor?.storage as any)?.searchReplace?.error ?? null;
+    const searchScope: "document" | "selection" =
+      (editor?.storage as any)?.searchReplace?.scope ?? "document";
+    const searchDirection: "forward" | "backward" =
+      (editor?.storage as any)?.searchReplace?.direction ?? "forward";
+    const formatFilter: {
+      bold?: boolean;
+      italic?: boolean;
+      superscript?: boolean;
+      subscript?: boolean;
+    } | null = (editor?.storage as any)?.searchReplace?.formatFilter ?? null;
+    const formatBold = !!formatFilter?.bold;
+    const formatItalic = !!formatFilter?.italic;
+    const formatSuperscript = !!formatFilter?.superscript;
+    const formatSubscript = !!formatFilter?.subscript;
+    const toggleFormatFilter = (key: "bold" | "italic" | "superscript" | "subscript") => {
+      const next = {
+        bold: formatBold,
+        italic: formatItalic,
+        superscript: formatSuperscript,
+        subscript: formatSubscript,
+        [key]: !(formatFilter?.[key] ?? false),
+      };
+      const anyActive =
+        !!next.bold || !!next.italic || !!next.superscript || !!next.subscript;
+      editor?.commands.setFormatFilter(anyActive ? next : null);
+    };
 
     // Open the comment-creation dialog from whatever is selected in the
     // editor. Used by both the in-toolbar button and the page-level
@@ -1473,7 +1604,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           // uses so every path stays consistent.
           trackedReplace(tr, schema, from, to, replacementText, {
             track: asTrack,
-            author: tcAuthor,
+            author: options?.author ?? toolAuthor,
             date: new Date().toISOString(),
             changeId,
             format: options?.format ?? null,
@@ -1503,7 +1634,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
         return true;
       },
-      [editor, tcAuthor, onContentChange]
+      [editor, toolAuthor, onContentChange]
     );
 
     const addCommentToSelection = useCallback(
@@ -1985,7 +2116,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           <CommentDialog
             open
             mode={commentDialog.mode}
-            author={tcAuthor}
+            author={toolAuthor}
             quotedText={commentDialog.quotedText}
             initialText={commentDialog.mode === "edit" ? commentDialog.initialText : ""}
             onCancel={() => setCommentDialog(null)}
@@ -2838,8 +2969,12 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
             {showFindReplace && (
               <div
                 data-search-panel
-                className="absolute top-3 right-4 z-30 w-[22rem] max-w-[calc(100%-2rem)] bg-white rounded-md shadow-2xl ring-1 ring-slate-200 text-slate-800"
-                style={{ boxShadow: "0 10px 30px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.12)" }}
+                ref={findPanelRef}
+                className={`absolute z-30 w-[22rem] max-w-[calc(100%-2rem)] bg-white rounded-md shadow-2xl ring-1 ring-slate-200 text-slate-800 ${findPanelPos ? "" : "top-3 right-4"}`}
+                style={{
+                  boxShadow: "0 10px 30px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.12)",
+                  ...(findPanelPos ? { left: `${findPanelPos.x}px`, top: `${findPanelPos.y}px` } : null),
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
                     e.preventDefault();
@@ -2850,8 +2985,16 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                   }
                 }}
               >
-                {/* Title bar — "Find in Document" with close affordance. */}
-                <div className="flex items-center justify-between px-3 h-9 border-b border-slate-200 bg-slate-50 rounded-t-md">
+                {/* Title bar — "Find in Document" with close affordance.
+                    Doubles as the drag handle: mouse/touch down on empty
+                    header area starts a drag; interactive controls inside
+                    the bar (close button) short-circuit the handler so
+                    they keep their normal click behaviour. */}
+                <div
+                  className="flex items-center justify-between px-3 h-9 border-b border-slate-200 bg-slate-50 rounded-t-md cursor-move select-none"
+                  onMouseDown={handleFindDragStart}
+                  onTouchStart={handleFindDragStart}
+                >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500" aria-hidden="true" />
                     <span className="text-sm font-semibold text-slate-700 truncate">Find in Document</span>
@@ -2889,11 +3032,18 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             e.preventDefault();
-                            if (e.shiftKey) editor?.commands.findPrev();
-                            else editor?.commands.findNext();
+                            // Enter follows the direction toggle: forward
+                            // → findNext, backward → findPrev. Shift always
+                            // flips, matching Word's Shift+F3 convention,
+                            // so users can still step the other way without
+                            // reaching for the direction chip.
+                            const forward =
+                              searchDirection === "backward" ? e.shiftKey : !e.shiftKey;
+                            if (forward) editor?.commands.findNext();
+                            else editor?.commands.findPrev();
                           }
                         }}
-                        placeholder={regexMode ? "\\b(ICU|ER)\\b" : "Search"}
+                        placeholder={regexMode ? "\\b(ICU|ER)\\b" : "Search (type ^# for digits)"}
                         aria-label="Find in document"
                         className={`w-full pl-8 pr-2 py-1.5 bg-white border rounded-md text-sm text-slate-800 focus:outline-none focus:ring-2 ${
                           searchError
@@ -2936,13 +3086,18 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                     </button>
                   </div>
 
-                  {/* Match count / status line — mirrors Word's helper text. */}
+                  {/* Match count / status line — mirrors Word's helper text.
+                      Also shows the "N of M" count when the user has no
+                      text term but IS filtering by format (navigates
+                      formatted runs directly). */}
                   <div className="text-[11px] text-slate-500 px-0.5 min-h-[14px]">
-                    {findTerm && !searchError
-                      ? (searchMatchCount > 0
-                          ? <span><span className="font-mono text-slate-700">{currentSearchMatch}</span> of <span className="font-mono text-slate-700">{searchMatchCount}</span> {searchMatchCount === 1 ? "match" : "matches"}</span>
-                          : <span className="text-slate-500">No matches found</span>)
-                      : <span className="text-slate-400">Type to search the document</span>}
+                    {searchError
+                      ? <span className="text-slate-400">Type to search the document</span>
+                      : (findTerm || (formatBold || formatItalic || formatSuperscript || formatSubscript))
+                        ? (searchMatchCount > 0
+                            ? <span><span className="font-mono text-slate-700">{currentSearchMatch}</span> of <span className="font-mono text-slate-700">{searchMatchCount}</span> {searchMatchCount === 1 ? "match" : "matches"}</span>
+                            : <span className="text-slate-500">No matches found</span>)
+                        : <span className="text-slate-400">Type to search the document</span>}
                   </div>
 
                   {searchError && (
@@ -2997,6 +3152,194 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                           .*
                         </button>
                       </div>
+
+                      {/* Formatting filter — Word-style "Find > Format >
+                          Font" toggles. Each chip ANDs with the text
+                          term and the other chips, so ``Bold`` + ``Italic``
+                          only matches text that carries both marks. With
+                          an empty search box the toggles navigate every
+                          formatted run directly. Reads the canonical
+                          ProseMirror marks, not the rendered tags, so the
+                          match is independent of ``<strong>`` vs ``<b>``. */}
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                        <span className="min-w-[48px] shrink-0">Format</span>
+                        <div className="flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleFormatFilter("bold")}
+                            title="Only match bold text"
+                            aria-label="Filter: bold"
+                            aria-pressed={formatBold}
+                            className={`px-2 py-0.5 text-[11px] font-bold rounded border transition-colors cursor-pointer ${
+                              formatBold
+                                ? "bg-blue-600 text-white border-blue-500"
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                            }`}
+                          >
+                            B
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleFormatFilter("italic")}
+                            title="Only match italic text"
+                            aria-label="Filter: italic"
+                            aria-pressed={formatItalic}
+                            className={`px-2 py-0.5 text-[11px] italic font-semibold rounded border transition-colors cursor-pointer ${
+                              formatItalic
+                                ? "bg-blue-600 text-white border-blue-500"
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                            }`}
+                          >
+                            I
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleFormatFilter("superscript")}
+                            title="Only match superscript text"
+                            aria-label="Filter: superscript"
+                            aria-pressed={formatSuperscript}
+                            className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                              formatSuperscript
+                                ? "bg-blue-600 text-white border-blue-500"
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                            }`}
+                          >
+                            x<sup>2</sup>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleFormatFilter("subscript")}
+                            title="Only match subscript text"
+                            aria-label="Filter: subscript"
+                            aria-pressed={formatSubscript}
+                            className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                              formatSubscript
+                                ? "bg-blue-600 text-white border-blue-500"
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                            }`}
+                          >
+                            x<sub>2</sub>
+                          </button>
+                          {(formatBold || formatItalic || formatSuperscript || formatSubscript) && (
+                            <button
+                              type="button"
+                              onClick={() => editor?.commands.setFormatFilter(null)}
+                              title="Clear formatting filter"
+                              aria-label="Clear format filter"
+                              className="px-2 py-0.5 text-[11px] font-semibold rounded border border-slate-300 bg-white text-slate-500 hover:bg-slate-100 transition-colors cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Scope + direction — paired label/chips rows so
+                          the panel stays compact and scannable. */}
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                        <span className="min-w-[48px] shrink-0">Scope</span>
+                        <div className="inline-flex rounded border border-slate-300 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => editor?.commands.setSearchScope("document")}
+                            aria-pressed={searchScope === "document"}
+                            title="Search the entire chapter in the editor"
+                            className={`px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer border-none ${
+                              searchScope === "document"
+                                ? "bg-blue-600 text-white"
+                                : "bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            Document
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => editor?.commands.setSearchScope("selection")}
+                            aria-pressed={searchScope === "selection"}
+                            title="Search only inside the current selection (select text first)"
+                            className={`px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer border-l border-slate-300 ${
+                              searchScope === "selection"
+                                ? "bg-blue-600 text-white border-blue-500"
+                                : "bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            In Selection
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                        <span className="min-w-[48px] shrink-0">Direction</span>
+                        <div className="inline-flex rounded border border-slate-300 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => editor?.commands.setSearchDirection("forward")}
+                            aria-pressed={searchDirection === "forward"}
+                            aria-label="Search forward"
+                            title="Enter goes forward (top → bottom)"
+                            className={`px-2 py-0.5 flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer border-none ${
+                              searchDirection === "forward"
+                                ? "bg-blue-600 text-white"
+                                : "bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            <ChevronDown className="w-3 h-3" /> Forward
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => editor?.commands.setSearchDirection("backward")}
+                            aria-pressed={searchDirection === "backward"}
+                            aria-label="Search backward"
+                            title="Enter goes backward (bottom → top)"
+                            className={`px-2 py-0.5 flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer border-l border-slate-300 ${
+                              searchDirection === "backward"
+                                ? "bg-blue-600 text-white border-blue-500"
+                                : "bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            <ChevronUp className="w-3 h-3" /> Backward
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Quick-pattern chips. Each click fills the search
+                          box with a preset regex (or runs an empty-paragraph
+                          scan) — helps editors who know what structural
+                          issue they want to find but don't want to type the
+                          regex each time. */}
+                      <div className="flex items-start gap-2 text-[11px] text-slate-500">
+                        <span className="min-w-[48px] shrink-0 pt-0.5">Patterns</span>
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            { key: "multiple-spaces", label: "Multiple spaces" },
+                            { key: "repeated-words", label: "Repeated words" },
+                            { key: "tab-characters", label: "Tabs" },
+                            { key: "empty-paragraphs", label: "Empty ¶" },
+                            { key: "repeated-punctuation", label: "Repeated punct." },
+                          ].map((p) => (
+                            <button
+                              key={p.key}
+                              type="button"
+                              onClick={() => {
+                                editor?.commands.applySearchPattern(p.key as any);
+                                // Keep the input in sync so users can see
+                                // (and refine) the regex that the preset
+                                // populated. Empty-paragraph mode leaves
+                                // the input blank — that's intentional
+                                // since it isn't a text pattern.
+                                const nextTerm =
+                                  (editor?.storage as any)?.searchReplace?.searchTerm ?? "";
+                                setFindTerm(nextTerm);
+                              }}
+                              title={`Insert the ${p.label.toLowerCase()} preset`}
+                              className="px-1.5 py-0.5 text-[10.5px] font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
                       <div className="flex items-center gap-1">
                         <input
                           type="text"
@@ -3008,7 +3351,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                         />
                         <button
                           type="button"
-                          onClick={() => replaceTerm && editor?.commands.replaceCurrent(replaceTerm)}
+                          onClick={() => editor?.commands.replaceCurrent(replaceTerm)}
                           disabled={searchMatchCount === 0}
                           className="px-2 py-1 bg-slate-100 text-slate-800 text-[11px] font-semibold rounded border border-slate-300 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                         >
@@ -3016,7 +3359,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                         </button>
                         <button
                           type="button"
-                          onClick={() => replaceTerm && editor?.commands.replaceAll(replaceTerm)}
+                          onClick={() => editor?.commands.replaceAll(replaceTerm)}
                           disabled={searchMatchCount === 0}
                           className="px-2 py-1 bg-blue-600 text-white text-[11px] font-semibold rounded border border-blue-500 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                         >
@@ -3125,6 +3468,11 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                   </div>
                 )}
                 <EditorContent editor={editor} />
+                {/* Right-click "Look up in Merriam-Webster" menu.
+                    Lives at the editor root (not inside TipTap) so
+                    the lookup never modifies the document, Track
+                    Changes, or caret position — it's pure read. */}
+                <MerriamWebsterContextMenu editor={editor as any} />
 
                 {/* Gutter Style Selector Popup */}
                 {activeGutter && (
@@ -4098,6 +4446,21 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         .ProseMirror span.search-result-active {
           background-color: #f97316 !important;
           color: white !important;
+        }
+        /* Empty-paragraph finder: node-level decoration — the paragraph
+           itself gets an outlined background so the "match" is visible
+           even though the block contains no text. */
+        .ProseMirror .search-result-empty {
+          outline: 1px dashed rgba(234, 179, 8, 0.9);
+          outline-offset: 2px;
+          background-color: rgba(254, 240, 138, 0.35);
+          min-height: 1em;
+        }
+        .ProseMirror .search-result-empty-active {
+          outline: 2px solid #f97316;
+          outline-offset: 2px;
+          background-color: rgba(249, 115, 22, 0.25);
+          min-height: 1em;
         }
 
         /* ── Structured Bullet List Styles (Word-like lists converted to flat <p> elements) ── */

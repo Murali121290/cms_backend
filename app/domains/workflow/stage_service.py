@@ -184,9 +184,31 @@ def completion_delay_days(sd: StageDetail) -> Optional[int]:
     return max(0, (local_date(sd.actual_end_date) - local_date(sd.planned_end_date)).days)
 
 
+def batch_display_no(no) -> int:
+    """Shown number of a stored batch number. The first delivery (stored 1) is the Project launch, not a batch,
+    so stored 2 is shown as Batch 1, stored 3 as Batch 2, ... Stored numbers / folders (batch1/, batch2/) unchanged."""
+    try:
+        n = int(no or 1)
+    except (TypeError, ValueError):
+        n = 1
+    return max(0, n - 1)
+
+
+def batch_display(no, word: str = "Batch") -> str:
+    """'Project launch' for the first delivery, else f'{word} {n-1}' (e.g. stored 2 -> 'Batch 1')."""
+    shown = batch_display_no(no)
+    return "Project launch" if shown < 1 else f"{word} {shown}"
+
+
 def chapter_label(chapters: Optional[str]) -> str:
-    """Display name for a chapter: "01" -> "Chapter 01", "00"/"0" -> "Book"; anything else unchanged."""
+    """Display name for a chapter: "01" -> "Chapter 01", "00"/"0" -> "Book", "Inputs" -> "Inputs (whole project)"."""
+    import re
     raw = (chapters or "").strip()
+    if raw.lower() == "inputs":
+        return "Inputs (whole project)"
+    m = re.match(r"^inputs\s+b(\d+)$", raw, re.IGNORECASE)
+    if m:
+        return f"Inputs · {batch_display(m.group(1))}"
     if raw.isdigit():
         return "Book" if int(raw) == 0 else f"Chapter {raw}"
     return raw
@@ -224,7 +246,8 @@ def validate_assignee(db: Session, username: Optional[str]) -> Optional[User]:
 
 def ensure_role_allowed(db: Session, person: Optional[User], stage_name: str) -> None:
     """The assignee's Role (User Management) must be one of the stage's Roles (Stage Management).
-    The Admin role may be assigned to any stage. A stage with no roles configured has no restriction."""
+    No Admin exception: Admin is assignable only where the stage lists it. A stage with no roles configured
+    has no restriction."""
     if person is None:
         return
     from app.domains.workflow.access import parse_stage_roles
@@ -232,7 +255,7 @@ def ensure_role_allowed(db: Session, person: Optional[User], stage_name: str) ->
     st = db.execute(select(StageMaster).where(StageMaster.stage_name == stage_name)).scalars().first()
     norm = lambda v: "".join((v or "").lower().split())  # noqa: E731 — same normalisation as the project page
     allowed = {norm(r) for r in parse_stage_roles(st.roles)} if st else set()
-    if allowed and norm(person.role) not in allowed and norm(person.role) != "admin":  # Admin role: every stage
+    if allowed and norm(person.role) not in allowed:
         name = " ".join(p for p in (person.first_name, person.last_name) if p) or person.username
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -341,18 +364,135 @@ def downstream_stages(rows: dict[str, WorkflowMaster], stage_name: str) -> list[
     return out
 
 
-def next_stage_name(db: Session, workflow: Optional[str], stage_name: str) -> Optional[str]:
-    row = workflow_rows(db, workflow).get(stage_name)
-    return row.next_stage if row else None
+def project_skipped_stages(db: Session, project_code: Optional[str], chapter: Optional[str] = None) -> set[str]:
+    """Return the set of stage names skipped for this chapter's track on `project_code`."""
+    if not project_code:
+        return set()
+    from app.domains.projects.models import Project
+    proj = db.query(Project).filter(Project.project_code == project_code).first()
+    if not proj:
+        return set()
+    fd = getattr(proj, "file_details", None) or {}
+    if not isinstance(fd, dict):
+        return set()
+    skipped_cfg = fd.get("skipped_stages") or {}
+    if not isinstance(skipped_cfg, dict):
+        return set()
+    track = chapter_track(chapter)
+    raw = skipped_cfg.get(track)
+    if raw is None and track == "manuscript":
+        raw = skipped_cfg.get("manuscript")
+    return {str(st).strip() for st in (raw or []) if st}
+
+
+def next_stage_name(
+    db: Session,
+    workflow: Optional[str],
+    stage_name: str,
+    *,
+    project_code: Optional[str] = None,
+    chapter: Optional[str] = None,
+) -> Optional[str]:
+    rows = workflow_rows(db, workflow)
+    row = rows.get(stage_name)
+    if not row:
+        return None
+    skipped = project_skipped_stages(db, project_code, chapter) if project_code else set()
+    nxt = row.next_stage
+    seen: set[str] = {stage_name}
+    while nxt and nxt in skipped and nxt not in seen:
+        seen.add(nxt)
+        nxt_row = rows.get(nxt)
+        nxt = nxt_row.next_stage if nxt_row else None
+    return nxt
 
 
 # ── stage owner ───────────────────────────────────────────────────────────────
 
+def _stage_record(db: Session, stage) -> Optional[StageMaster]:
+    if stage is None or isinstance(stage, StageMaster):
+        return stage
+    if not stage:
+        return None
+    return db.execute(select(StageMaster).where(StageMaster.stage_name == stage)).scalars().first()
+
+
+def stage_owner_users(db: Session, stage, project_code: Optional[str] = None,
+                      client: Optional[str] = None) -> list[User]:
+    """Active users named as the stage owner in Stage Management.
+
+    Order: the owner for the project's client (StageMaster.client_owners; client code = projects.division_code,
+    else the Client row's division, else `client`, e.g. StageDetail.client) → the default owner
+    (StageMaster.owner_username) → none.
+    "Project's PM (per project)" → the project's PM, plus the hybrid PM when set (primary PM first); never every PM.
+    A named user → that user while active. Not set / inactive → [] (no role/designation fallback).
+    """
+    from app.domains.workflow import access
+
+    stage_rec = _stage_record(db, stage)
+    if stage_rec is not None and access.stage_client_owners(stage_rec):
+        client_code = access.project_client_code(db, project_code, client)
+        per_client = access.stage_client_owner(stage_rec, client_code)
+        if per_client:
+            user = db.execute(select(User).where(User.username == per_client, User.active_status == True)).scalars().first()  # noqa: E712
+            if user:
+                return [user]
+            logger.warning("Stage %r: client owner %r for client %r is not an active user; using the default owner",
+                           stage_rec.stage_name, per_client, client_code)
+    named = access.stage_owner_username(stage_rec)
+    if not named:
+        return []
+    if named == access.PROJECT_PM_OWNER:
+        primary = access.project_pm_username(db, project_code)
+        names = access.project_pm_usernames(db, project_code)
+        if not names:
+            return []
+        users = db.execute(
+            select(User).where(User.username.in_(names), User.active_status == True).order_by(User.id)  # noqa: E712
+        ).scalars().all()
+        return sorted(users, key=lambda u: 0 if u.username == primary else 1)
+    user = db.execute(select(User).where(User.username == named, User.active_status == True)).scalars().first()  # noqa: E712
+    return [user] if user else []
+
+
+def stage_owner_user(db: Session, stage, project_code: Optional[str] = None,
+                     client: Optional[str] = None) -> Optional[User]:
+    """The single stage owner person (client owner, else default; for "Project's PM": the project's primary PM),
+    or None."""
+    users = stage_owner_users(db, stage, project_code, client)
+    return users[0] if users else None
+
+
+def stage_recipients(db: Session, stage, project_code: Optional[str] = None,
+                     client: Optional[str] = None) -> tuple[list[str], Optional[str]]:
+    """(owner emails, group email) every stage email goes to. Both come from Stage Management only (the owner
+    for the project's client wins over the default owner); a stage without an owner person still mails its
+    group email (warning logged). Never a whole role."""
+    stage_rec = _stage_record(db, stage)
+    if not stage_rec:
+        return [], None
+    owner_emails: list[str] = []
+    for u in stage_owner_users(db, stage_rec, project_code, client):
+        email = (u.email or "").strip()
+        if email and email.lower() not in {e.lower() for e in owner_emails}:
+            owner_emails.append(email)
+    group = (stage_rec.group_email or "").strip() or None
+    if not owner_emails:
+        logger.warning("Stage %r has no stage owner email (Stage Management owner=%r, project=%r); "
+                       "sending to the group email only", stage_rec.stage_name,
+                       getattr(stage_rec, "owner_username", None), project_code)
+    return owner_emails, group
+
+
 def resolve_stage_owner_by_designation(db: Session, stage_name: str, project_code: Optional[str] = None,
                                        client_identifier: Optional[str] = None) -> Optional[User]:
-    """Active user configured as owner of a stage via StageMaster.owner_designation.
+    """Active user owning a stage.
 
-    Matched on the user's Role (User Management), not the HR designation.
+    The named owner from Stage Management (StageMaster.owner_username) wins; "Project's PM" resolves to the
+    project's PM (None without one). Only when no owner person is set does the old role match below apply
+    (display / access only — email recipient lists use stage_recipients, which has no role fallback).
+
+    Role match: StageMaster.owner_designation vs the user's Role (User Management), not the HR designation.
     A stage owned by a PM role (e.g. Job Initiation → "Project Manager") is owned per project: the owner is the
     project's PM (projects.project_manager); without a project, or when the project has no active PM, there is
     no single owner (None) rather than an arbitrary PM.
@@ -364,7 +504,22 @@ def resolve_stage_owner_by_designation(db: Session, stage_name: str, project_cod
     if not stage_name:
         return None
     stage_rec = db.execute(select(StageMaster).where(StageMaster.stage_name == stage_name)).scalars().first()
-    if not stage_rec or not (stage_rec.owner_designation or "").strip():
+    if not stage_rec:
+        return None
+    if access.stage_client_owners(stage_rec):
+        client_owner = access.stage_client_owner(
+            stage_rec, access.project_client_code(db, project_code, client_identifier))
+        if client_owner:
+            owner = db.execute(select(User).where(User.username == client_owner, User.active_status == True)).scalars().first()  # noqa: E712
+            if owner:
+                return owner
+    named = access.stage_owner_username(stage_rec)
+    if named:
+        owner = stage_owner_user(db, stage_rec, project_code, client_identifier)
+        if owner or named == access.PROJECT_PM_OWNER:
+            return owner
+        # Named owner is inactive / missing: fall through to the role match (display / access only).
+    if not (stage_rec.owner_designation or "").strip():
         return None
     target = stage_rec.owner_designation.strip()
 
@@ -546,6 +701,8 @@ def transition_stage(db: Session, *, project: str, chapters: str, from_stage: st
     """
     if from_stage == to_stage:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="from_stage and to_stage are the same.")
+    from app.services import chapter_hold
+    chapter_hold.ensure_movable(db, project, chapters)   # chapter / whole project on hold: 409
     require_stage(db, to_stage)
     when = parse_client_dt(dt) or utc_now()
     from_detail = get_detail(db, project, chapters, from_stage)
@@ -577,18 +734,8 @@ def transition_stage(db: Session, *, project: str, chapters: str, from_stage: st
         custody.record_event(from_detail, "move_next" if before == custody.APPROVED else "legacy_transition", actor,
                              from_status=before, to_status=custody.TRANSITIONED, extra={"to_stage": to_stage}, at=when)
 
-        if from_detail.delay_days and from_detail.delay_days > 0:
-            rows = workflow_rows(db, from_detail.workflow)
-            later = [to_stage] + downstream_stages(rows, to_stage) if to_stage in rows else []
-            if later:
-                shift = timedelta(days=from_detail.delay_days)
-                for sd in db.execute(select(StageDetail).where(
-                        StageDetail.project == project, StageDetail.chapters == chapters,
-                        StageDetail.stage_name.in_(later))).scalars().all():
-                    if sd.planned_start_date:
-                        sd.planned_start_date += shift
-                    if sd.planned_end_date:
-                        sd.planned_end_date += shift
+        # Once approved, a delay stays a delay: later stages keep their planned dates (only the PM's
+        # Adjust Planning / a hold resume re-plans). The delay is recorded above and in delayed_stages.
 
         info = chapter_info(db, project, chapters)
         if info:
@@ -661,3 +808,190 @@ def shift_planned_dates(db: Session, *, project: str, chapters: str, stage_names
             sd.planned_end_date += delta
     db.commit()
     return len(rows)
+
+
+# ── plan batches (Batch 1, Batch 2, … / Art batch 1, …) ───────────────────────
+# Stored per project in projects.file_details["batches"] (no migration):
+#   [{no, kind: "chapter"|"art", label, chapters: [...], created_at, created_by}]
+# Chapter batches and Art batches are numbered separately. A chapter already in a batch of the same kind never
+# starts a new batch (revision). Existing projects: their already-planned chapters become Batch 1 the first time a
+# batch of that kind is recorded.
+
+BATCH_KINDS = ("chapter", "art")
+_BATCH_TRACK = {"chapter": "manuscript", "art": "art"}
+
+
+def chapter_track(label: Optional[str]) -> str:
+    """Track of a chapter label: "intake" (Inputs / Inputs B2) | "design" | "art" | "support" (CE support) | "manuscript"."""
+    import re
+    low = (label or "").strip().lower()
+    if low == "inputs" or re.match(r"^inputs(?:\s+b\d+|\s*·\s*batch\s*\d+)$", low):
+        return "intake"
+    if low == "design":
+        return "design"
+    if low == "ce support":
+        return "support"
+    if re.search(r"\bart\b", low):
+        return "art"
+    return "manuscript"
+
+
+def chapter_sort_key(label: Optional[str]):
+    import re
+    s = (label or "").strip()
+    m = re.search(r"(\d+)", s)
+    if s.isdigit():
+        return (0, int(s), s)
+    if m and chapter_track(s) == "art":
+        return (0, int(m.group(1)), s)
+    return (1, 0, s.lower())
+
+
+def _project_fd(project) -> dict:
+    fd = getattr(project, "file_details", None) or {}
+    return fd if isinstance(fd, dict) else {}
+
+
+def project_batches(project, kind: Optional[str] = None) -> list[dict]:
+    """Recorded batches of a project (optionally of one kind), oldest first."""
+    out = [b for b in (_project_fd(project).get("batches") or []) if isinstance(b, dict)]
+    if kind:
+        out = [b for b in out if b.get("kind") == kind]
+    return sorted(out, key=lambda b: (b.get("kind") or "", int(b.get("no") or 0)))
+
+
+def _planned_track_chapters(db: Session, project_code: str, track: str) -> list[str]:
+    rows = db.execute(select(StageDetail.chapters).where(StageDetail.project == project_code).distinct()).all()
+    labels = {(r[0] or "").strip() for r in rows if r[0]}
+    return sorted((c for c in labels if chapter_track(c) == track), key=chapter_sort_key)
+
+
+def plan_batches(db: Session, project, kind: str, chapters: Iterable[str], label: Optional[str] = None,
+                 created_by: Optional[str] = None) -> tuple[int, list[dict], Optional[dict]]:
+    """What record_batch would store, without storing it: (batch number for `chapters`, all batches after
+    recording, the batch the chapters belong to). Pure; used for previews and by record_batch."""
+    if kind not in BATCH_KINDS:
+        raise ValueError(f"Unknown batch kind {kind!r}")
+    wanted: list[str] = []
+    for c in chapters or []:
+        c = (c or "").strip()
+        if c and c not in wanted:
+            wanted.append(c)
+    batches = [dict(b) for b in (_project_fd(project).get("batches") or []) if isinstance(b, dict)]
+    now_iso = utc_now().isoformat()
+    of_kind = [b for b in batches if b.get("kind") == kind]
+    if not of_kind:
+        existing = [c for c in _planned_track_chapters(db, project.project_code, _BATCH_TRACK[kind]) if c not in wanted]
+        if existing:
+            created = getattr(project, "created_at", None)
+            batches.append({"no": 1, "kind": kind, "label": "Existing chapters", "chapters": existing,
+                            "created_at": created.isoformat() if hasattr(created, "isoformat") else now_iso,
+                            "created_by": None})
+            of_kind = [batches[-1]]
+    known: dict[str, dict] = {}
+    for b in sorted(of_kind, key=lambda b: int(b.get("no") or 0)):
+        for c in b.get("chapters") or []:
+            known.setdefault(c, b)
+    new = [c for c in wanted if c not in known]
+    if not new:
+        hits = [known[c] for c in wanted if c in known]
+        if hits:
+            this = max(hits, key=lambda b: int(b.get("no") or 0))
+            return int(this.get("no") or 0), batches, this
+        last = max(of_kind, key=lambda b: int(b.get("no") or 0)) if of_kind else None
+        return (int(last.get("no") or 0) if last else 0), batches, last
+    no = max((int(b.get("no") or 0) for b in of_kind), default=0) + 1
+    this = {"no": no, "kind": kind,
+            "label": (label or "").strip() or datetime.now(get_app_timezone()).strftime("%d-%b-%y"),
+            "chapters": sorted(new, key=chapter_sort_key), "created_at": now_iso, "created_by": created_by}
+    batches.append(this)
+    return no, batches, this
+
+
+def record_batch(db: Session, project, kind: str, chapters: Iterable[str], label: Optional[str] = None,
+                 created_by: Optional[str] = None) -> int:
+    """Record the chapters as the next batch of `kind` ("chapter" | "art") in projects.file_details["batches"]
+    and return the batch number (the existing number when every chapter is already in a batch). Does not
+    commit; the caller does."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    chapters = list(chapters or [])
+    if not chapters:
+        return 0
+    before = _project_fd(project).get("batches") or []
+    no, batches, _ = plan_batches(db, project, kind, chapters, label=label, created_by=created_by)
+    if batches != before:
+        fd = dict(_project_fd(project))
+        fd["batches"] = batches
+        project.file_details = fd
+        try:
+            flag_modified(project, "file_details")
+        except Exception:  # transient object
+            pass
+    return no
+
+
+def record_launch_batches(db: Session, project, created_by: Optional[str] = None) -> None:
+    """Batch 1 (and Art batch 1) = the chapters planned at project launch, marked `launch: True` so they are
+    shown as "Project launch", not as a batch. Does not commit."""
+    from sqlalchemy.orm.attributes import flag_modified
+    for kind in BATCH_KINDS:
+        chs = _planned_track_chapters(db, project.project_code, _BATCH_TRACK[kind])
+        if chs:
+            no = record_batch(db, project, kind, chs, label=None, created_by=created_by)
+            fd = dict(_project_fd(project))
+            batches = [dict(b) for b in (fd.get("batches") or []) if isinstance(b, dict)]
+            for b in batches:
+                if b.get("kind") == kind and int(b.get("no") or 0) == no and not b.get("launch"):
+                    b["launch"] = True
+                    fd["batches"] = batches
+                    project.file_details = fd
+                    try:
+                        flag_modified(project, "file_details")
+                    except Exception:  # transient object
+                        pass
+
+
+def launch_offset(project, kind: str) -> int:
+    """1 when batch 1 of `kind` is the Project launch (so stored batch 2 is shown as "Batch 1"), else 0.
+    Chapter batch 1 is always the launch. Art batch 1 is the launch only when the Art was planned at launch:
+    marked `launch`, recorded as "Existing chapters", or recorded with chapter batch 1 (older projects)."""
+    if kind == "chapter":
+        return 1
+    of_kind = project_batches(project, kind)
+    first = next((b for b in of_kind if int(b.get("no") or 0) == 1), None)
+    if first is None:
+        return 0
+    if first.get("launch") or first.get("label") == "Existing chapters":
+        return 1
+    ch1 = next((b for b in project_batches(project, "chapter") if int(b.get("no") or 0) == 1), None)
+    if (ch1 or {}).get("launch"):
+        return 0  # launch batches are marked now: an unmarked Art batch 1 came after the launch
+    # Older projects (no marks): Art batch 1 recorded together with chapter batch 1 was planned at launch.
+    try:
+        t_art = datetime.fromisoformat(str(first.get("created_at")))
+        t_ch = datetime.fromisoformat(str((ch1 or {}).get("created_at")))
+        return 1 if abs((t_art - t_ch).total_seconds()) <= 120 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def batch_name(project, kind: str, no, word: Optional[str] = None) -> str:
+    """Display name of plan batch `no` of `kind`: "Project launch", else "Batch N" / "Art batch N"."""
+    word = word or ("Art batch" if kind == "art" else "Batch")
+    try:
+        shown = int(no or 0) - launch_offset(project, kind)
+    except (TypeError, ValueError):
+        shown = 0
+    return "Project launch" if shown < 1 else f"{word} {shown}"
+
+
+def is_first_plan(db: Session, project, chapters: Iterable[str]) -> bool:
+    """True when the project has no chapter batch yet and no plan rows other than `chapters` (=> launch mail)."""
+    if project_batches(project, "chapter"):
+        return False
+    skip = {(c or "").strip() for c in chapters or []}
+    for c in _planned_track_chapters(db, project.project_code, "manuscript"):
+        if c not in skip:
+            return False
+    return True

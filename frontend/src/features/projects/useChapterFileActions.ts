@@ -8,7 +8,7 @@ import {
   deleteFile,
   downloadFile,
 } from "@/api/files";
-import { downloadBlob } from "@/utils/download";
+import { saveBlob } from "@/utils/download";
 import type { FileRecord } from "@/types/api";
 
 type FileActionKind = "download" | "checkout" | "cancel_checkout" | "delete";
@@ -151,7 +151,7 @@ export function useChapterFileActions({
           fileId: file.id,
           filename: file.filename,
         });
-        downloadBlob(result.blob, result.filename);
+        saveBlob(result.blob, result.filename);
       },
     });
   }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -6,6 +6,7 @@ import { getApiErrorMessage } from "@/api/client";
 import { cn } from "@/utils/cn";
 
 import { workspaceApi } from "../api";
+import { DirectStageTable } from "../components/DirectStageTable";
 import { Hero, StatCards } from "../components/Header";
 import { EmptyBox } from "../components/Primitives";
 import { TaskCard } from "../components/TaskCard";
@@ -44,8 +45,7 @@ function DirectMoves({ items, showStage }: { items: WorkspaceItem[]; showStage: 
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const chosen = items.filter((i) => sel.has(i.id));
-  const allOn = items.length > 0 && items.every((i) => sel.has(i.id));
-  const toggle = (id: number, on: boolean) => setSel((s) => { const n = new Set(s); if (on) n.add(id); else n.delete(id); return n; });
+  const canMove = useCallback((i: WorkspaceItem) => canMoveDirect(i, { viewer: ui.viewer, canManage: false }), [ui.viewer]);
 
   const run = async (extra: Partial<BulkRequest>) => {
     const ids = extra.task_ids ?? chosen.map((i) => i.id);
@@ -69,21 +69,17 @@ function DirectMoves({ items, showStage }: { items: WorkspaceItem[]; showStage: 
   return (
     <>
       <p className="mb-2 text-xs text-muted">Direct-move stages (no QA): when the work is done, move them to the next stage yourself.</p>
-      <div className="mb-2.5 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => setSel(allOn ? new Set() : new Set(items.map((i) => i.id)))} className="rounded-lg border border-border bg-card px-3 py-1 text-xs font-medium text-text hover:bg-background">
-          {allOn ? "Clear selection" : `Select all (${items.length})`}
-        </button>
-        {chosen.length > 0 && (
+      {chosen.length > 0 && (
+        <div className="mb-2.5 flex flex-wrap items-center gap-2">
           <button type="button" disabled={busy} onClick={() => setOpen(true)} className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50">
             {busy ? "Moving…" : `Move to next stage (${chosen.length})`}
           </button>
-        )}
-      </div>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-2.5">
-        {items.map((i) => (
-          <TaskCard key={i.id} item={i} showStage={showStage} selected={sel.has(i.id)} onToggle={(on) => toggle(i.id, on)} />
-        ))}
-      </div>
+          <button type="button" onClick={() => setSel(new Set())} className="text-xs font-semibold text-muted hover:text-text hover:underline">
+            Clear selection
+          </button>
+        </div>
+      )}
+      <DirectStageTable items={items} canMove={canMove} selected={sel} onSelected={setSel} showStage={showStage} />
       {open && (
         <BulkMoveModal
           items={chosen}

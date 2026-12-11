@@ -24,7 +24,7 @@ import { bulkActionsFor } from "./utils/moves";
 import { itemsOf } from "./utils/cache";
 import { isOpen, toDayKey } from "./utils/dates";
 import { exportQueueToExcel } from "./utils/exportQueue";
-import { chapterOf, workloadOf } from "./utils/items";
+import { chapterOf, workloadOf, type QueueFilters } from "./utils/items";
 import { EmployeeView } from "./views/EmployeeView";
 import { LeadView } from "./views/LeadView";
 import { WorkspaceUiContext, type WorkspaceUi } from "./WorkspaceContext";
@@ -111,7 +111,8 @@ export function WorkspacePage() {
     async (item: WorkspaceItem, username: string | null) => {
       if ((item.assignee_name ?? null) === username) return;
       // A first assignment needs a QA person too (and the QA can't become the worker): use the full dialog.
-      if (username && (item.custody_status === "unassigned" || !item.qa_assignee || item.qa_assignee === username)) {
+      // (Direct-move stages have no QA, so the pick is saved straight away.)
+      if (username && !item.direct_move && (item.custody_status === "unassigned" || !item.qa_assignee || item.qa_assignee === username)) {
         setDialog({ kind: "assign", item, worker: username });
         return;
       }
@@ -203,8 +204,8 @@ export function WorkspacePage() {
     else setDialog({ kind: "bulkConfirm", action, ids, assignee: assignee ?? null });
   };
 
-  const onJump = (status: StatusFilter, stage: string) =>
-    url.update({ tab: "queue", filters: { status, stage: "current", q: "" } });
+  const onJump = (status: StatusFilter, _stage: string, patch?: Partial<QueueFilters>) =>
+    url.update({ tab: "queue", filters: { status, stage: "current", q: "", ...patch } });
 
   const renderDialog = () => {
     if (!dialog || !ui) return null;
@@ -312,10 +313,10 @@ export function WorkspacePage() {
           <MoveNextModal
             item={dialog.item}
             onClose={close}
-            onConfirm={async () => {
+            onConfirm={async (corrections) => {
               const item = dialog.item;
               close();
-              const r = await actions.moveNext(item, { notify: true });
+              const r = await actions.moveNext(item, { notify: true, ...(corrections != null ? { corrections } : {}) });
               if (r) toast.success(item.next_stage ? `${chapterOf(item)} moved to ${item.next_stage}. The next stage was emailed.` : `${chapterOf(item)} marked complete.`);
             }}
           />
@@ -416,7 +417,15 @@ export function WorkspacePage() {
     body = <StatePanel title="No stages to show" body="None of your roles is mapped to a stage in Stage Master yet. Ask an admin to map your role to the stages you manage." />;
   } else if (data.role === "user" && data.user_workspace) {
     const v = data.viewer;
-    body = <EmployeeView data={data.user_workspace} viewerName={nameOf(viewer)} subtitle={[v.role || v.designation, v.team].filter(Boolean).join(" · ") || "My work"} />;
+    const view = <EmployeeView data={data.user_workspace} viewerName={nameOf(viewer)} subtitle={[v.role || v.designation, v.team].filter(Boolean).join(" · ") || "My work"} />;
+    body = data.no_mapped_stages ? (
+      <>
+        <p className="mb-2 mt-3 text-xs text-muted" data-testid="no-mapped-stages">
+          No stage is mapped to you in Stage Management — showing your own tasks.
+        </p>
+        {view}
+      </>
+    ) : view;
   } else {
     body = <StatePanel title="No workspace for your role" body="Your account doesn't have a workspace view yet. Contact an administrator if you think this is wrong." />;
   }

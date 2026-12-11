@@ -185,6 +185,64 @@ def _split_tab(runs: list[Run]) -> Optional[tuple[list[Run], list[Run]]]:
     return left, right
 
 
+BLANK = "_____"
+_BLANK_WS = " \t     "
+_WS_SPLIT_RE = re.compile(f"([{_BLANK_WS}]+)")
+_ITEM_PREFIX_RE = re.compile(r"^\s*(?:\d+|[A-Z])[.)]")
+
+
+def _underline_blanks(para: Para) -> Para:
+    """A fill-in blank typed as underlined spaces/tabs becomes '_____'.
+
+    * An underlined run made only of whitespace, or an underlined stretch of two
+      or more whitespace characters (or a tab), is the blank. Single spaces
+      between underlined words are kept: an underlined phrase stays as it is.
+    * A blank right after the item number ('1.{ul TAB TAB} is sexual abuse…')
+      keeps a tab after the number, so the line is still read as question 1.
+    * Neighbouring underlined pieces of one blank give one '_____'.
+    """
+    if not any(r.underline for r in para.runs):
+        return para
+    text = para.text
+    pm = _ITEM_PREFIX_RE.match(text)
+    prefix_end = pm.end() if pm else -1
+    out = Para()
+    pos = 0
+    last_blank = False  # the last visible thing emitted is a blank
+
+    def emit_text(t: str, r: Run) -> None:
+        nonlocal last_blank
+        if last_blank and t[:1].isalnum():
+            out.add(Run(" "))
+        out.add(Run(t, r.bold, r.italic, r.underline, r.superscript, r.subscript))
+        if t.strip(_BLANK_WS):
+            last_blank = False
+
+    for r in para.runs:
+        if not r.underline:
+            emit_text(r.text, r)
+            pos += len(r.text)
+            continue
+        whole_ws = not r.text.strip(_BLANK_WS)
+        for seg in _WS_SPLIT_RE.split(r.text):
+            if not seg:
+                continue
+            is_ws = not seg.strip(_BLANK_WS)
+            if is_ws and (whole_ws or len(seg) >= 2 or "\t" in seg):
+                if not last_blank:
+                    before = out.text
+                    if pos == prefix_end:
+                        out.add(Run("\t"))
+                    elif before and before[-1].isalnum():
+                        out.add(Run(" "))
+                    out.add(Run(BLANK))
+                    last_blank = True
+            else:
+                emit_text(seg, r)
+            pos += len(seg)
+    return out
+
+
 def _is_heading(text: str) -> bool:
     t = text.strip()
     return bool(t) and len(t) <= 80 and not Q_RE.match(t) and not OPT_RE.match(t) \
@@ -201,6 +259,7 @@ def extract(paras: list[Para]) -> Extracted:
     table_groups: set[int] = set()    # groups written as a two-column table
 
     for para in paras:
+        para = _underline_blanks(para)
         text = para.text
         if not text.strip():
             continue

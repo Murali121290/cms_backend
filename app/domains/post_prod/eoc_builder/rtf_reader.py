@@ -87,11 +87,53 @@ class _State:
         return _State(**self.__dict__)
 
 
+_CS_START_RE = re.compile(r"\{\s*(?:\\\*\s*)?\\cs(\d+)")
+_FLAG_RE = re.compile(r"\\(b|i|ul|uld|uldb|ulw|ulth)(-?\d+)?(?![a-zA-Z0-9])")
+
+
+def _group_end(text: str, start: int) -> int:
+    """Index just after the group that opens at text[start] == '{'."""
+    depth, i = 0, start
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def _char_styles(text: str) -> dict[int, tuple[bool, bool, bool]]:
+    """Character styles from the stylesheet: N -> (bold, italic, underline).
+    Text formatted only through a style such as '\\cs15' (e.g. an italic
+    'Emphasis' style) would otherwise lose that formatting."""
+    m = re.search(r"\{\\stylesheet", text)
+    if not m:
+        return {}
+    sheet = text[m.start():_group_end(text, m.start())]
+    styles: dict[int, tuple[bool, bool, bool]] = {}
+    for sm in _CS_START_RE.finditer(sheet):
+        body = sheet[sm.start():_group_end(sheet, sm.start())]
+        flags = {"b": False, "i": False, "ul": False}
+        for word, arg in _FLAG_RE.findall(body):
+            on = arg in ("", None) or int(arg) != 0
+            flags["ul" if word.startswith("ul") else word] = on
+        styles[int(sm.group(1))] = (flags["b"], flags["i"], flags["ul"])
+    return styles
+
+
 def read_rtf(data: bytes) -> list[Para]:
     """Parse RTF bytes into paragraphs."""
     text = data.decode("latin-1")
     m = re.search(r"\\ansicpg(\d+)", text[:2000])
     codepage = f"cp{m.group(1)}" if m else "cp1252"
+    char_styles = _char_styles(text)
 
     paras: list[Para] = []
     cur = Para()
@@ -180,6 +222,13 @@ def read_rtf(data: bytes) -> list[Para]:
             pending_skip = st.uc if not st.skip else 0
         elif word == "uc" and n is not None:
             st.uc = n
+        elif word == "cs" and n is not None and not st.skip:
+            # character style: its bold/italic/underline apply to the text;
+            # direct \i0, \b0 … written after it still win.
+            b, i, u = char_styles.get(n, (False, False, False))
+            st.bold = st.bold or b
+            st.italic = st.italic or i
+            st.underline = st.underline or u
         elif word == "b":
             st.bold = n != 0
         elif word == "i":
@@ -203,6 +252,23 @@ def read_rtf(data: bytes) -> list[Para]:
     if cur.runs:
         paras.append(cur)
     return paras
+
+
+def _effective(run, attr: str) -> bool:
+    """bold / italic / underline of a docx run: its own setting, else the one
+    from its character style (and that style's base styles)."""
+    v = getattr(run, attr)
+    if v is not None:
+        return bool(v)
+    style = run.style if run.style is not None else None
+    seen = 0
+    while style is not None and seen < 10:
+        v = getattr(style.font, attr)
+        if v is not None:
+            return bool(v)
+        style = style.base_style
+        seen += 1
+    return False
 
 
 def read_docx(data: bytes) -> list[Para]:
@@ -231,7 +297,7 @@ def read_docx(data: bytes) -> list[Para]:
             rpr = r._r.rPr
             va = rpr.find(qn("w:vertAlign")) if rpr is not None else None
             val = va.get(qn("w:val")) if va is not None else None
-            para.add(Run(r.text, bool(r.bold), bool(r.italic), bool(r.underline),
+            para.add(Run(r.text, _effective(r, "bold"), _effective(r, "italic"), _effective(r, "underline"),
                          val == "superscript", val == "subscript"))
         paras.append(para)
     return paras

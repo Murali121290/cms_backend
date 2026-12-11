@@ -69,6 +69,16 @@ import {
   updateBookmarks,
   generateLinks,
   getExistingTocLinksInfo,
+  validateTocLinks,
+  type TocValidationResult,
+  getAllPdfLinks,
+  createCustomRangeLink,
+  convertRangeLinkMode,
+  validateStageLinks,
+  scopedSectionLink,
+  type ScopedSectionLinkResult,
+  type StageValidationResult,
+  type PdfLinkItem,
   acceptExistingTocLinks,
   type ExistingTocLinksInfo,
   generateLinkManual,
@@ -77,6 +87,9 @@ import {
   generateEndnoteLinks,
   generateReferenceCitationLinks,
   generateCrossrefLinks,
+  getCustomCrossrefLabels,
+  addCustomCrossrefLabel,
+  deleteCustomCrossrefLabel,
   generateIndexLinks,
   generateGlossaryLinks,
   runValidationDiff,
@@ -611,7 +624,7 @@ export function PostProdWebPdfProcessor() {
     creator: '',
     producer: '',
   });
-  const openDocPropsRef = useRef<() => void>(() => {});
+  const openDocPropsRef = useRef<() => void>(() => { });
   const [dimMode, setDimMode] = useState<'scale' | 'crop'>('scale');
   const [pendingCropRect, setPendingCropRect] = useState<{ page: number; rect: [number, number, number, number] } | null>(null);
   const [canUndoPdf, setCanUndoPdf] = useState(false);
@@ -636,8 +649,125 @@ export function PostProdWebPdfProcessor() {
   // TOC Links (Step 6)
   const [generatingLinks, setGeneratingLinks] = useState(false);
   const [analyzingLinks, setAnalyzingLinks] = useState(false);
-  const [linkType, setLinkType] = useState<'one_way' | 'two_way' | 'none'>('one_way');
-  const [preserveExistingLinks, setPreserveExistingLinks] = useState(true);
+  const [linkType, setLinkType] = useState<'one_way' | 'two_way' | 'none'>('two_way');
+  const [tocValidation, setTocValidation] = useState<TocValidationResult | null>(null);
+  const [validatingToc, setValidatingToc] = useState(false);
+  const [tocValidationOnlyIssues, setTocValidationOnlyIssues] = useState(false);
+  const [linkExplorerOpen, setLinkExplorerOpen] = useState(false);
+  const [allPdfLinks, setAllPdfLinks] = useState<PdfLinkItem[]>([]);
+  const [loadingAllLinks, setLoadingAllLinks] = useState(false);
+  const [linkSearch, setLinkSearch] = useState('');
+  const [linkCategoryFilter, setLinkCategoryFilter] = useState<string>('ALL');
+  const [linkModeFilter, setLinkModeFilter] = useState<'ALL' | 'one_way' | 'two_way'>('ALL');
+  const [customFromPage, setCustomFromPage] = useState('');
+  const [customToPage, setCustomToPage] = useState('');
+  const [customLinkMode, setCustomLinkMode] = useState<'one_way' | 'two_way'>('two_way');
+  const [creatingCustomLink, setCreatingCustomLink] = useState(false);
+  const [scopedSection, setScopedSection] = useState<'toc' | 'endnotes' | 'crossref' | 'index' | 'glossary'>('toc');
+  const [scopedResult, setScopedResult] = useState<ScopedSectionLinkResult | null>(null);
+  const [stageValidations, setStageValidations] = useState<Record<string, StageValidationResult | null>>({});
+  const [validatingStage, setValidatingStage] = useState<string | null>(null);
+  const [stageValidationOnlyMissing, setStageValidationOnlyMissing] = useState<Record<string, boolean>>({});
+
+  const handleValidateStage = async (stage: 'url' | 'email' | 'endnotes' | 'crossref' | 'index' | 'glossary') => {
+    if (!selectedProject) return;
+    setValidatingStage(stage);
+    try {
+      const labelsToUse = stage === 'crossref' ? await _resolveActiveCustomLabels() : undefined;
+      const res = await validateStageLinks(selectedProject.id, stage, labelsToUse);
+      setStageValidations((prev) => ({ ...prev, [stage]: res }));
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || `Failed to validate ${stage} links`);
+    } finally {
+      setValidatingStage(null);
+    }
+  };
+
+  const renderStageValidation = (stage: string) => {
+    const res = stageValidations[stage];
+    if (!res) return null;
+    const onlyMissing = !!stageValidationOnlyMissing[stage];
+    const filtered = onlyMissing ? res.entries.filter((e) => e.status !== 'valid') : res.entries;
+    return (
+      <div className="mt-3 p-3 rounded-lg border border-border bg-surface-2 space-y-2 text-xs">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="font-semibold text-foreground">
+            Validation ({res.valid}/{res.total} Valid)
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5 cursor-pointer text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={onlyMissing}
+                onChange={(e) => setStageValidationOnlyMissing((prev) => ({ ...prev, [stage]: e.target.checked }))}
+                className="accent-primary"
+              />
+              Show missing only
+            </label>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={validatingStage === stage}
+              onClick={() => handleValidateStage(stage as any)}
+            >
+              {validatingStage === stage ? 'Refreshing...' : 'Refresh'}
+            </Button>
+          </div>
+        </div>
+        <div className="flex gap-3 text-[11px]">
+          <span className="text-emerald-600 font-medium">✓ Valid: {res.valid}</span>
+          <span className="text-red-600 font-medium">✗ Missing: {res.missing}</span>
+        </div>
+        {filtered.length > 0 && (
+          <div className="max-h-40 overflow-y-auto border border-border rounded bg-background">
+            <table className="w-full text-left border-collapse text-[11px]">
+              <thead className="sticky top-0 bg-surface-2 border-b border-border text-muted-foreground">
+                <tr>
+                  <th className="py-1 px-2">Item</th>
+                  <th className="py-1 px-2">Page</th>
+                  <th className="py-1 px-2">Target</th>
+                  <th className="py-1 px-2">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.slice(0, 200).map((e, idx) => (
+                  <tr key={idx} className="border-b border-border/50 last:border-0">
+                    <td className="py-1 px-2 truncate max-w-[150px]" title={e.label}>{e.label}</td>
+                    <td className="py-1 px-2">
+                      {e.page_label || e.page}
+                    </td>
+                    <td className="py-1 px-2">
+                      {e.target_page != null ? (e.target_label || e.target_page) : '—'}
+                    </td>
+                    <td className="py-1 px-2 font-medium">
+                      {e.status === 'valid' ? (
+                        <span className={e.http_status && e.http_status >= 400 ? 'text-amber-600' : 'text-emerald-600'}>
+                          {e.http_status ? `✓ ${e.http_status}` : '✓ Valid'}
+                        </span>
+                      ) : (
+                        <span className="text-red-600">
+                          {e.http_status ? `✗ ${e.http_status}` : e.detail_status ? `✗ ${e.detail_status}` : '✗ Missing'}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  useEffect(() => {
+    setAllPdfLinks([]);
+    setCustomFromPage('');
+    setCustomToPage('');
+    setLinkExplorerOpen(false);
+    setTocValidation(null);
+  }, [selectedProject?.id]);
+  const [preserveExistingLinks, setPreserveExistingLinks] = useState(false);
   const [existingTocLinksInfo, setExistingTocLinksInfo] = useState<ExistingTocLinksInfo | null>(null);
   const [acceptingExistingTocLinks, setAcceptingExistingTocLinks] = useState(false);
   const [linksStatus, setLinksStatus] = useState<any>(null);
@@ -675,6 +805,10 @@ export function PostProdWebPdfProcessor() {
   const [crossrefLinksAnalysis, setCrossrefLinksAnalysis] = useState<any>(null);
   const [analyzingCrossrefLinks, setAnalyzingCrossrefLinks] = useState(false);
   const [applyingCrossrefLinks, setApplyingCrossrefLinks] = useState(false);
+  const [savedCustomCrossrefLabels, setSavedCustomCrossrefLabels] = useState<string[]>([]);
+  const [activeCustomCrossrefLabels, setActiveCustomCrossrefLabels] = useState<string[]>([]);
+  const [customCrossrefInput, setCustomCrossrefInput] = useState('');
+  const [savingCustomCrossrefLabel, setSavingCustomCrossrefLabel] = useState(false);
 
   // Index Links (Step 11)
   const [indexLinksAnalysis, setIndexLinksAnalysis] = useState<any>(null);
@@ -729,7 +863,11 @@ export function PostProdWebPdfProcessor() {
       if (tokens.length > 1) {
         clean = tokens.reduce((best, cur) => (cur.length > best.length ? cur : best), tokens[0]);
       }
-      setHighlightSearch(clean);
+      if (clean.length <= 2 && /^\d+$/.test(clean)) {
+        setHighlightSearch(null);
+      } else {
+        setHighlightSearch(clean);
+      }
     } else {
       setHighlightSearch(null);
     }
@@ -778,13 +916,13 @@ export function PostProdWebPdfProcessor() {
       if (app?.pdfLinkService) {
         app.pdfLinkService.externalLinkTarget = 2; // LinkTarget.BLANK
       }
-      el.setViewerOptions?.({ externalLinkTarget: 2 }).catch(() => {});
+      el.setViewerOptions?.({ externalLinkTarget: 2 }).catch(() => { });
 
       if (app?.eventBus && !(app as any).__cmsScaleHooked) {
         (app as any).__cmsScaleHooked = true;
         app.eventBus.on('pagesinit', () => {
           if (app.pdfViewer) {
-            app.pdfViewer.currentScaleValue = 'page-actual';
+            app.pdfViewer.currentScaleValue = 'page-fit';
           }
         });
       }
@@ -810,7 +948,7 @@ export function PostProdWebPdfProcessor() {
           } else if (anchor && (href.startsWith('#') || anchor.classList.contains('internalLink'))) {
             setTimeout(() => {
               if (app?.pdfViewer) {
-                app.pdfViewer.currentScaleValue = 'page-actual';
+                app.pdfViewer.currentScaleValue = 'page-fit';
               }
             }, 60);
           }
@@ -1040,7 +1178,7 @@ export function PostProdWebPdfProcessor() {
         app.page = previewPage;
       }
       if (app?.pdfViewer) {
-        app.pdfViewer.currentScaleValue = 'page-actual';
+        app.pdfViewer.currentScaleValue = 'page-fit';
       }
 
       const iframeDoc = el.iframe?.contentDocument;
@@ -1195,7 +1333,7 @@ export function PostProdWebPdfProcessor() {
           box.style.height = `${pos.height}px`;
           box.title = link.kind === 'uri'
             ? (link.uri || 'External URL')
-            : `Go to page ${link.target_page ?? '?'}`;
+            : `Go to page ${(link as any).target_label || link.target_page || '?'}`;
 
           const actions = iframeDoc.createElement('div');
           actions.className = 'cms-link-actions';
@@ -1218,7 +1356,7 @@ export function PostProdWebPdfProcessor() {
               xref: link.xref,
               link_index: link.link_index,
               kind: link.kind === 'uri' ? 'uri' : 'goto',
-              target_page: link.target_page || 1,
+              target_page: (link as any).target_label || link.target_page || 1,
               uri: link.uri || '',
             });
           });
@@ -1690,6 +1828,12 @@ export function PostProdWebPdfProcessor() {
     };
 
     load();
+    getCustomCrossrefLabels().then((labels) => {
+      if (mounted && labels.length > 0) {
+        setSavedCustomCrossrefLabels(labels);
+        setActiveCustomCrossrefLabels(labels);
+      }
+    });
     return () => { mounted = false; };
   }, []);
 
@@ -1830,7 +1974,7 @@ export function PostProdWebPdfProcessor() {
         setCanUndoPdf(st.can_undo);
         setCanRedoPdf(st.can_redo);
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [selectedProject?.id, selectedProject?.status, pdfRefreshKey, linkOverlayNonce]);
 
   const handleUndoPdf = useCallback(async () => {
@@ -1892,8 +2036,8 @@ export function PostProdWebPdfProcessor() {
   // Reset step inputs and state when selected project changes
   useEffect(() => {
     setPreviewPage(null);
-    setLinkType('one_way');
-    setPreserveExistingLinks(true);
+    setLinkType('two_way');
+    setPreserveExistingLinks(false);
     setLinksStatus(null);
     setLinksAnalysisStatus(null);
   }, [selectedProject?.id]);
@@ -1957,7 +2101,7 @@ export function PostProdWebPdfProcessor() {
               } else if (data.two_way_links && data.two_way_links > 0) {
                 setLinkType('two_way');
               } else {
-                setLinkType('one_way');
+                setLinkType('two_way');
               }
             }
           }
@@ -2350,7 +2494,7 @@ export function PostProdWebPdfProcessor() {
         if (!text && navigator.clipboard && navigator.clipboard.readText) {
           try {
             text = (await navigator.clipboard.readText()).trim();
-          } catch {}
+          } catch { }
         }
 
         if (text) {
@@ -2364,7 +2508,7 @@ export function PostProdWebPdfProcessor() {
           try {
             setLoadingBookmarks(true);
             list = await getBookmarks(selectedProject.id);
-          } catch {} finally {
+          } catch { } finally {
             setLoadingBookmarks(false);
           }
         }
@@ -2672,12 +2816,67 @@ export function PostProdWebPdfProcessor() {
     }
   };
 
+  const _resolveActiveCustomLabels = async (): Promise<string[]> => {
+    const pending = customCrossrefInput.trim();
+    if (!pending) return activeCustomCrossrefLabels;
+    try {
+      const updated = await addCustomCrossrefLabel(pending);
+      setSavedCustomCrossrefLabels(updated);
+      const pendingParts = pending.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const nextActive = updated.filter(
+        (lbl) => activeCustomCrossrefLabels.includes(lbl) || pendingParts.includes(lbl.toLowerCase())
+      );
+      setActiveCustomCrossrefLabels(nextActive);
+      setCustomCrossrefInput('');
+      return nextActive;
+    } catch {
+      return activeCustomCrossrefLabels;
+    }
+  };
+
+  const handleAddCustomCrossrefLabel = async () => {
+    const raw = customCrossrefInput.trim();
+    if (!raw) return;
+    setSavingCustomCrossrefLabel(true);
+    try {
+      const updated = await addCustomCrossrefLabel(raw);
+      const newParts = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      setSavedCustomCrossrefLabels(updated);
+      setActiveCustomCrossrefLabels((prev) =>
+        updated.filter((lbl) => prev.includes(lbl) || newParts.includes(lbl.toLowerCase()))
+      );
+      setCustomCrossrefInput('');
+      toast.success('Custom label saved');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to save custom label');
+    } finally {
+      setSavingCustomCrossrefLabel(false);
+    }
+  };
+
+  const handleToggleCustomCrossrefLabel = (label: string) => {
+    setActiveCustomCrossrefLabels((prev) =>
+      prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label]
+    );
+  };
+
+  const handleDeleteCustomCrossrefLabel = async (label: string) => {
+    try {
+      const updated = await deleteCustomCrossrefLabel(label);
+      setSavedCustomCrossrefLabels(updated);
+      setActiveCustomCrossrefLabels((prev) => prev.filter((x) => x.toLowerCase() !== label.toLowerCase()));
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to remove label');
+    }
+  };
+
   const handleAnalyzeCrossrefLinks = async () => {
     if (!selectedProject) return;
     setAnalyzingCrossrefLinks(true);
     setCrossrefLinksAnalysis(null);
     try {
-      const result = await generateCrossrefLinks(selectedProject.id, true);
+      const labelsToUse = await _resolveActiveCustomLabels();
+      const result = await generateCrossrefLinks(selectedProject.id, true, labelsToUse);
       setCrossrefLinksAnalysis(result);
       if (result.not_linked === 0) {
         setSelectedProject(prev => prev ? { ...prev, status: 'Crossref Linked' } : prev);
@@ -2695,7 +2894,8 @@ export function PostProdWebPdfProcessor() {
     if (!selectedProject) return;
     setApplyingCrossrefLinks(true);
     try {
-      const result = await generateCrossrefLinks(selectedProject.id, false);
+      const labelsToUse = await _resolveActiveCustomLabels();
+      const result = await generateCrossrefLinks(selectedProject.id, false, labelsToUse);
       setCrossrefLinksAnalysis(result);
       setPdfRefreshKey((prev) => prev + 1);
       setSelectedProject(prev => prev ? { ...prev, status: 'Crossref Linked' } : prev);
@@ -3047,9 +3247,8 @@ export function PostProdWebPdfProcessor() {
                             setDimMode('scale');
                             setPendingCropRect(null);
                           }}
-                          className={`px-1.5 py-0.5 rounded font-semibold whitespace-nowrap ${
-                            dimMode === 'scale' ? 'bg-primary text-primary-foreground' : 'hover:text-text'
-                          }`}
+                          className={`px-1.5 py-0.5 rounded font-semibold whitespace-nowrap ${dimMode === 'scale' ? 'bg-primary text-primary-foreground' : 'hover:text-text'
+                            }`}
                           title="Scale / compress page content proportionally to Width × Height"
                         >
                           Scale
@@ -3060,9 +3259,8 @@ export function PostProdWebPdfProcessor() {
                             setEditLinksMode(false);
                             setDimMode('crop');
                           }}
-                          className={`px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5 whitespace-nowrap ${
-                            dimMode === 'crop' ? 'bg-emerald-600 text-white' : 'hover:text-text'
-                          }`}
+                          className={`px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5 whitespace-nowrap ${dimMode === 'crop' ? 'bg-emerald-600 text-white' : 'hover:text-text'
+                            }`}
                           title="Adjust all 4 sides / corners on the page to crop"
                         >
                           <Crop size={10} />
@@ -3097,9 +3295,8 @@ export function PostProdWebPdfProcessor() {
                             key={u}
                             type="button"
                             onClick={() => setDimensionUnit(u)}
-                            className={`px-1 rounded ${
-                              dimensionUnit === u ? 'bg-primary text-primary-foreground font-bold' : 'hover:text-text'
-                            }`}
+                            className={`px-1 rounded ${dimensionUnit === u ? 'bg-primary text-primary-foreground font-bold' : 'hover:text-text'
+                              }`}
                           >
                             {u}
                           </button>
@@ -3142,11 +3339,10 @@ export function PostProdWebPdfProcessor() {
                         return !prev;
                       });
                     }}
-                    className={`text-[11px] font-semibold flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors whitespace-nowrap ${
-                      editLinksMode
+                    className={`text-[11px] font-semibold flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors whitespace-nowrap ${editLinksMode
                         ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
                         : 'text-primary hover:text-primary/80 bg-primary/10 hover:bg-primary/20 border-primary/20'
-                    }`}
+                      }`}
                     title="Resize, move, add, or delete clickable link areas directly on the PDF"
                   >
                     <Link2 size={12} />
@@ -3342,11 +3538,10 @@ export function PostProdWebPdfProcessor() {
                             onDrop={(e) => handleBookmarkDrop(e, index)}
                             onDragEnd={handleBookmarkDragEnd}
                             onClick={() => setPreviewPage(bm.page)}
-                            className={`group flex items-center gap-1.5 p-1 rounded border transition-all cursor-pointer ${
-                              isDragging ? 'opacity-30 border-dashed border-primary bg-primary/10' :
-                              isDragOver ? 'border-primary ring-2 ring-primary/40 bg-[#2f3133]' :
-                              'border-transparent hover:border-[#3a3b3c] hover:bg-[#2a2b2d] bg-[#242526]'
-                            }`}
+                            className={`group flex items-center gap-1.5 p-1 rounded border transition-all cursor-pointer ${isDragging ? 'opacity-30 border-dashed border-primary bg-primary/10' :
+                                isDragOver ? 'border-primary ring-2 ring-primary/40 bg-[#2f3133]' :
+                                  'border-transparent hover:border-[#3a3b3c] hover:bg-[#2a2b2d] bg-[#242526]'
+                              }`}
                             style={{ paddingLeft: `${Math.max(4, (bm.level - 1) * 14 + 4)}px` }}
                           >
                             {/* Drag Handle */}
@@ -3460,7 +3655,7 @@ export function PostProdWebPdfProcessor() {
                 <pdfjs-viewer-element
                   ref={iframeRef}
                   key={`${selectedProject.id}-${pdfRefreshKey}`}
-                  zoom="page-actual"
+                  zoom="page-fit"
                   pagemode={(!previewPage && selectedProject.status === 'Bookmarked' && !showEditBookmarksModal) ? 'bookmarks' : 'none'}
                   viewer-css-theme="DARK"
                   iframe-title={`${selectedProject.status} PDF Preview`}
@@ -3511,8 +3706,8 @@ export function PostProdWebPdfProcessor() {
                 >
                   <div className="flex items-center gap-3">
                     <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${PDF_AVAILABLE_STATUSES.includes(selectedProject.status)
-                        ? 'bg-emerald-500/20 text-emerald-600'
-                        : activeStep === 1 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                      ? 'bg-emerald-500/20 text-emerald-600'
+                      : activeStep === 1 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}>
                       {PDF_AVAILABLE_STATUSES.includes(selectedProject.status) ? <CheckCircle2 size={14} /> : '1'}
                     </div>
@@ -3639,8 +3834,8 @@ export function PostProdWebPdfProcessor() {
                 >
                   <div className="flex items-center gap-3">
                     <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${['Trimmed', 'Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status)
-                        ? 'bg-emerald-500/20 text-emerald-600'
-                        : activeStep === 2 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                      ? 'bg-emerald-500/20 text-emerald-600'
+                      : activeStep === 2 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}>
                       {['Trimmed', 'Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? <CheckCircle2 size={14} /> : '2'}
                     </div>
@@ -3791,10 +3986,10 @@ export function PostProdWebPdfProcessor() {
                 >
                   <div className="flex items-center gap-3">
                     <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${(fontsStatus && fontsStatus.all_embedded) || ['Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status)
-                        ? 'bg-emerald-500/20 text-emerald-600'
-                        : fontsStatus && !fontsStatus.all_embedded
-                          ? 'bg-amber-500/20 text-amber-600'
-                          : activeStep === 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                      ? 'bg-emerald-500/20 text-emerald-600'
+                      : fontsStatus && !fontsStatus.all_embedded
+                        ? 'bg-amber-500/20 text-amber-600'
+                        : activeStep === 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}>
                       {fontsStatus ? (
                         fontsStatus.all_embedded ? <CheckCircle2 size={14} /> : <XCircle size={14} />
@@ -3874,10 +4069,10 @@ export function PostProdWebPdfProcessor() {
                 >
                   <div className="flex items-center gap-3">
                     <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${(securityStatus && securityStatus.is_free_of_protection) || ['Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status)
-                        ? 'bg-emerald-500/20 text-emerald-600'
-                        : securityStatus && !securityStatus.is_free_of_protection
-                          ? 'bg-amber-500/20 text-amber-600'
-                          : activeStep === 4 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                      ? 'bg-emerald-500/20 text-emerald-600'
+                      : securityStatus && !securityStatus.is_free_of_protection
+                        ? 'bg-amber-500/20 text-amber-600'
+                        : activeStep === 4 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}>
                       {securityStatus ? (
                         securityStatus.is_free_of_protection ? <CheckCircle2 size={14} /> : <XCircle size={14} />
@@ -4165,7 +4360,7 @@ export function PostProdWebPdfProcessor() {
                           <span className={linkType === 'none' ? 'font-medium' : ''}>No Links</span>
                         </label>
                         <label className="flex items-center gap-2 text-sm cursor-pointer hover:bg-muted/10 p-2 rounded transition-colors">
-                          <input type="radio" name="link_type" value="one_way" checked={linkType === 'one_way'} onChange={() => { setLinkType('one_way'); handleAnalyzeLinks('one_way'); }} className="text-primary accent-primary" />
+                          <input type="radio" name="link_type" value="one_way" checked={linkType === 'one_way'} onChange={() => { setLinkType('two_way'); handleAnalyzeLinks('one_way'); }} className="text-primary accent-primary" />
                           <div>
                             <span className={linkType === 'one_way' ? 'font-medium block' : 'block'}>One-Way Links</span>
                             <span className="text-xs text-muted block">Table of Contents entries link to the respective chapters.</span>
@@ -4214,7 +4409,7 @@ export function PostProdWebPdfProcessor() {
                                         className="hover:underline hover:text-primary cursor-pointer font-medium"
                                         title="Go to TOC page in preview"
                                       >
-                                        {link.source_page || '-'}
+                                        {link.source_label || link.source_page || '-'}
                                       </button>
                                     </td>
                                     <td className="py-1 text-center">
@@ -4224,7 +4419,7 @@ export function PostProdWebPdfProcessor() {
                                         className="hover:underline hover:text-emerald-700 cursor-pointer font-semibold"
                                         title="Go to target chapter page in preview"
                                       >
-                                        {link.target_page || '-'}
+                                        {link.target_label || link.target_page || '-'}
                                       </button>
                                     </td>
                                     <td className="py-1 text-center">
@@ -4251,24 +4446,109 @@ export function PostProdWebPdfProcessor() {
 
                     <div className="flex gap-3 mt-4">
                       <Button
-                        onClick={() => handleAnalyzeLinks()}
-                        disabled={analyzingLinks || generatingLinks || linkType === 'none'}
-                        variant={linksAnalysisStatus ? 'outline' : 'primary'}
-                        leftIcon={analyzingLinks ? <RefreshCw size={16} className="animate-spin" /> : <FileText size={16} />}
+                        onClick={async () => {
+                          await handleApplyLinks();
+                          setActiveStep(6);
+                          if (selectedProject) {
+                            setValidatingToc(true);
+                            try {
+                              const res = await validateTocLinks(selectedProject.id);
+                              setTocValidation(res);
+                            } catch {
+                              // ignore
+                            } finally {
+                              setValidatingToc(false);
+                            }
+                          }
+                        }}
+                        disabled={generatingLinks || analyzingLinks || validatingToc || linkType === 'none'}
+                        leftIcon={generatingLinks || analyzingLinks || validatingToc ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
                         className="flex-1"
                       >
-                        {analyzingLinks ? 'Analyzing...' : 'Analyze Links'}
-                      </Button>
-
-                      <Button
-                        onClick={handleApplyLinks}
-                        disabled={generatingLinks || analyzingLinks || !linksAnalysisStatus || linkType === 'none'}
-                        leftIcon={generatingLinks ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
-                        className="flex-1"
-                      >
-                        {generatingLinks ? 'Applying Links...' : 'Apply / Fix'}
+                        {generatingLinks || analyzingLinks ? 'Analyzing & Fixing...' : validatingToc ? 'Validating...' : 'Analyze, Fix & Validate'}
                       </Button>
                     </div>
+
+                    {tocValidation && (
+                      <div className="mt-4 p-3 rounded-lg border border-border bg-surface-2 space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <div className="font-semibold text-foreground">
+                            TOC Link Validation ({tocValidation.valid_two_way}/{tocValidation.total_entries} Two-Way Valid)
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label className="flex items-center gap-1.5 cursor-pointer text-muted-foreground">
+                              <input
+                                type="checkbox"
+                                checked={tocValidationOnlyIssues}
+                                onChange={(e) => setTocValidationOnlyIssues(e.target.checked)}
+                                className="accent-primary"
+                              />
+                              Show issues only
+                            </label>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={validatingToc}
+                              onClick={async () => {
+                                if (!selectedProject) return;
+                                setValidatingToc(true);
+                                try {
+                                  const res = await validateTocLinks(selectedProject.id);
+                                  setTocValidation(res);
+                                } catch (err: any) {
+                                  toast.error(err?.response?.data?.detail || 'Failed to refresh TOC validation');
+                                } finally {
+                                  setValidatingToc(false);
+                                }
+                              }}
+                            >
+                              {validatingToc ? 'Refreshing...' : 'Refresh'}
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-3 text-[11px]">
+                          <span className="text-emerald-600 font-medium">✓ Valid: {tocValidation.valid_two_way}</span>
+                          <span className="text-amber-600 font-medium">⚠ Missing Back-Link: {tocValidation.missing_back_link}</span>
+                          <span className="text-red-600 font-medium">✗ Missing Forward: {tocValidation.missing_forward}</span>
+                          {tocValidation.wrong_target > 0 && (
+                            <span className="text-red-600 font-medium">✗ Wrong Target: {tocValidation.wrong_target}</span>
+                          )}
+                        </div>
+                        <div className="max-h-48 overflow-y-auto border border-border rounded bg-background">
+                          <table className="w-full text-left border-collapse text-[11px]">
+                            <thead className="sticky top-0 bg-surface-2 border-b border-border text-muted-foreground">
+                              <tr>
+                                <th className="py-1.5 px-2">Title</th>
+                                <th className="py-1.5 px-2">TOC</th>
+                                <th className="py-1.5 px-2">Target</th>
+                                <th className="py-1.5 px-2">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {tocValidation.entries
+                                .filter((e) => !tocValidationOnlyIssues || e.status !== 'valid')
+                                .map((e, idx) => (
+                                  <tr key={idx} className="border-b border-border/50 last:border-0">
+                                    <td className="py-1 px-2 truncate max-w-[160px]" title={e.title}>{e.title}</td>
+                                    <td className="py-1 px-2">
+                                      {e.toc_label || e.toc_page}
+                                    </td>
+                                    <td className="py-1 px-2">
+                                      {e.target_label || e.target_page}
+                                    </td>
+                                    <td className="py-1 px-2 font-medium">
+                                      {e.status === 'valid' && <span className="text-emerald-600">✓ Valid</span>}
+                                      {e.status === 'missing_back_link' && <span className="text-amber-600">✗ Missing Back-Link</span>}
+                                      {e.status === 'missing_forward' && <span className="text-red-600">✗ Missing Forward</span>}
+                                      {e.status === 'wrong_target' && <span className="text-red-600">✗ Wrong Target</span>}
+                                    </td>
+                                  </tr>
+                                ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
 
                     {linksStatus && linksStatus.error && (
                       <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-600 rounded text-sm mt-3">
@@ -4325,327 +4605,322 @@ export function PostProdWebPdfProcessor() {
                       const mismatchCount = urlLinksAnalysis.details.filter((d: UrlLinkDetail) => d.issue_type === 'destination_mismatch').length;
 
                       return (
-                      <div className="space-y-2.5">
-                        {/* Link Health Summary Cards */}
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setUrlFilterTab(urlFilterTab === 'valid' ? 'all' : 'valid')}
-                            className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
-                              urlFilterTab === 'valid'
-                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                                : 'bg-emerald-500/10 border-emerald-500/25 hover:bg-emerald-500/15'
-                            }`}
-                          >
-                            <div className={`text-[10px] font-semibold flex items-center gap-1 ${urlFilterTab === 'valid' ? 'text-emerald-50' : 'text-emerald-700 dark:text-emerald-400'}`}>
-                              <CheckCircle2 size={11} /> Working
-                            </div>
-                            <div className={`text-sm font-bold mt-0.5 ${urlFilterTab === 'valid' ? 'text-white' : 'text-emerald-800 dark:text-emerald-300'}`}>
-                              {workingCount}
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setUrlFilterTab(urlFilterTab === 'broken' ? 'all' : 'broken')}
-                            className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
-                              urlFilterTab === 'broken'
-                                ? 'bg-red-600 text-white border-red-600 shadow-sm'
-                                : 'bg-red-500/10 border-red-500/25 hover:bg-red-500/15'
-                            }`}
-                          >
-                            <div className={`text-[10px] font-semibold flex items-center gap-1 ${urlFilterTab === 'broken' ? 'text-red-50' : 'text-red-700 dark:text-red-400'}`}>
-                              <XCircle size={11} /> Not Working
-                            </div>
-                            <div className={`text-sm font-bold mt-0.5 ${urlFilterTab === 'broken' ? 'text-white' : 'text-red-800 dark:text-red-300'}`}>
-                              {brokenCount}
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setUrlFilterTab(urlFilterTab === 'restricted' ? 'all' : 'restricted')}
-                            className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
-                              urlFilterTab === 'restricted'
-                                ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                                : 'bg-amber-500/10 border-amber-500/25 hover:bg-amber-500/15'
-                            }`}
-                          >
-                            <div className={`text-[10px] font-semibold flex items-center gap-1 ${urlFilterTab === 'restricted' ? 'text-amber-50' : 'text-amber-700 dark:text-amber-400'}`}>
-                              <AlertTriangle size={11} /> Restricted
-                            </div>
-                            <div className={`text-sm font-bold mt-0.5 ${urlFilterTab === 'restricted' ? 'text-white' : 'text-amber-800 dark:text-amber-300'}`}>
-                              {restrictedCount}
-                            </div>
-                          </button>
-                        </div>
-
-                        {/* Filter Tabs (wrapped cleanly so all pills are visible) */}
-                        <div className="flex items-center flex-wrap gap-1 text-[11px]">
-                          <button
-                            type="button"
-                            onClick={() => setUrlFilterTab('all')}
-                            className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${urlFilterTab === 'all' ? 'bg-primary text-white' : 'bg-muted/15 text-muted hover:bg-muted/25'}`}
-                          >
-                            All ({urlLinksAnalysis.details.length})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setUrlFilterTab('unlinked')}
-                            className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${urlFilterTab === 'unlinked' ? 'bg-amber-600 text-white' : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 hover:bg-amber-500/20'}`}
-                          >
-                            Needs Fix ({unlinkedCount})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setUrlFilterTab('multiline')}
-                            className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${urlFilterTab === 'multiline' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-700 dark:text-purple-400 hover:bg-purple-500/20'}`}
-                          >
-                            Multi-line ({multilineCount})
-                          </button>
-                          {mismatchCount > 0 && (
+                        <div className="space-y-2.5">
+                          {/* Link Health Summary Cards */}
+                          <div className="grid grid-cols-3 gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setUrlFilterTab('mismatch')}
-                              className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${urlFilterTab === 'mismatch' ? 'bg-orange-600 text-white' : 'bg-orange-500/10 text-orange-700 dark:text-orange-400 hover:bg-orange-500/20'}`}
+                              onClick={() => setUrlFilterTab(urlFilterTab === 'valid' ? 'all' : 'valid')}
+                              className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${urlFilterTab === 'valid'
+                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                  : 'bg-emerald-500/10 border-emerald-500/25 hover:bg-emerald-500/15'
+                                }`}
                             >
-                              Mismatches ({mismatchCount})
+                              <div className={`text-[10px] font-semibold flex items-center gap-1 ${urlFilterTab === 'valid' ? 'text-emerald-50' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                                <CheckCircle2 size={11} /> Working
+                              </div>
+                              <div className={`text-sm font-bold mt-0.5 ${urlFilterTab === 'valid' ? 'text-white' : 'text-emerald-800 dark:text-emerald-300'}`}>
+                                {workingCount}
+                              </div>
                             </button>
-                          )}
-                        </div>
 
-                        {/* Search Input */}
-                        <div className="relative">
-                          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
-                          <input
-                            type="text"
-                            value={urlSearchQuery}
-                            onChange={(e) => setUrlSearchQuery(e.target.value)}
-                            placeholder="Filter by URL, text, or page..."
-                            className="w-full pl-8 pr-7 py-1 text-xs rounded-md border border-border/60 bg-surface text-text placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-primary"
-                          />
-                          {urlSearchQuery && (
                             <button
                               type="button"
-                              onClick={() => setUrlSearchQuery('')}
-                              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text"
+                              onClick={() => setUrlFilterTab(urlFilterTab === 'broken' ? 'all' : 'broken')}
+                              className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${urlFilterTab === 'broken'
+                                  ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                                  : 'bg-red-500/10 border-red-500/25 hover:bg-red-500/15'
+                                }`}
                             >
-                              <X size={12} />
+                              <div className={`text-[10px] font-semibold flex items-center gap-1 ${urlFilterTab === 'broken' ? 'text-red-50' : 'text-red-700 dark:text-red-400'}`}>
+                                <XCircle size={11} /> Not Working
+                              </div>
+                              <div className={`text-sm font-bold mt-0.5 ${urlFilterTab === 'broken' ? 'text-white' : 'text-red-800 dark:text-red-300'}`}>
+                                {brokenCount}
+                              </div>
                             </button>
-                          )}
-                        </div>
 
-                        {/* Interactive URL Cards List */}
-                        <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
-                          {(() => {
-                            const filteredList = urlLinksAnalysis.details.filter((item: UrlLinkDetail) => {
-                              if (urlFilterTab === 'unlinked' && item.is_linked) return false;
-                              if (urlFilterTab === 'multiline' && !item.is_multiline) return false;
-                              if (urlFilterTab === 'broken' && !isUrlBroken(item)) return false;
-                              if (urlFilterTab === 'restricted' && !isUrlRestricted(item)) return false;
-                              if (urlFilterTab === 'mismatch' && item.issue_type !== 'destination_mismatch') return false;
-                              if (urlFilterTab === 'valid' && !isUrlWorking(item)) return false;
+                            <button
+                              type="button"
+                              onClick={() => setUrlFilterTab(urlFilterTab === 'restricted' ? 'all' : 'restricted')}
+                              className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${urlFilterTab === 'restricted'
+                                  ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                                  : 'bg-amber-500/10 border-amber-500/25 hover:bg-amber-500/15'
+                                }`}
+                            >
+                              <div className={`text-[10px] font-semibold flex items-center gap-1 ${urlFilterTab === 'restricted' ? 'text-amber-50' : 'text-amber-700 dark:text-amber-400'}`}>
+                                <AlertTriangle size={11} /> Restricted
+                              </div>
+                              <div className={`text-sm font-bold mt-0.5 ${urlFilterTab === 'restricted' ? 'text-white' : 'text-amber-800 dark:text-amber-300'}`}>
+                                {restrictedCount}
+                              </div>
+                            </button>
+                          </div>
 
-                              if (urlSearchQuery.trim()) {
-                                const q = urlSearchQuery.toLowerCase();
-                                const matchesUrl = (item.reconstructed_url || item.url || '').toLowerCase().includes(q);
-                                const matchesText = (item.original_text || item.display_text || '').toLowerCase().includes(q);
-                                const matchesPage = String(item.page).includes(q);
-                                const matchesDest = (item.annotation_dest || '').toLowerCase().includes(q);
-                                if (!matchesUrl && !matchesText && !matchesPage && !matchesDest) return false;
+                          {/* Filter Tabs (wrapped cleanly so all pills are visible) */}
+                          <div className="flex items-center flex-wrap gap-1 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => setUrlFilterTab('all')}
+                              className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${urlFilterTab === 'all' ? 'bg-primary text-white' : 'bg-muted/15 text-muted hover:bg-muted/25'}`}
+                            >
+                              All ({urlLinksAnalysis.details.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setUrlFilterTab('unlinked')}
+                              className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${urlFilterTab === 'unlinked' ? 'bg-amber-600 text-white' : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 hover:bg-amber-500/20'}`}
+                            >
+                              Needs Fix ({unlinkedCount})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setUrlFilterTab('multiline')}
+                              className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${urlFilterTab === 'multiline' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-700 dark:text-purple-400 hover:bg-purple-500/20'}`}
+                            >
+                              Multi-line ({multilineCount})
+                            </button>
+                            {mismatchCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setUrlFilterTab('mismatch')}
+                                className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${urlFilterTab === 'mismatch' ? 'bg-orange-600 text-white' : 'bg-orange-500/10 text-orange-700 dark:text-orange-400 hover:bg-orange-500/20'}`}
+                              >
+                                Mismatches ({mismatchCount})
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Search Input */}
+                          <div className="relative">
+                            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+                            <input
+                              type="text"
+                              value={urlSearchQuery}
+                              onChange={(e) => setUrlSearchQuery(e.target.value)}
+                              placeholder="Filter by URL, text, or page..."
+                              className="w-full pl-8 pr-7 py-1 text-xs rounded-md border border-border/60 bg-surface text-text placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-primary"
+                            />
+                            {urlSearchQuery && (
+                              <button
+                                type="button"
+                                onClick={() => setUrlSearchQuery('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text"
+                              >
+                                <X size={12} />
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Interactive URL Cards List */}
+                          <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
+                            {(() => {
+                              const filteredList = urlLinksAnalysis.details.filter((item: UrlLinkDetail) => {
+                                if (urlFilterTab === 'unlinked' && item.is_linked) return false;
+                                if (urlFilterTab === 'multiline' && !item.is_multiline) return false;
+                                if (urlFilterTab === 'broken' && !isUrlBroken(item)) return false;
+                                if (urlFilterTab === 'restricted' && !isUrlRestricted(item)) return false;
+                                if (urlFilterTab === 'mismatch' && item.issue_type !== 'destination_mismatch') return false;
+                                if (urlFilterTab === 'valid' && !isUrlWorking(item)) return false;
+
+                                if (urlSearchQuery.trim()) {
+                                  const q = urlSearchQuery.toLowerCase();
+                                  const matchesUrl = (item.reconstructed_url || item.url || '').toLowerCase().includes(q);
+                                  const matchesText = (item.original_text || item.display_text || '').toLowerCase().includes(q);
+                                  const matchesPage = String(item.page).includes(q);
+                                  const matchesDest = (item.annotation_dest || '').toLowerCase().includes(q);
+                                  if (!matchesUrl && !matchesText && !matchesPage && !matchesDest) return false;
+                                }
+                                return true;
+                              });
+
+                              if (filteredList.length === 0) {
+                                return (
+                                  <div className="text-center py-6 px-4 border border-dashed border-border/60 rounded-lg text-muted text-xs">
+                                    No URLs match current filter or search query.
+                                  </div>
+                                );
                               }
-                              return true;
-                            });
 
-                            if (filteredList.length === 0) {
-                              return (
-                                <div className="text-center py-6 px-4 border border-dashed border-border/60 rounded-lg text-muted text-xs">
-                                  No URLs match current filter or search query.
-                                </div>
-                              );
-                            }
+                              return filteredList.map((item: UrlLinkDetail, i: number) => {
+                                const originalIndex = urlLinksAnalysis.details.indexOf(item);
+                                const isEditingThis = editingUrlIdx === originalIndex;
+                                const isSelected = previewPage === item.page && highlightSearch === (item.display_text || item.original_text);
+                                const healthAccent = isUrlBroken(item)
+                                  ? 'border-l-4 border-l-red-500'
+                                  : isUrlWorking(item)
+                                    ? 'border-l-4 border-l-emerald-500'
+                                    : isUrlRestricted(item)
+                                      ? 'border-l-4 border-l-amber-500'
+                                      : '';
 
-                            return filteredList.map((item: UrlLinkDetail, i: number) => {
-                              const originalIndex = urlLinksAnalysis.details.indexOf(item);
-                              const isEditingThis = editingUrlIdx === originalIndex;
-                              const isSelected = previewPage === item.page && highlightSearch === (item.display_text || item.original_text);
-                              const healthAccent = isUrlBroken(item)
-                                ? 'border-l-4 border-l-red-500'
-                                : isUrlWorking(item)
-                                ? 'border-l-4 border-l-emerald-500'
-                                : isUrlRestricted(item)
-                                ? 'border-l-4 border-l-amber-500'
-                                : '';
-
-                              return (
-                                <div
-                                  key={i}
-                                  className={`rounded-lg border transition-all text-xs overflow-hidden ${healthAccent} ${
-                                    isSelected
-                                      ? 'border-primary bg-primary/5 shadow-sm ring-1 ring-primary/20'
-                                      : 'border-border/60 bg-surface hover:border-border hover:shadow-xs'
-                                  }`}
-                                >
-                                  {/* Card Header Bar */}
-                                  <div className="px-2.5 py-1.5 bg-muted/20 border-b border-border/40 flex items-center justify-between gap-1.5">
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          triggerTemporaryHighlight(item.page, item.display_text || item.original_text || item.url);
-                                        }}
-                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary/10 text-primary hover:bg-primary/20 transition-colors shrink-0"
-                                        title="Click to jump to page in preview"
-                                      >
-                                        Page {item.page}
-                                      </button>
-                                      {item.is_multiline && (
-                                        <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20 shrink-0" title={`Stitched from ${item.line_count || 2} lines`}>
-                                          {item.line_count || 2}L
-                                        </span>
-                                      )}
-                                      {item.is_edited && (
-                                        <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 shrink-0">
-                                          Edited
-                                        </span>
-                                      )}
-                                    </div>
-
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {item.is_linked ? (
-                                        <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-600 bg-emerald-500/10 px-1.5 py-0.5 rounded" title="Active hyperlink in PDF">
-                                          <CheckCircle2 size={10} /> Linked
-                                        </span>
-                                      ) : (
-                                        <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded" title="Plain-text URL, needs link annotation">
-                                          <AlertCircle size={10} /> Needs link
-                                        </span>
-                                      )}
-                                      {!isEditingThis && (
+                                return (
+                                  <div
+                                    key={i}
+                                    className={`rounded-lg border transition-all text-xs overflow-hidden ${healthAccent} ${isSelected
+                                        ? 'border-primary bg-primary/5 shadow-sm ring-1 ring-primary/20'
+                                        : 'border-border/60 bg-surface hover:border-border hover:shadow-xs'
+                                      }`}
+                                  >
+                                    {/* Card Header Bar */}
+                                    <div className="px-2.5 py-1.5 bg-muted/20 border-b border-border/40 flex items-center justify-between gap-1.5">
+                                      <div className="flex items-center gap-1.5 min-w-0">
                                         <button
                                           type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setEditingUrlIdx(originalIndex);
-                                            setEditingUrlValue(item.reconstructed_url || item.url || '');
+                                          onClick={() => {
+                                            triggerTemporaryHighlight(item.page, item.display_text || item.original_text || item.url);
                                           }}
-                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-muted hover:text-primary hover:bg-primary/10 border border-border/70 transition-colors"
-                                          title="Edit target URL manually"
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary/10 text-primary hover:bg-primary/20 transition-colors shrink-0"
+                                          title="Click to jump to page in preview"
                                         >
-                                          <Edit2 size={10} /> Edit
+                                          Page {(item as any).page_label || item.page}
                                         </button>
+                                        {item.is_multiline && (
+                                          <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20 shrink-0" title={`Stitched from ${item.line_count || 2} lines`}>
+                                            {item.line_count || 2}L
+                                          </span>
+                                        )}
+                                        {item.is_edited && (
+                                          <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 shrink-0">
+                                            Edited
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        {item.is_linked ? (
+                                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-600 bg-emerald-500/10 px-1.5 py-0.5 rounded" title="Active hyperlink in PDF">
+                                            <CheckCircle2 size={10} /> Linked
+                                          </span>
+                                        ) : (
+                                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded" title="Plain-text URL, needs link annotation">
+                                            <AlertCircle size={10} /> Needs link
+                                          </span>
+                                        )}
+                                        {!isEditingThis && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setEditingUrlIdx(originalIndex);
+                                              setEditingUrlValue(item.reconstructed_url || item.url || '');
+                                            }}
+                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-muted hover:text-primary hover:bg-primary/10 border border-border/70 transition-colors"
+                                            title="Edit target URL manually"
+                                          >
+                                            <Edit2 size={10} /> Edit
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {/* Card Body */}
+                                    <div className="p-2.5 space-y-1.5">
+                                      {isEditingThis ? (
+                                        <div className="space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                                          <label className="text-[10px] font-semibold text-text uppercase tracking-wider block">Target Web URL</label>
+                                          <input
+                                            type="text"
+                                            value={editingUrlValue}
+                                            onChange={(e) => setEditingUrlValue(e.target.value)}
+                                            className="w-full text-xs font-mono px-2 py-1 border border-primary rounded bg-surface text-text focus:outline-none focus:ring-1 focus:ring-primary"
+                                            placeholder="https://..."
+                                            autoFocus
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') handleSaveEditedUrl(originalIndex);
+                                              if (e.key === 'Escape') setEditingUrlIdx(null);
+                                            }}
+                                          />
+                                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                                            <span className="text-[10px] text-muted">Press Enter to save</span>
+                                            <div className="flex items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingUrlIdx(null)}
+                                                className="px-2 py-0.5 text-[10px] rounded border border-border text-muted hover:bg-muted/20"
+                                              >
+                                                Cancel
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleSaveEditedUrl(originalIndex)}
+                                                className="px-2.5 py-0.5 text-[10px] font-medium rounded bg-primary text-white hover:bg-primary/90 flex items-center gap-1"
+                                              >
+                                                <Check size={10} /> Save
+                                              </button>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div
+                                          className="cursor-pointer space-y-1.5"
+                                          onClick={() => {
+                                            triggerTemporaryHighlight(item.page, item.display_text || item.original_text || item.url);
+                                          }}
+                                        >
+                                          {/* URL Target Link */}
+                                          <div className="flex items-start justify-between gap-2 bg-primary/5 hover:bg-primary/10 rounded p-1.5 border border-primary/15 transition-colors">
+                                            <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                                              <Globe size={13} className="text-primary shrink-0 mt-0.5" />
+                                              <span
+                                                className="font-mono text-xs text-primary font-medium break-all select-all"
+                                                title={item.reconstructed_url || item.url}
+                                              >
+                                                {item.reconstructed_url || item.url}
+                                              </span>
+                                            </div>
+                                            <a
+                                              href={item.reconstructed_url || item.url}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              onClick={(e) => e.stopPropagation()}
+                                              className="text-primary/70 hover:text-primary p-0.5 rounded transition-colors shrink-0"
+                                              title="Open link in browser"
+                                            >
+                                              <ExternalLink size={12} />
+                                            </a>
+                                          </div>
+
+                                          {/* Mismatch Warning */}
+                                          {item.issue_type === 'destination_mismatch' && item.annotation_dest && (
+                                            <div className="p-1.5 bg-amber-500/10 border border-amber-500/20 rounded text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-1.5">
+                                              <AlertTriangle size={12} className="shrink-0 text-amber-600 mt-0.5" />
+                                              <div className="min-w-0 flex-1">
+                                                <span className="font-medium">Current PDF target:</span>
+                                                <span className="font-mono text-[10px] block break-all text-amber-700 dark:text-amber-400 mt-0.5">
+                                                  {item.annotation_dest}
+                                                </span>
+                                              </div>
+                                            </div>
+                                          )}
+
+                                          {/* Details row: In-Text representation + HTTP status badge */}
+                                          <div className="flex items-center justify-between gap-2 text-[10px] pt-0.5">
+                                            <div className="flex items-center gap-1 min-w-0 text-muted">
+                                              <span className="font-semibold shrink-0">Text:</span>
+                                              <span className="truncate font-mono text-text/80" title={item.original_text || item.display_text}>
+                                                {item.original_text || item.display_text}
+                                              </span>
+                                            </div>
+                                            {item.validation_status && (
+                                              <span className={`shrink-0 px-1.5 py-0.2 rounded font-semibold text-[9px] ${item.validation_status === 'Valid' ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20' :
+                                                  item.validation_status === 'Broken' ? 'bg-red-500/10 text-red-600 border border-red-500/20' :
+                                                    item.validation_status === 'Redirected' ? 'bg-blue-500/10 text-blue-600 border border-blue-500/20' :
+                                                      'bg-muted/20 text-muted border border-border/50'
+                                                }`}>
+                                                {item.http_status ? `${item.http_status} ` : ''}{item.validation_status}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
                                       )}
                                     </div>
                                   </div>
-
-                                  {/* Card Body */}
-                                  <div className="p-2.5 space-y-1.5">
-                                    {isEditingThis ? (
-                                      <div className="space-y-1.5" onClick={(e) => e.stopPropagation()}>
-                                        <label className="text-[10px] font-semibold text-text uppercase tracking-wider block">Target Web URL</label>
-                                        <input
-                                          type="text"
-                                          value={editingUrlValue}
-                                          onChange={(e) => setEditingUrlValue(e.target.value)}
-                                          className="w-full text-xs font-mono px-2 py-1 border border-primary rounded bg-surface text-text focus:outline-none focus:ring-1 focus:ring-primary"
-                                          placeholder="https://..."
-                                          autoFocus
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter') handleSaveEditedUrl(originalIndex);
-                                            if (e.key === 'Escape') setEditingUrlIdx(null);
-                                          }}
-                                        />
-                                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                                          <span className="text-[10px] text-muted">Press Enter to save</span>
-                                          <div className="flex items-center gap-1.5">
-                                            <button
-                                              type="button"
-                                              onClick={() => setEditingUrlIdx(null)}
-                                              className="px-2 py-0.5 text-[10px] rounded border border-border text-muted hover:bg-muted/20"
-                                            >
-                                              Cancel
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => handleSaveEditedUrl(originalIndex)}
-                                              className="px-2.5 py-0.5 text-[10px] font-medium rounded bg-primary text-white hover:bg-primary/90 flex items-center gap-1"
-                                            >
-                                              <Check size={10} /> Save
-                                            </button>
-                                          </div>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <div
-                                        className="cursor-pointer space-y-1.5"
-                                        onClick={() => {
-                                          triggerTemporaryHighlight(item.page, item.display_text || item.original_text || item.url);
-                                        }}
-                                      >
-                                        {/* URL Target Link */}
-                                        <div className="flex items-start justify-between gap-2 bg-primary/5 hover:bg-primary/10 rounded p-1.5 border border-primary/15 transition-colors">
-                                          <div className="flex items-start gap-1.5 min-w-0 flex-1">
-                                            <Globe size={13} className="text-primary shrink-0 mt-0.5" />
-                                            <span
-                                              className="font-mono text-xs text-primary font-medium break-all select-all"
-                                              title={item.reconstructed_url || item.url}
-                                            >
-                                              {item.reconstructed_url || item.url}
-                                            </span>
-                                          </div>
-                                          <a
-                                            href={item.reconstructed_url || item.url}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            onClick={(e) => e.stopPropagation()}
-                                            className="text-primary/70 hover:text-primary p-0.5 rounded transition-colors shrink-0"
-                                            title="Open link in browser"
-                                          >
-                                            <ExternalLink size={12} />
-                                          </a>
-                                        </div>
-
-                                        {/* Mismatch Warning */}
-                                        {item.issue_type === 'destination_mismatch' && item.annotation_dest && (
-                                          <div className="p-1.5 bg-amber-500/10 border border-amber-500/20 rounded text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-1.5">
-                                            <AlertTriangle size={12} className="shrink-0 text-amber-600 mt-0.5" />
-                                            <div className="min-w-0 flex-1">
-                                              <span className="font-medium">Current PDF target:</span>
-                                              <span className="font-mono text-[10px] block break-all text-amber-700 dark:text-amber-400 mt-0.5">
-                                                {item.annotation_dest}
-                                              </span>
-                                            </div>
-                                          </div>
-                                        )}
-
-                                        {/* Details row: In-Text representation + HTTP status badge */}
-                                        <div className="flex items-center justify-between gap-2 text-[10px] pt-0.5">
-                                          <div className="flex items-center gap-1 min-w-0 text-muted">
-                                            <span className="font-semibold shrink-0">Text:</span>
-                                            <span className="truncate font-mono text-text/80" title={item.original_text || item.display_text}>
-                                              {item.original_text || item.display_text}
-                                            </span>
-                                          </div>
-                                          {item.validation_status && (
-                                            <span className={`shrink-0 px-1.5 py-0.2 rounded font-semibold text-[9px] ${
-                                              item.validation_status === 'Valid' ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20' :
-                                              item.validation_status === 'Broken' ? 'bg-red-500/10 text-red-600 border border-red-500/20' :
-                                              item.validation_status === 'Redirected' ? 'bg-blue-500/10 text-blue-600 border border-blue-500/20' :
-                                              'bg-muted/20 text-muted border border-border/50'
-                                            }`}>
-                                              {item.http_status ? `${item.http_status} ` : ''}{item.validation_status}
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            });
-                          })()}
+                                );
+                              });
+                            })()}
+                          </div>
                         </div>
-                      </div>
                       );
                     })()}
 
@@ -4738,27 +5013,22 @@ export function PostProdWebPdfProcessor() {
                       )}
                     </div>
 
-                    {/* Action Buttons */}
+                    {/* Action Button */}
                     <div className="flex gap-2.5 pt-1">
                       <Button
-                        onClick={handleAnalyzeUrlLinks}
-                        disabled={analyzingUrlLinks || applyingUrlLinks}
-                        variant={urlLinksAnalysis ? 'outline' : 'primary'}
-                        leftIcon={analyzingUrlLinks ? <RefreshCw size={15} className="animate-spin" /> : <FileText size={15} />}
+                        onClick={async () => {
+                          await handleApplyUrlLinks();
+                          setActiveStep(7);
+                          await handleValidateStage('url');
+                        }}
+                        disabled={applyingUrlLinks || analyzingUrlLinks || validatingStage === 'url'}
+                        leftIcon={applyingUrlLinks || analyzingUrlLinks || validatingStage === 'url' ? <RefreshCw size={15} className="animate-spin" /> : <Play size={15} />}
                         className="flex-1 text-xs"
                       >
-                        {analyzingUrlLinks ? 'Analyzing URLs...' : 'Analyze URLs'}
-                      </Button>
-
-                      <Button
-                        onClick={handleApplyUrlLinks}
-                        disabled={applyingUrlLinks || analyzingUrlLinks || !urlLinksAnalysis || (urlLinksAnalysis.not_linked === 0 && !urlLinksAnalysis.details?.some((d: UrlLinkDetail) => d.is_edited))}
-                        leftIcon={applyingUrlLinks ? <RefreshCw size={15} className="animate-spin" /> : <Play size={15} />}
-                        className="flex-1 text-xs"
-                      >
-                        {applyingUrlLinks ? 'Applying & Verifying...' : 'Apply / Fix'}
+                        {applyingUrlLinks || analyzingUrlLinks ? 'Analyzing & Fixing...' : validatingStage === 'url' ? 'Validating...' : 'Analyze, Fix & Validate'}
                       </Button>
                     </div>
+                    {renderStageValidation('url')}
                   </div>
                 )}
               </div>
@@ -4901,27 +5171,22 @@ export function PostProdWebPdfProcessor() {
                       </button>
                     </div>
 
-                    {/* Buttons */}
+                    {/* Action Button */}
                     <div className="flex gap-3 mt-2">
                       <Button
-                        onClick={handleAnalyzeEmailLinks}
-                        disabled={analyzingEmailLinks || applyingEmailLinks}
-                        variant={emailLinksAnalysis ? 'outline' : 'primary'}
-                        leftIcon={analyzingEmailLinks ? <RefreshCw size={16} className="animate-spin" /> : <FileText size={16} />}
+                        onClick={async () => {
+                          await handleApplyEmailLinks();
+                          setActiveStep(8);
+                          await handleValidateStage('email');
+                        }}
+                        disabled={applyingEmailLinks || analyzingEmailLinks || validatingStage === 'email'}
+                        leftIcon={applyingEmailLinks || analyzingEmailLinks || validatingStage === 'email' ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
                         className="flex-1"
                       >
-                        {analyzingEmailLinks ? 'Analyzing...' : 'Analyze Emails'}
-                      </Button>
-
-                      <Button
-                        onClick={handleApplyEmailLinks}
-                        disabled={applyingEmailLinks || analyzingEmailLinks || !emailLinksAnalysis || emailLinksAnalysis.not_linked === 0}
-                        leftIcon={applyingEmailLinks ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
-                        className="flex-1"
-                      >
-                        {applyingEmailLinks ? 'Applying...' : 'Apply / Fix'}
+                        {applyingEmailLinks || analyzingEmailLinks ? 'Analyzing & Fixing...' : validatingStage === 'email' ? 'Validating...' : 'Analyze, Fix & Validate'}
                       </Button>
                     </div>
+                    {renderStageValidation('email')}
                   </div>
                 )}
               </div>
@@ -5020,7 +5285,7 @@ export function PostProdWebPdfProcessor() {
                                 <td className="p-2 text-center">
                                   {item.reference_page ? (
                                     <span className="inline-block px-1.5 py-0.5 rounded text-[11px] font-semibold bg-blue-100/70 text-blue-800">
-                                      p. {item.reference_page}
+                                      p. {(item as any).reference_label || item.reference_page}
                                     </span>
                                   ) : '-'}
                                 </td>
@@ -5035,7 +5300,7 @@ export function PostProdWebPdfProcessor() {
                                       className="inline-block px-1.5 py-0.5 rounded text-[11px] font-bold bg-emerald-100/80 text-emerald-800 hover:bg-emerald-200 cursor-pointer"
                                       title="Jump to reference definition page"
                                     >
-                                      p. {item.definition_page}
+                                      p. {(item as any).definition_label || item.definition_page}
                                     </button>
                                   ) : (
                                     <span className="text-muted text-[11px]">-</span>
@@ -5078,27 +5343,22 @@ export function PostProdWebPdfProcessor() {
                       <p className="text-sm text-muted text-center py-2">No references or endnotes found in the PDF.</p>
                     )}
 
-                    {/* Buttons */}
+                    {/* Action Button */}
                     <div className="flex gap-3 mt-2">
                       <Button
-                        onClick={handleAnalyzeEndnoteLinks}
-                        disabled={analyzingEndnoteLinks || applyingEndnoteLinks}
-                        variant={endnoteLinksAnalysis ? 'outline' : 'primary'}
-                        leftIcon={analyzingEndnoteLinks ? <RefreshCw size={16} className="animate-spin" /> : <FileText size={16} />}
+                        onClick={async () => {
+                          await handleApplyEndnoteLinks();
+                          setActiveStep(9);
+                          await handleValidateStage('endnotes');
+                        }}
+                        disabled={applyingEndnoteLinks || analyzingEndnoteLinks || validatingStage === 'endnotes'}
+                        leftIcon={applyingEndnoteLinks || analyzingEndnoteLinks || validatingStage === 'endnotes' ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
                         className="flex-1"
                       >
-                        {analyzingEndnoteLinks ? 'Analyzing...' : 'Analyze References'}
-                      </Button>
-
-                      <Button
-                        onClick={handleApplyEndnoteLinks}
-                        disabled={applyingEndnoteLinks || analyzingEndnoteLinks || !endnoteLinksAnalysis || endnoteLinksAnalysis.details.length === 0}
-                        leftIcon={applyingEndnoteLinks ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
-                        className="flex-1"
-                      >
-                        {applyingEndnoteLinks ? 'Applying...' : 'Apply / Fix'}
+                        {applyingEndnoteLinks || analyzingEndnoteLinks ? 'Analyzing & Fixing...' : validatingStage === 'endnotes' ? 'Validating...' : 'Analyze, Fix & Validate'}
                       </Button>
                     </div>
+                    {renderStageValidation('endnotes')}
                   </div>
                 )}
               </div>
@@ -5144,6 +5404,70 @@ export function PostProdWebPdfProcessor() {
                       </div>
                     </div>
 
+                    {/* Custom Cross-Reference Labels (Persisted) */}
+                    <div className="p-2.5 rounded-lg border border-border/60 bg-muted/20 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-text">Custom Labels (Saved)</span>
+                        <span className="text-[10px] text-muted">e.g. Exhibit, Example, Algorithm</span>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={customCrossrefInput}
+                          onChange={(e) => setCustomCrossrefInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomCrossrefLabel();
+                            }
+                          }}
+                          placeholder="Add label (e.g. Exhibit, Example)"
+                          className="flex-1 px-2.5 py-1 text-xs rounded border border-border bg-background text-text focus:outline-none focus:border-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomCrossrefLabel}
+                          disabled={savingCustomCrossrefLabel || !customCrossrefInput.trim()}
+                          className="px-2.5 py-1 text-xs font-medium rounded bg-primary text-white hover:bg-primary/90 disabled:opacity-40 cursor-pointer"
+                        >
+                          {savingCustomCrossrefLabel ? '...' : '+ Add'}
+                        </button>
+                      </div>
+                      {savedCustomCrossrefLabels.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {savedCustomCrossrefLabels.map((lbl) => {
+                            const isActive = activeCustomCrossrefLabels.includes(lbl);
+                            return (
+                              <span
+                                key={lbl}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border transition-colors ${isActive
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-background text-muted border-border hover:border-indigo-400'
+                                  }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleCustomCrossrefLabel(lbl)}
+                                  className="cursor-pointer font-medium"
+                                  title={isActive ? 'Click to disable for this scan' : 'Click to enable for this scan'}
+                                >
+                                  {lbl}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCustomCrossrefLabel(lbl)}
+                                  className={`ml-0.5 hover:text-red-300 cursor-pointer ${isActive ? 'text-indigo-200' : 'text-muted/70'}`}
+                                  title={`Remove ${lbl} from saved labels`}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
                     {/* Summary */}
                     {crossrefLinksAnalysis && (
                       <div className="p-3 bg-indigo-500/5 border border-indigo-500/20 rounded-lg space-y-1 text-sm text-indigo-800">
@@ -5186,7 +5510,7 @@ export function PostProdWebPdfProcessor() {
                                     className="hover:underline hover:text-primary cursor-pointer font-medium"
                                     title="Go to reference page in preview"
                                   >
-                                    {item.reference_page || '-'}
+                                    {(item as any).reference_label || item.reference_page || '-'}
                                   </button>
                                 </td>
                                 <td className="p-2 text-muted truncate">{item.target_identifier}</td>
@@ -5197,7 +5521,7 @@ export function PostProdWebPdfProcessor() {
                                     className="hover:underline hover:text-emerald-700 cursor-pointer font-semibold"
                                     title="Go to target page in preview"
                                   >
-                                    {item.target_page || '-'}
+                                    {(item as any).target_label || item.target_page || '-'}
                                   </button>
                                 </td>
                                 <td className="p-2 text-center">
@@ -5224,27 +5548,22 @@ export function PostProdWebPdfProcessor() {
                       <p className="text-sm text-muted text-center py-2">No cross-references found in the PDF.</p>
                     )}
 
-                    {/* Buttons */}
+                    {/* Action Button */}
                     <div className="flex gap-3 mt-2">
                       <Button
-                        onClick={handleAnalyzeCrossrefLinks}
-                        disabled={analyzingCrossrefLinks || applyingCrossrefLinks}
-                        variant={crossrefLinksAnalysis ? 'outline' : 'primary'}
-                        leftIcon={analyzingCrossrefLinks ? <RefreshCw size={16} className="animate-spin" /> : <FileText size={16} />}
+                        onClick={async () => {
+                          await handleApplyCrossrefLinks();
+                          setActiveStep(10);
+                          await handleValidateStage('crossref');
+                        }}
+                        disabled={applyingCrossrefLinks || analyzingCrossrefLinks || validatingStage === 'crossref'}
+                        leftIcon={applyingCrossrefLinks || analyzingCrossrefLinks || validatingStage === 'crossref' ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
                         className="flex-1"
                       >
-                        {analyzingCrossrefLinks ? 'Analyzing...' : 'Analyze References'}
-                      </Button>
-
-                      <Button
-                        onClick={handleApplyCrossrefLinks}
-                        disabled={applyingCrossrefLinks || analyzingCrossrefLinks || !crossrefLinksAnalysis || crossrefLinksAnalysis.not_linked === 0}
-                        leftIcon={applyingCrossrefLinks ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
-                        className="flex-1"
-                      >
-                        {applyingCrossrefLinks ? 'Applying...' : 'Apply / Fix'}
+                        {applyingCrossrefLinks || analyzingCrossrefLinks ? 'Analyzing & Fixing...' : validatingStage === 'crossref' ? 'Validating...' : 'Analyze, Fix & Validate'}
                       </Button>
                     </div>
+                    {renderStageValidation('crossref')}
                   </div>
                 )}
               </div>
@@ -5330,7 +5649,7 @@ export function PostProdWebPdfProcessor() {
                                     className="hover:underline hover:text-primary cursor-pointer font-medium"
                                     title="Go to Index page in preview"
                                   >
-                                    {item.source_page || '-'}
+                                    {(item as any).source_label || item.source_page || '-'}
                                   </button>
                                 </td>
                                 <td className="p-2 text-center text-emerald-700 font-semibold">
@@ -5340,7 +5659,7 @@ export function PostProdWebPdfProcessor() {
                                     className="hover:underline hover:text-emerald-800 cursor-pointer font-semibold"
                                     title="Go to target reference page in preview"
                                   >
-                                    {item.target_page || '-'}
+                                    {(item as any).target_label || item.target_page || '-'}
                                   </button>
                                 </td>
                                 <td className="p-2 text-center">
@@ -5361,27 +5680,22 @@ export function PostProdWebPdfProcessor() {
                       <p className="text-sm text-muted text-center py-2">No Index section found in this PDF.</p>
                     )}
 
-                    {/* Action Buttons */}
+                    {/* Action Button */}
                     <div className="flex gap-3 mt-2">
                       <Button
-                        onClick={handleAnalyzeIndexLinks}
-                        disabled={analyzingIndexLinks || applyingIndexLinks}
-                        variant={indexLinksAnalysis ? 'outline' : 'primary'}
-                        leftIcon={analyzingIndexLinks ? <RefreshCw size={16} className="animate-spin" /> : <FileText size={16} />}
+                        onClick={async () => {
+                          await handleApplyIndexLinks();
+                          setActiveStep(11);
+                          await handleValidateStage('index');
+                        }}
+                        disabled={applyingIndexLinks || analyzingIndexLinks || validatingStage === 'index'}
+                        leftIcon={applyingIndexLinks || analyzingIndexLinks || validatingStage === 'index' ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
                         className="flex-1"
                       >
-                        {analyzingIndexLinks ? 'Analyzing...' : 'Analyze Index'}
-                      </Button>
-
-                      <Button
-                        onClick={handleApplyIndexLinks}
-                        disabled={applyingIndexLinks || analyzingIndexLinks || !indexLinksAnalysis || indexLinksAnalysis.not_linked === 0}
-                        leftIcon={applyingIndexLinks ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
-                        className="flex-1"
-                      >
-                        {applyingIndexLinks ? 'Applying...' : 'Apply / Fix'}
+                        {applyingIndexLinks || analyzingIndexLinks ? 'Analyzing & Fixing...' : validatingStage === 'index' ? 'Validating...' : 'Analyze, Fix & Validate'}
                       </Button>
                     </div>
+                    {renderStageValidation('index')}
                   </div>
                 )}
               </div>
@@ -5477,7 +5791,7 @@ export function PostProdWebPdfProcessor() {
                                     className="hover:underline hover:text-emerald-800 cursor-pointer font-semibold"
                                     title="Go to glossary page in preview"
                                   >
-                                    {item.glossary_page || '-'}
+                                    {(item as any).glossary_label || item.glossary_page || '-'}
                                   </button>
                                 </td>
                                 <td className="p-2 text-center">
@@ -5498,165 +5812,220 @@ export function PostProdWebPdfProcessor() {
                       <p className="text-sm text-muted text-center py-2">No Glossary section or key terms found in this PDF.</p>
                     )}
 
-                    {/* Action Buttons */}
+                    {/* Action Button */}
                     <div className="flex gap-3 mt-2">
                       <Button
-                        onClick={handleAnalyzeGlossaryLinks}
-                        disabled={analyzingGlossaryLinks || applyingGlossaryLinks}
-                        variant={glossaryLinksAnalysis ? 'outline' : 'primary'}
-                        leftIcon={analyzingGlossaryLinks ? <RefreshCw size={16} className="animate-spin" /> : <FileText size={16} />}
+                        onClick={async () => {
+                          await handleApplyGlossaryLinks();
+                          setActiveStep(12);
+                          await handleValidateStage('glossary');
+                        }}
+                        disabled={applyingGlossaryLinks || analyzingGlossaryLinks || validatingStage === 'glossary'}
+                        leftIcon={applyingGlossaryLinks || analyzingGlossaryLinks || validatingStage === 'glossary' ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
                         className="flex-1"
                       >
-                        {analyzingGlossaryLinks ? 'Analyzing...' : 'Analyze Glossary'}
-                      </Button>
-
-                      <Button
-                        onClick={handleApplyGlossaryLinks}
-                        disabled={applyingGlossaryLinks || analyzingGlossaryLinks || !glossaryLinksAnalysis || glossaryLinksAnalysis.not_linked === 0}
-                        leftIcon={applyingGlossaryLinks ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
-                        className="flex-1"
-                      >
-                        {applyingGlossaryLinks ? 'Applying...' : 'Apply / Fix'}
+                        {applyingGlossaryLinks || analyzingGlossaryLinks ? 'Analyzing & Fixing...' : validatingStage === 'glossary' ? 'Validating...' : 'Analyze, Fix & Validate'}
                       </Button>
                     </div>
+                    {renderStageValidation('glossary')}
                   </div>
                 )}
               </div>
 
-              {/* Step 13: Final Inspection & Differential Validation */}
-              <div className={`border border-border rounded-xl overflow-hidden bg-background transition-colors ${activeStep === 13 ? 'ring-1 ring-primary border-primary/50' : ''}`}>
+              {/* All Links Explorer & Custom Range Linker (below Generate Bookmarks) */}
+              <div className="border border-border rounded-xl bg-surface-1 overflow-hidden">
                 <button
-                  onClick={() => setActiveStep(activeStep === 13 ? 0 : 13)}
-                  className="w-full flex items-center justify-between p-4 bg-muted/5 hover:bg-muted/10 transition-colors"
+                  type="button"
+                  onClick={async () => {
+                    const next = !linkExplorerOpen;
+                    setLinkExplorerOpen(next);
+                    if (next && selectedProject && allPdfLinks.length === 0) {
+                      setLoadingAllLinks(true);
+                      try {
+                        const res = await getAllPdfLinks(selectedProject.id);
+                        setAllPdfLinks(res.links || []);
+                      } catch {
+                        toast.error('Failed to load PDF links');
+                      } finally {
+                        setLoadingAllLinks(false);
+                      }
+                    }
+                  }}
+                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-surface-2/60 transition-colors"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
-                      validationDiffReport && validationDiffReport.status === 'passed'
-                        ? 'bg-emerald-500/20 text-emerald-600'
-                        : activeStep === 13 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
-                    }`}>
-                      {validationDiffReport && validationDiffReport.status === 'passed' ? <CheckCircle2 size={14} /> : '13'}
-                    </div>
-                    <h2 className="text-sm font-bold text-text m-0">Quality &amp; Differential Validation</h2>
-                  </div>
-                  {activeStep === 13 ? <ChevronUp size={18} className="text-muted" /> : <ChevronDown size={18} className="text-muted" />}
-                </button>
-
-                {activeStep === 13 && (
-                  <div className="p-4 border-t border-border flex flex-col gap-4">
-                    <div className="flex items-start justify-between shrink-0 gap-3">
-                      <p className="text-[11px] text-muted m-0">
-                        Audit final PDF against original baseline for text, font, and layout integrity.
-                      </p>
-                      <Button
-                        onClick={handleRunValidationDiff}
-                        disabled={runningValidationDiff}
-                        leftIcon={runningValidationDiff ? <RefreshCw size={14} className="animate-spin" /> : <FileText size={14} />}
-                        className="text-xs font-semibold h-8 px-4 shrink-0"
-                      >
-                        {runningValidationDiff ? 'Validating...' : (validationDiffReport ? 'Re-validate' : 'Validate')}
-                      </Button>
-                    </div>
-
-                    {validationDiffReport && (
-                      <div className={`p-4 rounded-lg border ${
-                        validationDiffReport.status === 'passed'
-                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600'
-                          : validationDiffReport.status === 'warnings'
-                          ? 'bg-amber-500/10 border-amber-500/20 text-amber-700'
-                          : 'bg-destructive/10 border-destructive/20 text-destructive'
-                      }`}>
-                        <div className="flex items-center gap-2 mb-2 font-bold text-sm">
-                          {validationDiffReport.status === 'passed' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-                          <h4 className="font-bold text-sm m-0">
-                            {validationDiffReport.status === 'passed' ? 'Validation Passed' : 'Validation Discrepancies Found'}
-                          </h4>
-                        </div>
-
-                        <div className="bg-background/50 p-3 rounded border border-emerald-500/20 mt-3 grid grid-cols-2 gap-3 text-xs font-medium">
-                          <div className="flex flex-col gap-1">
-                            <span className="text-muted-foreground text-[10px]">Integrity Score</span>
-                            <span className="text-text font-bold text-sm">{validationDiffReport.integrity_score}%</span>
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <span className="text-muted-foreground text-[10px]">Audited Pages</span>
-                            <span className="text-text">{validationDiffReport.total_pages_analyzed} pages</span>
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <span className="text-muted-foreground text-[10px]">Text &amp; Fonts</span>
-                            <span className={validationDiffReport.text_discrepancies_count === 0 ? "text-emerald-600 font-semibold" : "text-destructive font-semibold"}>
-                              {validationDiffReport.text_discrepancies_count === 0 ? '✓ Intact' : `${validationDiffReport.text_discrepancies_count} Issues`}
-                            </span>
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <span className="text-muted-foreground text-[10px]">Layout Alignment</span>
-                            <span className={validationDiffReport.alignment_drifts_count === 0 ? "text-emerald-600 font-semibold" : "text-amber-600 font-semibold"}>
-                              {validationDiffReport.alignment_drifts_count === 0 ? '✓ 0pt Drift' : `${validationDiffReport.alignment_drifts_count} Shifted`}
-                            </span>
-                          </div>
-                        </div>
-
-                        {validationDiffReport.text_discrepancies?.length > 0 && (
-                          <div className="mt-3 space-y-1.5 border-t border-destructive/20 pt-2 text-[11px]">
-                            <span className="font-semibold text-destructive block">Altered Pages (Text/Fonts):</span>
-                            {validationDiffReport.text_discrepancies.map((td, idx) => (
-                              <div key={idx} className="bg-background/70 p-2 rounded border border-border/50 text-[10px]">
-                                <div className="flex justify-between font-semibold mb-0.5">
-                                  <span>Page {td.page}</span>
-                                  <span className="text-destructive">{td.issue}</span>
-                                </div>
-                                <p className="m-0 text-muted truncate"><strong>Baseline:</strong> {td.sample_baseline}</p>
-                                <p className="m-0 text-text truncate"><strong>Final:</strong> {td.sample_final}</p>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        {validationDiffReport.alignment_drifts?.length > 0 && (
-                          <div className="mt-3 space-y-1.5 border-t border-amber-500/20 pt-2 text-[11px]">
-                            <span className="font-semibold text-amber-700 dark:text-amber-400 block">Layout Shifts / Alignment Drift:</span>
-                            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                              {validationDiffReport.alignment_drifts.map((ad: any, idx: number) => (
-                                <div key={idx} className="bg-background/70 p-2 rounded border border-border/50 text-[10px] flex items-center justify-between">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-semibold text-text">Page {ad.page}</span>
-                                    <span className="text-muted">{ad.issue}</span>
-                                  </div>
-                                  <span className="text-amber-600 font-bold px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20">
-                                    Max drift: {ad.max_drift_pt} pt
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {validationDiffReport.font_discrepancies?.length > 0 && (
-                          <div className="mt-3 space-y-1.5 border-t border-destructive/20 pt-2 text-[11px]">
-                            <span className="font-semibold text-destructive block">Font Set Discrepancies:</span>
-                            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                              {validationDiffReport.font_discrepancies.map((fd: any, idx: number) => (
-                                <div key={idx} className="bg-background/70 p-2 rounded border border-border/50 text-[10px]">
-                                  <div className="flex justify-between font-semibold mb-0.5">
-                                    <span>Page {fd.page}</span>
-                                    <span className="text-destructive">{fd.issue}</span>
-                                  </div>
-                                  {fd.missing_fonts?.length > 0 && (
-                                    <p className="m-0 text-muted"><strong>Missing:</strong> {fd.missing_fonts.join(', ')}</p>
-                                  )}
-                                  {fd.new_fonts?.length > 0 && (
-                                    <p className="m-0 text-text"><strong>Added/Replaced:</strong> {fd.new_fonts.join(', ')}</p>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
+                  <div className="flex items-center gap-2.5">
+                    <Link2 size={16} className="text-primary" />
+                    <span className="font-semibold text-sm text-foreground">All Links & Custom Linker</span>
+                    {allPdfLinks.length > 0 && (
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium">
+                        {allPdfLinks.length}
+                      </span>
                     )}
                   </div>
+                  {linkExplorerOpen ? <ChevronUp size={16} className="text-muted-foreground" /> : <ChevronDown size={16} className="text-muted-foreground" />}
+                </button>
+
+                {linkExplorerOpen && (
+                  <div className="p-4 pt-2 border-t border-border space-y-3 text-xs">
+                    {/* Scoped Section Linker */}
+                    <div className="p-3 rounded-lg border border-border bg-surface-2 space-y-2.5">
+                      <div className="font-semibold text-foreground">Scoped Section Linker</div>
+                      <div>
+                        <label className="block text-[11px] text-muted-foreground mb-1">Section</label>
+                        <select
+                          value={scopedSection}
+                          onChange={(e) => {
+                            setScopedSection(e.target.value as any);
+                            setScopedResult(null);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded border border-border bg-background text-foreground text-xs"
+                        >
+                          <option value="toc">TOC</option>
+                          <option value="endnotes">Endnotes / References</option>
+                          <option value="crossref">Cross-Reference</option>
+                          <option value="index">Index</option>
+                          <option value="glossary">Glossary</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-muted-foreground mb-1">Field Area (e.g. 5-6)</label>
+                          <input
+                            type="text"
+                            value={customFromPage}
+                            onChange={(e) => setCustomFromPage(e.target.value)}
+                            placeholder="e.g. 5-6"
+                            className="w-full px-2.5 py-1.5 rounded border border-border bg-background text-foreground text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-muted-foreground mb-1">Target Range (e.g. 10-50)</label>
+                          <input
+                            type="text"
+                            value={customToPage}
+                            onChange={(e) => setCustomToPage(e.target.value)}
+                            placeholder="e.g. 10-50"
+                            className="w-full px-2.5 py-1.5 rounded border border-border bg-background text-foreground text-xs"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-3">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="radio"
+                              name="custom_link_mode"
+                              checked={customLinkMode === 'one_way'}
+                              onChange={() => setCustomLinkMode('one_way')}
+                              className="accent-primary"
+                            />
+                            <span>One-Way</span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="radio"
+                              name="custom_link_mode"
+                              checked={customLinkMode === 'two_way'}
+                              onChange={() => setCustomLinkMode('two_way')}
+                              className="accent-primary"
+                            />
+                            <span>Two-Way</span>
+                          </label>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={creatingCustomLink || !customFromPage.trim()}
+                            onClick={async () => {
+                              if (!selectedProject) return;
+                              setCreatingCustomLink(true);
+                              try {
+                                const res = await scopedSectionLink(selectedProject.id, {
+                                  section: scopedSection,
+                                  field_range: customFromPage.trim(),
+                                  target_range: customToPage.trim(),
+                                  link_mode: customLinkMode,
+                                  analyze_only: true,
+                                });
+                                setScopedResult(res);
+                              } catch (err: any) {
+                                toast.error(err?.response?.data?.detail || 'Analyze failed');
+                              } finally {
+                                setCreatingCustomLink(false);
+                              }
+                            }}
+                          >
+                            {creatingCustomLink ? 'Analyzing...' : 'Analyze'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={creatingCustomLink || !customFromPage.trim()}
+                            onClick={async () => {
+                              if (!selectedProject) return;
+                              setCreatingCustomLink(true);
+                              try {
+                                const res = await scopedSectionLink(selectedProject.id, {
+                                  section: scopedSection,
+                                  field_range: customFromPage.trim(),
+                                  target_range: customToPage.trim(),
+                                  link_mode: customLinkMode,
+                                  analyze_only: false,
+                                });
+                                setScopedResult(res);
+                                toast.success(`Fixed ${res.total} ${scopedSection.toUpperCase()} links (${res.field_range} → ${res.target_range})`);
+                                setPdfRefreshKey((k) => k + 1);
+                                const all = await getAllPdfLinks(selectedProject.id);
+                                setAllPdfLinks(all.links || []);
+                              } catch (err: any) {
+                                toast.error(err?.response?.data?.detail || 'Fix failed');
+                              } finally {
+                                setCreatingCustomLink(false);
+                              }
+                            }}
+                          >
+                            {creatingCustomLink ? 'Fixing...' : 'Fix'}
+                          </Button>
+                        </div>
+                      </div>
+                      {scopedResult && (
+                        <div className="pt-2 border-t border-border/60 space-y-1.5 text-[11px]">
+                          <div className="font-medium text-foreground">
+                            {scopedResult.section.toUpperCase()} ({scopedResult.field_range} → {scopedResult.target_range}): {scopedResult.linked}/{scopedResult.total} Linked
+                          </div>
+                          {scopedResult.details.length > 0 && (
+                            <div className="max-h-32 overflow-y-auto border border-border rounded bg-background">
+                              <table className="w-full text-left border-collapse text-[11px]">
+                                <thead className="sticky top-0 bg-surface-2 border-b border-border text-muted-foreground">
+                                  <tr>
+                                    <th className="py-1 px-2">Title</th>
+                                    <th className="py-1 px-2">From</th>
+                                    <th className="py-1 px-2">To</th>
+                                    <th className="py-1 px-2">Status</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {scopedResult.details.slice(0, 100).map((d, i) => (
+                                    <tr key={i} className="border-b border-border/50 last:border-0">
+                                      <td className="py-1 px-2 truncate max-w-[140px]" title={d.title}>{d.title}</td>
+                                      <td className="py-1 px-2">{d.from_page}</td>
+                                      <td className="py-1 px-2">{d.to_page ?? '—'}</td>
+                                      <td className="py-1 px-2 font-medium">
+                                        {d.is_linked ? <span className="text-emerald-600">✓ Linked</span> : <span className="text-amber-600">✗ Unlinked</span>}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
+
 
             </div>
           </div>
@@ -5793,7 +6162,7 @@ export function PostProdWebPdfProcessor() {
 
           <Select
             id="clientCompany"
-            label="Client Company"
+            label="Client Name"
             value={customerName}
             onChange={e => {
               const selectedVal = e.target.value;
@@ -5868,7 +6237,7 @@ export function PostProdWebPdfProcessor() {
             >
               <option value="">Unassigned</option>
               {users.filter((u) => u.active_status).map((u) => (
-                <option key={u.id} value={u.user_name}>{u.user_name}</option>
+                <option key={u.id} value={u.user_name}>{(u.first_name || '').trim() || u.user_name}</option>
               ))}
             </select>
           </div>
@@ -6032,7 +6401,7 @@ export function PostProdWebPdfProcessor() {
               {overlapLinksMenu.links.map((lnk, idx) => {
                 const w = Math.round(Math.abs(lnk.rect[2] - lnk.rect[0]));
                 const h = Math.round(Math.abs(lnk.rect[3] - lnk.rect[1]));
-                const dest = lnk.kind === 'uri' ? (lnk.uri || 'URL') : `Page ${lnk.target_page ?? '?'}`;
+                const dest = lnk.kind === 'uri' ? (lnk.uri || 'URL') : `Page ${(lnk as any).target_label || lnk.target_page || '?'}`;
                 return (
                   <div key={`${lnk.xref ?? lnk.link_index}-${idx}`} className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-muted/30">
                     <div className="min-w-0 flex-1">
@@ -6054,7 +6423,7 @@ export function PostProdWebPdfProcessor() {
                           xref: lnk.xref,
                           link_index: lnk.link_index,
                           kind: lnk.kind === 'uri' ? 'uri' : 'goto',
-                          target_page: lnk.target_page || 1,
+                          target_page: (lnk as any).target_label || lnk.target_page || 1,
                           uri: lnk.uri || '',
                         });
                       }}
@@ -6161,6 +6530,7 @@ export function PostProdWebPdfProcessor() {
                   rect: editLinkModal.rect,
                   kind: editLinkModal.kind,
                   target_page: editLinkModal.kind === 'goto' ? Math.max(1, Number(editLinkModal.target_page) || 1) : undefined,
+                  target_label: editLinkModal.kind === 'goto' ? (editLinkModal as any).target_label : undefined,
                   uri: editLinkModal.kind === 'uri' ? editLinkModal.uri.trim() : undefined,
                 });
                 const cacheKey = `${selectedProject.id}-${pdfRefreshKey}-${editLinkModal.page}`;
@@ -6193,12 +6563,20 @@ export function PostProdWebPdfProcessor() {
             </div>
             {editLinkModal.kind === 'goto' ? (
               <div className="space-y-1">
-                <label className="text-xs font-medium text-text block">Target Page (1-based PDF page)</label>
+                <label className="text-xs font-medium text-text block">Target Page (PDF page or label e.g. xv)</label>
                 <input
-                  type="number"
-                  min={1}
-                  value={editLinkModal.target_page}
-                  onChange={(e) => setEditLinkModal({ ...editLinkModal, target_page: Math.max(1, parseInt(e.target.value, 10) || 1) })}
+                  type="text"
+                  value={(editLinkModal as any).target_label ?? String(editLinkModal.target_page)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    const num = parseInt(v, 10);
+                    setEditLinkModal({
+                      ...editLinkModal,
+                      target_page: !isNaN(num) && /^\d+$/.test(v.trim()) ? Math.max(1, num) : editLinkModal.target_page,
+                      target_label: v.trim() || undefined,
+                    } as any);
+                  }}
+                  placeholder="e.g. 18 or xv"
                   className="w-full text-xs px-2.5 py-1.5 rounded-md border border-border bg-background text-text focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
@@ -6241,8 +6619,8 @@ export function PostProdWebPdfProcessor() {
               labelSubset === 'selected'
                 ? String(labelTargetPage)
                 : labelSubset === 'range'
-                ? labelPagesInput.trim()
-                : undefined;
+                  ? labelPagesInput.trim()
+                  : undefined;
             if (labelSubset === 'range' && !pagesPayload) {
               toast.error('Please enter a page range (e.g. 1-12).');
               return;
@@ -6301,8 +6679,8 @@ export function PostProdWebPdfProcessor() {
                   labelSubset === 'all'
                     ? `1-${labelTotalPages}`
                     : labelSubset === 'selected'
-                    ? String(labelTargetPage)
-                    : labelPagesInput
+                      ? String(labelTargetPage)
+                      : labelPagesInput
                 }
                 onChange={(e) => setLabelPagesInput(e.target.value)}
                 placeholder="e.g. 1-12 or 5, 7-10"
@@ -6357,8 +6735,8 @@ export function PostProdWebPdfProcessor() {
                   const p = labelPrefix || '';
                   const s = Math.max(1, labelStart || 1);
                   const toRoman = (n: number, upper: boolean) => {
-                    const vals = [1000,900,500,400,100,90,50,40,10,9,5,4,1];
-                    const syms = ['m','cm','d','cd','c','xc','l','xl','x','ix','v','iv','i'];
+                    const vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+                    const syms = ['m', 'cm', 'd', 'cd', 'c', 'xc', 'l', 'xl', 'x', 'ix', 'v', 'iv', 'i'];
                     let out = '';
                     let rem = Math.min(n, 3999);
                     for (let idx = 0; idx < vals.length; idx++) {

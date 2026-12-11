@@ -156,6 +156,12 @@ class ProjectSummary(BaseModel):
     created_at: str | None = None
     updated_at: str | None = None
     is_delayed: bool = False
+    # Additive projects-list fields (B5/B6); only filled by the list endpoints.
+    chapter_status_counts: dict[str, int] | None = None
+    current_stages: list[dict] | None = None
+    ms_pages: int | None = None
+    proof_pages: int | None = None
+    wms_chapter_total: int | None = None
 
 
 class POExtractionResponse(BaseModel):
@@ -212,6 +218,8 @@ class FileRecord(BaseModel):
     # converted image files (e.g. PNG from EPS) to a dedicated "Converted"
     # folder instead of the source's category folder.
     is_original: bool = True
+    # Virtual sub-folder inside the category (chapter_folders.id); None = category top level.
+    folder_id: int | None = None
 
 
 class DashboardResponse(BaseModel):
@@ -527,6 +535,7 @@ class ProjectBootstrapResponse(BaseModel):
     chapters: list[ChapterSummary]
     ingested_files: list[FileRecord]
     redirect_to: str
+    next: str | None = None
 
 
 class ProjectWorkflowUpdateRequest(BaseModel):
@@ -624,6 +633,8 @@ class FileUploadResponse(BaseModel):
     uploaded: list[UploadResultItem]
     skipped: list[UploadSkippedItem]
     redirect_to: str | None = None
+    # CGRN manuscript upload: plan email drafts (PlanEmailDraft shape) waiting for the user's approval.
+    email_drafts: list[dict] = []
 
 
 class GenerateFigurePdfResponse(BaseModel):
@@ -1394,9 +1405,40 @@ class ChapterZipSkippedItem(BaseModel):
     reason: str
 
 
+class PlanEmailDraft(BaseModel):
+    """A plan email (Project launch / New chapter batch / New Art batch / Plan updated) waiting for the user's
+    approval; sent via POST /api/v1/stage-details/plan-email/send."""
+    kind: str
+    project_code: str
+    chapters: list[str] = []
+    reason: str | None = None
+    subject: str
+    to: list[str] = []
+    cc: list[str] = []
+    html: str = ""
+
+
 class ChapterZipUploadResponse(BaseModel):
     created: list[ChapterInfoResponse]
     skipped: list[ChapterZipSkippedItem]
+    # Art zip: Art plan rows built for the new / revised Art chapters; email_queued is always false now (drafts
+    # are approved by the user first).
+    plan_rows_created: int = 0
+    email_queued: bool = False
+    email_drafts: list[PlanEmailDraft] = []
+    plan_skipped_reason: str | None = None
+    batch_no: int | None = None
+    inputs_chapter: str | None = None
+
+
+class ChapterWithPlanEmailResponse(ChapterInfoResponse):
+    """create-with-art / create-with-manuscript: the chapter + Art plan result + plan email drafts."""
+    plan_rows_created: int = 0
+    email_queued: bool = False
+    email_drafts: list[PlanEmailDraft] = []
+    plan_skipped_reason: str | None = None
+    batch_no: int | None = None
+    inputs_chapter: str | None = None
 
 
 CustodyStatus = Literal["unassigned", "in_progress", "returned_for_review", "qa_approved", "transitioned"]
@@ -1443,6 +1485,8 @@ class WorkspaceItem(BaseModel):
     project_manager_name: str | None = "-"
     chapter_label: str | None = None            # "Chapter 01" for numbered chapters, otherwise the stored name
     client_name: str | None = None              # client company name (client holds the code, e.g. KLUPA02)
+    project_title: str | None = None            # book title of the project
+    chapter_title: str | None = None            # chapter title (chapter_details.chapter_title)
     project_manager_display: str | None = None  # PM first name (falls back to username)
     # Added for the workspace redesign (all optional so older clients keep working)
     assignee_name: str | None = None
@@ -1468,6 +1512,9 @@ class WorkspaceItem(BaseModel):
     chapter_id: int | None = None
     upcoming_from: str | None = None   # when not live: the stage the chapter is in now
     can_manage: bool | None = None     # per-row override (PM-owned stages: only the project's PM); None = stage's can_manage
+    # Stage owner for this row's client (Stage Management "Owner by client"); None = the stage's default owner
+    client_stage_owner_username: str | None = None
+    client_stage_owner_name: str | None = None
 
 
 class ChapterTaskPerson(BaseModel):
@@ -1488,6 +1535,8 @@ class ChapterTaskResponse(BaseModel):
     can_write: bool = False               # may change the chapter's files: assignee / stage owner or lead / Admin
     owner_name: str | None = None
     people: list[ChapterTaskPerson] = []  # who can be assigned in this stage (roles + Admin), lightest load first
+    # In a Corrections stage: {count (None = estimate), estimate, can_change}
+    corrections: dict | None = None
 
 
 class ProjectTaskRow(BaseModel):
@@ -1597,6 +1646,8 @@ class WorkspaceDashboardResponse(BaseModel):
     manager_workspace: ManagerWorkspaceData | None = None
     pipeline: WorkspacePipeline | None = None
     generated_at: datetime | None = None
+    # True when no stage or project is mapped to the viewer: only their own tasks are shown.
+    no_mapped_stages: bool = False
 
 
 # ── Workspace task actions (custody lifecycle) ────────────────────────────────
@@ -1633,6 +1684,12 @@ class WorkspaceSetQaRequest(BaseModel):
 class WorkspaceMoveNextRequest(BaseModel):
     notify: bool = True
     expected_custody_status: CustodyStatus | None = None
+    # Required when the next stage's TAT type is Corrections: the count re-plans this chapter's remaining stages.
+    corrections: int | None = Field(default=None, ge=0, le=100000)
+
+
+class WorkspaceCorrectionsRequest(BaseModel):
+    corrections: int = Field(ge=0, le=100000)
 
 
 class WorkspaceMoveEmail(BaseModel):
@@ -1660,6 +1717,8 @@ class WorkspaceBulkRequest(BaseModel):
     email: WorkspaceMoveEmail | None = None
     # handback: checklist answers per stage (selected chapters may span stages)
     checklist_by_stage: dict[str, list[HandbackChecklistAnswer]] | None = None
+    # move_next into a Corrections stage: count per task id
+    corrections: dict[int, int] | None = None
 
 
 class WorkspaceBulkResultItem(BaseModel):
@@ -1702,6 +1761,10 @@ class WorkspaceMoveNextPreview(BaseModel):
     cc: list[WorkspaceRecipient]
     subject: str
     late_days: int = 0                 # later planned dates shift by this many days
+    corrections_required: bool = False  # next stage is a Corrections stage: ask the count
+    corrections_estimate: int | None = None
+    corrections_per_days: float | None = None
+    corrections_saved: int | None = None
 
 
 class WorkspaceScheduleResponse(BaseModel):

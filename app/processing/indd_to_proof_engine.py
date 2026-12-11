@@ -78,8 +78,16 @@ class InddToProofEngine:
 
                 seen_art_files = set()
 
-                # Search chapter subfolders: artfile, links, art
-                for root, dirs, _ in os.walk(chapter_dir):
+                # Art comes from the Art folder (chapter Art or project-level, e.g. Book 00 - Art/Art)
+                from app.services.file_service import pack_chapter_art
+                packed_art = pack_chapter_art(
+                    zf, project_dir, chapter_dir, chapter.chapters, db, project.id,
+                    prefix="artfile", include_common_art=False,
+                    written={indd_basename}, logger=logger,
+                )
+
+                # Fallback (old chapters): search chapter subfolders: artfile, links, art
+                for root, dirs, _ in (os.walk(chapter_dir) if not packed_art else []):
                     dirs[:] = [d for d in dirs if d.lower() != "archive"]
                     for dname in dirs:
                         if dname.lower() in ("artfile", "links", "art"):

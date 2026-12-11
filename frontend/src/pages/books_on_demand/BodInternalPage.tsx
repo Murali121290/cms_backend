@@ -4,6 +4,7 @@ import { Plus, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, XCi
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useRBAC } from '@/hooks/useRBAC'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useUsersStore } from '@/stores/usersStore'
 import { usersApi } from '@/api/users'
 import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
@@ -20,6 +21,7 @@ import {
 
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
+  useUsersStore(s => s.usersByUsername) // re-render once names load ("Uploaded By")
   const navigate = useNavigate()
   const { isAdmin, isManager, hasRole } = useRBAC()
   // What this user may do on the BOD page; the server decides (roles are set in config.py)
@@ -4454,7 +4456,7 @@ export function BodInternalPage() {
                         </p>
                       )}
                       <p className="text-[10px] text-muted m-0 pt-1">
-                        Stage: <span className="font-semibold text-text">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text">{fItem.user || 'Unknown'}</span>
+                        Stage: <span className="font-semibold text-text">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text">{fItem.user ? useUsersStore.getState().firstNameOf(fItem.user) : 'Unknown'}</span>
                       </p>
                     </div>
                   ))}

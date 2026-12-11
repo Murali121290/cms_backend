@@ -14,7 +14,7 @@ import { stagePeople, TeamTable } from "../components/TeamTable";
 import { BOARD_COLUMNS, CUSTODY, TONE_CLASSES, type StatusFilter, type WorkspaceTab } from "../constants";
 import { useWorkspaceUi } from "../WorkspaceContext";
 import type { BulkAction, WorkspaceDashboardResponse, WorkspaceItem, WorkspacePipeline, WorkspaceStageInfo } from "../types";
-import { isLate, isOpen } from "../utils/dates";
+import { addDays, dayStart, isLate, isOpen, toDayKey } from "../utils/dates";
 import { baseMatch, EMPTY_FILTERS, type QueueFilters } from "../utils/items";
 
 interface Props {
@@ -29,7 +29,8 @@ interface Props {
   onStage: (s: string) => void;
   onFilters: (patch: Partial<QueueFilters>) => void;
   onClearFilters: () => void;
-  onJump: (status: StatusFilter, stage: string) => void;
+  /** Open the chapter list with a status (and optional extra filters, e.g. all stages). */
+  onJump: (status: StatusFilter, stage: string, patch?: Partial<QueueFilters>) => void;
   onSelected: (next: Set<number>) => void;
   /** Open the group dialog for the current selection (board drag of a selected card). */
   onGroupAction: (action: BulkAction) => void;
@@ -99,6 +100,16 @@ export function LeadView(p: Props) {
           metrics={data.manager_workspace?.stages ?? []}
           current={stage.stage_name}
           onStage={p.onStage}
+          onSummary={(kind, client) => {
+            const all = { stage: "all", dues: [] as string[], clients: client ? [client] : [] };
+            if (kind === "week") {
+              const start = dayStart(ui.todayKey);
+              p.onJump("all", stage.stage_name, { ...all, dues: Array.from({ length: 7 }, (_, n) => toDayKey(addDays(start, n))) });
+            } else {
+              const status: StatusFilter = kind === "late" ? "delayed" : kind === "qa" ? "returned_for_review" : kind === "ready" ? "qa_approved" : "all";
+              p.onJump(status, stage.stage_name, all);
+            }
+          }}
         />
       )}
 
@@ -124,7 +135,8 @@ export function LeadView(p: Props) {
       <div id="workspace-tabpanel" role="tabpanel" aria-labelledby={`workspace-tab-${p.tab}`}>
         {p.tab === "board" && (
           <>
-            <div className="mb-3 flex flex-wrap items-center gap-2">
+            {/* Direct-move stages show a table with its own search and column filters. */}
+            {!stage.direct_move && <div className="mb-3 flex flex-wrap items-center gap-2">
               <input
                 id="workspace-search"
                 type="search"
@@ -138,10 +150,11 @@ export function LeadView(p: Props) {
                 <option value="all">Any priority</option>
                 <option>Urgent</option><option>High</option><option>Normal</option>
               </select>
-            </div>
+            </div>}
             <PipelineBoard
-              items={boardItems}
-              filtered={boardFiltered}
+              items={stage.direct_move ? stageItems : boardItems}
+              filtered={stage.direct_move ? false : boardFiltered}
+              onExport={p.onExport}
               readOnly={!stage.can_manage}
               direct={Boolean(stage.direct_move)}
               nextStage={nextStage}

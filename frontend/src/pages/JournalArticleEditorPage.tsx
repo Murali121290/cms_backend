@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { journalReviewPath, type BookReviewKind } from '@/features/journals/useJournalReviewMode'
 import { ArrowLeft, Check, Crosshair, Play, Search, FileText, Loader2, Download, Zap, Sparkles, CheckCircle2, AlertCircle, X, RotateCw } from 'lucide-react'
 import { journalsApi, type ArticleWorkspace, type JournalIssue, type JournalCheckModule, type PreEditingStepKey, type Pa121RulesComplianceReport } from '@/api/journals'
-import { WysiwygEditor, type WysiwygEditorHandle } from '@/features/editor'
+import { WysiwygEditor, humanAuthor, type WysiwygEditorHandle } from '@/features/editor'
 import { TinyMceEditor } from '@/features/editor/TinyMceEditor'
 import type { Occurrence } from '@/features/editor/OccurrenceHighlight'
 import { StylesPanel } from '@/features/structuringReview/components/EditorStylesPanel'
@@ -76,7 +76,7 @@ export function JournalArticleEditorPage() {
   const { articleId } = useParams<{ articleId: string }>()
   const id = Number(articleId)
   const editorRef = useRef<WysiwygEditorHandle>(null)
-  const currentUser = useSessionStore(s => s.viewer)?.username
+  const currentUser = humanAuthor(useSessionStore(s => s.viewer))
 
   const [ws, setWs] = useState<ArticleWorkspace | null>(null)
   const [issues, setIssues] = useState<JournalIssue[]>([])

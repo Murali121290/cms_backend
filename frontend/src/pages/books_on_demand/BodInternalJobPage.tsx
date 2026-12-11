@@ -2130,7 +2130,7 @@ export function BodInternalJobPage() {
                           </p>
                         )}
                         <p className="text-[10px] text-muted m-0 mt-1">
-                          Stage: <span className="font-semibold text-text/90">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text/90">{fItem.user || 'Unknown'}</span>
+                          Stage: <span className="font-semibold text-text/90">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text/90">{fItem.user ? useUsersStore.getState().firstNameOf(fItem.user) : 'Unknown'}</span>
                         </p>
                       </div>
                     </div>

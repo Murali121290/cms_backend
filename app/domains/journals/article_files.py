@@ -84,7 +84,8 @@ def _user_names(db: Session, ids: Iterable[Optional[int]]) -> Dict[int, str]:
     ids = {i for i in ids if i}
     if not ids:
         return {}
-    return {u.id: u.username for u in db.query(User).filter(User.id.in_(ids)).all()}
+    # Show the person's first name, not the login (often an employee number).
+    return {u.id: (u.first_name or "").strip() or u.username for u in db.query(User).filter(User.id.in_(ids)).all()}
 
 
 def current_paths(article: JournalArticle) -> set:

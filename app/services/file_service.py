@@ -205,6 +205,129 @@ def resolve_project_common_art_files(project_dir: str, db: Session = None, proje
     return found_paths
 
 
+def pack_chapter_art(
+    zf,
+    project_dir: str,
+    chapter_dir: str,
+    chapter_number: str,
+    db: Session = None,
+    project_id: int = None,
+    prefix: str = "artfile",
+    *,
+    include_common_art: bool = True,
+    written: set | None = None,
+    fallback_dirs: list[str] | None = None,
+    logger=None,
+) -> int:
+    """Write a chapter's art into an open ZipFile under ``prefix/``.
+
+    The Art track is the single home for art: the chapter's ``Art`` folder or the
+    project-level art folder (e.g. ``Book 00 - Art/Art``) as found by
+    ``resolve_chapter_art_folder``, plus the project's common art files.
+    ``fallback_dirs`` (e.g. an old ``InDesign/Links`` folder next to an INDD) are
+    used only when no Art folder is found. ``written`` is a shared set of arc names
+    already in the zip (entries are never written twice). Returns the number of
+    files written.
+    """
+    if written is None:
+        written = set()
+    prefix = (prefix or "").strip("/\\")
+    count = 0
+
+    def _write(src: str, rel: str) -> None:
+        nonlocal count
+        arc = f"{prefix}/{rel}" if prefix else rel
+        arc = arc.replace("\\", "/")
+        if arc in written or not os.path.isfile(src):
+            return
+        zf.write(src, arc)
+        written.add(arc)
+        count += 1
+
+    def _walk(folder: str) -> None:
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if d.lower() != "archive"]
+            for f in files:
+                if f.startswith("."):
+                    continue
+                full = os.path.join(root, f)
+                _write(full, os.path.relpath(full, folder))
+
+    art_folder = None
+    try:
+        art_folder = resolve_chapter_art_folder(
+            project_dir=project_dir, chapter_dir=chapter_dir, chapter_number=chapter_number
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        if logger:
+            logger.warning(f"Could not resolve art folder for chapter {chapter_number}: {exc}")
+
+    if art_folder and os.path.isdir(art_folder):
+        if logger:
+            logger.info(f"Packaging art files from folder: {art_folder} into {prefix or '.'}/")
+        _walk(art_folder)
+    else:
+        used_fallback = False
+        for fb in fallback_dirs or []:
+            if fb and os.path.isdir(fb):
+                _walk(fb)
+                used_fallback = True
+        if logger:
+            if used_fallback:
+                logger.info(f"No Art folder for chapter {chapter_number}; used legacy folders {fallback_dirs}")
+            else:
+                logger.warning(f"Could not locate art folder for chapter {chapter_number} (searched project dir {project_dir})")
+
+    if include_common_art:
+        try:
+            for ca in resolve_project_common_art_files(project_dir=project_dir, db=db, project_id=project_id):
+                _write(ca, os.path.basename(ca))
+        except Exception as exc:  # pragma: no cover - defensive
+            if logger:
+                logger.warning(f"Could not package common art: {exc}")
+
+    return count
+
+
+def pack_indd_links_into_zip(
+    zf,
+    project_dir: str,
+    chapter_dir: str,
+    chapter_number: str,
+    indd_dirs: dict,
+    written: set,
+    db: Session = None,
+    project_id: int = None,
+    logger=None,
+) -> int:
+    """Add a ``Links/`` folder beside each InDesign folder of a chapter in a bulk zip.
+
+    ``indd_dirs`` maps the zip folder holding a chapter's ``.indd`` (e.g.
+    ``01/InDesign`` or ``01/InDesign/Typeset``; ``""`` for the zip root) to the
+    physical folder of that ``.indd`` (used only for legacy ``Links``/``artfile``
+    fallbacks). Content is the same as the single-file "Download with links":
+    the chapter's Art folder + project common art, built on the fly. ``written``
+    is the set of arc names already in the zip; it is updated. Returns the number
+    of files written.
+    """
+    total = 0
+    for arc_dir, phys_dir in indd_dirs.items():
+        arc_dir = (arc_dir or "").replace("\\", "/").strip("/")
+        prefix = f"{arc_dir}/Links" if arc_dir else "Links"
+        fallbacks = (
+            [os.path.join(phys_dir, "Links"), os.path.join(phys_dir, "artfile")] if phys_dir else []
+        )
+        try:
+            total += pack_chapter_art(
+                zf, project_dir, chapter_dir, chapter_number, db, project_id,
+                prefix=prefix, written=written, fallback_dirs=fallbacks, logger=logger,
+            )
+        except Exception as exc:  # pragma: no cover - never break the download
+            if logger:
+                logger.warning(f"Could not add Links for {prefix}: {exc}")
+    return total
+
+
 def save_upload_file(upload_file: UploadFile, destination: str):
     try:
         with open(destination, "wb") as buffer:
@@ -276,6 +399,7 @@ def upload_chapter_files(
     files: list[UploadFile],
     actor_user_id: int,
     upload_dir: str,
+    folder_id: int | None = None,
 ):
     project, chapter = get_project_and_chapter(db, project_id=project_id, chapter_id=chapter_id)
     if not project or not chapter:
@@ -285,6 +409,28 @@ def upload_chapter_files(
     skipped_results = []
 
     normalized_category = normalize_category(category)
+
+    # Optional sub-folder (chapter_folders): only applied to files that land in the folder's category
+    # (e.g. an .xml dropped into Manuscript is routed to XML and stays at the XML top level).
+    target_folder_category = None
+    if folder_id is not None:
+        _folder = db.get(models.ChapterFolder, folder_id)
+        target_folder_category = _folder.category if _folder is not None else None
+
+    def _folder_for(file_cat: str):
+        if target_folder_category is not None and (file_cat or "").lower() == normalize_category(target_folder_category).lower():
+            return folder_id
+        return None
+
+    def _place(file_row, file_cat: str):
+        fid = _folder_for(file_cat)
+        if fid is not None:
+            file_row.folder_id = fid
+        elif getattr(file_row, "folder_id", None) is not None:
+            # A replacement whose category changed: a folder of the old category no longer applies.
+            old = db.get(models.ChapterFolder, file_row.folder_id)
+            if old is None or normalize_category(old.category).lower() != (file_cat or "").lower():
+                file_row.folder_id = None
 
     for upload in files:
         if not upload.filename:
@@ -349,6 +495,7 @@ def upload_chapter_files(
                         existing_file = db.query(models.File).filter(
                             models.File.project_id == project_id,
                             models.File.chapter_id == chapter_id,
+                            func.lower(models.File.category) == member_category.lower(),
                             func.lower(models.File.filename) == fname.lower(),
                         ).first()
 
@@ -371,6 +518,7 @@ def upload_chapter_files(
                             )
 
                             existing_file.category = member_category
+                            _place(existing_file, member_category)
                             file_path = existing_file.path
                             if not file_path or not os.path.isabs(file_path):
                                 file_path = f"{member_base_path}/{fname}"
@@ -407,6 +555,7 @@ def upload_chapter_files(
                                 path=file_path,
                                 version=1,
                                 uploaded_by_id=actor_user_id,
+                                folder_id=_folder_for(member_category),
                             )
                             db.add(db_file)
                             uploaded_results.append(
@@ -441,6 +590,7 @@ def upload_chapter_files(
             existing_file = db.query(models.File).filter(
                 models.File.project_id == project_id,
                 models.File.chapter_id == chapter_id,
+                func.lower(models.File.category) == file_category.lower(),
                 func.lower(models.File.filename) == upload.filename.lower(),
             ).first()
 
@@ -463,6 +613,7 @@ def upload_chapter_files(
                 )
 
                 existing_file.category = file_category
+                _place(existing_file, file_category)
                 file_path = existing_file.path
                 if not file_path or not os.path.isabs(file_path):
                     file_path = f"{file_base_path}/{upload.filename}"
@@ -499,6 +650,7 @@ def upload_chapter_files(
                     path=file_path,
                     version=1,
                     uploaded_by_id=actor_user_id,
+                    folder_id=_folder_for(file_category),
                 )
                 db.add(db_file)
                 uploaded_results.append(
@@ -546,6 +698,102 @@ def get_file_for_download(db: Session, *, file_id: int):
                 return file_record
 
     return None
+
+
+_BAD_NAME_CHARS = set('\\/:*?"<>|')
+
+
+class RenameError(Exception):
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(message)
+        self.status_code, self.code, self.message = status_code, code, message
+
+
+def can_rename_file(db: Session, user, file_record) -> bool:
+    """Rename is for Admin, the project's PM / Hybrid PM, and the owner of the chapter's current stage
+    (named owner in Stage Management, or the stage's owner/lead). Project-level files: Admin and PM only."""
+    from app.domains.workflow import access
+    from app.domains.workflow.models import ChapterInfo
+    if not user or not file_record:
+        return False
+    if access.is_admin(user) or access._is_admin_role(user):
+        return True
+    project = db.get(Project, file_record.project_id) if file_record.project_id else None
+    if project and access.is_user_project_pm(db, user, project.project_code):
+        return True
+    chapter = db.get(ChapterInfo, file_record.chapter_id) if file_record.chapter_id else None
+    if not chapter or not chapter.stage_name:
+        return False
+    stage = access.get_stage(db, chapter.stage_name)
+    return (access.is_named_stage_owner(db, stage, user, chapter.project, getattr(chapter, "client", None))
+            or access.leads_stage(db, user, chapter.stage_name, chapter.project))
+
+
+def rename_file(db: Session, *, file_record, new_name: str, actor) -> models.File:
+    """Rename a file in place and keep its history: the current file is archived as vN under its old name and
+    the renamed file becomes vN+1 on the same row. Only the base name changes; the extension stays."""
+    old_name = file_record.filename or ""
+    stem, ext = os.path.splitext(old_name)
+    base = (new_name or "").strip()
+    # The user edits the base name only; drop an extension they typed if it is the file's own.
+    if ext and base.lower().endswith(ext.lower()):
+        base = base[: -len(ext)].rstrip()
+    if not base or base in (".", "..") or any(c in _BAD_NAME_CHARS for c in base):
+        raise RenameError(400, "INVALID_NAME", 'Enter a valid file name (no \\ / : * ? " < > |).')
+    final = f"{base}{ext}"
+    if final == old_name:
+        raise RenameError(400, "NAME_UNCHANGED", "That is already the file's name.")
+
+    clash = db.query(models.File).filter(
+        models.File.id != file_record.id,
+        models.File.project_id == file_record.project_id,
+        models.File.chapter_id == file_record.chapter_id,
+        models.File.category == file_record.category,
+        func.lower(models.File.filename) == final.lower(),
+    ).first()
+    if clash:
+        raise RenameError(409, "NAME_TAKEN", f"A file named {final} already exists here.")
+
+    physical = file_record.path
+    if physical and (not os.path.isabs(physical) or not os.path.exists(physical)):
+        from app.domains.processing.service import resolve_physical_file_path
+        physical = resolve_physical_file_path(physical, UPLOAD_DIR)
+    if not physical or not os.path.exists(physical):
+        raise RenameError(404, "FILE_MISSING", "The file is missing on disk, so it can't be renamed.")
+    folder = os.path.dirname(physical)
+    target = os.path.join(folder, final)
+    # A different file (case-only renames excepted) already sits at that path on disk.
+    if os.path.exists(target) and os.path.normcase(os.path.abspath(target)) != os.path.normcase(os.path.abspath(physical)):
+        raise RenameError(409, "NAME_TAKEN", f"A file named {final} already exists in this folder.")
+
+    # Archive vN under the old name (keeps vN's own uploader/time), then move the file.
+    version_service.archive_existing_file(
+        db, existing_file=file_record, base_path=folder, uploaded_by_id=actor.id,
+        source_path=physical, reason=f"Renamed to {final}",
+    )
+    try:
+        os.replace(physical, target)
+    except OSError as exc:
+        db.rollback()
+        raise RenameError(500, "RENAME_FAILED", f"Could not rename the file on disk: {exc}")
+
+    stored = file_record.path or ""
+    file_record.path = target if os.path.isabs(stored) or not stored else os.path.join(os.path.dirname(stored), final)
+    file_record.filename = final
+    file_record.version = (file_record.version or 1) + 1
+    file_record.uploaded_by_id = actor.id
+    file_record.uploaded_at = now_ist_naive()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            os.replace(target, physical)   # put the file back so disk and DB agree
+        except OSError:
+            pass
+        raise
+    db.refresh(file_record)
+    return file_record
 
 
 def delete_file_and_capture_context(db: Session, *, file_id: int):

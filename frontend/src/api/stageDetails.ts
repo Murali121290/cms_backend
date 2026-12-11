@@ -58,6 +58,51 @@ export interface PlanningEmailPreview {
   html_body: string
 }
 
+export type HoldEmailKind = 'chapter_hold' | 'chapter_resumed' | 'project_hold' | 'project_resumed'
+export type PlanEmailKind = 'launch' | 'chapter_batch' | 'art_batch' | 'plan_updated' | HoldEmailKind
+
+export const HOLD_EMAIL_KINDS: readonly HoldEmailKind[] = ['chapter_hold', 'chapter_resumed', 'project_hold', 'project_resumed']
+export const isHoldEmailKind = (k: string): k is HoldEmailKind => (HOLD_EMAIL_KINDS as readonly string[]).includes(k)
+
+/** A plan / hold email built by the server but not sent: shown for approval, sent via `sendPlanEmail`
+ *  (hold emails: `chaptersApi.sendHoldEmail` with `project_id` + `hold_ids`). */
+export interface PlanEmailDraft {
+  kind: PlanEmailKind
+  project_id?: number
+  hold_ids?: number[]
+  project_code: string
+  chapters: string[]
+  reason: string | null
+  subject: string
+  to: string[]
+  cc: string[]
+  html: string
+}
+
+export interface SendPlanEmailPayload {
+  project_code: string
+  kind: PlanEmailKind
+  chapters?: string[]
+  reason?: string | null
+  subject?: string
+  to?: string[]
+  cc?: string[]
+}
+
+export interface SendPlanEmailResponse {
+  sent: boolean
+  subject: string
+  to: string[]
+  cc: string[]
+}
+
+/** Read `email_drafts` from any action response (absent, null, or a non-object response ⇒ []). */
+export function extractEmailDrafts(data: unknown): PlanEmailDraft[] {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return []
+  const drafts = (data as { email_drafts?: unknown }).email_drafts
+  return Array.isArray(drafts) ? (drafts as PlanEmailDraft[]) : []
+}
+
 export interface PlanningPayload {
   client: string               // division_code
   project: string              // project_code
@@ -74,10 +119,22 @@ export interface PlanningPayload {
 export const stageDetailsApi = {
   /** Insert one row per chapter × stage when planning is approved. */
   createPlanningRows: (payload: PlanningPayload) =>
-    api.post<StageDetail[]>('/api/v1/stage-details/plan', payload).then(r => r.data),
+    api.post<{ items: StageDetail[]; email_drafts?: PlanEmailDraft[] }>('/api/v1/stage-details/plan', payload).then(r => r.data),
+
+  /** Send one approved plan email (the server rebuilds it from kind/chapters/reason). 404 = template disabled / no recipients. */
+  sendPlanEmail: (payload: SendPlanEmailPayload) =>
+    api.post<SendPlanEmailResponse>('/api/v1/stage-details/plan-email/send', payload).then(r => r.data),
 
   /** Render the planning email without sending it. Reflects the currently saved plan. */
-  planningEmailPreview: (params: { project: string; workflow?: string; reason?: string }) =>
+  planningEmailPreview: (params: {
+    project: string
+    workflow?: string
+    reason?: string
+    /** Which plan mail to render (default: server decides, i.e. today's planning mail). */
+    kind?: PlanEmailKind
+    /** Comma-separated chapter numbers (batch mails). */
+    chapters?: string
+  }) =>
     api.get<PlanningEmailPreview>('/api/v1/stage-details/planning-email-preview', { params }).then(r => r.data),
 
   listByProject: (project: string) =>

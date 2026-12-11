@@ -10,6 +10,7 @@ import {
   type HubData,
   type LifecycleStep
 } from '@/config/portalConfig'
+import { NAV_ICONS } from '@/config/navIcons'
 
 type Screen = 'choose' | 'portal' | 'journal' | 'general' | 'people'
 
@@ -233,15 +234,13 @@ function ChooseScreen({ onBook, onJournal, onGeneral, onPeople }: { onBook: () =
             <div className="ink-choiceglow" style={{ position: 'absolute', top: -40, right: -40, width: 200, height: 200, borderRadius: '50%', background: 'radial-gradient(circle, rgba(27, 79, 156, 0.06), transparent 70%)', opacity: 0, transition: 'opacity .25s' }} />
             <div style={{ position: 'relative', marginBottom: 12 }}>
               <span className="ink-choiceicon" style={iconStyle}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v18H6.5A2.5 2.5 0 0 0 4 22.5z" /><path d="M4 4.5A2.5 2.5 0 0 0 6.5 7H20" /><path d="M9 12h7" />
-                </svg>
+                <NAV_ICONS.bookProduction size={20} strokeWidth={1.6} />
               </span>
             </div>
             <h2 style={{ position: 'relative', fontFamily: 'Spectral, serif', fontSize: 19, fontWeight: 700, color: 'var(--ink)', marginBottom: 6 }}>Book Production</h2>
             <p style={{ position: 'relative', fontSize: 12, color: 'var(--n-muted)', lineHeight: 1.6, marginBottom: 12 }}>End-to-end monograph and textbook publishing — manuscript analysis, copyediting, XML, pages and accessibility across {BOOK_HUBS.length} dedicated hubs.</p>
             <div style={{ position: 'relative', display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
-              {[`${BOOK_HUBS.length} Stages`, '15-step pipeline', 'NLM XML'].map(tag => <span key={tag} style={tagStyle}>{tag}</span>)}
+              {[`${BOOK_HUBS.length} Stages`, '15-step pipeline', 'BITS XML'].map(tag => <span key={tag} style={tagStyle}>{tag}</span>)}
             </div>
             <div className="ink-choiceenter" style={ctaStyle}>Enter Book Workflow <ArrowRight size={13} /></div>
           </div>
@@ -251,9 +250,7 @@ function ChooseScreen({ onBook, onJournal, onGeneral, onPeople }: { onBook: () =
             <div className="ink-choiceglow" style={{ position: 'absolute', top: -40, right: -40, width: 200, height: 200, borderRadius: '50%', background: 'radial-gradient(circle, rgba(27, 79, 156, 0.06), transparent 70%)', opacity: 0, transition: 'opacity .25s' }} />
             <div style={{ position: 'relative', marginBottom: 12 }}>
               <span className="ink-choiceicon" style={iconStyle}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v15a1 1 0 0 1-1.4.9L13 19l-2.6 1.9A1 1 0 0 1 9 20V5z" /><path d="M17 6h1a2 2 0 0 1 2 2v11" /><path d="M7 7h6M7 10.5h6" />
-                </svg>
+                <NAV_ICONS.journalProduction size={20} strokeWidth={1.6} />
               </span>
             </div>
             <h2 style={{ position: 'relative', fontFamily: 'Spectral, serif', fontSize: 19, fontWeight: 700, color: 'var(--ink)', marginBottom: 6 }}>Journal Production</h2>
@@ -269,9 +266,7 @@ function ChooseScreen({ onBook, onJournal, onGeneral, onPeople }: { onBook: () =
             <div className="ink-choiceglow" style={{ position: 'absolute', top: -40, right: -40, width: 200, height: 200, borderRadius: '50%', background: 'radial-gradient(circle, rgba(27, 79, 156, 0.06), transparent 70%)', opacity: 0, transition: 'opacity .25s' }} />
             <div style={{ position: 'relative', marginBottom: 12 }}>
               <span className="ink-choiceicon" style={iconStyle}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" />
-                </svg>
+                <NAV_ICONS.operations size={20} strokeWidth={1.6} />
               </span>
             </div>
             <h2 style={{ position: 'relative', fontFamily: 'Spectral, serif', fontSize: 19, fontWeight: 700, color: 'var(--ink)', marginBottom: 6 }}>Operations & Services</h2>
@@ -287,12 +282,7 @@ function ChooseScreen({ onBook, onJournal, onGeneral, onPeople }: { onBook: () =
             <div className="ink-choiceglow" style={{ position: 'absolute', top: -40, right: -40, width: 200, height: 200, borderRadius: '50%', background: 'radial-gradient(circle, rgba(27, 79, 156, 0.06), transparent 70%)', opacity: 0, transition: 'opacity .25s' }} />
             <div style={{ position: 'relative', marginBottom: 12 }}>
               <span className="ink-choiceicon" style={iconStyle}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                  <circle cx="9" cy="7" r="4" />
-                  <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                </svg>
+                <NAV_ICONS.peopleHub size={20} strokeWidth={1.6} />
               </span>
             </div>
             <h2 style={{ position: 'relative', fontFamily: 'Spectral, serif', fontSize: 19, fontWeight: 700, color: 'var(--ink)', marginBottom: 6 }}>S4C People Hub</h2>

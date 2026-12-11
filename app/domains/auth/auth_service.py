@@ -1,3 +1,4 @@
+import logging
 from sqlalchemy.orm import Session
 from app.domains.auth.models import User
 from app.domains.auth.security import create_access_token, hash_password, verify_password
@@ -11,10 +12,18 @@ def sync_user_from_peoplehub(db: Session, ph_user: dict) -> User:
     designation = ph_user.get("designation")
     password_hash = ph_user["password_hash"]
 
-    # Match by employee_id or company email
-    user = db.query(User).filter(
-        (User.username == emp_id) | (User.email == email)
-    ).first()
+    # Match by employee_id first, then by company email
+    user = db.query(User).filter(User.username == emp_id).first()
+    if user is None:
+        user = db.query(User).filter(User.email == email).first()
+    # Emails are unique: never take an email another account already uses (PeopleHub duplicates).
+    email_owner = db.query(User).filter(User.email == email).first()
+    if email_owner is not None and (user is None or email_owner.id != user.id):
+        logging.getLogger(__name__).warning(
+            "PeopleHub sync: email %s for %s is already used by user %s (%s); keeping the existing email",
+            email, emp_id, email_owner.id, email_owner.username,
+        )
+        email = user.email if user is not None and user.email else f"{emp_id}@s4carlisle.com"
 
     fn = ph_user.get("first_name")
     ln = ph_user.get("last_name")
@@ -121,6 +130,11 @@ def sync_all_peoplehub_users(db: Session) -> list[User]:
     ph_users = get_all_peoplehub_users()
     synced_users = []
     for ph_user in ph_users:
-        u = sync_user_from_peoplehub(db, ph_user)
-        synced_users.append(u)
+        try:
+            synced_users.append(sync_user_from_peoplehub(db, ph_user))
+        except Exception as exc:  # one bad PeopleHub record must not break the whole sync / the session
+            db.rollback()
+            logging.getLogger(__name__).warning(
+                "PeopleHub sync skipped %s: %s", ph_user.get("employee_id"), exc,
+            )
     return synced_users

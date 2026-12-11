@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 from fastapi import Depends, HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.domains.auth.models import User
@@ -73,7 +74,8 @@ def is_admin(user: Optional[User]) -> bool:
 
 
 def is_manager_level(user: Optional[User]) -> bool:
-    return bool(user) and get_user_access_level(user) in ("Admin", "Manager")
+    # "Estimation Manager" reads as Manager level but manages no stages.
+    return bool(user) and get_user_access_level(user) in ("Admin", "Manager") and not is_estimation_user(user)
 
 
 @dataclass
@@ -109,6 +111,131 @@ def _owner_key(value: Optional[str]) -> str:
 
 def owner_is_project_pm(stage: Optional[StageMaster]) -> bool:
     return bool(stage) and _owner_key(stage.owner_designation) in PM_OWNER_ROLES
+
+
+# StageMaster.owner_username value meaning "the PM mapped on each project" (Stage Management: "Project's PM (per project)").
+PROJECT_PM_OWNER = "__project_pm__"
+
+
+def client_code_key(code: Optional[str]) -> str:
+    """Client codes (customer_access / projects.division_code / clients.division / StageMaster.client_owners keys)
+    are matched case- and space-insensitively: "CGRN 001" == "cgrn001"."""
+    return "".join(str(code or "").split()).lower()
+
+
+def stage_client_owners(stage: Optional[StageMaster]) -> dict[str, str]:
+    """StageMaster.client_owners as a clean {client_code: username} dict (JSON text tolerated)."""
+    raw = getattr(stage, "client_owners", None) if stage else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = None
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k).strip(): str(v).strip() for k, v in raw.items()
+            if k and v and str(k).strip() and str(v).strip()}
+
+
+def stage_client_owner(stage: Optional[StageMaster], client_code: Optional[str]) -> Optional[str]:
+    """Username owning this stage for the given client (Stage Management "Owner by client"), or None."""
+    key = client_code_key(client_code)
+    if not key:
+        return None
+    for code, username in stage_client_owners(stage).items():
+        if client_code_key(code) == key:
+            return username
+    return None
+
+
+def project_client_code(db: Session, project_code: Optional[str], client: Optional[str] = None) -> Optional[str]:
+    """The project's client code: projects.division_code, else its Client row's division, else `client`
+    (e.g. StageDetail.client)."""
+    if project_code:
+        from app.domains.projects.models import Project
+        proj = db.query(Project).filter(Project.project_code == project_code).first()
+        if proj:
+            code = (proj.division_code or "").strip()
+            if code:
+                return code
+            if proj.client_id:
+                from app.domains.clients.models import Client
+                row = db.get(Client, proj.client_id)
+                code = (getattr(row, "division", None) or "").strip() if row else ""
+                if code:
+                    return code
+    return (client or "").strip() or None
+
+
+def stage_owner_username(stage: Optional[StageMaster], client_code: Optional[str] = None) -> Optional[str]:
+    """The named stage owner set in Stage Management (a username or PROJECT_PM_OWNER), or None when not set.
+    With a client code, that client's owner ("Owner by client") wins over the default owner."""
+    if client_code:
+        per_client = stage_client_owner(stage, client_code)
+        if per_client:
+            return per_client
+    value = (getattr(stage, "owner_username", None) or "").strip() if stage else ""
+    return value or None
+
+
+def owner_per_project(stage: Optional[StageMaster]) -> bool:
+    """True when the stage's owner is the project's PM: the named owner is the PM sentinel, or (no named owner)
+    the owner role is a PM role."""
+    named = stage_owner_username(stage)
+    if named:
+        return named == PROJECT_PM_OWNER
+    return owner_is_project_pm(stage)
+
+
+def backfill_stage_owner_usernames(conn) -> int:
+    """One-time fill of stage_master.owner_username from the owner role (alembic 0088 / startup DDL):
+    PM-role stages -> PROJECT_PM_OWNER; exactly one active user whose Role matches owner_designation -> that
+    username; otherwise left empty (shown as "Not set"). Only touches rows whose owner_username is empty.
+    `conn` is a SQLAlchemy Connection or Session. Returns the number of stages filled."""
+    from sqlalchemy import text
+
+    stages = conn.execute(text(
+        "SELECT id, owner_designation FROM stage_master WHERE owner_username IS NULL OR owner_username = ''"
+    )).fetchall()
+    if not stages:
+        return 0
+    users = conn.execute(text("SELECT username, role FROM users WHERE active_status = :t"), {"t": True}).fetchall()
+    by_role: dict[str, list[str]] = {}
+    for username, role in users:
+        key = _owner_key(role)
+        if key and username:
+            by_role.setdefault(key, []).append(username)
+    filled = 0
+    for stage_id, designation in stages:
+        key = _owner_key(designation)
+        if not key:
+            continue
+        if key in PM_OWNER_ROLES:
+            value = PROJECT_PM_OWNER
+        else:
+            matches = by_role.get(key, [])
+            if len(matches) != 1:
+                continue
+            value = matches[0]
+        conn.execute(text("UPDATE stage_master SET owner_username = :v WHERE id = :id"), {"v": value, "id": stage_id})
+        filled += 1
+    return filled
+
+
+def is_named_stage_owner(db: Session, stage: Optional[StageMaster], user: Optional[User],
+                         project_code: Optional[str], client: Optional[str] = None) -> bool:
+    """The user is the stage owner picked in Stage Management (or the project's PM for a "Project's PM" stage).
+    For a client listed under "Owner by client" that client's owner is the stage owner; the default owner
+    owns every other client."""
+    if not stage or not user or not user.username:
+        return False
+    client_code = project_client_code(db, project_code, client) if stage_client_owners(stage) else None
+    named = stage_owner_username(stage, client_code)
+    if not named:
+        return False
+    if named == PROJECT_PM_OWNER:
+        return is_user_project_pm(db, user, project_code)
+    return named == user.username
 
 
 def get_stage(db: Session, stage_name: Optional[str]) -> Optional[StageMaster]:
@@ -154,11 +281,41 @@ def restricted_to_own_projects(stage: Optional[StageMaster], user: Optional[User
     return bool(user) and owner_is_project_pm(stage) and stage_owner_matches(stage, user) and not _is_admin_role(user)
 
 
-def can_manage_row(db: Session, user: Optional[User], stage_name: str, project_code: Optional[str]) -> bool:
+def _has_open_inputs_manage_access(db: Session, user: Optional[User], project_code: Optional[str],
+                                   client: Optional[str] = None) -> bool:
+    """True when the project has an open Inputs row (Manuscript Analysis stage) and `user` can manage it."""
+    if not user or not project_code:
+        return False
+    from app.domains.workflow.models import ChapterInfo
+    open_inputs = db.query(ChapterInfo).filter(
+        ChapterInfo.project == project_code,
+        ChapterInfo.stage_name == "Manuscript Analysis",
+    ).all()
+    for ch in open_inputs:
+        if (ch.chapters or "").strip().lower().startswith("inputs"):
+            return can_manage_row(db, user, "Manuscript Analysis", project_code, client or getattr(ch, "client", None))
+    return False
+
+
+def can_manage_row(db: Session, user: Optional[User], stage_name: str, project_code: Optional[str],
+                   client: Optional[str] = None) -> bool:
     """can_manage_stage for one chapter: on a per-project stage a PM manages only their own projects' chapters."""
     if not user:
         return False
     stage = get_stage(db, stage_name)
+    # The named stage owner (Stage Management; the client's owner for that client's rows) receives the stage
+    # emails, so they may act on the stage's rows too.
+    if is_named_stage_owner(db, stage, user, project_code, client):
+        return True
+    # Project's PM can also act on the Inputs / Manuscript Analysis row when an Inputs row exists.
+    if stage_name == "Manuscript Analysis" and is_user_project_pm(db, user, project_code):
+        from app.domains.workflow.models import ChapterInfo
+        has_inputs = any(
+            (c.chapters or "").strip().lower().startswith("inputs")
+            for c in db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all()
+        )
+        if has_inputs:
+            return True
     if restricted_to_own_projects(stage, user):
         return is_user_project_pm(db, user, project_code)
     return can_manage_stage(db, user, stage_name)
@@ -174,6 +331,81 @@ def owned_scope(db: Session, user: User, stages: Optional[list[StageMaster]] = N
             scope.member_role_names.update(r.lower() for r in parse_stage_roles(st.roles))
     scope.member_role_names.discard(_norm(user.role))
     return scope
+
+
+def pm_project_codes(db: Session, user: Optional[User]) -> set[str]:
+    """Projects where the user is the PM or the Hybrid PM."""
+    if not user or not user.username:
+        return set()
+    from app.domains.projects.models import Project
+    rows = db.query(Project.project_code).filter(or_(Project.project_manager == user.username,
+                                                     Project.hybrid_project_manager == user.username)).all()
+    return {code for (code,) in rows if code}
+
+
+def _default_owner_is(stage: StageMaster, user: User) -> bool:
+    """The stage's default owner is this user: the named owner in Stage Management, or (none named) the Stage Master
+    owner role — the same rule the owner_username backfill uses. PM-role stages are per project, not per person."""
+    named = (getattr(stage, "owner_username", None) or "").strip()
+    if named:
+        return named == user.username
+    return stage_owner_matches(stage, user) and not owner_is_project_pm(stage)
+
+
+class WorkspaceVisibility:
+    """What a non-Admin sees in the Workspace: the stages mapped to them (named owner, "Owner by client", or the
+    owner role when no owner is named) for the rows they own, every stage of the projects they are PM / Hybrid PM of,
+    and anything assigned to them (as worker or QA)."""
+
+    def __init__(self, db: Session, user: User, stages: Optional[list[StageMaster]] = None):
+        self.db, self.user = db, user
+        stages = stages if stages is not None else active_stages(db)
+        self.stages = {s.stage_name: s for s in stages}
+        self.pm_projects = pm_project_codes(db, user)
+        self.named: set[str] = set()
+        for st in stages:
+            per_client = stage_client_owners(st)
+            if _default_owner_is(st, user) or user.username in per_client.values():
+                self.named.add(st.stage_name)
+            elif owner_per_project(st) and self.pm_projects:
+                self.named.add(st.stage_name)   # "Project's PM" stage: theirs on their own projects
+        self._cache: dict[tuple, bool] = {}
+
+    @property
+    def has_scope(self) -> bool:
+        return bool(self.named or self.pm_projects)
+
+    def owns_row(self, stage_name: Optional[str], project: Optional[str], client: Optional[str] = None) -> bool:
+        if not stage_name or stage_name not in self.named:
+            return False
+        key = (stage_name, project, client)
+        if key not in self._cache:
+            st = self.stages.get(stage_name) or get_stage(self.db, stage_name)
+            ok = False
+            if st is not None:
+                code = project_client_code(self.db, project, client) if stage_client_owners(st) else None
+                named = stage_owner_username(st, code)
+                if named == PROJECT_PM_OWNER or (not named and owner_is_project_pm(st)):
+                    ok = project in self.pm_projects
+                elif named:
+                    ok = named == self.user.username
+                else:
+                    ok = stage_owner_matches(st, self.user)
+            self._cache[key] = ok
+        return self._cache[key]
+
+    def row_visible(self, sd) -> bool:
+        uname = self.user.username
+        if sd.assignee_name == uname or (getattr(sd, "qa_assignee", None) and sd.qa_assignee == uname):
+            return True
+        if sd.project in self.pm_projects:
+            return True
+        return self.owns_row(sd.stage_name, sd.project, getattr(sd, "client", None))
+
+
+def sees_whole_workspace(user: Optional[User]) -> bool:
+    """Only Admin sees every stage and project in the Workspace."""
+    return bool(user) and _is_admin_role(user)
 
 
 def teamlead_scope(db: Session, user: User, stages: Optional[list[StageMaster]] = None) -> StageScope:
@@ -266,7 +498,16 @@ def can_view_chapter(db: Session, user: Optional[User], chapter) -> bool:
         return False
     if sees_all_chapters(user) or chapter.current_assignee_name == user.username:
         return True
-    return bool(chapter.stage_name) and can_manage_row(db, user, chapter.stage_name, chapter.project)
+    if (chapter.chapters or "").strip().lower().startswith("inputs"):
+        from app.domains.projects.models import Project
+        from app.services import ma_intake
+        proj = db.query(Project).filter(Project.project_code == chapter.project).first()
+        if proj and ma_intake.is_assigned_to_batch(db, proj, user.username):
+            return True
+    if bool(chapter.stage_name) and can_manage_row(db, user, chapter.stage_name, chapter.project,
+                                                   getattr(chapter, "client", None)):
+        return True
+    return _has_open_inputs_manage_access(db, user, chapter.project, getattr(chapter, "client", None))
 
 
 def _is_admin_role(user: User) -> bool:
@@ -285,6 +526,13 @@ def can_write_chapter(db: Session, user: Optional[User], chapter) -> bool:
         return True
     if chapter.current_assignee_name == user.username or _is_admin_role(user):
         return True
+    if (chapter.chapters or "").strip().lower().startswith("inputs") and chapter.stage_name == "Manuscript Analysis":
+        from app.domains.projects.models import Project
+        from app.services import ma_intake
+        proj = db.query(Project).filter(Project.project_code == chapter.project).first()
+        if proj and ma_intake.is_assigned_to_batch(db, proj, user.username):
+            return True
+        return can_manage_row(db, user, chapter.stage_name, chapter.project, getattr(chapter, "client", None))
     return bool(chapter.stage_name) and leads_stage(db, user, chapter.stage_name, chapter.project)
 
 
@@ -319,6 +567,9 @@ def ensure_can_write_chapter(db: Session, user: Optional[User], chapter) -> None
     if not can_write_chapter(db, user, chapter):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail={"code": "CHAPTER_READ_ONLY", "message": write_denied_message(db, chapter)})
+    # On hold (chapter or whole project): the chapter's files are frozen, except for the project's PM and Admin.
+    from app.services import chapter_hold
+    chapter_hold.ensure_not_frozen(db, chapter, user)
 
 
 def ensure_can_write_file(db: Session, user: Optional[User], file_record) -> None:
@@ -365,3 +616,32 @@ def ensure_can_manage(db: Session, user: User, stage_names: Iterable[str]) -> No
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"You don't manage the stage{'s' if len(denied) > 1 else ''}: {', '.join(denied)}.",
         )
+
+
+# ── Project intake (Estimation Team) ────────────────────────────────────────────────────────────────────────────
+
+def is_estimation_user(user: Optional[User]) -> bool:
+    from app.services import project_intake
+    return project_intake.is_estimation_user(user)
+
+
+def can_edit_estimation_project(user: Optional[User], project) -> bool:
+    """Estimation Manager: any Estimation Team project; Operator: own projects; both only until the PM sends the
+    manuscript to MA. Admins always."""
+    from app.services import project_intake
+    return project_intake.can_edit_estimation_project(user, project)
+
+
+def can_send_inputs(db: Session, user: Optional[User], project) -> bool:
+    """Send the manuscript to MA / plan: the project's PM, an Admin, or a PM-level manager. Never the Estimation Team."""
+    if not user or is_estimation_user(user):
+        return False
+    if is_admin(user) or is_user_project_pm(db, user, project.project_code):
+        return True
+    return primary_role(user) in MANAGER_ROLES
+
+
+def ensure_not_estimation(user: Optional[User], action: str = "do this") -> None:
+    if is_estimation_user(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"The Estimation Team can't {action}; the project's PM does.")

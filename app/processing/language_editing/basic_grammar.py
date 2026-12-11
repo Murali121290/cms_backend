@@ -366,10 +366,40 @@ def _editor_message(rule: dict[str, Any]) -> str:
     return str(msg).strip() or "Basic grammar / punctuation finding."
 
 
+"""Leading case-transform sentinels used in the Basic Grammar workbook.
+
+These Unicode arrow glyphs are INTERNAL FORMATTING MARKERS authored into
+the ``replacement`` column — NOT literal characters that should ever
+reach a reviewer's suggestion field or the document. Convention:
+
+  ``⇧\\1``  — apply sentence-initial capitalisation to the expanded body
+              (CA-003 month names, CA-004 nationalities, WC-012/013
+              sentence-start fixes after wordiness deletion).
+  ``⇪\\1``  — apply UPPERCASE to the expanded body (CA-005 well-known
+              acronyms: ``Hiv`` → ``HIV``).
+  ``⇩\\1``  — apply lowercase to the expanded body (CA-006 common nouns
+              mis-capitalised mid-sentence).
+
+Field bug that motivated this: the sentinel was never interpreted by
+``_apply_replacement``, so CA-005 shipped ``⇪Hiv`` as the suggestion
+and Accept pasted the literal ``⇪`` glyph into the document.
+"""
+_CASE_TRANSFORM_SENTINELS: dict[str, Any] = {
+    "⇧": lambda s: s[:1].upper() + s[1:] if s else s,
+    "⇪": str.upper,
+    "⇩": str.lower,
+}
+
+
 def _apply_replacement(replacement: Any, match: re.Match) -> str:
     """Workbook replacement semantics:
       * empty / None    — no textual suggestion (use original)
       * '∅'             — delete the match (replacement = '')
+      * leading ⇧/⇪/⇩  — strip the sentinel, expand the remaining
+                          template, then apply the corresponding case
+                          transform to the whole expanded result. See
+                          ``_CASE_TRANSFORM_SENTINELS`` for the full
+                          sentinel inventory.
       * any other       — re.Match.expand() template with \\1, \\2 refs
     """
     if replacement is None:
@@ -379,10 +409,15 @@ def _apply_replacement(replacement: Any, match: re.Match) -> str:
         return match.group(0)
     if s.strip() == "∅":
         return ""
+    transform = None
+    if s[0] in _CASE_TRANSFORM_SENTINELS:
+        transform = _CASE_TRANSFORM_SENTINELS[s[0]]
+        s = s[1:]
     try:
-        return match.expand(s)
+        expanded = match.expand(s)
     except (re.error, IndexError):
         return match.group(0)
+    return transform(expanded) if transform is not None else expanded
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -439,7 +474,66 @@ def _detect_irregular_participle(rule: dict[str, Any], text: str, state: dict[st
     return out
 
 
-_UNBALANCED_PAIRS = (("(", ")"), ("[", "]"), ("{", "}"))
+_UNBALANCED_PAIRS = (
+    ("(", ")"),
+    ("[", "]"),
+    ("{", "}"),
+    # Fullwidth variants — occasionally land in manuscripts pasted from
+    # CJK-locale sources or produced by typographic auto-correction.
+    # Treat as their own balanced class so a visible ``（...）`` pair is
+    # recognised, and the walk never mixes them with ASCII ``(...)``.
+    ("（", "）"),
+)
+
+
+# Spans whose bracket characters MUST NOT be counted by the balance walk —
+# they're documented false-positive vectors that otherwise make a visibly
+# balanced paragraph look unbalanced (``(e.g. aspirin)`` → single ``(``
+# highlighted because an unrelated marker elsewhere in the paragraph
+# shifts the stack).
+
+# URLs may contain parens as part of the path — ``...Aspirin_(drug)`` /
+# ``...List_(disambiguation)`` — and are often cropped at a boundary that
+# leaves one side unclosed from the balance walk's perspective.
+_PU017_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+
+# Tag-like markup carried in the paragraph text (``<TFN>`` legend
+# wrappers, ``<em>`` inline markers, ``<ref type="(cf.)">`` attributes).
+# The angle-delimited chunk is not visible prose — its brackets must not
+# affect the balance of the paragraph's real punctuation.
+_PU017_MARKUP_TAG_RE = re.compile(r"<[^<>\n]{0,200}>")
+
+# Leading list markers at paragraph start: ``(a)``, ``(1)``, ``(iv)``,
+# ``a)``, ``1)``, ``iv)`` optionally preceded by whitespace. Per the
+# workbook's ``exception_conditions`` for PU-017:
+#     "Numbered list markers (a) and sentences that span a paragraph."
+_PU017_LEADING_LIST_MARKER_RE = re.compile(
+    r"""
+    \A\s*                           # paragraph start (after any whitespace)
+    (?:
+        \( [A-Za-z0-9ivxlcdmIVXLCDM]{1,4} \)   # (a) / (1) / (iv)
+      |      [A-Za-z0-9ivxlcdmIVXLCDM]{1,4} \) # a) / 1) / iv)
+    )
+    (?=\s|$)                        # followed by whitespace or end
+    """,
+    re.VERBOSE,
+)
+
+
+def _pu017_excluded_positions(text: str) -> set[int]:
+    """Collect character indices that must NOT participate in the bracket
+    balance walk. Covers URLs, markup tags, and leading list markers —
+    every other character stays in scope so a genuine unmatched bracket
+    elsewhere in the paragraph is still flagged."""
+    skip: set[int] = set()
+    for m in _PU017_URL_RE.finditer(text):
+        skip.update(range(m.start(), m.end()))
+    for m in _PU017_MARKUP_TAG_RE.finditer(text):
+        skip.update(range(m.start(), m.end()))
+    m = _PU017_LEADING_LIST_MARKER_RE.match(text)
+    if m:
+        skip.update(range(m.start(), m.end()))
+    return skip
 
 
 def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str, Any], document_variant: str) -> list[Finding]:
@@ -449,11 +543,58 @@ def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str
     in the next would legitimately look unbalanced here. That's the
     workbook's trade-off (documented on PU-017 as a false-positive
     risk: 'brackets spanning paragraphs').
+
+    Detection runs in three stages:
+
+      1. **Mask** — characters inside URLs, inside ``<tag>`` markup
+         chunks, and inside leading list markers (``(a)`` / ``1)`` /
+         ``(iv)``) are excluded from counting. These are the three
+         documented FP vectors that make visibly-balanced prose look
+         unbalanced to a naive stack walk.
+
+      2. **Count-balance short-circuit** — for each pair class, if the
+         number of openers equals the number of closers in the
+         remaining text, that class is balanced from a reviewer's
+         perspective and we emit NO findings for it. The field-
+         reported ``(e.g. aspirin)`` FP sits here: the paragraph's
+         ``(`` count equals its ``)`` count, so the detector walks
+         away quietly even if some intra-paragraph reorderings would
+         make a strict stack walk unhappy.
+
+         Editorial trade-off: a pathological shape like ``())(`` has
+         matching counts but nested-order mismatch, and the detector
+         goes silent on it. The workbook flags PU-017 as advisory and
+         documents false-positive risk; silencing a count-balanced
+         paragraph is the direct implementation of requirement 4
+         ("do not generate an advisory when the punctuation is
+         already correct") and prevents the recurring ``(e.g.
+         aspirin)`` complaint.
+
+      3. **Stack walk (per-class)** — only runs for a class whose
+         counts DO differ. Flags the excess openers (left on the
+         stack at end-of-paragraph) or closers (hit with an empty
+         stack during the walk). Emits one Finding per unmatched
+         bracket so the reviewer can see exactly which position
+         needs fixing.
     """
+    skip = _pu017_excluded_positions(text)
+
+    def _in_scope(ch: str, want: str, i: int) -> bool:
+        return ch == want and i not in skip
+
     out: list[Finding] = []
     for opener, closer in _UNBALANCED_PAIRS:
+        # Stage 2: count-balance short-circuit per pair class.
+        open_count = sum(1 for i, ch in enumerate(text) if _in_scope(ch, opener, i))
+        close_count = sum(1 for i, ch in enumerate(text) if _in_scope(ch, closer, i))
+        if open_count == close_count:
+            continue
+
+        # Stage 3: stack walk for genuinely-unbalanced classes.
         stack: list[int] = []
         for i, ch in enumerate(text):
+            if i in skip:
+                continue
             if ch == opener:
                 stack.append(i)
             elif ch == closer:
@@ -471,7 +612,6 @@ def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str
                         autofixable=False,
                         advisory=True,  # nothing to apply; highlight only
                     ))
-        # Any openers still on the stack are unclosed.
         for pos in stack:
             out.append(Finding(
                 rule_id=rule["rule_id"],

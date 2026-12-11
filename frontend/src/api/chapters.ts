@@ -1,4 +1,5 @@
 import api from './client'
+import type { PlanEmailDraft } from './stageDetails'
 
 export interface Chapter {
   id: number
@@ -6,6 +7,9 @@ export interface Chapter {
   project: string
   chapters: string
   chapter_title: string | null
+  /** Where the PM said this chapter's files are (added by path), with the note. */
+  input_path?: string | null
+  input_note?: string | null
   project_manager_name: string | null
   due_date: string | null
   stage_name: string | null
@@ -19,6 +23,8 @@ export interface Chapter {
   manuscript_pages: number | null
   word_count: number | null
   art_count?: number | null
+  /** Counts the stage TATs need: proof pages, art counts, corrections entered per stage on the move. */
+  tat_counts?: { proof_pages?: number | null; counts?: Record<string, number | null>; corrections?: Record<string, number> } | null
   priority: string
   revision?: number
   delayed_stages: Record<string, number> | null
@@ -56,6 +62,62 @@ export interface ChapterZipSkippedItem {
 export interface ChapterZipUploadResponse {
   created: Chapter[]
   skipped: ChapterZipSkippedItem[]
+  /** Art uploads: number of Art plan rows created (absent on older servers). */
+  plan_rows_created?: number
+  /** Art uploads: whether the "New Art batch" email was queued. */
+  email_queued?: boolean
+  /** Plan email drafts awaiting approval (never sent automatically). */
+  email_drafts?: PlanEmailDraft[]
+}
+
+/** Extra fields the Art upload endpoints return. */
+export interface ArtPlanResult {
+  plan_rows_created?: number
+  email_queued?: boolean
+  email_drafts?: PlanEmailDraft[]
+}
+
+/** A hold on one chapter (scope "chapter") or the whole project (scope "project"). */
+export interface HoldInfo {
+  id: number
+  scope: 'chapter' | 'project'
+  project: string
+  chapters: string | null
+  stage_name: string | null
+  reason: string
+  held_by: string | null
+  held_at: string | null
+  resolved_by: string | null
+  resolved_at: string | null
+  resume_date: string | null
+  resolution_note: string | null
+}
+
+export interface ProjectHolds {
+  project_hold: HoldInfo | null
+  chapter_holds: HoldInfo[]
+  history: HoldInfo[]
+}
+
+export interface ChapterResumePlan {
+  hold: HoldInfo
+  resume_date: string
+  held_days: number
+  stages: { stage_name: string; days: number; old_start: string | null; old_due: string | null; start: string; due: string }[]
+  finish: string | null
+  project_due: string | null
+  exceeds_project_due: boolean
+}
+
+export interface ProjectResumePlan {
+  hold: HoldInfo
+  resume_date: string
+  held_days: number
+  tracks: { track: string; chapters: number; stages: number; last_due_before: string | null; last_due_after: string | null }[]
+  project_due: string | null
+  project_due_after: string | null
+  exceeds_project_due: boolean
+  chapters_on_own_hold: string[]
 }
 
 export const chaptersApi = {
@@ -85,39 +147,109 @@ export const chaptersApi = {
     formData.append('number', number)
     formData.append('file', file)
     if (allowRevision) formData.append('allow_revision', 'true')
-    return api.post<Chapter>(`/projects/${projectId}/chapters/create-with-manuscript`, formData, {
+    return api.post<Chapter & { email_drafts?: PlanEmailDraft[] }>(`/projects/${projectId}/chapters/create-with-manuscript`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
 
-  createManuscriptChaptersFromZip: (projectId: number, file: File, workflowName?: string, allowRevision?: boolean) => {
+  createManuscriptChaptersFromZip: (
+    projectId: number,
+    file: File,
+    workflowName?: string,
+    allowRevision?: boolean,
+    maFirst?: boolean,
+    maDue?: string,
+  ) => {
     const formData = new FormData()
     formData.append('file', file)
     if (workflowName) formData.append('workflow_name', workflowName)
     if (allowRevision) formData.append('allow_revision', 'true')
-    return api.post<ChapterZipUploadResponse>(`/projects/${projectId}/chapters/create-with-manuscript-zip`, formData, {
+    if (maFirst) formData.append('ma_first', 'true')
+    if (maFirst && maDue) formData.append('ma_due', maDue)
+    return api.post<ChapterZipUploadResponse & { ma_batch?: number; chapter?: Chapter }>(`/projects/${projectId}/chapters/create-with-manuscript-zip`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
 
-  createArtChapter: (projectId: number, number: string, file: File) => {
+  createArtChapter: (projectId: number, number: string, file: File, sendEmail?: boolean) => {
     const formData = new FormData()
     formData.append('number', number)
     formData.append('file', file)
-    return api.post<Chapter>(`/projects/${projectId}/chapters/create-with-art`, formData, {
+    if (sendEmail !== undefined) formData.append('send_email', sendEmail ? 'true' : 'false')
+    return api.post<Chapter & ArtPlanResult>(`/projects/${projectId}/chapters/create-with-art`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
 
-  createArtChaptersFromZip: (projectId: number, file: File, workflowName?: string, allowRevision?: boolean) => {
+  createArtChaptersFromZip: (
+    projectId: number,
+    file: File,
+    workflowName?: string,
+    allowRevision?: boolean,
+    sendEmail?: boolean,
+    maFirst?: boolean,
+    maDue?: string,
+  ) => {
     const formData = new FormData()
     formData.append('file', file)
     if (workflowName) formData.append('workflow_name', workflowName)
     if (allowRevision) formData.append('allow_revision', 'true')
-    return api.post<ChapterZipUploadResponse>(`/projects/${projectId}/chapters/create-with-art-zip`, formData, {
+    if (sendEmail !== undefined) formData.append('send_email', sendEmail ? 'true' : 'false')
+    if (maFirst) formData.append('ma_first', 'true')
+    if (maFirst && maDue) formData.append('ma_due', maDue)
+    return api.post<ChapterZipUploadResponse & { ma_batch?: number; chapter?: Chapter }>(`/projects/${projectId}/chapters/create-with-art-zip`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
+
+  /** New Art chapters (chapter · art count · path) or a Design item whose files are at a path — pending planning. */
+  // ── HOLD (chapter / whole project) ──
+  holds: (projectId: number) =>
+    api.get<ProjectHolds>(`/projects/${projectId}/holds`).then(r => r.data),
+
+  holdChapters: (projectId: number, chapterIds: number[], reason: string) =>
+    api.post<{ held: HoldInfo[] }>(`/projects/${projectId}/chapters/hold`, { chapter_ids: chapterIds, reason }).then(r => r.data),
+
+  resumeChapterPreview: (projectId: number, chapterId: number, resumeDate: string) =>
+    api.post<ChapterResumePlan>(`/projects/${projectId}/chapters/${chapterId}/resume/preview`, { resume_date: resumeDate }).then(r => r.data),
+
+  resumeChapter: (projectId: number, chapterId: number, resumeDate: string, note?: string) =>
+    api.post<ChapterResumePlan>(`/projects/${projectId}/chapters/${chapterId}/resume`, { resume_date: resumeDate, note }).then(r => r.data),
+
+  holdProject: (projectId: number, reason: string) =>
+    api.post<{ hold: HoldInfo; status: string }>(`/projects/${projectId}/hold`, { reason }).then(r => r.data),
+
+  resumeProjectPreview: (projectId: number, resumeDate: string, extendDue: boolean) =>
+    api.post<ProjectResumePlan>(`/projects/${projectId}/resume/preview`, { resume_date: resumeDate, extend_due: extendDue }).then(r => r.data),
+
+  resumeProject: (projectId: number, resumeDate: string, extendDue: boolean, note?: string) =>
+    api.post<ProjectResumePlan & { status: string }>(`/projects/${projectId}/resume`, { resume_date: resumeDate, extend_due: extendDue, note }).then(r => r.data),
+
+  /** Resume via the Planning page: after the re-plan is approved there, close the chapter hold (no date changes). */
+  closeChapterHold: (projectId: number, chapterId: number, resumeDate: string, note?: string) =>
+    api.post<{ hold: HoldInfo; status: string }>(`/projects/${projectId}/chapters/${chapterId}/hold/close`, { resume_date: resumeDate, note }).then(r => r.data),
+
+  /** Resume via the Planning page: after the re-plan is approved there, close the project hold. */
+  closeProjectHold: (projectId: number, resumeDate: string, note?: string) =>
+    api.post<{ hold: HoldInfo; status: string }>(`/projects/${projectId}/hold/close`, { resume_date: resumeDate, note }).then(r => r.data),
+
+  /** Send a hold / resume email the PM approved (rebuilt by the server from the hold rows). */
+  sendHoldEmail: (projectId: number, payload: { kind: string; hold_ids: number[]; subject?: string; to?: string[]; cc?: string[] }) =>
+    api.post<{ sent: boolean; subject: string; to: string[]; cc: string[] }>(`/projects/${projectId}/hold-email/send`, payload).then(r => r.data),
+
+  createFromPath: (
+    projectId: number,
+    payload: {
+      track: 'art' | 'design'
+      workflow_name?: string
+      rows?: { no: string; art: number; path: string }[]
+      title?: string
+      path?: string
+      note?: string
+    },
+  ) => api.post<{ track: 'art' | 'design'; created: string[]; redirect: string }>(
+    `/projects/${projectId}/chapters/from-path`, payload,
+  ).then(r => r.data),
 
   createWeeklyBatch: (
     projectId: number,
@@ -130,6 +262,8 @@ export const chaptersApi = {
       qa_assignee?: string | null
       workflow_name?: string | null
       send_approval_mail?: boolean
+      ma_first?: boolean
+      ma_due?: string | null
       files: File[]
     },
   ) => {
@@ -144,6 +278,8 @@ export const chaptersApi = {
     if (payload.send_approval_mail !== undefined) {
       formData.append('send_approval_mail', payload.send_approval_mail ? 'true' : 'false')
     }
+    if (payload.ma_first) formData.append('ma_first', 'true')
+    if (payload.ma_first && payload.ma_due) formData.append('ma_due', payload.ma_due)
     for (const f of payload.files) {
       formData.append('files', f)
     }
@@ -155,7 +291,10 @@ export const chaptersApi = {
       stage_owner: string | null
       stages_initialized: string[]
       approval_mail_queued: boolean
+      email_drafts?: PlanEmailDraft[]
       category: string
+      folder_id: number | null
+      folder_name: string | null
       input_count: number
       final_edited_count: number
       schedule: { stage_name: string; start_date: string | null; due_date: string | null }

@@ -4,6 +4,7 @@ import {
   lowerCase,
   toTitleCase,
   applyCasePreservingStructure,
+  matchCasePattern,
 } from './caseTransforms'
 
 // User-reported bug: `anti-anxiety` -> UPPERCASE was producing `ANTIANXIETY`
@@ -193,6 +194,85 @@ describe('applyCasePreservingStructure — restores hyphens stripped by backend 
     // the input only, don't try to overlay original.
     expect(applyCasePreservingStructure('nonnurtured', 'non-nurturing', upperCase))
       .toBe('NONNURTURED')
+  })
+})
+
+describe('matchCasePattern — reshape a suggestion to the original casing', () => {
+  // User-reported bug: original "The all", backend suggestion "all the"
+  // was prefilling the Replace-with field verbatim. The popover now
+  // mirrors the original's casing pattern onto the suggestion so the
+  // reviewer sees a sentence-cased "All the" instead.
+
+  it('sentence case: "The all" → "All the"', () => {
+    expect(matchCasePattern('all the', 'The all')).toBe('All the')
+  })
+
+  it('lowercase: "the all" → "all the"', () => {
+    expect(matchCasePattern('All THE', 'the all')).toBe('all the')
+  })
+
+  it('UPPERCASE: "THE ALL" → "ALL THE"', () => {
+    expect(matchCasePattern('all the', 'THE ALL')).toBe('ALL THE')
+  })
+
+  it('Title Case (2+ words): "The All" → "All The"', () => {
+    expect(matchCasePattern('all the', 'The All')).toBe('All The')
+  })
+
+  it('multi-word Title Case: "First Second Third" reshapes all-lower suggestion', () => {
+    expect(matchCasePattern('third second first', 'First Second Third')).toBe('Third Second First')
+  })
+
+  it('single-word original with initial cap is Sentence, not Title', () => {
+    // One-word original "All" could be either, but the Title-Case branch
+    // requires 2+ words, so "all" → "All" via the Sentence-case branch.
+    expect(matchCasePattern('xyz', 'All')).toBe('Xyz')
+  })
+
+  it('preserves the suggestion when the original is mixed case ("iPhone")', () => {
+    // No clean pattern matches — don't guess.
+    expect(matchCasePattern('smartphone', 'iPhone')).toBe('smartphone')
+    expect(matchCasePattern('smartphone', 'McDonald')).toBe('smartphone')
+  })
+
+  it('original with no letters leaves the suggestion untouched', () => {
+    expect(matchCasePattern('hello', '123 — !!')).toBe('hello')
+    expect(matchCasePattern('hello', '')).toBe('hello')
+  })
+
+  it('preserves non-letters in the suggestion across all patterns', () => {
+    expect(matchCasePattern('two-part thing', 'The All')).toBe('Two-Part Thing')
+    expect(matchCasePattern('two-part thing', 'THE ALL')).toBe('TWO-PART THING')
+    expect(matchCasePattern('two-part thing', 'the all')).toBe('two-part thing')
+    expect(matchCasePattern('two-part thing', 'The all')).toBe('Two-part thing')
+  })
+
+  it('digits in the original do not confuse letter counting', () => {
+    expect(matchCasePattern('abc 42', 'The 42 all')).toBe('Abc 42') // sentence
+    expect(matchCasePattern('abc 42', 'The 42 All')).toBe('Abc 42') // 2 words with cap first letters; "42" has no first letter so wordFirstLetters = ['T','A'] → Title Case
+  })
+
+  it('empty suggestion returns empty', () => {
+    expect(matchCasePattern('', 'ANYTHING')).toBe('')
+  })
+
+  it('leading punctuation in Title-Case original still detected', () => {
+    // Opening quote in front of word → word first letter is still `H`.
+    expect(matchCasePattern('yelled bob', '"Hello" "World"')).toBe('Yelled Bob')
+  })
+})
+
+describe('matchCasePattern — Sentence case does not fabricate Title Case', () => {
+  // Explicit guard against the "blindly uppercase the first character"
+  // anti-pattern. A Sentence-case original must uppercase ONLY the
+  // suggestion's first letter and lowercase the rest, not every word.
+
+  it('one-word original "All" + multi-word suggestion stays Sentence', () => {
+    expect(matchCasePattern('hello world', 'All')).toBe('Hello world')
+  })
+
+  it('"The all" + 3-word suggestion lowercases every word after the first', () => {
+    expect(matchCasePattern('ONE two three', 'The all')).toBe('One two three')
   })
 })
 

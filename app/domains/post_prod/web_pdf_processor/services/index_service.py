@@ -37,8 +37,8 @@ def find_index_pages(doc) -> list:
         toc = doc.get_toc(False)
         for item in toc:
             title = item[1].strip()
-            # Match 'Index', 'Author Index', 'Subject Index', etc.
-            if re.match(r'^(index|author\s+index|subject\s+index)$', title, re.IGNORECASE):
+            # Match 'Index', 'Author Index', 'Subject Index', 'Quick Emergency Index', etc.
+            if re.match(r'^(?:.*\b)?index\*?$', title, re.IGNORECASE):
                 start_p = max(0, item[2] - 1)
                 # Include pages from start_p to end of document, or until next major non-index section
                 for p_idx in range(start_p, len(doc)):
@@ -63,7 +63,7 @@ def find_index_pages(doc) -> list:
     for p_idx in range(scan_start, len(doc)):
         text = doc[p_idx].get_text()
         first_lines = [l.strip().lower() for l in text.split('\n')[:5] if l.strip()]
-        if any(re.match(r'^(index|author\s+index|subject\s+index)$', l) for l in first_lines):
+        if any(re.match(r'^(?:.*\b)?index\*?$', l) for l in first_lines):
             found_start = p_idx
             break
             
@@ -100,7 +100,7 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
 
     # Pattern to match Arabic page numbers, ranges, note references, and trailing figure/table/box suffixes
     # e.g. '157–8', '155', '238n129', '40–1', '631t', '129f', '573b', '631–633t'
-    PAGE_REF_PAT = re.compile(r'^(\d+)(?:[–\-](\d+))?(?:n(\d+)|(?!(?:st|nd|rd|th|s)$)[a-zA-Z]{1,2})?[,;]?$')
+    PAGE_REF_PAT = re.compile(r'^(\d+)(?:[a-zA-Z]{1,2})?(?:[–\-](\d+))?(?:n(\d+)|(?!(?:st|nd|rd|th|s)$)[a-zA-Z]{1,2})?[,;]?$')
     # Pattern to match lowercase Roman numeral page references, ranges, and note references
     # e.g. 'viii', 'x', 'xi', 'xii', 'vii–viii', 'xn1'
     ROMAN_REF_PAT = re.compile(r'^([ivxlcdm]+)(?:[–\-]([ivxlcdm]+|\d+))?(?:n(\d+))?[,;]?$')
@@ -121,12 +121,12 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
         max_y = max(w[3] for w in words)
 
         for i, w in enumerate(words):
-            raw_token = w[4].rstrip('.,;:!?')
+            raw_token = re.sub(r'[\u200b-\u200f\u202a-\u202e\ufeff]', '', w[4]).strip().rstrip('.,;:!?')
 
             # Check if this word ends with a trailing hyphen indicating a broken page range across lines (e.g. "373-" + "374," or "vii-" + "viii,")
             word_rect = fitz.Rect(w[:4])
             if raw_token.endswith(('-', '–')) and i + 1 < len(words):
-                next_raw = words[i + 1][4].rstrip('.,;:!?')
+                next_raw = re.sub(r'[\u200b-\u200f\u202a-\u202e\ufeff]', '', words[i + 1][4]).strip().rstrip('.,;:!?')
                 if re.match(r'^\d+(?:n\d+|(?!(?:st|nd|rd|th|s)$)[a-zA-Z]{1,2})?$', next_raw) or STRICT_ROMAN_PAT.match(next_raw):
                     raw_token = raw_token.rstrip('-–') + '-' + next_raw
                     word_rect = word_rect | fitz.Rect(words[i + 1][:4])
@@ -169,7 +169,7 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
             term_words = []
             for prev_idx in range(max(0, i - 1), max(-1, i - 12), -1):
                 prev_w = words[prev_idx]
-                prev_txt = prev_w[4].strip()
+                prev_txt = re.sub(r'[\u200b-\u200f\u202a-\u202e\ufeff]', '', prev_w[4]).strip()
                 prev_core = prev_txt.rstrip('.,;:!?')
                 # Stop if we hit previous page number (Arabic or Roman) or another entry line
                 if (
@@ -217,6 +217,14 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
                 "is_linked": already_linked,
                 "rect": [word_rect.x0, word_rect.y0, word_rect.x1, word_rect.y1]
             })
+
+    for item in details:
+        sp = item.get("source_page")
+        tp = item.get("target_page")
+        if sp and 1 <= sp <= len(doc):
+            item["source_label"] = doc[sp - 1].get_label() or str(sp)
+        if tp and 1 <= tp <= len(doc):
+            item["target_label"] = doc[tp - 1].get_label() or str(tp)
 
     if not analyze_only and (not_linked_count > 0 or links_modified):
         temp_path = pdf_path.replace('.pdf', '_temp.pdf')

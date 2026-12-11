@@ -41,24 +41,54 @@ def _any_rect_overlap(r_cand, existing_r, threshold: float = 0.5) -> bool:
     return False
 
 
-def find_crossrefs_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
+_BUILTIN_KEYWORDS = {"figure", "fig", "figures", "figs", "table", "tab", "tables", "tabs", "chapter", "ch", "chapters", "chs", "page", "p", "pages", "pp"}
+
+
+def _normalize_custom_keywords(custom_keywords: list[str] | None) -> list[str]:
+    """Return deduplicated, sanitized custom cross-reference keywords excluding built-ins."""
+    if not custom_keywords:
+        return []
+    seen = set()
+    cleaned = []
+    for raw in custom_keywords:
+        kw = re.sub(r'\s+', ' ', (raw or '').strip())
+        if not kw or len(kw) > 40:
+            continue
+        low = kw.lower()
+        if low in _BUILTIN_KEYWORDS or low in seen:
+            continue
+        seen.add(low)
+        cleaned.append(kw)
+    return cleaned
+
+
+def _kw_pattern(kw: str) -> str:
+    """Build a regex pattern matching singular or plural forms of a custom keyword."""
+    esc = re.escape(kw)
+    if kw.lower().endswith(('s', 'x', 'z', 'ch', 'sh')):
+        return rf'{esc}(?:es)?'
+    return rf'{esc}s?'
+
+
+def find_crossrefs_in_pdf(pdf_path: str, analyze_only: bool = True, custom_keywords: list[str] | None = None) -> dict:
     """
     Scan PDF for cross-reference text and create links to targets.
-    Detects: Figures, Tables, Chapters, Pages (only in main body text, not in bibliography/notes)
+    Detects: Figures, Tables, Chapters, Boxes, Pages, plus optional custom_keywords.
     """
     doc = fitz.open(pdf_path)
     ref_entries = []
+    norm_custom = _normalize_custom_keywords(custom_keywords)
 
     # Step 0: Identify which pages to skip (TOC, bibliography, notes)
     toc_pages = _identify_toc_section(doc)
     bibliography_pages = _identify_bibliography_sections(doc)
     skip_pages = toc_pages | bibliography_pages  # Combine both sets
 
-    # Step 1: Extract all potential reference targets (figures, tables, chapters, pages)
-    targets = _find_targets(doc)
+    # Step 1: Extract all potential reference targets (figures, tables, chapters, pages, custom)
+    targets = _find_targets(doc, norm_custom)
 
     # Step 2: Find cross-reference text that mentions these targets (excluding TOC/bibliography pages)
-    references = _find_references(doc, targets, skip_pages)
+    references = _find_references(doc, targets, skip_pages, norm_custom)
 
     # Step 3: Match references to targets and create links
     matched_count = 0
@@ -104,6 +134,18 @@ def find_crossrefs_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
 
     linked_count = sum(1 for n in ref_entries if n.get("is_linked", False))
     not_linked_count = len(ref_entries) - linked_count
+
+    try:
+        with fitz.open(pdf_path) as _lbl_doc:
+            for item in ref_entries:
+                rp = item.get("reference_page")
+                tp = item.get("target_page")
+                if rp and 1 <= rp <= len(_lbl_doc):
+                    item["reference_label"] = _lbl_doc[rp - 1].get_label() or str(rp)
+                if tp and 1 <= tp <= len(_lbl_doc):
+                    item["target_label"] = _lbl_doc[tp - 1].get_label() or str(tp)
+    except Exception:
+        pass
 
     return {
         "total_references": len(ref_entries),
@@ -256,7 +298,7 @@ def _is_caption_line(line_dict: dict, line_str: str) -> bool:
     return bool(re.match(r'^(?:Figure|Fig\.?|Table|Tab\.?|Box|Case)\s+\d+(?:[\.\-–]\d+)?\s*:', line_str, re.IGNORECASE))
 
 
-def _find_targets(doc) -> dict:
+def _find_targets(doc, custom_keywords: list[str] | None = None) -> dict:
     """
     Find link targets: figure captions, table titles, chapters.
     Matches captions at line start (avoids mid-sentence mentions).
@@ -330,17 +372,19 @@ def _find_targets(doc) -> dict:
                         "identifier": table_match.group(1),
                     }, line, line_text)
 
-                # Match Box / Case titles at line start: "Box 11-2" or "Box 11.2:"
-                box_match = re.match(r'(?:Box|Case)\s+(\d+(?:[\.\-–]\d+)?)', line_text, re.IGNORECASE)
-                if box_match:
-                    norm_num = re.sub(r'[\-–]', '.', box_match.group(1))
-                    box_id = f"box_{norm_num}"
-                    _consider_target(box_id, {
-                        "page_idx": page_idx,
-                        "page": physical_page,
-                        "type": "box",
-                        "identifier": box_match.group(1),
-                    }, line, line_text)
+                # Match custom keyword targets (e.g. "Box 11-2", "Exhibit 3-1", "Example 2.4", "Algorithm 1.2")
+                for kw in (custom_keywords or []):
+                    kw_pat = _kw_pattern(kw)
+                    kw_match = re.match(rf'(?:{kw_pat})\s+(\d+(?:[\.\-–]\d+)?)', line_text, re.IGNORECASE)
+                    if kw_match:
+                        norm_num = re.sub(r'[\-–]', '.', kw_match.group(1))
+                        ref_type = kw.lower()
+                        _consider_target(f"{ref_type}_{norm_num}", {
+                            "page_idx": page_idx,
+                            "page": physical_page,
+                            "type": ref_type,
+                            "identifier": kw_match.group(1),
+                        }, line, line_text)
 
                 # Detect standalone chapter headers: "Chapter 4", "CHAPTER 4", "Chapter 4: Title"
                 chapter_match = re.match(r'^(?:Chapter|CHAPTER)\s+(\d+)\s*(?:[:.\-–—].*)?$', line_text)
@@ -412,7 +456,7 @@ def _resolve_match_rects(page, check_item: dict, matched_str: str, raw_id: str, 
         return res if res else [line1_rect, line2_rect]
     else:
         # Space split (e.g. "Table" on line 1, "1.1" on line 2, or "Fig." / "1.2")
-        m_kw = re.search(r'(Figures?|Figs?\.?|Tables?|Tabs?\.?|Chapters?|Chs?\.?|Box(?:es)?|Cases?)', matched_str, re.I)
+        m_kw = re.search(rf'(Figures?|Figs?\.?|Tables?|Tabs?\.?|Chapters?|Chs?\.?|Box(?:es)?|Cases?|{re.escape(keyword)}(?:es|s)?)', matched_str, re.I)
         kw_actual = m_kw.group(1) if m_kw else keyword
         r1 = page.search_for(kw_actual, clip=clip1)
         r2 = page.search_for(raw_id, clip=clip2)
@@ -424,7 +468,7 @@ def _resolve_match_rects(page, check_item: dict, matched_str: str, raw_id: str, 
         return res if res else [line1_rect, line2_rect]
 
 
-def _find_references(doc, targets: dict, skip_pages: set) -> list:
+def _find_references(doc, targets: dict, skip_pages: set, custom_keywords: list[str] | None = None) -> list:
     """
     Find cross-reference text that mentions the targets.
     Excludes references found in TOC, bibliography, or notes sections.
@@ -463,6 +507,9 @@ def _find_references(doc, targets: dict, skip_pages: set) -> list:
                 curr_l = lines[i]
                 line_text = curr_l["text"]
                 line_rect = curr_l["rect"]
+                # Skip running headers and footers
+                if line_rect.y1 < min(55.0, page.rect.height * 0.08) or line_rect.y0 > max(page.rect.height - 50.0, page.rect.height * 0.92):
+                    continue
 
                 # Candidate texts to check: single line and stitched across consecutive lines
                 check_items = [
@@ -492,7 +539,8 @@ def _find_references(doc, targets: dict, skip_pages: set) -> list:
                         })
 
                     # Check B: Split at space across lines (e.g. "see Table" \n "1.1")
-                    if re.search(r'\b(?:Figures?|Figs?\.?|Tables?|Tabs?\.?|Chapters?|Chs?\.?|Box(?:es)?|Cases?)\s*$', line_text, re.I):
+                    custom_split_pat = "".join(rf"|{_kw_pattern(kw)}" for kw in (custom_keywords or []))
+                    if re.search(rf'\b(?:Figures?|Figs?\.?|Tables?|Tabs?\.?|Chapters?|Chs?\.?|Box(?:es)?|Cases?{custom_split_pat})\s*$', line_text, re.I):
                         stitched_space = line_text + " " + next_l["text"]
                         check_items.append({
                             "text": stitched_space,
@@ -507,6 +555,10 @@ def _find_references(doc, targets: dict, skip_pages: set) -> list:
                     full_pat = rf'\b(?:see|refer\s+to|read|look\s+at|in)?\s*(?:{kw_pat})\s+({num_pat}(?:\s*(?:,|and|&|through|to|-|–|—)\s*{num_pat})+)'
                     for list_match in re.finditer(full_pat, item_dict["text"], re.I):
                         list_str = list_match.group(1)
+                        # Do not treat a single hyphenated ID (e.g. "Box 3-6", "Table 1-1") as a range/list
+                        single_norm = re.sub(r'[\-–]', '.', re.sub(r'[a-z]+$', '', list_str.strip()))
+                        if f"{ref_type}_{single_norm}" in targets:
+                            continue
                         line_b = item_dict["r_primary"]
                         r_sec = item_dict.get("r_secondary")
                         pad_line = fitz.Rect(line_b.x0 - 2, line_b.y0 - 2, line_b.x1 + 2, line_b.y1 + 2)
@@ -544,7 +596,8 @@ def _find_references(doc, targets: dict, skip_pages: set) -> list:
                     _collect_plural_refs(item, r'Figures?|Figs?\.?', "figure", r'\d+(?:[\.\-–]\d+)?[a-z]?')
                     _collect_plural_refs(item, r'Tables?|Tabs?\.?', "table", r'\d+(?:[\.\-–]\d+)?[a-z]?')
                     _collect_plural_refs(item, r'Chapters?|Chs?\.?', "chapter", r'\d+')
-                    _collect_plural_refs(item, r'Box(?:es)?|Cases?', "box", r'\d+(?:[\.\-–]\d+)?[a-z]?')
+                    for kw in (custom_keywords or []):
+                        _collect_plural_refs(item, _kw_pattern(kw), kw.lower(), r'\d+(?:[\.\-–]\d+)?[a-z]?')
 
                     # 1. Figure references
                     for fig_match in re.finditer(r'\b(?:see|refer\s+to|look\s+at)?\s*(?:Figures?|Figs?\.?)\s+(\d+(?:[\.\-–]\d+)?[a-z]?)', text_to_check, re.I):
@@ -610,31 +663,34 @@ def _find_references(doc, targets: dict, skip_pages: set) -> list:
                                         "target_info": target_chapter,
                                     })
 
-                    # 4. Box / Case references: "see Box 11-2", "Box 11-2", "in Box 2-3", "Box 11.2"
-                    for box_match in re.finditer(r'\b(?:see|refer\s+to|in|look\s+at)?\s*(?:Box|Case)\s+(\d+(?:[\.\-–]\d+)?[a-z]?)', text_to_check, re.I):
-                        raw_id = box_match.group(1)
-                        norm_id = re.sub(r'[\-–]', '.', re.sub(r'[a-z]+$', '', raw_id))
-                        box_id = f"box_{norm_id}"
-                        if box_id in targets:
-                            # Don't create a link on the target caption itself
-                            if targets[box_id]["page_idx"] == page_idx and line_text.startswith(box_match.group(0).lstrip()) and _is_caption_line(curr_l, line_text):
-                                continue
-                            exact_rect = _resolve_match_rects(page, item, box_match.group(0), raw_id, "Box")
-                            if not any(_any_rect_overlap(exact_rect, existing_ref["rect"]) for existing_ref in references if existing_ref["page_idx"] == page_idx):
-                                references.append({
-                                    "page_idx": page_idx,
-                                    "page": physical_page,
-                                    "rect": exact_rect,
-                                    "type": "box",
-                                    "text": box_match.group(0).strip(),
-                                    "target_info": targets[box_id],
-                                })
+                    # 4. Custom keyword references (e.g. "Box 2-1", "Exhibit 3-1", "see Example 2.4")
+                    for kw in (custom_keywords or []):
+                        kw_pat = _kw_pattern(kw)
+                        ref_type = kw.lower()
+                        for kw_match in re.finditer(rf'\b(?:see|refer\s+to|in|look\s+at)?\s*(?:{kw_pat})\s+(\d+(?:[\.\-–]\d+)?[a-z]?)', text_to_check, re.I):
+                            raw_id = kw_match.group(1)
+                            norm_id = re.sub(r'[\-–]', '.', re.sub(r'[a-z]+$', '', raw_id))
+                            t_id = f"{ref_type}_{norm_id}"
+                            if t_id in targets:
+                                is_custom_caption = _is_caption_line(curr_l, line_text) or bool(re.match(rf'^(?:{kw_pat})\s+\d+(?:[\.\-–]\d+)?\s*:', line_text, re.I))
+                                if targets[t_id]["page_idx"] == page_idx and line_text.startswith(kw_match.group(0).lstrip()) and is_custom_caption:
+                                    continue
+                                exact_rect = _resolve_match_rects(page, item, kw_match.group(0), raw_id, kw)
+                                if not any(_any_rect_overlap(exact_rect, existing_ref["rect"]) for existing_ref in references if existing_ref["page_idx"] == page_idx):
+                                    references.append({
+                                        "page_idx": page_idx,
+                                        "page": physical_page,
+                                        "rect": exact_rect,
+                                        "type": ref_type,
+                                        "text": kw_match.group(0).strip(),
+                                        "target_info": targets[t_id],
+                                    })
 
                 # Find page references: "page 42", "p. 42", "pp. 100-105"
                 # Skip page references in bibliography/notes/references sections (external references)
                 if not skip_external_refs:
                     for page_match in re.finditer(r'\b(?:page|p\.?|pages|pp\.?)\s+(\d+(?:\s*[-–]\s*\d+)?)', line_text, re.IGNORECASE):
-                        page_ref = page_match.group(1).split()[0]  # Get first page number
+                        page_ref = re.split(r'[\s\-–]+', page_match.group(1))[0]  # Get first page number
                         try:
                             target_page = int(page_ref) - 1  # Convert to 0-indexed
                             if 0 <= target_page < len(doc):
@@ -670,7 +726,9 @@ def _check_link_exists(doc, page_idx: int, rect, expected_page_idx: int | None =
                 if link_rect:
                     lr = fitz.Rect(link_rect)
                     for r in rect_list:
-                        if lr.intersects(fitz.Rect(r)):
+                        rr = fitz.Rect(r)
+                        inter = lr & rr
+                        if not inter.is_empty and rr.get_area() > 0 and (inter.get_area() / rr.get_area()) >= 0.65:
                             if expected_page_idx is not None and kind == fitz.LINK_GOTO:
                                 if link.get('page') == expected_page_idx:
                                     return True

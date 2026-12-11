@@ -13,6 +13,8 @@ export interface BookMapItem {
   component: string
   mss_page_count: number | ''
   art_count: number | ''
+  /** Pages after copyediting (optional: older saved book maps don't have it) */
+  ce_pages?: number | ''
   keystroke_count: number | ''
   cast_off_pages: number | ''
   start_page_act: string | number
@@ -36,6 +38,12 @@ function isManuscriptChapter(chName: string | null | undefined): boolean {
   if (name === 'design' || name === 'ce support') return false
   if (name.includes('art')) return false
   return true
+}
+
+/** "Chapter 01" / "01" / "1" → "01" (the key of the chapter's "Ch NN - Art" track); '' for FM, BM, appendices. */
+function chapterKey(component: string | null | undefined): string {
+  const m = (component || '').trim().match(/^(?:chapter\s*)?(\d+)$/i)
+  return m ? m[1].padStart(2, '0') : ''
 }
 
 function formatComponentName(raw: string | null | undefined): string {
@@ -142,6 +150,8 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
   const [isEditing, setIsEditing] = useState(false)
   const [items, setItems] = useState<BookMapItem[]>([])
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null)
+  // Art files uploaded per chapter ("01" → n): these rows' art count follows the uploads
+  const [artUploaded, setArtUploaded] = useState<Record<string, number>>({})
 
   // Load existing book map from project or initialize from chapters/breakdown
   useEffect(() => {
@@ -155,6 +165,32 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
       try {
         const res = await projectsApi.getBookmap(project.id).catch(() => null)
         const savedBookmap = res?.bookmap
+        const uploaded = res?.art_uploaded ?? {}
+        if (isMounted) setArtUploaded(uploaded)
+
+        // Project chapters: used to start a new book map and to fill CE Pages
+        let projectChapters: Chapter[] = []
+        try {
+          projectChapters = await chaptersApi.getByProject(project.project_code || '')
+        } catch {
+          projectChapters = []
+        }
+        // CE Pages as the Planning page shows them (words ÷ 250), keyed "01", "02"…
+        const cePages: Record<string, number> = {}
+        for (const c of projectChapters || []) {
+          const k = chapterKey(c.chapters)
+          if (k && c.word_count != null) cePages[k] = Math.floor(c.word_count / 250)
+        }
+
+        // Once the Art team has uploaded the finished art, the Book Map's art count follows the uploaded files.
+        // An empty CE Pages cell shows the chapter's CE pages; a value typed in the Book Map is kept.
+        const withArt = <T extends { component: string; ce_pages?: number | '' }>(list: T[]): T[] => list.map(it => {
+          const k = chapterKey(it.component)
+          const n = uploaded[k]
+          let next = n != null ? { ...it, art_count: n } : it
+          if ((next.ce_pages == null || next.ce_pages === '') && cePages[k] != null) next = { ...next, ce_pages: cePages[k] }
+          return next
+        })
 
         if (savedBookmap && Array.isArray(savedBookmap.items) && savedBookmap.items.length > 0) {
           if (isMounted) {
@@ -166,20 +202,13 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
             // Sort in Front -> Body -> Back order
             const orderedItems = sortComponents(filteredItems.length > 0 ? filteredItems : savedBookmap.items)
               .map((it: BookMapItem, idx: number) => ({ ...it, s_no: idx + 1 }))
-            setItems(orderedItems)
+            setItems(withArt(orderedItems))
             setLoading(false)
           }
           return
         }
 
-        // Initialize from chapters
-        let projectChapters: Chapter[] = []
-        try {
-          projectChapters = await chaptersApi.getByProject(project.project_code || '')
-        } catch {
-          projectChapters = []
-        }
-
+        // Initialize from chapters (loaded above)
         // Filter only manuscript chapters — exclude Art, Design, and CE support
         const validChapters = (projectChapters || []).filter(c => isManuscriptChapter(c.chapters))
 
@@ -240,7 +269,7 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
         }
 
         if (isMounted) {
-          setItems(initialList)
+          setItems(withArt(initialList))
           setLoading(false)
         }
       } catch (e) {
@@ -342,6 +371,7 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
   const totals = useMemo(() => {
     let mss = 0
     let art = 0
+    let ce = 0
     let castOff = 0
     let blanks = 0
     let totalAct = 0
@@ -350,13 +380,14 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
     items.forEach(it => {
       if (it.mss_page_count !== '' && !isNaN(Number(it.mss_page_count))) mss += Number(it.mss_page_count)
       if (it.art_count !== '' && !isNaN(Number(it.art_count))) art += Number(it.art_count)
+      if (it.ce_pages != null && it.ce_pages !== '' && !isNaN(Number(it.ce_pages))) ce += Number(it.ce_pages)
       if (it.cast_off_pages !== '' && !isNaN(Number(it.cast_off_pages))) castOff += Number(it.cast_off_pages)
       if (it.blanks_act !== '' && !isNaN(Number(it.blanks_act))) blanks += Number(it.blanks_act)
       if (it.total_pages !== '' && !isNaN(Number(it.total_pages))) totalAct += Number(it.total_pages)
       if (it.cast_off_diff !== '' && !isNaN(Number(it.cast_off_diff))) diff += Number(it.cast_off_diff)
     })
 
-    return { mss, art, castOff, blanks, totalAct, diff }
+    return { mss, art, ce, castOff, blanks, totalAct, diff }
   }, [items])
 
   if (!isOpen) return null
@@ -466,6 +497,7 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
                     <th className="py-2.5 px-3 min-w-[150px]">Component</th>
                     <th className="py-2.5 px-3 w-24 text-right">MSS Page Count</th>
                     <th className="py-2.5 px-3 w-20 text-right">Art Count</th>
+                    <th className="py-2.5 px-3 w-20 text-right">CE Pages</th>
                     <th className="py-2.5 px-3 w-24 text-right">Keystroke Count</th>
                     <th className="py-2.5 px-3 w-24 text-right">Cast-Off Pages</th>
                     <th className="py-2.5 px-3 w-24 text-right">Start Page (Act.)</th>
@@ -531,8 +563,25 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
                             onChange={e => handleCellChange(idx, 'art_count', e.target.value === '' ? '' : Number(e.target.value))}
                             className="w-full bg-surface border border-border rounded px-2 py-1 text-xs text-right focus:ring-1 focus:ring-primary outline-none"
                           />
+                        ) : artUploaded[chapterKey(row.component)] != null ? (
+                          <span title="Art files the Art team uploaded to this chapter's Art track">{row.art_count}</span>
                         ) : (
                           row.art_count !== '' ? row.art_count : '—'
+                        )}
+                      </td>
+
+                      {/* CE Pages */}
+                      <td className="py-2 px-3 text-right">
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            aria-label="CE Pages"
+                            value={row.ce_pages ?? ''}
+                            onChange={e => handleCellChange(idx, 'ce_pages', e.target.value === '' ? '' : Number(e.target.value))}
+                            className="w-full bg-surface border border-border rounded px-2 py-1 text-xs text-right focus:ring-1 focus:ring-primary outline-none"
+                          />
+                        ) : (
+                          row.ce_pages != null && row.ce_pages !== '' ? row.ce_pages : '—'
                         )}
                       </td>
 
@@ -676,6 +725,7 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
                     <td className="py-2.5 px-3"></td>
                     <td className="py-2.5 px-3 text-right font-mono">{totals.mss || '—'}</td>
                     <td className="py-2.5 px-3 text-right font-mono">{totals.art || '—'}</td>
+                    <td className="py-2.5 px-3 text-right font-mono">{totals.ce || '—'}</td>
                     <td className="py-2.5 px-3 text-right font-mono">—</td>
                     <td className="py-2.5 px-3 text-right font-mono">{totals.castOff || '—'}</td>
                     <td className="py-2.5 px-3 text-right"></td>

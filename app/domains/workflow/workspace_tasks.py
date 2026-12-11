@@ -65,7 +65,7 @@ def _ensure_custody_stage(db: Session, sd: StageDetail) -> None:
 
 
 def _ensure_manage(db: Session, actor: User, sd: StageDetail) -> None:
-    if not access.can_manage_row(db, actor, sd.stage_name, sd.project):
+    if not access.can_manage_row(db, actor, sd.stage_name, sd.project, sd.client):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"You don't manage the {sd.stage_name} stage.")
 
 
@@ -131,20 +131,26 @@ def assign_task(db: Session, actor: User, task_id: int, *, assignee: Optional[st
                 expected: Optional[str] = None, background: Optional[BackgroundTasks] = None,
                 qa_assignee: Optional[str] = None) -> StageDetail:
     """Assign the worker (and the QA person). From Unassigned a QA person is required; on a reassign the
-    current QA person is kept unless a new one is given. Unassigning clears both."""
+    current QA person is kept unless a new one is given. Unassigning clears both.
+
+    Direct-move (single-person) stage: the stage owner assigns a team member with no QA person; that member
+    moves the chapter to the next stage when they finish (see can_move)."""
     sd = load_task(db, task_id)
-    _ensure_custody_stage(db, sd)
+    direct = stage_service.is_direct_move(db, sd.stage_name)
     _ensure_manage(db, actor, sd)
     if assignee:  # no assigning before the chapter reaches the stage; clearing an early assignment is fine
         stage_service.ensure_live(db, sd)
+        if stage_service.chapter_track(sd.chapters) != "intake":
+            from app.services import chapter_hold
+            chapter_hold.ensure_movable(db, sd.project, sd.chapters)
     ser = _serializer(db)
     custody.check_expected(sd, expected, ser)
     before = custody.ensure_allowed(sd, "assign", ser)
     person = stage_service.validate_assignee(db, assignee)
     stage_service.ensure_role_allowed(db, person, sd.stage_name)
     old_qa = sd.qa_assignee
-    new_qa = (qa_assignee or sd.qa_assignee) if assignee else None
-    if assignee and not new_qa:
+    new_qa = None if direct else ((qa_assignee or sd.qa_assignee) if assignee else None)
+    if assignee and not new_qa and not direct:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Pick a QA person for this chapter.")
     qa_person = validate_qa(db, sd, new_qa, assignee)
 
@@ -185,8 +191,35 @@ def assign_task(db: Session, actor: User, task_id: int, *, assignee: Optional[st
                          notes=notes, extra={"assignee": assignee, "previous_assignee": old, "priority": sd.priority,
                                              "qa_assignee": new_qa, "previous_qa": old_qa, **due_extra})
     info = stage_service.chapter_info(db, sd.project, sd.chapters)
+    if not info and stage_service.chapter_track(sd.chapters) == "intake":
+        info = stage_service.chapter_info(db, sd.project, "Inputs")
     if info and info.stage_name == sd.stage_name:
         info.current_assignee_name = assignee
+    if stage_service.chapter_track(sd.chapters) == "intake":
+        import re as _re
+        from app.domains.projects.models import Project
+        from sqlalchemy.orm.attributes import flag_modified
+        proj = db.query(Project).filter(Project.project_code == sd.project).first()
+        if proj:
+            m = _re.match(r"^inputs\s+b(\d+)$", (sd.chapters or "").strip(), _re.IGNORECASE)
+            b_no = int(m.group(1)) if m else 1
+            fd = dict(proj.file_details or {}) if isinstance(proj.file_details, dict) else {}
+            ma_meta = dict(fd.get("ma_first") or {})
+            batches = dict(ma_meta.get("batches") or {})
+            b_entry = dict(batches.get(str(b_no)) or {})
+            b_entry["assignee"] = assignee
+            b_entry["qa_assignee"] = new_qa
+            batches[str(b_no)] = b_entry
+            ma_meta["batches"] = batches
+            if b_no == 1:
+                ma_meta["assignee"] = assignee
+                ma_meta["qa_assignee"] = new_qa
+            fd["ma_first"] = ma_meta
+            proj.file_details = fd
+            try:
+                flag_modified(proj, "file_details")
+            except Exception:
+                pass
     if assignee != old:
         release_chapter_locks(db, sd, keep_user_id=person.id if person else None)
     db.commit()
@@ -304,18 +337,18 @@ def send_assignment_email(db: Session, actor: User, person: User, rows: list[Sta
 # ── hand back / review ────────────────────────────────────────────────────────
 
 def can_handback(db: Session, actor: User, sd: StageDetail) -> bool:
-    return sd.assignee_name == actor.username or access.can_manage_row(db, actor, sd.stage_name, sd.project)
+    return sd.assignee_name == actor.username or access.can_manage_row(db, actor, sd.stage_name, sd.project, sd.client)
 
 
 def can_review(db: Session, actor: User, sd: StageDetail) -> bool:
     """The chapter's QA person or the stage owner may approve / send back."""
-    return bool(sd.qa_assignee) and sd.qa_assignee == actor.username or access.can_manage_row(db, actor, sd.stage_name, sd.project)
+    return bool(sd.qa_assignee) and sd.qa_assignee == actor.username or access.can_manage_row(db, actor, sd.stage_name, sd.project, sd.client)
 
 
 def can_move(db: Session, actor: User, sd: StageDetail) -> bool:
     """Stage owner / lead / Admin may move a chapter on; in a direct-move (single-person) stage the person
     the chapter is assigned to may move it too. Worker + QA stages stay owner-only."""
-    if access.can_manage_row(db, actor, sd.stage_name, sd.project):
+    if access.can_manage_row(db, actor, sd.stage_name, sd.project, sd.client):
         return True
     return bool(sd.assignee_name) and sd.assignee_name == actor.username and stage_service.is_direct_move(db, sd.stage_name)
 
@@ -513,8 +546,16 @@ def _client_template(db: Session, actor: User, sd: StageDetail, next_stage: str)
     return {"to": list(cfg.to or []), "cc": list(cfg.cc or []), "subject": cfg.subject or ""}
 
 
+def _move_cc_people(db: Session, actor: User, sd: StageDetail) -> list[User]:
+    """Always copied on a move-to-next-stage email, whatever the client template says: the current stage
+    owner, the person who moved it, and the chapter's assignee (in a direct-move stage the team member moves
+    their own chapter, so both they and the owner see the hand-off)."""
+    owner = stage_service.resolve_stage_owner_by_designation(db, sd.stage_name, project_code=sd.project, client_identifier=sd.client)
+    return [u for u in (owner, actor, _user(db, sd.assignee_name)) if u is not None]
+
+
 def plan_move(db: Session, actor: User, sd: StageDetail) -> MovePlan:
-    nxt = stage_service.next_stage_name(db, sd.workflow, sd.stage_name)
+    nxt = stage_service.next_stage_name(db, sd.workflow, sd.stage_name, project_code=sd.project, chapter=sd.chapters)
     late = 0
     due = stage_service.local_date(sd.planned_end_date)
     if due:
@@ -522,7 +563,10 @@ def plan_move(db: Session, actor: User, sd: StageDetail) -> MovePlan:
     if not nxt:
         pm = _user(db, sd.project_manager_name)
         to = [r for r in [_recipient(pm)] if r]
-        return MovePlan(sd, None, None, to, [], f"[{sd.project}] {sd.chapters} completed", late)
+        cc = [r for r in (_recipient(u) for u in _move_cc_people(db, actor, sd))
+              if r and r["email"] not in {t["email"] for t in to}]
+        cc = [r for i, r in enumerate(cc) if r["email"] not in {x["email"] for x in cc[:i]}]
+        return MovePlan(sd, None, None, to, cc, f"[{sd.project}] {sd.chapters} completed", late)
 
     owner = stage_service.resolve_stage_owner_by_designation(db, nxt, project_code=sd.project, client_identifier=sd.client)
     next_stage_row = db.execute(select(StageMaster).where(StageMaster.stage_name == nxt)).scalars().first()
@@ -540,6 +584,7 @@ def plan_move(db: Session, actor: User, sd: StageDetail) -> MovePlan:
         to = [{"username": None, "name": None, "email": e} for e in tpl["to"]] or to
         cc = [{"username": None, "name": None, "email": e} for e in tpl["cc"]] or cc
         subject = tpl["subject"] or subject
+    cc += [r for r in (_recipient(u) for u in _move_cc_people(db, actor, sd)) if r]
 
     seen: set[str] = set()
     to = [r for r in to if not (r["email"] in seen or seen.add(r["email"]))]
@@ -563,11 +608,77 @@ def move_preview(db: Session, actor: User, task_id: int) -> dict:
         "cc": plan.cc,
         "subject": plan.subject,
         "late_days": plan.late_days,
+        **_corrections_info(db, sd, plan.next_stage),
     }
 
 
+def _corrections_info(db: Session, sd: StageDetail, next_stage: Optional[str]) -> dict:
+    """Next stage is a Corrections stage: the mover must enter the count (default = the stage's estimate)."""
+    from app.services import tat_replan
+    rule = tat_replan.needs_corrections(db, next_stage, sd.project)
+    if not rule:
+        return {"corrections_required": False}
+    info = stage_service.chapter_info(db, sd.project, sd.chapters)
+    saved = (((info.tat_counts if info else None) or {}).get("corrections") or {}).get(next_stage)
+    return {
+        "corrections_required": True,
+        "corrections_estimate": int(rule.get("estimate") or 0) or None,
+        "corrections_per_days": rule.get("per_days"),
+        "corrections_saved": saved,
+    }
+
+
+def replan_preview(db: Session, actor: User, task_id: int, corrections: int, *, current: bool = False) -> dict:
+    """Live re-plan table: this chapter's remaining stages, planned due vs new due.
+    current=False: moving into the next stage (from today). current=True: changing the count of the corrections
+    stage the chapter is in now (from the day it entered the stage)."""
+    from app.services import tat_replan
+    sd = load_task(db, task_id)
+    if not can_move(db, actor, sd):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the person this chapter is with or the stage owner can change it.")
+    if current:
+        stage, start = sd.stage_name, stage_service.local_date(sd.actual_start_date)
+    else:
+        stage = stage_service.next_stage_name(db, sd.workflow, sd.stage_name, project_code=sd.project, chapter=sd.chapters)
+        start = None
+    if not tat_replan.needs_corrections(db, stage, sd.project):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{stage or 'The next stage'} is not a corrections stage.")
+    return tat_replan.replan_preview(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
+                                     from_stage=stage, corrections=tat_replan.validate_count(corrections), start=start)
+
+
+def current_corrections(db: Session, sd: Optional[StageDetail]) -> Optional[dict]:
+    """The chapter is in a Corrections stage: its count (None = still on the estimate) and the estimate."""
+    from app.services import tat_replan
+    if sd is None or custody.effective_custody(sd) == custody.TRANSITIONED:
+        return None
+    rule = tat_replan.needs_corrections(db, sd.stage_name, sd.project)
+    if not rule:
+        return None
+    info = stage_service.chapter_info(db, sd.project, sd.chapters)
+    saved = (((info.tat_counts if info else None) or {}).get("corrections") or {}).get(sd.stage_name)
+    return {"count": saved, "estimate": int(rule.get("estimate") or 0) or None}
+
+
+def change_corrections(db: Session, actor: User, task_id: int, corrections: int) -> dict:
+    """Fix the corrections count of the stage the chapter is in (dates stay; the PM applies it in Adjust Planning)."""
+    from app.services import tat_replan
+    sd = load_task(db, task_id)
+    if not can_move(db, actor, sd):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the person this chapter is with or the stage owner can change it.")
+    if not current_corrections(db, sd):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{sd.stage_name} is not an open corrections stage.")
+    plan = tat_replan.suggest_count(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
+                                    stage_name=sd.stage_name, corrections=tat_replan.validate_count(corrections),
+                                    actor=actor.username, start=stage_service.local_date(sd.actual_start_date))
+    db.commit()
+    return plan
+
+
 def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, expected: Optional[str] = None,
-              background: Optional[BackgroundTasks] = None) -> StageDetail:
+              background: Optional[BackgroundTasks] = None, corrections: Optional[int] = None) -> StageDetail:
     sd = load_task(db, task_id)
     if not can_move(db, actor, sd):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
@@ -581,7 +692,32 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
             raise custody.conflict(sd, "This chapter has already left the stage.", ser(sd))
     else:
         custody.ensure_allowed(sd, "move_next", ser)
+
+    if stage_service.chapter_track(sd.chapters) == "intake":
+        import re
+        from app.domains.projects.models import Project
+        from app.services import ma_intake
+        project = db.query(Project).filter(Project.project_code == sd.project).first()
+        if not project:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+        m = re.match(r"^inputs\s+b(\d+)$", (sd.chapters or "").strip(), re.IGNORECASE)
+        b_no = int(m.group(1)) if m else None
+        ma_intake.complete_inputs_task(db, project, batch_no=b_no, actor_username=actor.username, send_mail=notify)
+        db.refresh(sd)
+        return sd
+
+    from app.services import chapter_hold
+    chapter_hold.ensure_movable(db, sd.project, sd.chapters)   # on hold: 409 (also the final stage)
     plan = plan_move(db, actor, sd)
+
+    from app.services import tat_replan
+    corr_rule = tat_replan.needs_corrections(db, plan.next_stage, sd.project) if plan.next_stage else None
+    if corr_rule:
+        if corrections is None:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=f"Enter the number of corrections for {plan.next_stage}.")
+        corrections = tat_replan.validate_count(corrections)
+    replan = None
 
     if plan.next_stage:
         stage_service.transition_stage(db, project=sd.project, chapters=sd.chapters, from_stage=sd.stage_name,
@@ -589,6 +725,11 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
         info = stage_service.chapter_info(db, sd.project, sd.chapters)
         if info:
             info.stage_name = plan.next_stage
+        if corr_rule:
+            db.flush()
+            # Save the count only — dates change when the PM re-approves (shown as "TAT now" on Planning)
+            replan = tat_replan.suggest_count(db, project=sd.project, chapters=sd.chapters, workflow=sd.workflow,
+                                              stage_name=plan.next_stage, corrections=corrections, actor=actor.username)
     else:
         # Final stage of the workflow: complete it here.
         before = custody.effective_custody(sd)
@@ -619,7 +760,8 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
             + (f" ({_name(actor)}).\n" if direct else f" and was QA-approved by {_name(actor)}.\n")
             + (f"It is now waiting in {plan.next_stage}" + (f", planned due {due_next.isoformat()}" if due_next else "") + ".\n"
                if plan.next_stage else "This was the final stage of the workflow.\n")
-            + (f"\nThe stage finished {plan.late_days} day(s) late; later planned dates were shifted.\n" if plan.late_days else "")
+            + (f"\nThe stage finished {plan.late_days} day(s) late.\n" if plan.late_days else "")
+            + (tat_replan.replan_table_text(replan) if replan else "")
             + "\nRegards,\nS4C Ninja Inkflow\n\nThis is an automated message."
         )
         _send_later(background, [r["email"] for r in plan.to], plan.subject, body, [r["email"] for r in plan.cc])
@@ -646,7 +788,7 @@ def bulk(db: Session, actor: User, *, action: str, task_ids: list[int], assignee
          background: Optional[BackgroundTasks] = None, notes: Optional[str] = None, checklist_confirmed: bool = False,
          item_notes: Optional[dict[int, str]] = None, planned_end_date: Optional[datetime] = None,
          checklist_by_stage: Optional[dict[str, list[dict]]] = None, qa_assignee: Optional[str] = None,
-         email: Optional[dict] = None) -> list[dict]:
+         email: Optional[dict] = None, corrections: Optional[dict[int, int]] = None) -> list[dict]:
     person = stage_service.validate_assignee(db, assignee) if action == "assign" else None
     shared = (notes or "").strip()
     if action == "handback":
@@ -674,15 +816,15 @@ def bulk(db: Session, actor: User, *, action: str, task_ids: list[int], assignee
             elif action == "move_next":
                 allowed, msg = can_move(db, actor, sd), "Only the person this chapter is with or the stage owner can move it."
             else:
-                allowed, msg = access.can_manage_row(db, actor, sd.stage_name, sd.project), f"You don't manage {sd.stage_name}."
+                allowed, msg = access.can_manage_row(db, actor, sd.stage_name, sd.project, sd.client), f"You don't manage {sd.stage_name}."
             if not allowed:
                 results.append({"task_id": task_id, "status": "forbidden", "message": msg})
                 continue
             cur = custody.effective_custody(sd)
             direct = stage_service.is_direct_move(db, sd.stage_name)
-            if direct and action != "move_next":
+            if direct and action not in ("move_next", "assign"):  # no hand back / QA in a single-person stage
                 results.append({"task_id": task_id, "status": "skipped", "item": serialize(db, sd),
-                                "message": f"{sd.stage_name} moves chapters directly — use Move to next stage."})
+                                "message": f"{sd.stage_name} has no QA step — the assigned person moves it to the next stage."})
                 continue
             eligible = OPEN_STATUSES if (direct and action == "move_next") else BULK_ELIGIBLE[action]
             if cur not in eligible:
@@ -714,9 +856,10 @@ def bulk(db: Session, actor: User, *, action: str, task_ids: list[int], assignee
                 reworked.append(sd)
             else:
                 from_stage = sd.stage_name
-                to_stage = stage_service.next_stage_name(db, sd.workflow, sd.stage_name)
+                to_stage = stage_service.next_stage_name(db, sd.workflow, sd.stage_name, project_code=sd.project, chapter=sd.chapters)
                 # An edited group email replaces the per-chapter hand-off mails (sent once after the loop).
-                sd = move_next(db, actor, task_id, notify=notify and email is None, expected=cur, background=background)
+                sd = move_next(db, actor, task_id, notify=notify and email is None, expected=cur, background=background,
+                               corrections=(corrections or {}).get(task_id))
                 moved.append((sd, from_stage, to_stage))
             results.append({"task_id": task_id, "status": "ok", "item": serialize(db, sd)})
         except HTTPException as exc:
@@ -771,11 +914,13 @@ def send_group_move_email(db: Session, actor: User, moved: list[tuple[StageDetai
         subject, body = _format_multi_chapter_email(subject, body, moved[0][0].chapters, rows)
     plain, html = _prepare_transition_email_content(body_template=body, chapter_rows=rows, shipment_notes=notes,
                                                     next_stage=rows[0]["to_stage"] if rows else None)
-    # When someone other than the stage owner moved them (e.g. the employee in a direct-move stage), copy the owner.
+    # Always copy the stage owner, the person who moved them and each chapter's assignee (e.g. the team member
+    # who moved their own chapters in a direct-move stage).
     for sd, _from, _to in moved:
-        owner = stage_service.resolve_stage_owner_by_designation(db, sd.stage_name, project_code=sd.project, client_identifier=sd.client)
-        if owner and owner.email and owner.username != actor.username and owner.email not in to + cc:
-            cc.append(owner.email)
+        for u in _move_cc_people(db, actor, sd):
+            em = (u.email or "").strip()
+            if "@" in em and em.lower() not in {e.lower() for e in to + cc}:
+                cc.append(em)
     _send_later(background, to, subject or f"{len(rows)} chapter(s) moved to the next stage", plain, cc=cc, html=html)
 
 
@@ -806,7 +951,7 @@ def _event_text(ev: dict, names: dict[str, str]) -> str:
 
 def activity(db: Session, actor: User, task_id: int) -> dict:
     sd = load_task(db, task_id)
-    if sd.assignee_name != actor.username and not access.can_manage_row(db, actor, sd.stage_name, sd.project) and not access.is_manager_level(actor):
+    if sd.assignee_name != actor.username and not access.can_manage_row(db, actor, sd.stage_name, sd.project, sd.client) and not access.is_manager_level(actor):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can't view this task's history.")
     history = list(sd.history or [])
     usernames = {u for ev in history for u in (ev.get("by"), ev.get("assignee"), ev.get("previous_assignee")) if u}
@@ -855,6 +1000,10 @@ def schedule(db: Session, actor: User, stage_name: str, date_from: date, date_to
     if not include_completed:
         conds.append(StageDetail.stage_status != "Completed")
     rows = db.query(StageDetail).filter(*conds).order_by(StageDetail.planned_start_date, StageDetail.id).limit(MAX_SCHEDULE_ROWS + 1).all()
+    if not access.sees_whole_workspace(actor):
+        # Same rule as the Workspace board: mapped stages, own projects (PM), own tasks.
+        vis = access.WorkspaceVisibility(db, actor)
+        rows = [r for r in rows if vis.row_visible(r)]
     truncated = len(rows) > MAX_SCHEDULE_ROWS
     rows = rows[:MAX_SCHEDULE_ROWS]
 
@@ -868,12 +1017,12 @@ def schedule(db: Session, actor: User, stage_name: str, date_from: date, date_to
 # ── chapter page: the chapter's task in its current stage ─────────────────────
 
 def _stage_people(db: Session, stage: str) -> list[dict]:
-    """People who may be assigned in a stage (its roles + Admin), lightest open load first."""
+    """People who may be assigned in a stage (its Stage Management roles only), lightest open load first."""
     st = db.execute(select(StageMaster).where(StageMaster.stage_name == stage)).scalars().first()
     norm = lambda v: "".join((v or "").lower().split())  # noqa: E731 (same rule as ensure_role_allowed)
     roles = {norm(r) for r in access.parse_stage_roles(st.roles)} if st else set()
     users = [u for u in db.query(User).filter(User.active_status == True).all()  # noqa: E712
-             if norm(u.role) == "admin" or not roles or norm(u.role) in roles]
+             if not roles or norm(u.role) in roles]
     names = [u.username for u in users]
     open_rows = stage_service.filter_live(db, db.query(StageDetail).filter(
         StageDetail.assignee_name.in_(names or [""]), StageDetail.stage_status != "Completed").all())
@@ -957,7 +1106,7 @@ def chapter_task(db: Session, actor: User, chapter_id: int) -> dict:
     sd = (db.query(StageDetail)
           .filter(StageDetail.project == chapter.project, StageDetail.chapters == chapter.chapters, StageDetail.stage_name == stage)
           .order_by((StageDetail.stage_status == "Completed").asc(), StageDetail.id.desc()).first())
-    can_manage = access.can_manage_row(db, actor, stage, chapter.project)
+    can_manage = access.can_manage_row(db, actor, stage, chapter.project, chapter.client)
     owner = stage_service.resolve_stage_owner_by_designation(db, stage, project_code=chapter.project, client_identifier=chapter.client)
     out.update(can_manage=can_manage, owner_name=_name(owner) if owner else None)
     if not sd:
@@ -965,6 +1114,9 @@ def chapter_task(db: Session, actor: User, chapter_id: int) -> dict:
     out["item"] = serialize(db, sd)
     out["is_assignee"] = sd.assignee_name == actor.username
     out["is_qa"] = bool(sd.qa_assignee) and sd.qa_assignee == actor.username
+    corr = current_corrections(db, sd)
+    if corr:
+        out["corrections"] = {**corr, "can_change": can_move(db, actor, sd)}
 
     if can_manage:
         out["people"] = _stage_people(db, stage)

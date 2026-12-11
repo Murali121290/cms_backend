@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { clientsApi, type Client, type ClientPayload } from '@/api/clients'
+import { fileNamingApi, type FileNamingFormat } from '@/api/fileNaming'
 import { toast } from '@/store/useToastStore'
 import { Toggle } from '@/components/ui/Toggle'
 import { Modal, ConfirmDialog } from '@/components/ui/Modal'
@@ -567,13 +568,25 @@ export function CustomerManagement() {
   const [viewCustomer, setViewCustomer] = useState<Client | null>(null)
   const [confirmItem, setConfirmItem]   = useState<Client | null>(null)
   const [statusLoading, setStatusLoading] = useState<number | null>(null)
+  const [namingFormats, setNamingFormats] = useState<FileNamingFormat[]>([])
 
   useEffect(() => {
     clientsApi.list()
       .then(setClients)
       .catch(() => toast.error('Failed to load customers'))
       .finally(() => setLoading(false))
+    fileNamingApi.list().then(res => setNamingFormats(res.formats)).catch(() => {})
   }, [])
+
+  const namingForDivision = (division?: string | null): FileNamingFormat | undefined => {
+    const key = (division || '').replace(/\s+/g, '').toLowerCase()
+    if (!key) return namingFormats.find(f => f.is_general)
+    return (
+      namingFormats.find(
+        f => !f.is_general && f.client_codes.some(code => code.replace(/\s+/g, '').toLowerCase() === key),
+      ) || namingFormats.find(f => f.is_general)
+    )
+  }
 
   const countryOptions = useMemo(() =>
     [...new Set(clients.map(c => c.country).filter(Boolean) as string[])].sort()
@@ -778,6 +791,22 @@ export function CustomerManagement() {
                           <span className="text-[11px] font-mono bg-background border border-border px-2 py-0.5 rounded">
                             {c.division || '—'}
                           </span>
+                          {(() => {
+                            const fmt = namingForDivision(c.division)
+                            if (!fmt) return null
+                            return (
+                              <div className="mt-1 text-[11px] text-muted">
+                                File naming:{' '}
+                                <button
+                                  type="button"
+                                  onClick={() => navigate(`/settings/file-naming?edit=${fmt.id}`)}
+                                  className="text-primary hover:underline font-medium"
+                                >
+                                  {fmt.name} format ✎
+                                </button>
+                              </div>
+                            )
+                          })()}
                         </td>
                         {/* Contact Type */}
                         <td className="px-4 py-3">

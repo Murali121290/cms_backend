@@ -17,10 +17,66 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 )
 
-// ── Response: on 401 redirect to login ──────────────────────────────────────────
+// ── Response: on 401 try to refresh the session, then retry ─────────────────────
+//
+// The prior behaviour (unconditional ``window.location.replace('/login')``)
+// manifested as "page exits unexpectedly" during long-running flows: the
+// user runs a 100+ second Save, the 1-hour JWT expires mid-flight, the NEXT
+// request (e.g. the GET ``/files/{id}/xhtml`` triggered by Review Findings)
+// returns 401, and the interceptor hard-replaces the page before the editor
+// can render — no error, no Cancel, just gone.
+//
+// Fix: try POST ``/session/refresh`` once on the first 401. If the refresh
+// succeeds the fresh cookie is already on the response and we retry the
+// original request transparently. Only when the refresh itself fails do we
+// fall through to the login redirect. One in-flight refresh is shared by
+// all parallel 401s via a module-level promise so a burst of requests
+// refreshes once, not N times.
+let _refreshInFlight: Promise<boolean> | null = null
+
+async function _tryRefresh(): Promise<boolean> {
+  if (_refreshInFlight) return _refreshInFlight
+  _refreshInFlight = (async () => {
+    try {
+      // Explicit raw axios call — cannot use ``api`` here, we are inside
+      // its own interceptor and recursing would not loop but we want the
+      // refresh call to bypass the retry logic entirely.
+      await axios.post(
+        '/api/v2/session/refresh',
+        {},
+        { withCredentials: true },
+      )
+      return true
+    } catch {
+      return false
+    } finally {
+      _refreshInFlight = null
+    }
+  })()
+  return _refreshInFlight
+}
+
 api.interceptors.response.use(
   (res) => res,
-  (error) => {
+  async (error) => {
+    const original = error.config
+    if (
+      error.response?.status === 401
+      && original
+      && !original._retriedAfterRefresh
+      // The refresh endpoint itself returning 401 must not retry — that
+      // just means the user is really logged out.
+      && !(original.url || '').includes('/session/refresh')
+      // Login / session bootstrap failures must still surface as 401 so
+      // the login screen can render the right error.
+      && !(original.url || '').includes('/session/login')
+    ) {
+      const refreshed = await _tryRefresh()
+      if (refreshed) {
+        original._retriedAfterRefresh = true
+        return api(original)
+      }
+    }
     if (error.response?.status === 401) {
       if (window.location.pathname !== '/login') {
         window.location.replace('/login')

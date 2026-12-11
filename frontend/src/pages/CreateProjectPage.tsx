@@ -1,18 +1,22 @@
 import { pmCandidates } from '@/utils/pmRoles'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Upload, X, FileArchive, FileText, CheckCircle2, AlertTriangle, ExternalLink, Layers, BookOpen, ChevronRight, ChevronDown, ArrowLeft } from 'lucide-react'
+import { Upload, X, FileArchive, FileText, CheckCircle2, AlertTriangle, ExternalLink, Layers, BookOpen, ChevronRight, ChevronDown, ArrowLeft, Sparkles, Calendar } from 'lucide-react'
 import { clientsApi, type Client } from '@/api/clients'
 import { projectsApi, type ProjectCreate, type POExtractionResponse } from '@/api/projects'
 import { uploadsApi } from '@/api/uploads'
 import { usersApi, type User } from '@/api/users'
 import { workflowsApi } from '@/api/workflows'
 import type { WorkflowStage } from '@/api/workflows'
+import { stagesApi, type Stage, PROJECT_PM_OWNER } from '@/api/stages'
+import { fileNamingApi, type FileNamingFormat } from '@/api/fileNaming'
+import { WorkflowTrackConfigurator } from '@/components/projects/WorkflowTrackConfigurator'
 import { toast } from '@/store/useToastStore'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
+import { useRBAC } from '@/hooks/useRBAC'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -87,11 +91,11 @@ function formatExtraValue(value: unknown): string | null {
 
 // ── Validation ────────────────────────────────────────────────────────────────
 
-function validate(f: Partial<ProjectCreate>, isWeeklyMode = false): Record<string, string> {
+function validate(f: Partial<ProjectCreate>, isWeeklyMode = false, maFirst = false): Record<string, string> {
   const e: Record<string, string> = {}
   if (!f.client_id) e.client_id = 'Client is required'
   if (!f.project_code?.trim()) e.project_code = 'Project Code is required'
-  if (!f.workflow_name?.trim()) e.workflow_name = 'Workflow is required'
+  if (!maFirst && !f.workflow_name?.trim()) e.workflow_name = 'Workflow is required'
   if (!isWeeklyMode) {
     if (!f.project_title?.trim()) e.project_title = 'Project Title is required'
     if (!f.xml_standard?.trim()) e.xml_standard = 'XML Standard is required'
@@ -99,6 +103,47 @@ function validate(f: Partial<ProjectCreate>, isWeeklyMode = false): Record<strin
     if (!f.due_date?.trim()) e.due_date = 'Due Date is required'
   }
   return e
+}
+
+function addDaysYmd(days: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() + Math.max(0, days))
+  return d.toISOString().slice(0, 10)
+}
+
+function extractAuthorLast(raw: string): string {
+  const primary = raw.split(/[;&]/)[0]?.split(',')[0]?.trim() ?? ''
+  const clean = primary.replace(/\b(jr|sr|ii|iii|iv|phd|md|rn|dnp|ed\.?)\b\.?/gi, '').trim()
+  const parts = clean.split(/\s+/).filter(Boolean)
+  return parts[parts.length - 1] ?? ''
+}
+
+function renderRulePreview(
+  tpl: string | undefined,
+  caseMode: string | undefined,
+  author: string,
+  isbn: string,
+  code: string,
+): string {
+  if (!tpl) return ''
+  const last = extractAuthorLast(author) || 'Author'
+  const cleanIsbn = isbn.replace(/[^0-9Xx]/g, '') || '9780000000000'
+  const digits = code.replace(/\D/g, '').slice(-6) || '000000'
+  let out = tpl
+    .replace(/\{author_last:first3\}/g, last.slice(0, 3))
+    .replace(/\{author_last:nospace\}/g, last.replace(/\s+/g, ''))
+    .replace(/\{author_last\}/g, last)
+    .replace(/\{isbn:last5\}/g, cleanIsbn.slice(-5))
+    .replace(/\{isbn\}/g, cleanIsbn)
+    .replace(/\{nn:3\}/g, '001')
+    .replace(/\{nn\}/g, '01')
+    .replace(/\{letter\}/g, 'A')
+    .replace(/\{job_no\}/g, digits)
+    .replace(/\{job_id:prefix\}/g, code.replace(/[-_].*$/, '') || digits)
+    .replace(/\{job_id\}/g, code || digits)
+  if (caseMode === 'upper') out = out.toUpperCase()
+  else if (caseMode === 'lower') out = out.toLowerCase()
+  return out
 }
 
 // ── Section Divider ───────────────────────────────────────────────────────────
@@ -433,6 +478,14 @@ export function CreateProjectPage() {
   const [clients, setClients] = useState<Client[]>([])
   const [users, setUsers] = useState<User[]>([])
   const [allWorkflowStages, setAllWorkflowStages] = useState<WorkflowStage[]>([])
+  const [maStage, setMaStage] = useState<Stage | null>(null)
+  const [maFirst, setMaFirst] = useState(false)
+  const [maDue, setMaDue] = useState(() => addDaysYmd(2))
+  // Inputs: "Upload now (ZIP)" or "PM adds later" (no inputs, no workflows; the PM sends to MA from the project).
+  // The Estimation Team always creates "PM adds later".
+  const { isEstimation } = useRBAC()
+  const [inputsLaterChoice, setInputsLaterChoice] = useState(false)
+  const [namingFormats, setNamingFormats] = useState<FileNamingFormat[]>([])
   const [initLoad, setInitLoad] = useState(true)
 
   useEffect(() => {
@@ -448,12 +501,25 @@ export function CreateProjectPage() {
       console.error('Failed to load workflows:', err)
       return []
     })
+    const stagesPromise = stagesApi.list().catch(() => [])
+    const namingPromise = fileNamingApi.list().catch(() => null)
 
-    Promise.all([clientsPromise, usersPromise, workflowsPromise])
-      .then(([c, u, ws]) => {
+    Promise.all([clientsPromise, usersPromise, workflowsPromise, stagesPromise, namingPromise])
+      .then(([c, u, ws, stagesList, namingRes]) => {
         setClients(c)
         setUsers(u)
         setAllWorkflowStages(ws)
+        const activeMa = (stagesList || []).find(
+          s => s.stage_name.toLowerCase() === 'manuscript analysis' && s.active_status !== false,
+        ) ?? null
+        setMaStage(activeMa)
+        if (activeMa) {
+          setMaFirst(true)
+          setMaDue(addDaysYmd(activeMa.sla_level1 ?? 2))
+        }
+        if (namingRes?.formats) {
+          setNamingFormats(namingRes.formats)
+        }
         // Auto-fill client fields once clients are loaded
         if (parsedClientId) {
           const client = c.find(x => x.id === parsedClientId)
@@ -711,11 +777,57 @@ export function CreateProjectPage() {
     }
   }
 
+  const effectiveInputsLater = !isWeeklyMode && (isEstimation || inputsLaterChoice)
+  const effectiveMaFirst = !isWeeklyMode && !effectiveInputsLater && maFirst && Boolean(maStage)
+
+  const matchedNamingFormat = useMemo(() => {
+    if (!namingFormats.length) return null
+    const div = selectedDivisionCode.trim().toLowerCase()
+    if (div) {
+      const hit = namingFormats.find(f =>
+        (f.client_codes || []).some(c => c.trim().toLowerCase() === div),
+      )
+      if (hit) return hit
+    }
+    return namingFormats.find(f => f.is_general) ?? null
+  }, [namingFormats, selectedDivisionCode])
+
+  const maOwnerDisplay = useMemo(() => {
+    if (!maStage) return 'MA Team Lead'
+    const div = selectedDivisionCode.trim()
+    const clientOwners = maStage.client_owners || {}
+    const clientMatch = div
+      ? Object.entries(clientOwners).find(([k]) => k.toLowerCase() === div.toLowerCase())?.[1]
+      : undefined
+    const uname = clientMatch || maStage.owner_username
+    if (!uname) return maStage.owner_designation || 'MA Team Lead'
+    if (uname === PROJECT_PM_OWNER) return form.project_manager || "Project's PM"
+    const u = users.find(x => x.user_name === uname)
+    if (u) {
+      const full = `${u.first_name || ''} ${u.last_name || ''}`.trim()
+      return full ? `${full} (${u.user_name})` : u.user_name
+    }
+    return uname
+  }, [maStage, selectedDivisionCode, form.project_manager, users])
+
+  const liveChapterExample = useMemo(() => {
+    if (!matchedNamingFormat || matchedNamingFormat.rule?.manual) return ''
+    return renderRulePreview(
+      matchedNamingFormat.rule?.chapter,
+      matchedNamingFormat.rule?.case,
+      authorName,
+      form.isbn_no ?? '',
+      form.project_code ?? '',
+    )
+  }, [matchedNamingFormat, authorName, form.isbn_no, form.project_code])
+
   async function handleSubmit() {
-    const primaryWf = msWfName || designWfName || artWfName || ''
+    const primaryWf = effectiveMaFirst ? '' : (msWfName || designWfName || artWfName || '')
     const formWithWf = { ...form, workflow_name: primaryWf }
-    const errs = validate(formWithWf, isWeeklyMode)
-    if (!isWeeklyMode && !zipFile) {
+    const errs = validate(formWithWf, isWeeklyMode, effectiveMaFirst || effectiveInputsLater)
+    if (effectiveInputsLater) {
+      if (!form.project_manager) errs.project_manager = 'Choose the PM to send the project to'
+    } else if (!isWeeklyMode && !zipFile) {
       errs.zip_file = 'ZIP file is required'
     }
     if (Object.keys(errs).length) {
@@ -743,18 +855,26 @@ export function CreateProjectPage() {
       if (form.client_id) formData.append('client_id', String(form.client_id))
       if (form.client_name) formData.append('client_name', form.client_name)
 
-      // Set default workflow_name
-      formData.append('workflow_name', primaryWf)
+      if (effectiveInputsLater) {
+        formData.append('inputs_later', 'true')
+      } else if (effectiveMaFirst) {
+        formData.append('ma_first', 'true')
+        if (maDue) formData.append('ma_due', maDue)
+        if (zipFile) formData.append('zip_file', zipFile)
+      } else {
+        // Set default workflow_name
+        formData.append('workflow_name', primaryWf)
 
-      // Track configurations
-      if (designWfEnabled && designWfName) {
-        formData.append('design_workflow_name', designWfName)
-      }
-      if (msWfEnabled && msWfName) {
-        formData.append('manuscript_workflow_name', msWfName)
-      }
-      if (artWfEnabled && artWfName) {
-        formData.append('art_workflow_name', artWfName)
+        // Track configurations
+        if (designWfEnabled && designWfName) {
+          formData.append('design_workflow_name', designWfName)
+        }
+        if (msWfEnabled && msWfName) {
+          formData.append('manuscript_workflow_name', msWfName)
+        }
+        if (artWfEnabled && artWfName) {
+          formData.append('art_workflow_name', artWfName)
+        }
       }
 
       if (form.division_code) formData.append('division_code', form.division_code)
@@ -793,6 +913,18 @@ export function CreateProjectPage() {
       if (poFile) formData.append('po_file', poFile)
 
       const response = await projectsApi.create(formData)
+
+      if (effectiveInputsLater) {
+        toast.success(`Project "${response.project.title ?? response.project.code}" created — sent to the PM for inputs`)
+        navigate(form.client_id ? `/clients/${form.client_id}/projects/${response.project.id}` : `/projects/${response.project.id}`)
+        return
+      }
+
+      if (effectiveMaFirst || response.next === 'project') {
+        toast.success(`Project "${response.project.title ?? response.project.code}" created — sent to Manuscript Analysis`)
+        navigate(form.client_id ? `/clients/${form.client_id}/projects/${response.project.id}` : `/projects/${response.project.id}`)
+        return
+      }
 
       toast.success(`Project "${response.project.title ?? response.project.code}" created`)
 
@@ -844,7 +976,7 @@ export function CreateProjectPage() {
   }
 
   return (
-    <div className="flex flex-col gap-6 p-6 min-h-full max-w-4xl mx-auto">
+    <div className="flex flex-col gap-6 p-6 min-h-full max-w-6xl mx-auto">
       {/* Header */}
       <div className="flex items-center gap-3">
         <button
@@ -1045,7 +1177,10 @@ export function CreateProjectPage() {
             />
 
             <Select
+              id="project_manager"
               label="Project Manager"
+              required={effectiveInputsLater}
+              error={errors.project_manager}
               value={form.project_manager ?? ''}
               onChange={e => set('project_manager', e.target.value || null)}
               options={pmUsers.map(u => ({ value: u.user_name, label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name }))}
@@ -1103,7 +1238,11 @@ export function CreateProjectPage() {
               value={authorName}
               onChange={e => setAuthorName(e.target.value)}
               placeholder="e.g. Sharon Jensen, DNP, MD, RN"
-              hint="Not a core project field — saved alongside the other extracted PO details"
+              hint={
+                matchedNamingFormat && !matchedNamingFormat.rule?.manual
+                  ? `Used in ${matchedNamingFormat.name} naming rule${liveChapterExample ? ` (e.g. ${liveChapterExample}.docx)` : ''}`
+                  : 'Not a core project field — saved alongside the other extracted PO details'
+              }
             />
 
             {/* Sample Chapter (for CE & Design) */}
@@ -1167,6 +1306,13 @@ export function CreateProjectPage() {
               value={form.isbn_no ?? ''}
               onChange={e => set('isbn_no', e.target.value)}
               error={errors.isbn_no}
+              hint={
+                matchedNamingFormat
+                  ? matchedNamingFormat.rule?.manual
+                    ? `${matchedNamingFormat.name}: filenames are entered manually by MA`
+                    : `${matchedNamingFormat.name} pattern: ${matchedNamingFormat.rule?.chapter || '—'}`
+                  : undefined
+              }
             />
             <Select
               label="Billing Location"
@@ -1222,121 +1368,136 @@ export function CreateProjectPage() {
               </>
             )}
 
-            {/* ── Workflow Track Configurator ─────────── */}
-            <Section title={isWeeklyMode ? 'Workflow Selection' : 'Workflow Track Configurator'} icon={Layers} />
-
-            <div className="col-span-2 space-y-4">
-              <p className="text-xs text-muted">
-                Configure separate workflows and due dates for each file track (Design, Manuscript, Art). Toggle tracks as needed.
-              </p>
-              {!selectedDivisionCode ? (
-                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                  Select a client above to view workflows mapped to that client.
-                </p>
-              ) : workflowNames.length === 0 ? (
-                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                  No workflows are mapped to client division <span className="font-semibold">{selectedDivisionCode}</span>. Map workflows in Settings &rarr; Workflow Management.
-                </p>
-              ) : null}
-
-              {/* Design Track */}
-              {!isWeeklyMode && (
-                <div className={`p-4 rounded-xl border transition-all ${designWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
-                  <div className="flex items-center justify-between mb-3">
-                    <label className="flex items-center gap-2 font-semibold text-sm text-text cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={designWfEnabled}
-                        onChange={() => setDesignWfEnabled(!designWfEnabled)}
-                        className="rounded border-border bg-surface text-primary focus:ring-primary/20"
-                      />
-                      🎨 Design Track Workflow
-                    </label>
-                    {designWfEnabled && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold uppercase">Design</span>
-                    )}
-                  </div>
-
-                  {designWfEnabled && (
-                    <div className="space-y-3">
-                      <Select
-                        label="Design Workflow"
-                        value={designWfName}
-                        onChange={e => setDesignWfName(e.target.value)}
-                        options={workflowNames.map(n => ({ value: n, label: n }))}
-                        placeholder="Select Design Workflow"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Manuscript Track */}
-              <div className={`p-4 rounded-xl border transition-all ${msWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
-                <div className="flex items-center justify-between mb-3">
-                  <label className="flex items-center gap-2 font-semibold text-sm text-text cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={msWfEnabled}
-                      onChange={() => setMsWfEnabled(!msWfEnabled)}
-                      className="rounded border-border bg-surface text-primary focus:ring-primary/20"
-                    />
-                    📚 Manuscript Track Workflow
-                  </label>
-                  {msWfEnabled && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold uppercase">Manuscript</span>
-                  )}
-                </div>
-
-                {msWfEnabled && (
-                  <div className="space-y-3">
-                    <Select
-                      label="Manuscript Workflow"
-                      value={msWfName}
-                      onChange={e => setMsWfName(e.target.value)}
-                      options={workflowNames.map(n => ({ value: n, label: n }))}
-                      placeholder="Select Manuscript Workflow"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Art Track */}
-              {!isWeeklyMode && (
-                <div className={`p-4 rounded-xl border transition-all ${artWfEnabled ? 'bg-accent/10 border-primary/20' : 'bg-surface border-border opacity-70'}`}>
-                  <div className="flex items-center justify-between mb-3">
-                    <label className="flex items-center gap-2 font-semibold text-sm text-text cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={artWfEnabled}
-                        onChange={() => setArtWfEnabled(!artWfEnabled)}
-                        className="rounded border-border bg-surface text-primary focus:ring-primary/20"
-                      />
-                      📐 Art Track Workflow
-                    </label>
-                    {artWfEnabled && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold uppercase">Art</span>
-                    )}
-                  </div>
-
-                  {artWfEnabled && (
-                    <div className="grid grid-cols-2 gap-4">
-                      <Select
-                        label="Art Workflow"
-                        value={artWfName}
-                        onChange={e => setArtWfName(e.target.value)}
-                        options={workflowNames.map(n => ({ value: n, label: n }))}
-                        placeholder="Select Art Workflow"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {errors.workflow_name && <p className="text-xs text-danger">{errors.workflow_name}</p>}
-            </div>
-
+            {/* ── Inputs: upload now or the PM adds them later ─────────── */}
             {!isWeeklyMode && (
+              <>
+                <Section title="Inputs" icon={Upload} />
+                <div className="col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="inputs-choice">
+                  {([
+                    { later: false, title: 'Upload now (ZIP)', desc: 'Upload the inputs and choose the workflows now.' },
+                    { later: true, title: 'PM adds later', desc: 'No inputs or workflows now. The PM sends the manuscript to the MA team (files or a path) and plans after MA.' },
+                  ] as const).map(opt => {
+                    const active = effectiveInputsLater === opt.later
+                    const locked = isEstimation && !opt.later
+                    return (
+                      <label
+                        key={opt.title}
+                        className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${locked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'} ${active ? 'bg-accent/10 border-primary/30' : 'bg-surface border-border'}`}
+                      >
+                        <input
+                          type="radio"
+                          name="inputs_choice"
+                          checked={active}
+                          disabled={locked}
+                          onChange={() => setInputsLaterChoice(opt.later)}
+                          className="mt-0.5"
+                        />
+                        <span className="space-y-0.5">
+                          <span className="block text-sm font-semibold text-text">{opt.title}</span>
+                          <span className="block text-muted">{opt.desc}</span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                  {isEstimation && (
+                    <p className="sm:col-span-2 text-xs text-muted">The Estimation Team creates projects for the PM; the PM adds the inputs.</p>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* ── Manuscript Analysis first ─────────── */}
+            {!isWeeklyMode && !effectiveInputsLater && (
+              <>
+                <Section title="Manuscript Analysis first" icon={Sparkles} />
+                <div className="col-span-2">
+                  {maStage ? (
+                    <div className={`p-4 rounded-xl border transition-all ${maFirst ? 'bg-accent/10 border-primary/30' : 'bg-surface border-border'}`}>
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={maFirst}
+                          onChange={e => {
+                            setMaFirst(e.target.checked)
+                            setErrors(prev => {
+                              const next = { ...prev }
+                              delete next.workflow_name
+                              return next
+                            })
+                          }}
+                          className="mt-0.5 rounded border-border bg-surface text-primary focus:ring-primary/20"
+                        />
+                        <div className="space-y-1">
+                          <div className="text-sm font-semibold text-text">
+                            Send uploaded inputs to Manuscript Analysis first
+                          </div>
+                          <p className="text-xs text-muted">
+                            Files land in <strong>Project Input</strong> (Project launch) instead of File Mapping. Once the <strong>Manuscript Analysis team</strong> analyses, renames and creates chapters, you will choose workflows and plan the schedule.
+                          </p>
+                        </div>
+                      </label>
+
+                      {maFirst && (
+                        <div className="mt-3 pt-3 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                          <div>
+                            <label className="block text-xs font-medium text-muted mb-1 flex items-center gap-1">
+                              <Calendar size={12} /> Manuscript Analysis due date
+                            </label>
+                            <input
+                              type="date"
+                              value={maDue}
+                              onChange={e => setMaDue(e.target.value)}
+                              className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30"
+                            />
+                          </div>
+                          <div className="text-xs text-muted bg-card/70 border border-border rounded-lg px-3 py-2">
+                            <span className="text-muted">Manuscript Analysis task owner:</span>{' '}
+                            <span className="font-semibold text-text">{maOwnerDisplay}</span>
+                            {maStage.sla_level1 != null && (
+                              <span className="ml-1.5 text-[11px] text-muted">({maStage.sla_level1}d SLA)</span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted bg-surface border border-border rounded-lg px-3 py-2">
+                      No active <strong>Manuscript Analysis</strong> stage in Stage Management — project will use direct workflow &amp; File Mapping.
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* ── Workflow Track Configurator ─────────── */}
+            {!effectiveMaFirst && !effectiveInputsLater && (
+              <>
+                <Section title={isWeeklyMode ? 'Workflow Selection' : 'Workflow Track Configurator'} icon={Layers} />
+
+                <div className="col-span-2">
+                  <WorkflowTrackConfigurator
+                    selectedDivisionCode={selectedDivisionCode}
+                    workflowNames={workflowNames}
+                    isWeeklyMode={isWeeklyMode}
+                    designWfEnabled={designWfEnabled}
+                    onDesignEnabledChange={setDesignWfEnabled}
+                    designWfName={designWfName}
+                    onDesignWfNameChange={setDesignWfName}
+                    msWfEnabled={msWfEnabled}
+                    onMsEnabledChange={setMsWfEnabled}
+                    msWfName={msWfName}
+                    onMsWfNameChange={setMsWfName}
+                    artWfEnabled={artWfEnabled}
+                    onArtEnabledChange={setArtWfEnabled}
+                    artWfName={artWfName}
+                    onArtWfNameChange={setArtWfName}
+                    errorMessage={errors.workflow_name}
+                  />
+                </div>
+              </>
+            )}
+
+            {!isWeeklyMode && !effectiveInputsLater && (
               <>
                 {/* ── ZIP Upload ──────────────────────────── */}
                 <Section title="ZIP File Upload" icon={Upload} required />
@@ -1353,7 +1514,7 @@ export function CreateProjectPage() {
           <div className="flex justify-end gap-3 pt-4 border-t border-border">
             <Button variant="outline" onClick={handleCancel} disabled={saving}>Cancel</Button>
             <Button onClick={handleSubmit} disabled={saving}>
-              {saving ? <><Spinner size="sm" /> Saving…</> : 'Save Project'}
+              {saving ? <><Spinner size="sm" /> Saving…</> : effectiveInputsLater ? 'Create project & send to PM' : 'Save Project'}
             </Button>
           </div>
         </div>

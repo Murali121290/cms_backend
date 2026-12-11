@@ -88,7 +88,7 @@ class WordToInDesignEngine:
         project_dir = os.path.abspath(os.path.join(upload_dir or UPLOAD_DIR, project.client_name or "unknown", project.code))
         chapter_dir = os.path.abspath(os.path.join(project_dir, chapter.number))
 
-        from app.services.file_service import resolve_chapter_art_folder, resolve_project_common_art_files
+        from app.services.file_service import pack_chapter_art, resolve_project_common_art_files
         common_art_files = resolve_project_common_art_files(project_dir=project_dir, db=db, project_id=project.id)
 
         try:
@@ -144,22 +144,12 @@ class WordToInDesignEngine:
                         ca_fname = os.path.basename(ca_file)
                         safe_zf_write(ca_file, f"Design/template/Common Art/{ca_fname}")
 
-                # Add Chapter Art files packaged under 'artfile/'
-                art_folder = resolve_chapter_art_folder(
-                    project_dir=project_dir,
-                    chapter_dir=chapter_dir,
-                    chapter_number=chapter.number,
+                # Add Chapter Art files (from the Art folder, the only home for art) under 'artfile/'
+                pack_chapter_art(
+                    zf, project_dir, chapter_dir, chapter.number, db, project.id,
+                    prefix="artfile", include_common_art=False,
+                    written=written_in_zip, logger=logger,
                 )
-
-                if art_folder and os.path.exists(art_folder):
-                    logger.info(f"Packaging art files from folder: {art_folder} into artfile/")
-                    for root, _, files in os.walk(art_folder):
-                        for file in files:
-                            full_file_path = os.path.join(root, file)
-                            rel_path = os.path.relpath(full_file_path, art_folder).replace("\\", "/")
-                            safe_zf_write(full_file_path, f"artfile/{rel_path}")
-                else:
-                    logger.warning(f"Could not locate art folder for chapter {chapter.number} (searched project dir {project_dir})")
 
             # 5. Call InDesign Server using Redis Lock
             if not settings.INDESIGN_SERVER_URL:
@@ -255,42 +245,8 @@ class WordToInDesignEngine:
                             user_id=user_id
                         )
 
-                # Copy art files into indesign_dir/artfile and indesign_dir/Links
-                if art_folder and os.path.exists(art_folder):
-                    for sub_folder_name in ["artfile", "Links"]:
-                        target_art_dir = os.path.join(indesign_dir, sub_folder_name)
-                        os.makedirs(target_art_dir, exist_ok=True)
-                        for root_art, _, art_files in os.walk(art_folder):
-                            for art_file in art_files:
-                                src_art_path = os.path.join(root_art, art_file)
-                                rel_art_path = os.path.relpath(src_art_path, art_folder)
-                                dst_art_path = os.path.join(target_art_dir, rel_art_path)
-                                os.makedirs(os.path.dirname(dst_art_path), exist_ok=True)
-                                shutil.copy2(src_art_path, dst_art_path)
-
-                    # Also ensure chapter_dir/Art has the art files if not already there
-                    ch_art_dir = os.path.join(chapter_dir, "Art")
-                    if os.path.abspath(ch_art_dir) != os.path.abspath(art_folder):
-                        os.makedirs(ch_art_dir, exist_ok=True)
-                        for root_art, _, art_files in os.walk(art_folder):
-                            for art_file in art_files:
-                                src_art_path = os.path.join(root_art, art_file)
-                                rel_art_path = os.path.relpath(src_art_path, art_folder)
-                                dst_art_path = os.path.join(ch_art_dir, rel_art_path)
-                                os.makedirs(os.path.dirname(dst_art_path), exist_ok=True)
-                                shutil.copy2(src_art_path, dst_art_path)
-
-                # Also copy Common Art files into indesign_dir/artfile and indesign_dir/Links
-                if common_art_files:
-                    for sub_folder_name in ["artfile", "Links"]:
-                        target_art_dir = os.path.join(indesign_dir, sub_folder_name)
-                        os.makedirs(target_art_dir, exist_ok=True)
-                        for ca_path in common_art_files:
-                            dst_ca_path = os.path.join(target_art_dir, os.path.basename(ca_path))
-                            try:
-                                shutil.copy2(ca_path, dst_ca_path)
-                            except Exception as ca_ex:
-                                logger.warning(f"Could not copy common art file {ca_path} to {dst_ca_path}: {ca_ex}")
+                # Art stays in the Art folder only (no copies into InDesign/artfile or
+                # InDesign/Links). "Download with links" builds Links/ on the fly.
 
                 # 6b. Process PDF file
                 pdf_in_zip = next((f for f in file_list if f.lower().endswith(".pdf")), None)

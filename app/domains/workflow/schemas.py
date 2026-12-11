@@ -74,10 +74,37 @@ def normalize_checklist(items: Optional[List[ChecklistItem]]) -> Optional[List[C
     return out
 
 
+def _blank_to_none(v: Any) -> Any:
+    if isinstance(v, str):
+        v = v.strip()
+        return v or None
+    return v
+
+
+def _clean_client_owners(v: Any) -> Any:
+    """{client_code: username}: None -> {}, keys/values trimmed, entries with an empty key or value dropped.
+    Whether the usernames / client codes exist is checked by the stage API (422)."""
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        return v
+    out: dict[str, str] = {}
+    for k, val in v.items():
+        key = str(k).strip() if k is not None else ""
+        name = str(val).strip() if val is not None else ""
+        if key and name:
+            out[key] = name
+    return out
+
+
 class StageMasterBase(BaseModel):
     stage_name: str
     description: Optional[str] = None
     owner_designation: Optional[str] = None
+    # Named stage owner (username) or "__project_pm__" (the project's PM); receives every stage email
+    owner_username: Optional[str] = None
+    # Stage owner per client {client_code: username}; overrides owner_username for that client's projects
+    client_owners: Dict[str, str] = {}
     group_email: Optional[str] = None
     sla_level1: Optional[int] = None
     sla_level2: Optional[int] = None
@@ -85,6 +112,10 @@ class StageMasterBase(BaseModel):
     pages_level1: Optional[int] = None
     pages_level2: Optional[int] = None
     pages_level3: Optional[int] = None
+    # TAT rule (app.services.tat); None = derived from sla_level*/pages_level*
+    tat_rule: Optional[Dict[str, Any]] = None
+    # TAT per client {client_code: tat_rule}
+    client_tat: Dict[str, Dict[str, Any]] = {}
     roles: List[str] = []
     processing_actions: List[str] = []
     # Hand-back checklist for this stage; empty = the generic list (stage_service.GENERIC_HANDBACK_CHECKLIST)
@@ -92,6 +123,21 @@ class StageMasterBase(BaseModel):
     # Single-person stage: no assign / hand back / QA, the stage owner just moves chapters to the next stage
     direct_move: bool = False
     active_status: bool = True
+
+    @field_validator("owner_username", mode="before")
+    @classmethod
+    def _owner_username(cls, v: Any) -> Any:
+        return _blank_to_none(v)
+
+    @field_validator("client_owners", mode="before")
+    @classmethod
+    def _client_owners(cls, v: Any) -> Any:
+        return _clean_client_owners(v)
+
+    @field_validator("client_tat", mode="before")
+    @classmethod
+    def _client_tat(cls, v: Any) -> Any:
+        return v or {}
 
     @field_validator("handback_checklist", mode="before")
     @classmethod
@@ -112,6 +158,8 @@ class StageMasterUpdate(BaseModel):
     stage_name: Optional[str] = None
     description: Optional[str] = None
     owner_designation: Optional[str] = None
+    owner_username: Optional[str] = None
+    client_owners: Optional[Dict[str, str]] = None
     group_email: Optional[str] = None
     sla_level1: Optional[int] = None
     sla_level2: Optional[int] = None
@@ -119,11 +167,23 @@ class StageMasterUpdate(BaseModel):
     pages_level1: Optional[int] = None
     pages_level2: Optional[int] = None
     pages_level3: Optional[int] = None
+    tat_rule: Optional[Dict[str, Any]] = None
+    client_tat: Optional[Dict[str, Dict[str, Any]]] = None
     roles: Optional[List[str]] = None
     processing_actions: Optional[List[str]] = None
     handback_checklist: Optional[List[ChecklistItem]] = None
     direct_move: Optional[bool] = None
     active_status: Optional[bool] = None
+
+    @field_validator("owner_username", mode="before")
+    @classmethod
+    def _owner_username(cls, v: Any) -> Any:
+        return _blank_to_none(v)
+
+    @field_validator("client_owners", mode="before")
+    @classmethod
+    def _client_owners(cls, v: Any) -> Any:
+        return _clean_client_owners(v)
 
     @field_validator("handback_checklist")
     @classmethod
@@ -240,6 +300,10 @@ class StageDetailResponse(StageDetailBase):
     total_time_taken: Optional[float] = None
     created_at: datetime
     updated_at: datetime
+    # Link ids for report rows (set by GET /stage-details; None elsewhere). chapter_id = ChapterInfo.id.
+    project_id: Optional[int] = None
+    client_id: Optional[int] = None
+    chapter_id: Optional[int] = None
 
     model_config = {"from_attributes": True}
 
@@ -424,6 +488,11 @@ class ChapterInfoResponse(ChapterInfoBase):
     created_at: datetime
     updated_at: datetime
     art_count: Optional[int] = None
+    # Counts the stage TATs need {proof_pages, counts: {key: n}, corrections: {stage: n}}
+    tat_counts: Optional[Dict[str, Any]] = None
+    # Share path + note the PM gave the MA team (Inputs batch only)
+    input_path: Optional[str] = None
+    input_note: Optional[str] = None
     xml_status: Optional[str] = None
     indesign_status: Optional[str] = None
     final_delivery_status: Optional[str] = None

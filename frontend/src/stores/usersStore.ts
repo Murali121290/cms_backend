@@ -9,6 +9,8 @@ interface UsersStore {
   error: string | null;
   fetchUsers: () => Promise<void>;
   getUserDisplayNameByUsername: (username: string | null | undefined) => string;
+  /** First name for a login (e.g. "2149" → "Murali"); the login itself when unknown or no first name. */
+  firstNameOf: (username: string | null | undefined) => string;
 }
 
 export const useUsersStore = create<UsersStore>((set, get) => ({
@@ -44,5 +46,20 @@ export const useUsersStore = create<UsersStore>((set, get) => ({
       return getUserDisplayName(user);
     }
     return username;
-  }
+  },
+  firstNameOf: (username) => {
+    if (!username) return '';
+    if (get().users.length === 0 && !get().loading) {
+      get().fetchUsers();
+    }
+    const key = String(username).trim();
+    const user = get().usersByUsername[key] || get().usersByUsername[key.toLowerCase()];
+    return (user?.first_name || '').trim() || key;
+  },
 }));
+
+/** Hook: re-renders once the user list has loaded, so logins turn into first names. */
+export function useFirstName(): (username: string | null | undefined) => string {
+  useUsersStore(s => s.usersByUsername);
+  return useUsersStore(s => s.firstNameOf);
+}

@@ -6,7 +6,8 @@
  * Route: …/chapters/:chapterId/view/:subfolder/:filename
  */
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { Link, useParams, useNavigate } from 'react-router-dom'
+import { uiPaths } from '@/utils/appPaths'
 import { ArrowLeft, FileText, Save, Loader2, Download, Maximize2, Minimize2 } from 'lucide-react'
 import { DocxViewer } from '@/components/DocxViewer'
 import { SourceEditor, SourceEditorRef, formatXmlString } from '@/components/epub_validator/SourceEditor'
@@ -242,7 +243,8 @@ function EpubViewer({ src }: EpubViewerProps) {
 }
 
 export function ChapterEditorPage() {
-  const { projectId, chapterId, subfolder, filename } = useParams<{
+  const { clientId, projectId, chapterId, subfolder, filename } = useParams<{
+    clientId?:  string
     projectId:  string
     chapterId:  string
     subfolder:  string
@@ -1156,6 +1158,18 @@ export function ChapterEditorPage() {
 
         {/* File name */}
         <div className="flex items-center gap-2 flex-1 min-w-0">
+          {projectId && chapterId && chapter && (
+            <>
+              <Link
+                to={uiPaths.clientChapter(clientId, projectId, chapterId)}
+                className="text-xs text-gray-500 truncate max-w-[160px] hover:underline flex-shrink-0"
+                title={chapter.chapter_title ? `${chapter.chapters} — ${chapter.chapter_title}` : chapter.chapters}
+              >
+                {chapter.chapters}
+              </Link>
+              <span className="text-gray-300 text-xs flex-shrink-0">›</span>
+            </>
+          )}
           <FileText size={14} className="text-gray-400 flex-shrink-0"/>
           <span className="text-sm font-semibold text-gray-900 truncate">{decodedFilename}</span>
           <span className="text-[10px] text-gray-400">{decodedSubfolder}</span>

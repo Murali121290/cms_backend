@@ -70,13 +70,21 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
         # Each chapter has its own references section page(s)
         for _, p_idx in all_ref_entries:
             ref_pages_set.add(p_idx)
-        # Also check page following ref_start if it continues references
-        for p_idx in list(ref_pages_set):
-            if p_idx + 1 < len(doc) and p_idx + 1 not in [cr[1] for cr in chapter_page_ranges]:
-                next_p = doc[p_idx + 1]
-                t_sample = next_p.get_text()[:300]
-                if re.search(r'^\s*(?:\[\d+\]|\d+[\.\)])', t_sample, re.MULTILINE):
-                    ref_pages_set.add(p_idx + 1)
+        # Expand to all consecutive continuation pages of each References/Notes section
+        chapter_starts = {cr[1] for cr in chapter_page_ranges}
+        non_ref_toc_starts = {
+            p_1 - 1 for _lvl, title, p_1 in toc
+            if not re.search(r'^(?:Notes?|Endnotes?|References?)\b', title.strip(), re.IGNORECASE)
+        }
+        queue = sorted(ref_pages_set)
+        while queue:
+            cur_p = queue.pop(0)
+            nxt = cur_p + 1
+            if nxt < len(doc) and nxt not in ref_pages_set and nxt not in chapter_starts and nxt not in non_ref_toc_starts:
+                t_sample = doc[nxt].get_text()[:1500]
+                if re.search(r'^\s*(?:\[\d{1,4}\]|\(\d{1,4}\)|\d{1,4}[\.\)])(?:\s|$)', t_sample, re.MULTILINE):
+                    ref_pages_set.add(nxt)
+                    queue.append(nxt)
         body_pages = [p for p in range(len(doc)) if p not in ref_pages_set]
         ref_pages = sorted(ref_pages_set)
     else:
@@ -130,21 +138,40 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
         chapter_num = _page_to_chapter(page_idx, chapter_page_ranges)
         ref_y_limit = ref_section_start_y.get(page_idx)
 
+        fig_rects = [fitz.Rect(img["bbox"]) for img in page.get_image_info(xrefs=False) if img.get("bbox")]
+        try:
+            for d in page.get_drawings():
+                dr = fitz.Rect(d["rect"])
+                if dr.width > 40 and dr.height > 40:
+                    fig_rects.append(dr)
+        except Exception:
+            pass
+
         page_blocks = page.get_text("dict")["blocks"]
         for block in page_blocks:
             if block["type"] != 0:
                 continue
             for line in block.get("lines", []):
+                dir_vec = line.get("dir", (1.0, 0.0))
+                if dir_vec[0] < 0.9 or abs(dir_vec[1]) > 0.1:
+                    continue
                 if ref_y_limit is not None and line.get("bbox", [0, 0, 0, 0])[1] >= ref_y_limit:
                     continue
+                line_normal_y0s = [s["bbox"][1] for s in line.get("spans", []) if s.get("size", 10.0) >= 8.0 and s.get("text", "").strip()]
+                line_top_y0 = min(line_normal_y0s) if line_normal_y0s else None
                 # (a) Check superscript spans (single digit or comma/hyphen separated like "1,2", "3-5")
                 for span in line.get("spans", []):
                     flags = span.get("flags", 0)
                     text = span.get("text", "").strip()
-                    is_superscript = bool(flags & 1) or (span.get("size", 10.0) < 7.0 and re.match(r'^\d+(?:[,\-–]\d+)*$', text))
+                    is_superscript = bool(flags & 1) or (span.get("size", 10.0) < 7.0 and re.match(r'^\d+(?:[,\-–;]\s*\d+)*[,\-–;]?$', text))
 
-                    if is_superscript and re.match(r'^\d+(?:[,\-–;]\d+)*$', text):
+                    if is_superscript and re.match(r'^\d+(?:[,\-–;]\s*\d+)*[,\-–;]?$', text):
                         r = fitz.Rect(span["bbox"])
+                        # Skip numbers inside images/vector figures or subscripts (e.g. S_10, S_11)
+                        if any((r & fr).get_area() > 0 for fr in fig_rects):
+                            continue
+                        if line_top_y0 is not None and not (flags & 1) and r.y0 > line_top_y0 + 2.0:
+                            continue
                         span_len = max(1, len(text))
                         for num_m in re.finditer(r'\d+', text):
                             note_num = int(num_m.group(0))
@@ -251,13 +278,29 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                         if sep == "-" and item_idx + 1 < len(parsed_items):
                             next_val, next_r_box, _ = parsed_items[item_idx + 1]
                             if 0 < next_val - val <= 15:
-                                # Expand full range so all numbers [val .. next_val] get mapped to the citation box
-                                next_r_click = fitz.Rect(next_r_box.x0 - 1.5, next_r_box.y0 - 1.5, next_r_box.x1 + 1.5, next_r_box.y1 + 1.5)
-                                full_range_box = r_click | next_r_click
+                                # Assign non-overlapping boxes: start digit -> val, dash gap -> intermediate(s), end digit -> next_val
+                                start_box = fitz.Rect(r_box.x0 - 1.5, r_box.y0 - 1.5, r_box.x1 + 0.3, r_box.y1 + 1.5)
+                                next_r_click = fitz.Rect(next_r_box.x0 - 0.3, next_r_box.y0 - 1.5, next_r_box.x1 + 1.5, next_r_box.y1 + 1.5)
+                                mid_count = max(0, next_val - val - 1)
+                                gap_x0 = r_box.x1 + 0.3
+                                gap_x1 = next_r_box.x0 - 0.3
                                 for r_num in range(val, next_val + 1):
                                     key = (chapter_num, r_num)
-                                    # First note links to its own click box, last to next_r_click, intermediate share full_range_box
-                                    c_box = r_click if r_num == val else (next_r_click if r_num == next_val else full_range_box)
+                                    if r_num == val:
+                                        c_box = start_box
+                                    elif r_num == next_val:
+                                        c_box = next_r_click
+                                    elif mid_count > 0 and gap_x1 > gap_x0:
+                                        m_i = r_num - val - 1
+                                        slice_w = (gap_x1 - gap_x0) / mid_count
+                                        c_box = fitz.Rect(
+                                            gap_x0 + m_i * slice_w,
+                                            min(start_box.y0, next_r_click.y0),
+                                            gap_x0 + (m_i + 1) * slice_w,
+                                            max(start_box.y1, next_r_click.y1),
+                                        )
+                                    else:
+                                        c_box = start_box | next_r_click
                                     note_references[key].append({
                                         "page_idx": page_idx,
                                         "page": page_idx + 1,
@@ -299,7 +342,7 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                 if ref_y_start is not None and ly < ref_y_start:
                     continue
                 lt = "".join(s.get("text", "") for s in l.get("spans", [])).strip()
-                if re.match(r'^(?:\[\d{1,4}\]|\d{1,4}[\.\)\:\-]?)(\t|\s+|$)', lt) and l.get("spans"):
+                if re.match(r'^(?:\[\d{1,4}\]|\(\d{1,4}\)|\d{1,4}[\.\)\:\-]?)(\t|\s+|$)', lt) and l.get("spans"):
                     raw_x0_counts[round(l["spans"][0]["bbox"][0], 1)] += 1
 
     primary_note_margins = [m for m, cnt in raw_x0_counts.items() if cnt >= 5]
@@ -377,10 +420,10 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                     curr_chapter_num = 99
                     continue
 
-                # Match numbered note definitions: "[1]", "1.", "1.\t", "1) ", "10.\t Marvin..."
-                defn_match = re.match(r'^(?:\[(\d{1,4})\]|(\d{1,4})[\.\)\:\-]?)(\t|\s+|$)', line_text)
+                # Match numbered note definitions: "[1]", "(1)", "1.", "1.\t", "1) ", "10.\t Marvin..."
+                defn_match = re.match(r'^(?:\[(\d{1,4})\]|\((\d{1,4})\)|(\d{1,4})[\.\)\:\-]?)(\t|\s+|$)', line_text)
                 if defn_match and line.get("spans"):
-                    note_num = int(defn_match.group(1) or defn_match.group(2))
+                    note_num = int(defn_match.group(1) or defn_match.group(2) or defn_match.group(3))
                     if note_num >= 1900:  # Skip years that wrap to line start
                         continue
 
@@ -389,8 +432,8 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                     x0 = span["bbox"][0]
                     x0_round = round(x0, 1)
                     if primary_note_margins:
-                        # Allow up to 12pt left shift for right-aligned 2-digit/3-digit note numbers (e.g. '10.', '100.')
-                        is_valid_margin = any(-12.0 <= (x0_round - pm) <= 3.0 for pm in primary_note_margins)
+                        # Allow -12pt left shift (2/3-digit numbers) and +8pt right shift (right-aligned narrow single-digit e.g. '[1]')
+                        is_valid_margin = any(-12.0 <= (x0_round - pm) <= 8.0 for pm in primary_note_margins)
                     else:
                         is_valid_margin = (x0 < 160) or (220 < x0 < 380)
 
@@ -562,7 +605,20 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
 
     # If numeric endnotes found genuine definitions (e.g. at least 5 or > 20% matched), it is a numeric book!
     # Otherwise, check for Author-Year (APA/Harvard) citations.
-    if valid_defs_count >= 5 or (len(note_entries) > 0 and valid_defs_count / len(note_entries) > 0.2):
+    try:
+        with fitz.open(pdf_path) as _lbl_doc:
+            for item in note_entries:
+                rp = item.get("reference_page")
+                dp = item.get("definition_page")
+                if rp and 1 <= rp <= len(_lbl_doc):
+                    item["reference_label"] = _lbl_doc[rp - 1].get_label() or str(rp)
+                if dp and 1 <= dp <= len(_lbl_doc):
+                    item["definition_label"] = _lbl_doc[dp - 1].get_label() or str(dp)
+    except Exception:
+        pass
+
+    matched_cites_count = sum(1 for n in note_entries if n.get("reference_page") is not None and n.get("definition_page") is not None)
+    if matched_cites_count >= 5 or (len(note_entries) > 0 and matched_cites_count / len(note_entries) > 0.2):
         return {
             "total_notes": len(note_entries),
             "linked": linked_count,
@@ -575,7 +631,7 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
     try:
         from .reference_citation_service import find_reference_citations_in_pdf
         cite_res = find_reference_citations_in_pdf(pdf_path, analyze_only)
-        if cite_res.get("matched", 0) > valid_defs_count:
+        if cite_res.get("matched", 0) > matched_cites_count:
             normalized_details = []
             for d in cite_res.get("details", []):
                 normalized_details.append({
@@ -742,7 +798,7 @@ def _get_chapter_ranges_from_toc(doc) -> list:
             lvl, title, page_1based = item
             p_idx = page_1based - 1
             t = title.strip()
-            m_num = re.search(r'\b(?:Chapter|CHAPTER)\s+(\d+)\b', t, re.IGNORECASE) or re.search(r'^(\d+)\s+[\w\W]', t)
+            m_num = re.search(r'\b(?:Chapter|CHAPTER)\s+(\d+)\b', t, re.IGNORECASE) or (re.search(r'^(\d+)\.?\s+[\w\W]', t) if lvl == 1 else None)
             if m_num and (lvl == 1 or m_num.group(1)):
                 chap_num = int(m_num.group(1))
                 sections.append((chap_num, p_idx))

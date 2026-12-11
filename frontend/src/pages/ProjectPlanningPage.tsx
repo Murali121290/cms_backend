@@ -1,10 +1,15 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { useParams, useNavigate, useLocation } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, Layers, Calendar, Flag, AlertTriangle, Edit3, X, History, Sliders } from 'lucide-react'
+import { batchLabel } from '@/utils/batchLabel'
+import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, CheckCircle2, Layers, Calendar, Flag, AlertTriangle, Edit3, X, History, Sliders, Lock, ChevronDown, ChevronRight } from 'lucide-react'
 import { projectsApi } from '@/api/projects'
+import apiClient from '@/api/client'
 import type { Project } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
-import type { Chapter } from '@/api/chapters'
+import type { Chapter, ProjectHolds } from '@/api/chapters'
+import { HoldChip, ProjectHoldBanner, apiError, fmtDay, todayIso } from '@/components/hold/HoldDialogs'
+import { inputsApi, type MaInputsPayload } from '@/api/inputs'
+import { WorkflowTrackConfigurator, type TrackKey } from '@/components/projects/WorkflowTrackConfigurator'
 import { workflowsApi } from '@/api/workflows'
 import type { WorkflowStage } from '@/api/workflows'
 import { stagesApi } from '@/api/stages'
@@ -13,10 +18,13 @@ import { toast } from '@/store/useToastStore'
 import { FullPageSpinner, Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/Button'
 import { stageDetailsApi, type StageHistoryEntry, type PlanningEmailPreview } from '@/api/stageDetails'
+import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUsersStore } from '@/stores/usersStore'
 import { formatDateTime } from '@/utils/dateUtils'
+import { projectIntake } from '@/utils/intake'
+import { ART_PLANNED_KEY, WEEK_DAYS, dailyPageNorm, effectiveRule, levelIndex, stageDays, tatSummary, weekCount, weekTolerance, type TatChapter, type TatKind, type TatRule } from '@/utils/tat'
 
 function getUserFullName(u?: { first_name?: string | null; last_name?: string | null; username?: string } | null): string | null {
   if (!u) return null
@@ -37,6 +45,11 @@ function getUserFullName(u?: { first_name?: string | null; last_name?: string | 
 // (see create_project_with_initial_files), not real manuscript chapters — they shouldn't
 // take up rows in the per-chapter planning/scheduling grid.
 const VIRTUAL_CHAPTER_NAMES = new Set(['Design', 'CE support'])
+
+function isInputsChapterName(name: string | null | undefined): boolean {
+  const low = (name || '').trim().toLowerCase()
+  return low === 'inputs' || /^inputs\s+b\d+$/i.test(low)
+}
 
 function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
   const byName = new Map(stages.map(s => [s.stage_name, s]))
@@ -77,16 +90,38 @@ function sortChapters(a: { chapters: string }, b: { chapters: string }) {
   return orderA.str.localeCompare(orderB.str)
 }
 
-function pickSla(stage: Stage, composition: string | null): number | null {
-  if (composition === 'Low') return stage.sla_level1
-  if (composition === 'High') return stage.sla_level3
-  return stage.sla_level2
+/** Stage TAT for this project's client (client override → stage rule → legacy SLA/pages fields). */
+function stageRule(stage: Stage, clientCode?: string | null): TatRule | null {
+  return effectiveRule(stage, clientCode)
 }
 
-function pickPages(stage: Stage, composition: string | null): number | null {
-  if (composition === 'Low') return stage.pages_level1 ?? null
-  if (composition === 'High') return stage.pages_level3 ?? null
-  return stage.pages_level2 ?? null
+/** Base days for the level (days, or the default days of a page/count stage, or the corrections estimate). */
+function pickSla(stage: Stage, composition: string | null, clientCode?: string | null): number | null {
+  return stageDays(stageRule(stage, clientCode), levelIndex(composition), {}).days
+}
+
+/** Pages per working day used for pooling (pages/week → rate ÷ 5). */
+function pickPages(stage: Stage, composition: string | null, clientCode?: string | null): number | null {
+  return dailyPageNorm(stageRule(stage, clientCode), levelIndex(composition))
+}
+
+/** What a chapter brings to the TAT formula. */
+function chapterTatInput(ch: Chapter, stageName: string): TatChapter {
+  const tc = ch.tat_counts ?? {}
+  const pages = ch.manuscript_pages != null ? ch.manuscript_pages : (ch.word_count ? Math.ceil(ch.word_count / 250) : null)
+  return {
+    pages,
+    proof_pages: tc.proof_pages ?? null,
+    // Art files found (0 = none uploaded yet, not "zero art": then the PM's planned art count is used)
+    counts: { conversions: ch.art_count ? ch.art_count : null, ...(tc.counts ?? {}) },
+    corrections: tc.corrections?.[stageName] ?? null,
+  }
+}
+
+/** Stage TAT for the planner: rule per stage + the project's level. */
+interface PlanTat {
+  rules: Map<string, TatRule | null>
+  level: number
 }
 
 interface StageSchedule {
@@ -95,6 +130,32 @@ interface StageSchedule {
   due: Date
   slaDays: number | null
   pageNorm?: number | null
+  /** How the days were worked out (tooltip), e.g. "78 pp ÷ 150/week × 5 = 3 d". */
+  how?: string
+  /** Corrections stage planned on the estimate (real count not entered yet). */
+  estimated?: boolean
+  tatKind?: TatKind
+  /** Header text for TAT types the old "(N pgs)" label can't show, e.g. "150 pgs/week". */
+  tatText?: string
+  /** Weekly page stages: the chapter's weekly group (n, total pages, weekly rate, weeks). */
+  week?: { n: number; pages: number; rate: number; weeks: number }
+  /** Saved days differ from what the TAT gives now (e.g. corrections entered): the suggested days. */
+  tatNow?: { days: number; how?: string }
+}
+
+/** Amber "TAT now Nd" suggestion; in Adjust Planning a click puts the value in the cell. */
+function TatNowChip({ tatNow, onUse }: { tatNow: { days: number; how?: string }; onUse?: () => void }) {
+  const title = `${tatNow.how ? tatNow.how + ' — ' : ''}${onUse ? 'click to use it' : 'use Adjust Planning to apply it'}`
+  return onUse ? (
+    <button type="button" onClick={onUse} title={title}
+      className="ml-1 text-[9px] font-bold px-1.5 rounded-full border border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100">
+      TAT now {tatNow.days}d
+    </button>
+  ) : (
+    <span title={title} className="ml-1 text-[9px] font-bold px-1.5 rounded-full border border-amber-300 bg-amber-50 text-amber-700">
+      TAT now {tatNow.days}d
+    </span>
+  )
 }
 
 function validDate(s: string | null | undefined): Date {
@@ -275,14 +336,19 @@ function buildBaseSchedule(
   composition: string | null,
   projectCreatedAt: string,
   calendarData?: CalendarData,
+  clientCode?: string | null,
 ): StageSchedule[] {
   const result: StageSchedule[] = []
   const initialDate = validDate(projectCreatedAt)
   let cursor = ensureWorkingDay(initialDate, calendarData)
   for (const ws of orderedStages) {
     const master = masterMap.get(ws.stage_name)
-    const slaDays = master ? pickSla(master, composition) : null
-    const pageNorm = master ? pickPages(master, composition) : null
+    const slaDays = master ? pickSla(master, composition, clientCode) : null
+    const pageNorm = master ? pickPages(master, composition, clientCode) : null
+    const rule = master ? stageRule(master, clientCode) : null
+    const tatKind = rule?.kind
+    const tatText = rule && (master?.tat_rule || rule.kind !== 'days') && rule.kind !== 'days' && !(rule.kind === 'pages_per_day' && !rule.extra_days && rule.basis !== 'proof_pages')
+      ? tatSummary(rule, levelIndex(composition)) : undefined
     const start = new Date(cursor)
     let due: Date
     if (slaDays && slaDays > 0) {
@@ -290,14 +356,14 @@ function buildBaseSchedule(
     } else {
       due = new Date(start)
     }
-    result.push({ stageName: ws.stage_name, start, due, slaDays, pageNorm })
+    result.push({ stageName: ws.stage_name, start, due, slaDays, pageNorm, tatKind, tatText, estimated: rule?.kind === 'corrections' })
     // Next stage starts the next working day after this one is due
     cursor = getNextWorkingDay(due, calendarData)
   }
   return result
 }
 
-function buildTrackSchedules(
+export function buildTrackSchedules(
   trackChapters: Chapter[],
   orderedStages: WorkflowStage[],
   baseSlaMap: Map<string, number | null>,
@@ -312,6 +378,10 @@ function buildTrackSchedules(
   plannedChapterNumbers?: Set<string>,
   cellStarts?: Record<number, Record<string, string>>,
   calendarData?: CalendarData,
+  tat?: PlanTat,
+  /** "chapters||stage" → the stage's real start (rows that have started). In Adjust Planning the stage a chapter
+   *  is in keeps its real start; later stages follow on from it. */
+  actualStarts?: Record<string, Date>,
 ): Map<number, StageSchedule[]> {
   const result = new Map<number, StageSchedule[]>()
   if (trackChapters.length === 0 || orderedStages.length === 0) return result
@@ -329,9 +399,19 @@ function buildTrackSchedules(
   // Also maintain chapter's previous stage due date: chapterId -> due date of previous stage
   const chapterPrevStageDue = new Map<number, Date>()
 
+  // Weekly page stages: the open group per "planned|unplanned + stage"
+  const weekState = new Map<string, {
+    n: number; start: Date; due: Date; pages: number; open: boolean
+    members: { chId: number; entry: StageSchedule }[]
+  }>()
+
   for (let stageIdx = 0; stageIdx < orderedStages.length; stageIdx++) {
     const ws = orderedStages[stageIdx]
     const pageNorm = pageNormMap ? pageNormMap.get(ws.stage_name) : null
+    const rule = tat?.rules.get(ws.stage_name) ?? null
+    const extraDays = rule?.extra_days ?? 0
+    // Corrections / counts stages: days per chapter from its own count (no page pooling)
+    const perChapterKind = rule?.kind === 'corrections' || rule?.kind === 'counts_per_day'
 
     for (const ch of sorted) {
       const isUnplanned = alreadyApproved && plannedChapterNumbers && !plannedChapterNumbers.has(ch.chapters)
@@ -347,21 +427,27 @@ function buildTrackSchedules(
 
       const chOverrides = cellSlas[ch.id] ?? {}
       const chStartOverrides = cellStarts?.[ch.id] ?? {}
-      const chPages = ch.manuscript_pages != null
-        ? ch.manuscript_pages
-        : (ch.word_count ? Math.ceil(ch.word_count / 250) : null)
+      const tatIn = chapterTatInput(ch, ws.stage_name)
+      const tatRes = rule ? stageDays(rule, tat!.level, tatIn) : null
+      const chPages = rule?.basis === 'proof_pages' && tatIn.proof_pages
+        ? tatIn.proof_pages
+        : (ch.manuscript_pages != null
+          ? ch.manuscript_pages
+          : (ch.word_count ? Math.ceil(ch.word_count / 250) : null))
 
       // Chapter-level standalone page SLA
       const pageBasedSla = (pageNorm && chPages != null && chPages > 0)
-        ? Math.max(1, Math.ceil(chPages / pageNorm))
+        ? Math.max(1, Math.ceil(chPages / pageNorm)) + extraDays
         : null
+      const chapterSla = perChapterKind ? (tatRes?.days ?? null) : null
 
       const slaDays = ws.stage_name in chOverrides
         ? chOverrides[ws.stage_name]
-        : (pageBasedSla ?? baseSlaMap.get(ws.stage_name) ?? null)
+        : (chapterSla ?? pageBasedSla ?? baseSlaMap.get(ws.stage_name) ?? null)
 
       let start: Date
       let due: Date
+      let weekMember: StageSchedule['week'] | null = null
 
       if (isCompleted && dbDates && dbDates[dbKey]) {
         start = new Date(dbDates[dbKey].start)
@@ -374,6 +460,10 @@ function buildTrackSchedules(
         // For Stage > 0, starts the next working day after this chapter's preceding stage is due.
         if (chStartOverrides[ws.stage_name]) {
           start = new Date(chStartOverrides[ws.stage_name] + 'T00:00:00')
+        } else if (isAdjusting && actualStarts?.[dbKey]) {
+          // Adjust Planning: the in-progress stage keeps its real start date
+          const a = actualStarts[dbKey]
+          start = new Date(a.getFullYear(), a.getMonth(), a.getDate())
         } else if (stageIdx === 0) {
           start = ensureWorkingDay(validDate(anchor), calendarData)
         } else {
@@ -385,6 +475,41 @@ function buildTrackSchedules(
           // Manual override explicitly set by user for this cell
           due = slaDays != null && slaDays > 0 ? slaDueDate(start, slaDays, calendarData) : new Date(start)
           stageTracker.set(ws.stage_name, new Date(due))
+        } else if (rule?.kind === 'pages_per_week' && pageNorm != null && pageNorm > 0 && chPages != null && chPages > 0) {
+          // Weekly groups of "around" the weekly rate (same packing as weekGroups()):
+          // group 1 starts on the stage start, each next group the next working day after the previous group's
+          // start (never before its chapters are ready); a group is due 5 working days × weeks after its start.
+          const rate = pageNorm * 5
+          const tol = weekTolerance(rule)
+          const limit = rate * (1 + tol)
+          const key = `${isUnplanned ? 'u' : 'p'}|${ws.stage_name}`
+          const ready = stageIdx === 0 ? ensureWorkingDay(validDate(anchor), calendarData) : start
+          let g = weekState.get(key)
+          const fits = !!g && g.open && g.pages + chPages <= limit + 1e-9
+            && Math.abs(rate - (g.pages + chPages)) <= Math.abs(rate - g.pages) + 1e-9
+          if (!g || !fits) {
+            const gStart = g ? (ready > getNextWorkingDay(g.start, calendarData) ? ready : getNextWorkingDay(g.start, calendarData)) : ready
+            g = { n: (g?.n ?? 0) + 1, start: gStart, due: gStart, pages: 0, open: true, members: [] }
+            weekState.set(key, g)
+          } else if (ready > g.start) {
+            g.start = ready  // a group can't start before all its chapters are ready
+          }
+          g.pages += chPages
+          g.open = chPages <= limit
+          const weeks = weekCount(g.pages, rate, tol)
+          g.due = addWorkingDays(g.start, WEEK_DAYS * weeks + extraDays, calendarData)
+          start = new Date(g.start)
+          due = new Date(g.due)
+          weekMember = { n: g.n, pages: g.pages, rate, weeks }
+          // Earlier chapters of the same group follow the group's (possibly later) start / due
+          for (const m of g.members) {
+            m.entry.start = new Date(g.start)
+            m.entry.due = new Date(g.due)
+            m.entry.slaDays = countWorkingDays(g.start, g.due, calendarData) + 1
+            m.entry.week = { n: g.n, pages: g.pages, rate, weeks }
+            chapterPrevStageDue.set(m.chId, new Date(g.due))
+          }
+          stageTracker.set(ws.stage_name, new Date(due))
         } else if (pageNorm != null && pageNorm > 0 && chPages != null && chPages > 0) {
           // Continuous cumulative page pooling:
           const totalPrevPages = cumPagesTracker.get(ws.stage_name) ?? 0
@@ -392,7 +517,7 @@ function buildTrackSchedules(
           cumPagesTracker.set(ws.stage_name, newTotalPages)
 
           // Calculate cumulative days needed from the baseline start
-          const totalDaysNeeded = Math.max(1, Math.ceil(newTotalPages / pageNorm))
+          const totalDaysNeeded = Math.max(1, Math.ceil(newTotalPages / pageNorm)) + extraDays
           
           // Stage 0 calculates directly from the anchor start
           // Subsequent stages also ensure due date is >= start date + chapter's minimal days
@@ -424,11 +549,36 @@ function buildTrackSchedules(
         chSched = []
         result.set(ch.id, chSched)
       }
-      chSched.push({ stageName: ws.stage_name, start, due, slaDays, pageNorm })
+      const overridden = ws.stage_name in chOverrides
+      // What the TAT gives now for count-based stages (a corrections / art count entered after approval). Shown as
+      // a "TAT now" suggestion when it differs from the saved days; page / fixed-day stages keep the PM's days.
+      const tatNowDays = perChapterKind && !tatRes?.estimated ? chapterSla : null
+      const entry: StageSchedule = {
+        stageName: ws.stage_name, start, due,
+        // weekly groups: the days the group's dates span (start day = day 1), so a saved plan reloads the same dates
+        slaDays: weekMember ? countWorkingDays(start, due, calendarData) + 1 : slaDays,
+        pageNorm,
+        how: overridden ? undefined : tatRes?.how,
+        estimated: !overridden && Boolean(tatRes?.estimated),
+        tatKind: rule?.kind,
+        week: weekMember ?? undefined,
+        tatNow: overridden && !isCompleted && tatNowDays != null && tatNowDays !== chOverrides[ws.stage_name]
+          ? { days: tatNowDays, how: tatRes?.how } : undefined,
+      }
+      chSched.push(entry)
+      if (weekMember) weekState.get(`${isUnplanned ? 'u' : 'p'}|${ws.stage_name}`)?.members.push({ chId: ch.id, entry })
     }
   }
 
   return result
+}
+
+/** Corrections stage planned on the estimate until the real count is entered on the move. */
+function EstChip() {
+  return (
+    <span className="ml-1 text-[9px] font-semibold px-1 rounded border border-orange-200 bg-orange-50 text-orange-700"
+      title="Estimated corrections — the real count is entered when the chapter is moved into this stage">Est.</span>
+  )
 }
 
 // ── Planning Table Header ────────────────────────────────────────────────────────
@@ -476,7 +626,7 @@ function PlanningTableHeader({
                 {(s.slaDays != null || s.pageNorm != null) && (
                   <span className="text-[10px] font-normal normal-case tracking-normal text-muted/70 flex items-center gap-1">
                     {s.slaDays != null && <span>Default: {s.slaDays}d</span>}
-                    {s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
+                    {s.tatText ? <span>({s.tatText})</span> : s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
                   </span>
                 )}
               </div>
@@ -514,7 +664,7 @@ function PlanningTableHeader({
                 {(s.slaDays != null || s.pageNorm != null) && (
                   <span className="text-[10px] font-normal normal-case tracking-normal text-muted/70 flex items-center gap-1">
                     {s.slaDays != null && <span>Default: {s.slaDays}d</span>}
-                    {s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
+                    {s.tatText ? <span>({s.tatText})</span> : s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
                   </span>
                 )}
               </div>
@@ -557,7 +707,7 @@ function PlanningTableHeader({
               {(s.slaDays != null || s.pageNorm != null) && (
                 <span className="text-[10px] font-normal normal-case tracking-normal text-muted/70 flex items-center gap-1">
                   {s.slaDays != null && <span>Default: {s.slaDays}d</span>}
-                  {s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
+                  {s.tatText ? <span>({s.tatText})</span> : s.pageNorm != null && <span>({s.pageNorm} pgs)</span>}
                 </span>
               )}
             </div>
@@ -581,6 +731,18 @@ export function ProjectPlanningPage() {
 
   const [project, setProject] = useState<Project | null>(null)
   const [chapters, setChapters] = useState<Chapter[]>([])
+  // HOLD: open holds. Resume happens here: ?resume=project or ?resume=chapter&chapter=<id> (PM / Admin).
+  const [holds, setHolds] = useState<ProjectHolds | null>(null)
+  const [searchParams] = useSearchParams()
+  const resumeParam = searchParams.get('resume')
+  const resumeChapterParam = Number(searchParams.get('chapter') || 0)
+  const [resumeDate, setResumeDate] = useState(todayIso())
+  const [resuming, setResuming] = useState(false)
+  const reloadHolds = useCallback(() => {
+    if (!id) return
+    chaptersApi.holds(id).then(setHolds).catch(() => setHolds(null))
+  }, [id])
+  useEffect(() => { reloadHolds() }, [reloadHolds])
   const [wfStagesMap, setWfStagesMap] = useState<Record<string, WorkflowStage[]>>({})
   const [stageMasters, setStageMasters] = useState<Stage[]>([])
   const [loading, setLoading] = useState(true)
@@ -595,19 +757,45 @@ export function ProjectPlanningPage() {
   const [delayMap, setDelayMap] = useState<Map<string, { days: number; isOverdue: boolean }>>(new Map())
   const [actualFinalDue, setActualFinalDue] = useState<Date | null>(null)
   const [dbDates, setDbDates] = useState<Record<string, { start: Date; due: Date }>>({})
+  // Real start of stages that have started and are not finished ("chapters||stage")
+  const [actualStarts, setActualStarts] = useState<Record<string, Date>>({})
   const [completedStages, setCompletedStages] = useState<Set<string>>(new Set())
   const [stageHistoryMap, setStageHistoryMap] = useState<Map<string, StageHistoryEntry[]>>(new Map())
   const [isReasonModalOpen, setIsReasonModalOpen] = useState(false)
   const [adjustmentReason, setAdjustmentReason] = useState('')
   const [viewingHistory, setViewingHistory] = useState<{ chapter: string; stageName: string; history: StageHistoryEntry[] } | null>(null)
   const [selectedChapterIds, setSelectedChapterIds] = useState<Set<number>>(new Set())
-  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design'>('manuscript')
+  // ?track=art|design opens that track (after adding Art / Design chapters from the project page)
+  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design'>(() => {
+    const t = new URLSearchParams(location.search).get('track')
+    return t === 'art' || t === 'design' ? t : 'manuscript'
+  })
   const [isCustomizeStagesOpen, setIsCustomizeStagesOpen] = useState(false)
   const [localSkippedStages, setLocalSkippedStages] = useState<Record<string, string[]>>({})
   const [skipReason, setSkipReason] = useState('')
   const [sendPlanningEmail, setSendPlanningEmail] = useState(true)
   const [emailPreview, setEmailPreview] = useState<PlanningEmailPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
+
+  // MA-first Step A state (choose workflows & stages after MA completes)
+  const [allWorkflowStages, setAllWorkflowStages] = useState<WorkflowStage[]>([])
+  const [maInputsData, setMaInputsData] = useState<MaInputsPayload | null>(null)
+  const [stepADesignEnabled, setStepADesignEnabled] = useState(false)
+  const [stepADesignWf, setStepADesignWf] = useState('')
+  const [stepAMsEnabled, setStepAMsEnabled] = useState(true)
+  const [stepAMsWf, setStepAMsWf] = useState('')
+  const [stepAArtEnabled, setStepAArtEnabled] = useState(false)
+  const [stepAArtWf, setStepAArtWf] = useState('')
+  const [stepASkipped, setStepASkipped] = useState<Record<TrackKey, string[]>>({
+    design: ['Manuscript Analysis'],
+    manuscript: ['Manuscript Analysis'],
+    art: ['Manuscript Analysis'],
+  })
+  const [stepAExpanded, setStepAExpanded] = useState(true)
+  const [applyingWorkflows, setApplyingWorkflows] = useState(false)
+  // Art track rows the PM plans (chapter no + art count → "Ch NN - Art", days from the art count) and the Design title
+  const [stepAArtRows, setStepAArtRows] = useState<{ no: string; art: string; path: string }[]>([])
+  const [stepADesignTitle, setStepADesignTitle] = useState('')
 
   const loadPlanningData = useCallback(async (opts?: { silent?: boolean }) => {
     if (!id) return
@@ -622,24 +810,74 @@ export function ProjectPlanningPage() {
       const projectCode = proj.code || proj.project_code || ''
 
       // Ensure WMS chapter_details are in sync with CMS chapters
-      await import('@/api/client').then(m => m.default.post(`/projects/${id}/sync-chapters`)).catch(() => undefined)
+      await apiClient.post(`/projects/${id}/sync-chapters`).catch(() => undefined)
 
-      const [chsRaw, masters, stageDetails, calData] = await Promise.all([
+      const [chsRaw, masters, stageDetails, calData, allWfsRaw] = await Promise.all([
         chaptersApi.getByProject(projectCode)
-          .then(list => list.filter(c => (c.chapters || '').trim().toLowerCase() !== 'ce support'))
+          .then(list => list.filter(c => {
+            const name = (c.chapters || '').trim().toLowerCase()
+            return name !== 'ce support' && !isInputsChapterName(c.chapters)
+          }))
           .catch(() => [] as Chapter[]),
         stagesApi.list().catch(() => [] as Stage[]),
         projectCode
           ? stageDetailsApi.listByProject(projectCode).catch(() => [])
           : Promise.resolve([]),
-        import('@/api/client').then(m => m.default.get<CalendarData>('/calendar/holidays')).then(r => r.data).catch(() => ({ holidays: [], overrides: [] })),
+        apiClient.get<CalendarData>('/calendar/holidays').then(r => r.data).catch(() => ({ holidays: [], overrides: [] })),
+        workflowsApi.getAllStages().catch(() => [] as WorkflowStage[]),
       ])
       if (calData) setCalendarData(calData)
+      setAllWorkflowStages(allWfsRaw || [])
 
-      // Only redirect to mapping if project is still in Planning status AND has no chapters.
+      const fd = (proj.file_details as Record<string, any> | null) || {}
+      const maFirstMeta = fd.ma_first && typeof fd.ma_first === 'object' ? fd.ma_first : null
+      const maEnabled = Boolean(maFirstMeta?.enabled)
+
+      if (maEnabled) {
+        const inp = await inputsApi.get(id).catch(() => null)
+        setMaInputsData(inp)
+        const tw = (fd.track_workflows && typeof fd.track_workflows === 'object' ? fd.track_workflows : {}) as Record<string, string>
+        const hasDesignFiles = Boolean(inp?.files?.some(f => !f.not_needed && f.type === 'Design')) || chsRaw.some(c => c.chapters === 'Design')
+        const hasArtChs = chsRaw.some(c => c.chapters.toLowerCase().includes('art'))
+        const hasMsChs = chsRaw.some(c => c.chapters !== 'Design' && !c.chapters.toLowerCase().includes('art'))
+
+        setStepADesignEnabled(Boolean(tw.design || hasDesignFiles))
+        setStepADesignWf(tw.design || '')
+        setStepAMsEnabled(Boolean(tw.manuscript || hasMsChs || (!tw.design && !tw.art)))
+        setStepAMsWf(tw.manuscript || proj.workflow_name || '')
+        setStepAArtEnabled(Boolean(tw.art || hasArtChs))
+        setStepAArtWf(tw.art || '')
+        setStepAArtRows(
+          chsRaw
+            .filter(c => /^(ch|book)\s+\d+\s+-\s+art$/i.test(c.chapters.trim()))
+            .map(c => {
+              const planned = c.tat_counts?.counts?.[ART_PLANNED_KEY]
+              return {
+                no: (c.chapters.match(/\d+/)?.[0] || '').padStart(2, '0'),
+                art: planned != null ? String(planned) : '',
+                path: c.input_path || '',
+              }
+            })
+            .sort((a, b) => Number(a.no) - Number(b.no)),
+        )
+        setStepADesignTitle(chsRaw.find(c => c.chapters === 'Design')?.chapter_title || '')
+
+        const ensureMaSkipped = (arr?: string[]) => Array.from(new Set([...(arr || []), 'Manuscript Analysis']))
+        setStepASkipped({
+          design: ensureMaSkipped(initialSkipped.design),
+          manuscript: ensureMaSkipped(initialSkipped.manuscript),
+          art: ensureMaSkipped(initialSkipped.art),
+        })
+        const needsStepA = !proj.workflow_name && chsRaw.some(c => !c.workflow?.trim())
+        setStepAExpanded(needsStepA)
+      } else {
+        setMaInputsData(null)
+      }
+
+      // Only redirect to mapping if project is still in Planning status AND has no chapters AND is not MA-first.
       // If the project is already Active or Completed and chapters were deleted, stay on the planning page.
-      const isAlreadyApproved = proj.status === 'Active' || proj.status === 'Completed'
-      if (!isAlreadyApproved && chsRaw.filter(c => c.chapters !== 'Design').length === 0) {
+      const isAlreadyApproved = proj.status === 'Active' || proj.status === 'Completed' || proj.status === 'On Hold'
+      if (!isAlreadyApproved && !maEnabled && chsRaw.filter(c => c.chapters !== 'Design').length === 0) {
         navigate(`/projects/${id}/mapping`, { replace: true })
         return
       }
@@ -670,6 +908,7 @@ export function ProjectPlanningPage() {
       let loaded: Record<number, Record<string, number | null>> = {}
       let dMap = new Map<string, { days: number; isOverdue: boolean }>()
       let datesMap: Record<string, { start: Date; due: Date }> = {}
+      const startsMap: Record<string, Date> = {}
       let compStages = new Set<string>()
       let histMap = new Map<string, StageHistoryEntry[]>()
       let maxDue: Date | null = null
@@ -695,6 +934,9 @@ export function ProjectPlanningPage() {
               if (!loaded[ch.id]) loaded[ch.id] = {}
               loaded[ch.id][d.stage_name] = d.sla
             }
+          }
+          if (d.actual_start_date && !d.actual_end_date && d.stage_status !== 'Completed' && !startsMap[key]) {
+            startsMap[key] = new Date(d.actual_start_date)
           }
           if (d.planned_start_date && d.planned_end_date) {
             if (!datesMap[key]) {
@@ -759,6 +1001,7 @@ export function ProjectPlanningPage() {
       setCellSlas(loaded)
       setDelayMap(dMap)
       setDbDates(datesMap)
+      setActualStarts(startsMap)
       setActualFinalDue(maxDue)
     } catch {
       toast.error('Failed to load project')
@@ -839,7 +1082,7 @@ export function ProjectPlanningPage() {
 
   const baseSchedule = useMemo((): StageSchedule[] => {
     if (!project || currentOrderedStages.length === 0) return []
-    return buildBaseSchedule(currentOrderedStages, masterMap, previewComposition, planningStartDate || project.created_at || '', calendarData)
+    return buildBaseSchedule(currentOrderedStages, masterMap, previewComposition, planningStartDate || project.created_at || '', calendarData, project.division_code)
   }, [project, currentOrderedStages, masterMap, previewComposition, planningStartDate, calendarData])
 
   const baseSlaMap = useMemo(() => {
@@ -854,7 +1097,7 @@ export function ProjectPlanningPage() {
     return m
   }, [baseSchedule])
 
-  const alreadyApproved = project?.status === 'Active' || project?.status === 'Completed'
+  const alreadyApproved = project?.status === 'Active' || project?.status === 'Completed' || project?.status === 'On Hold'
   const isEditable = !alreadyApproved || isAdjusting
 
   // Project deadline ceiling (cannot be exceeded)
@@ -873,17 +1116,94 @@ export function ProjectPlanningPage() {
     return s
   }, [dbDates])
 
+  // ── Resume from hold (Planning page) ──
+  // The PM sets the received date of the current stage; Adjust mode re-plans the not-completed stages from it;
+  // "Approve & resume" saves those dates (no planning email) and then closes the hold.
+  const ownHeldLabels = useMemo(() => new Set((holds?.chapter_holds ?? []).map(h => h.chapters || '')), [holds])
+  const resumeMode = useMemo(() => {
+    if (resumeParam === 'project' && holds?.project_hold) {
+      return { kind: 'project' as const, hold: holds.project_hold, chapterId: 0, label: '' }
+    }
+    if (resumeParam === 'chapter' && holds && !holds.project_hold) {
+      const ch = chapters.find(c => c.id === resumeChapterParam)
+      const h = ch ? holds.chapter_holds.find(x => x.chapters === ch.chapters) : undefined
+      if (ch && h) return { kind: 'chapter' as const, hold: h, chapterId: ch.id, label: ch.chapters }
+    }
+    return null
+  }, [resumeParam, resumeChapterParam, holds, chapters])
+  const resumeTargets = useMemo(() => {
+    if (!resumeMode) return [] as Chapter[]
+    if (resumeMode.kind === 'chapter') return chapters.filter(c => c.id === resumeMode.chapterId)
+    // project: every planned, not-completed chapter that isn't on its own hold
+    return chapters.filter(c => plannedChapterNumbers.has(c.chapters) && c.status !== 'complete' && !ownHeldLabels.has(c.chapters))
+  }, [resumeMode, chapters, plannedChapterNumbers, ownHeldLabels])
+  const ownHeldCount = resumeMode?.kind === 'project' ? ownHeldLabels.size : 0
+  const resumeTargetKey = resumeTargets.map(c => `${c.id}:${c.stage_name ?? ''}`).join(',')
+  useEffect(() => {
+    if (!resumeMode || resumeTargets.length === 0) return
+    setIsAdjusting(true)
+    setCellStarts(prev => {
+      const next = { ...prev }
+      for (const c of resumeTargets) {
+        if (c.stage_name) next[c.id] = { ...(next[c.id] ?? {}), [c.stage_name]: resumeDate }
+      }
+      return next
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeMode?.kind, resumeMode?.chapterId, resumeTargetKey, resumeDate])
+
+  function cancelResume() {
+    setCellStarts({})
+    setIsAdjusting(false)
+    navigate(`/projects/${id}/planning`, { replace: true })
+  }
+
+  async function handleApproveAndResume() {
+    if (!project || !resumeMode) return
+    setResuming(true)
+    try {
+      const saved = await executeApprove(`Resumed from hold — received ${resumeDate}`, resumeTargets, { notify: false })
+      if (!saved) return
+      try {
+        const closed = resumeMode.kind === 'project'
+          ? await chaptersApi.closeProjectHold(project.id, resumeDate)
+          : await chaptersApi.closeChapterHold(project.id, resumeMode.chapterId, resumeDate)
+        // "Chapter / Project Resumed" email to the stage owners (replaces "Plan Updated"): sent only if approved
+        showPlanEmailDrafts(closed)
+      } catch (err) {
+        toast.error(apiError(err, 'The new dates are saved, but the hold could not be closed — press Approve & resume again.'))
+        return
+      }
+      toast.success(resumeMode.kind === 'project'
+        ? 'Project resumed — chapters are back in production.'
+        : `${resumeMode.label} resumed — back in production.`)
+      setCellStarts({})
+      navigate(`/projects/${id}/planning`, { replace: true })
+      reloadHolds()
+      await loadPlanningData({ silent: true })
+    } finally {
+      setResuming(false)
+    }
+  }
+
   // Track-level schedules computed with staggered delivery windows across chapters
   const allTrackSchedules = useMemo(() => {
     if (!project || chapters.length === 0) return new Map<number, StageSchedule[]>()
     const resultMap = new Map<number, StageSchedule[]>()
     const anchor = planningStartDate || project.created_at || new Date().toISOString()
+    const planTat = (stages: WorkflowStage[]): PlanTat => ({
+      level: levelIndex(previewComposition),
+      rules: new Map(stages.map(ws => {
+        const m = masterMap.get(ws.stage_name)
+        return [ws.stage_name, m ? stageRule(m, project.division_code) : null]
+      })),
+    })
 
     // Manuscript track
     const rawMsStages = wfStagesMap[manuscriptChapters[0]?.workflow || project.workflow_name || ''] ?? []
     const msSkipped = new Set(localSkippedStages['manuscript'] || [])
     const msStages = rawMsStages.filter(s => !msSkipped.has(s.stage_name))
-    const msBase = buildBaseSchedule(msStages, masterMap, previewComposition, anchor, calendarData)
+    const msBase = buildBaseSchedule(msStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
     const msBaseSla = new Map<string, number | null>()
     const msPageNorm = new Map<string, number | null>()
     msBase.forEach(s => {
@@ -905,6 +1225,8 @@ export function ProjectPlanningPage() {
       plannedChapterNumbers,
       cellStarts,
       calendarData,
+      planTat(msStages),
+      actualStarts,
     )
     msScheds.forEach((v, k) => resultMap.set(k, v))
 
@@ -913,7 +1235,7 @@ export function ProjectPlanningPage() {
       const rawArtStages = wfStagesMap[artChapters[0]?.workflow || ''] ?? []
       const artSkipped = new Set(localSkippedStages['art'] || [])
       const artStages = rawArtStages.filter(s => !artSkipped.has(s.stage_name))
-      const artBase = buildBaseSchedule(artStages, masterMap, previewComposition, anchor, calendarData)
+      const artBase = buildBaseSchedule(artStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
       const artBaseSla = new Map<string, number | null>()
       const artPageNorm = new Map<string, number | null>()
       artBase.forEach(s => {
@@ -935,6 +1257,8 @@ export function ProjectPlanningPage() {
         plannedChapterNumbers,
         cellStarts,
         calendarData,
+        planTat(artStages),
+        actualStarts,
       )
       artScheds.forEach((v, k) => resultMap.set(k, v))
     }
@@ -944,7 +1268,7 @@ export function ProjectPlanningPage() {
       const rawDesignStages = wfStagesMap[designChapters[0]?.workflow || ''] ?? []
       const designSkipped = new Set(localSkippedStages['design'] || [])
       const designStages = rawDesignStages.filter(s => !designSkipped.has(s.stage_name))
-      const designBase = buildBaseSchedule(designStages, masterMap, previewComposition, anchor, calendarData)
+      const designBase = buildBaseSchedule(designStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
       const designBaseSla = new Map<string, number | null>()
       const designPageNorm = new Map<string, number | null>()
       designBase.forEach(s => {
@@ -966,12 +1290,14 @@ export function ProjectPlanningPage() {
         plannedChapterNumbers,
         cellStarts,
         calendarData,
+        planTat(designStages),
+        actualStarts,
       )
       designScheds.forEach((v, k) => resultMap.set(k, v))
     }
 
     return resultMap
-  }, [project, chapters, manuscriptChapters, artChapters, designChapters, wfStagesMap, masterMap, previewComposition, planningStartDate, cellSlas, cellStarts, dbDates, isStageCompleted, alreadyApproved, isAdjusting, plannedChapterNumbers, calendarData])
+  }, [project, chapters, manuscriptChapters, artChapters, designChapters, wfStagesMap, masterMap, previewComposition, planningStartDate, cellSlas, cellStarts, dbDates, actualStarts, isStageCompleted, alreadyApproved, isAdjusting, plannedChapterNumbers, calendarData])
 
   const chapterSchedules = allTrackSchedules
 
@@ -1138,8 +1464,9 @@ export function ProjectPlanningPage() {
     await executeApprove(undefined, targetChaptersParam)
   }
 
-  async function executeApprove(reason?: string, targetChaptersParam?: Chapter[]) {
-    if (!project || !finalDue) return
+  /** Returns true when the plan was saved. `opts.notify` overrides the planning-email toggle (resume from hold: no email). */
+  async function executeApprove(reason?: string, targetChaptersParam?: Chapter[], opts?: { notify?: boolean }): Promise<boolean> {
+    if (!project || !finalDue) return false
 
     // Target chapters to approve: if specified use them, else if selection exists use selection, else all
     const targetChs = targetChaptersParam || (
@@ -1150,7 +1477,7 @@ export function ProjectPlanningPage() {
 
     if (targetChs.length === 0) {
       toast.error('No chapters selected to approve.')
-      return
+      return false
     }
 
     setApproving(true)
@@ -1165,8 +1492,9 @@ export function ProjectPlanningPage() {
     } catch {
       toast.error('Failed to approve planning')
       setApproving(false)
-      return
+      return false
     }
+    let saved = true
 
     const prjCode = project.code || project.project_code
     const wfName = project.workflow_name
@@ -1196,7 +1524,7 @@ export function ProjectPlanningPage() {
             }))
         })
         try {
-          await stageDetailsApi.createPlanningRows({
+          const planRes = await stageDetailsApi.createPlanningRows({
             client: project.division_code ?? '',
             project: prjCode,
             workflow: wfName ?? '',
@@ -1205,12 +1533,14 @@ export function ProjectPlanningPage() {
             reason: reason || null,
             changed_by: currentUserFullName || project.project_manager || null,
             items,
-            notify: sendPlanningEmail,
+            notify: opts?.notify ?? sendPlanningEmail,
           })
+          showPlanEmailDrafts(planRes?.email_drafts)
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err)
           console.error('[Planning step 4] stage_detail insert failed:', msg)
           toast.error(`Stage details not saved: ${msg}`)
+          saved = false
         }
 
         Promise.all(targetChs.map(ch => {
@@ -1235,6 +1565,7 @@ export function ProjectPlanningPage() {
     setSelectedChapterIds(new Set())
     await loadPlanningData({ silent: true })
     setApproving(false)
+    return saved
   }
 
   async function handleApproveNewChapters() {
@@ -1261,7 +1592,7 @@ export function ProjectPlanningPage() {
             workflow: ch.workflow || wfName || '',
           }))
         })
-        await stageDetailsApi.createPlanningRows({
+        const newPlanRes = await stageDetailsApi.createPlanningRows({
           client: project.division_code ?? '',
           project: prjCode,
           workflow: wfName ?? '',
@@ -1270,6 +1601,7 @@ export function ProjectPlanningPage() {
           changed_by: currentUserFullName || project.project_manager || null,
           items,
         })
+        showPlanEmailDrafts(newPlanRes?.email_drafts)
 
         await Promise.all(unplannedChapters.map(ch => {
           const chSched = getScheduleForChapter(ch)
@@ -1343,6 +1675,23 @@ export function ProjectPlanningPage() {
                 Rev {ch.revision}
               </span>
             )}
+            {(() => {
+              const h = holds?.chapter_holds.find(x => x.chapters === ch.chapters)
+              return h ? (
+                <>
+                  <HoldChip hold={h} compact />
+                  {!holds?.project_hold && resumeMode?.kind !== 'chapter' && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/projects/${id}/planning?resume=chapter&chapter=${ch.id}`, { replace: true })}
+                      className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-100"
+                    >
+                      Resume
+                    </button>
+                  )}
+                </>
+              ) : null
+            })()}
           </div>
         </td>
         <td className={`px-4 py-3 text-xs text-muted sticky left-[188px] z-10 whitespace-nowrap w-[176px] min-w-[176px] max-w-[176px] truncate transition-colors ${
@@ -1368,7 +1717,11 @@ export function ProjectPlanningPage() {
           <td className={`px-4 py-3 text-xs text-center sticky left-[364px] z-10 whitespace-nowrap w-[112px] min-w-[112px] max-w-[112px] shadow-[inset_-2px_0_0_var(--color-border)] font-medium text-text transition-colors ${
             isSample ? 'bg-amber-50/90' : 'bg-card group-hover:bg-accent'
           }`}>
-            {ch.art_count != null && ch.art_count > 0 ? ch.art_count : 'no arts'}
+            {ch.art_count != null && ch.art_count > 0
+              ? ch.art_count
+              : ch.tat_counts?.counts?.[ART_PLANNED_KEY] != null
+                ? <span title="Art count planned by the PM (no art files yet)">{ch.tat_counts.counts[ART_PLANNED_KEY]} planned</span>
+                : 'no arts'}
           </td>
         )}
         {chSched.map(s => {
@@ -1471,14 +1824,20 @@ export function ProjectPlanningPage() {
                   ) : !isCellEditable ? (
                     <>
                       {s.slaDays != null && (
-                        <span className="text-[10px] font-bold text-primary">{s.slaDays}d</span>
+                        <span className="text-[10px] font-bold text-primary" title={s.how || undefined}>{s.slaDays}d</span>
                       )}
+                      {s.estimated && <EstChip />}
+                      {s.tatNow && <TatNowChip tatNow={s.tatNow} />}
                       {s.pageNorm != null && chEffectivePages != null && chEffectivePages > 0 && (
                         <span
                           className="text-[9px] text-muted/70 ml-1 whitespace-nowrap"
-                          title={`${chEffectivePages} pages ÷ ${s.pageNorm} pgs/day norm = ${Math.ceil(chEffectivePages / s.pageNorm)}d`}
+                          title={s.week
+                            ? `Weekly group ${s.week.n}: ${s.week.pages} pages of ${s.week.rate}/week → ${s.week.weeks} week${s.week.weeks !== 1 ? 's' : ''}, due ${s.week.weeks * 5} working days after the group starts`
+                            : `${chEffectivePages} pages ÷ ${s.pageNorm} pgs/day norm = ${Math.ceil(chEffectivePages / s.pageNorm)}d`}
                         >
-                          ({chEffectivePages}p ÷ {s.pageNorm})
+                          {s.week
+                            ? `(group ${s.week.n}: ${s.week.pages}p of ${s.week.rate}/wk · ${s.week.weeks} wk)`
+                            : `(${chEffectivePages}p ÷ ${s.pageNorm})`}
                         </span>
                       )}
                     </>
@@ -1497,13 +1856,19 @@ export function ProjectPlanningPage() {
                             : 'bg-background border-border'
                           }`}
                       />
-                      <span className="text-[10px] text-muted">d</span>
+                      <span className="text-[10px] text-muted" title={s.how || undefined}>d</span>
+                      {s.estimated && <EstChip />}
+                      {s.tatNow && <TatNowChip tatNow={s.tatNow} onUse={() => handleCellSlaChange(ch.id, s.stageName, String(s.tatNow!.days))} />}
                       {s.pageNorm != null && chEffectivePages != null && chEffectivePages > 0 && (
                         <span
                           className="text-[9px] text-muted/70 ml-0.5 whitespace-nowrap"
-                          title={`${chEffectivePages} pages ÷ ${s.pageNorm} pgs/day norm = ${Math.ceil(chEffectivePages / s.pageNorm)}d`}
+                          title={s.week
+                            ? `Weekly group ${s.week.n}: ${s.week.pages} pages of ${s.week.rate}/week → ${s.week.weeks} week${s.week.weeks !== 1 ? 's' : ''}, due ${s.week.weeks * 5} working days after the group starts`
+                            : `${chEffectivePages} pages ÷ ${s.pageNorm} pgs/day norm = ${Math.ceil(chEffectivePages / s.pageNorm)}d`}
                         >
-                          ({chEffectivePages}p ÷ {s.pageNorm})
+                          {s.week
+                            ? `(group ${s.week.n}: ${s.week.pages}p of ${s.week.rate}/wk · ${s.week.weeks} wk)`
+                            : `(${chEffectivePages}p ÷ ${s.pageNorm})`}
                         </span>
                       )}
                     </div>
@@ -1539,6 +1904,79 @@ export function ProjectPlanningPage() {
       navigate(`/clients/${project.client_id}/projects`)
     } else {
       navigate('/clients')
+    }
+  }
+
+  const maMeta = useMemo(() => {
+    const fd = project?.file_details as Record<string, any> | null | undefined
+    return (fd?.ma_first && typeof fd.ma_first === 'object') ? fd.ma_first as Record<string, any> : null
+  }, [project])
+  const maEnabled = Boolean(maMeta?.enabled)
+  const maRootLocked = Boolean(maEnabled && (maMeta?.step === 'analysis' || maMeta?.step === 'prepare'))
+  const maOpenBatch = useMemo(() => {
+    const batches = (maMeta?.batches || {}) as Record<string, any>
+    return Object.values(batches).find(b => b?.step === 'analysis' || b?.step === 'prepare') || null
+  }, [maMeta])
+
+  const stepAWorkflowMap = useMemo(() => {
+    const m = new Map<string, WorkflowStage[]>()
+    for (const s of allWorkflowStages) {
+      const arr = m.get(s.workflow_name) ?? []
+      arr.push(s)
+      m.set(s.workflow_name, arr)
+    }
+    return m
+  }, [allWorkflowStages])
+
+  const stepAWorkflowNames = useMemo(() => {
+    const div = (project?.division_code || '').trim().toLowerCase()
+    return Array.from(stepAWorkflowMap.entries())
+      .filter(([, stgs]) => {
+        if (stgs[0]?.active_status === false) return false
+        if (!div) return true
+        const divs = stgs.flatMap(s => s.division_codes ?? [])
+        return divs.some(d => d.trim().toLowerCase() === div)
+      })
+      .map(([name]) => name)
+      .sort((a, b) => a.localeCompare(b))
+  }, [stepAWorkflowMap, project?.division_code])
+
+  async function handleApplyWorkflows() {
+    if (!project) return
+    const tracks: { design?: string | null; manuscript?: string | null; art?: string | null } = {}
+    if (stepADesignEnabled && stepADesignWf) tracks.design = stepADesignWf
+    if (stepAMsEnabled && stepAMsWf) tracks.manuscript = stepAMsWf
+    if (stepAArtEnabled && stepAArtWf) tracks.art = stepAArtWf
+    if (!tracks.design && !tracks.manuscript && !tracks.art) {
+      toast.error('Choose at least one track workflow before applying.')
+      return
+    }
+    // Projects created without inputs plan Art from the PM's rows; others keep one art chapter per manuscript
+    // chapter unless the PM entered rows.
+    const artRows = stepAArtRows
+      .filter(r => r.no.trim())
+      .map(r => ({ no: r.no.trim(), art: r.art.trim() === '' ? null : Number(r.art), path: r.path.trim() }))
+    const sendArtRows = Boolean(tracks.art) && (Boolean(projectIntake(project.file_details)) || artRows.length > 0)
+    if (sendArtRows && artRows.length === 0) {
+      toast.error('Add at least one art chapter (chapter no + art count), or turn the Art track off.')
+      return
+    }
+    setApplyingWorkflows(true)
+    try {
+      await projectsApi.applyWorkflows(project.id, {
+        tracks,
+        skipped_stages: stepASkipped,
+        ...(sendArtRows ? { art_rows: artRows } : {}),
+        ...(tracks.design && stepADesignTitle.trim() ? { design_title: stepADesignTitle.trim() } : {}),
+      })
+      toast.success('Workflows applied — schedule built below without Manuscript Analysis')
+      setStepAExpanded(false)
+      await loadPlanningData({ silent: true })
+    } catch (err: unknown) {
+      const msg = (err as any)?.response?.data?.detail || 'Failed to apply workflows'
+      toast.error(String(msg))
+    } finally {
+      setApplyingWorkflows(false)
     }
   }
 
@@ -1644,7 +2082,7 @@ export function ProjectPlanningPage() {
             </div>
           )}
 
-          {alreadyApproved && !isAdjusting ? (
+          {resumeMode ? null : alreadyApproved && !isAdjusting ? (
             <div className="flex items-center gap-2 flex-shrink-0">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 h-8 px-2.5 rounded-lg whitespace-nowrap flex-shrink-0">
                 <CheckCircle2 size={13} className="text-emerald-600 flex-shrink-0" /> Planning Approved
@@ -1723,7 +2161,7 @@ export function ProjectPlanningPage() {
               ) : (
                 <Button
                   onClick={() => handleApprove(chapters)}
-                  disabled={isExceedingDueDate || approving || !finalDue || chapters.length === 0}
+                  disabled={maRootLocked || isExceedingDueDate || approving || !finalDue || chapters.length === 0}
                   isLoading={approving}
                   size="sm"
                   leftIcon={<CheckCircle2 size={14} />}
@@ -1737,6 +2175,330 @@ export function ProjectPlanningPage() {
           )}
         </div>
       </div>
+
+      {holds?.project_hold && resumeMode?.kind !== 'project' && (
+        <div className="mx-6 mt-4">
+          <ProjectHoldBanner hold={holds.project_hold}
+            onResume={() => navigate(`/projects/${id}/planning?resume=project`, { replace: true })} />
+        </div>
+      )}
+      {resumeMode && (
+        <div className="mx-6 mt-4 rounded-xl border border-teal-300 border-l-4 border-l-teal-600 bg-teal-50/60 px-4 py-3 text-sm text-text space-y-2" data-testid="resume-panel">
+          <div className="font-semibold">
+            {resumeMode.kind === 'project'
+              ? <>Resuming project {project.code || project.project_code}</>
+              : <>Resuming {resumeMode.label}</>}
+            <span className="font-normal text-muted"> · on hold since {fmtDay(resumeMode.hold.held_at)} · {resumeMode.hold.reason}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-600 text-white text-[11px] font-bold">1</span>
+            <label className="font-medium" htmlFor="resume-received">Received date for the current stage</label>
+            <input id="resume-received" type="date" value={resumeDate} onChange={e => setResumeDate(e.target.value || todayIso())}
+              className="text-xs bg-card border border-border rounded-lg px-2.5 h-8" />
+            <span className="text-xs text-muted">
+              {resumeMode.kind === 'project'
+                ? `Applies to every chapter's current stage (${resumeTargets.length}); change any one chapter in its row.`
+                : 'Only this chapter is re-planned; all other chapters stay as they are.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-600 text-white text-[11px] font-bold">2</span>
+            Check the new dates below — only stages not completed are re-planned with the TAT rules. Completed stages never change.
+            {resumeMode.kind === 'project' && ownHeldCount > 0 && ` ${ownHeldCount} chapter(s) on their own hold stay on hold.`}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-600 text-white text-[11px] font-bold">3</span>
+            <Button size="sm" isLoading={resuming} disabled={resumeTargets.length === 0} onClick={handleApproveAndResume}>
+              {resumeMode.kind === 'project' ? 'Approve & resume project' : `Approve & resume ${resumeMode.label}`}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={cancelResume}>Cancel (stays on hold)</Button>
+          </div>
+        </div>
+      )}
+
+      {/* MA Lock Screen (Planning stays locked while initial MA runs) */}
+      {maRootLocked ? (
+        <div className="p-8 max-w-2xl mx-auto w-full">
+          <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4 text-center">
+            <div className="mx-auto w-11 h-11 rounded-full bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center">
+              <Lock size={20} />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-text">
+                Waiting for Manuscript Analysis {maMeta?.due ? `(due ${maMeta.due})` : ''}
+              </h2>
+              <p className="text-xs text-muted">
+                Planning unlocks automatically once the MA team finishes analysing inputs, renaming files, and creating chapters ({maMeta?.step === 'prepare' ? 'currently in Step ② Prepare' : 'currently in Step ① Analyse'}).
+              </p>
+            </div>
+            <div className="pt-1">
+              <Button size="sm" onClick={() => navigate(`/projects/${project.id}/inputs`)}>
+                View Inputs ①②③
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {maOpenBatch && (
+            <div className="mx-6 mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+              <span className="text-amber-900">
+                <strong>{batchLabel(maOpenBatch.batch_no)}</strong> inputs are currently in Manuscript Analysis
+                {maOpenBatch.due ? ` (due ${maOpenBatch.due})` : ''}. Its new chapters will appear here once MA completes.
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate(`/projects/${project.id}/inputs?batch=${maOpenBatch.batch_no}`)}
+              >
+                View {batchLabel(maOpenBatch.batch_no)} Inputs
+              </Button>
+            </div>
+          )}
+
+          {/* Step A · Choose workflows & stages (after MA completes on MA-first projects) */}
+          {maEnabled && maMeta?.step === 'done' && (
+            <div className="mx-6 mt-4 bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+              <div
+                onClick={() => setStepAExpanded(v => !v)}
+                className="px-5 py-3.5 bg-surface/60 border-b border-border flex flex-wrap items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5">
+                  {stepAExpanded ? <ChevronDown size={16} className="text-muted" /> : <ChevronRight size={16} className="text-muted" />}
+                  <div>
+                    <div className="text-sm font-bold text-text flex items-center gap-2">
+                      Step A · Choose workflows &amp; stages
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        ✓ MA done
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-muted">
+                      {manuscriptChapters.length} manuscript chapter(s), {artChapters.length} art track(s)
+                      {maInputsData?.files ? `, ${maInputsData.files.filter(f => !f.not_needed && f.type === 'Design').length} design file(s)` : ''}
+                      {maInputsData?.format?.name ? ` · Format: ${maInputsData.format.name}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-xs text-muted">
+                  {activeWorkflowName ? `Current: ${activeWorkflowName}` : 'Choose workflows → Apply'}
+                </div>
+              </div>
+
+              {stepAExpanded && (
+                <div className="p-5 space-y-4">
+                  <WorkflowTrackConfigurator
+                    selectedDivisionCode={project.division_code || ''}
+                    workflowNames={stepAWorkflowNames}
+                    designWfEnabled={stepADesignEnabled}
+                    onDesignEnabledChange={setStepADesignEnabled}
+                    designWfName={stepADesignWf}
+                    onDesignWfNameChange={setStepADesignWf}
+                    msWfEnabled={stepAMsEnabled}
+                    onMsEnabledChange={setStepAMsEnabled}
+                    msWfName={stepAMsWf}
+                    onMsWfNameChange={setStepAMsWf}
+                    artWfEnabled={stepAArtEnabled}
+                    onArtEnabledChange={setStepAArtEnabled}
+                    artWfName={stepAArtWf}
+                    onArtWfNameChange={setStepAArtWf}
+                    renderTrackExtras={(track, wfName) => {
+                      const stages = orderStages(stepAWorkflowMap.get(wfName) ?? [])
+                      if (!stages.length) return null
+                      const skipped = new Set(stepASkipped[track] || [])
+                      const level = levelIndex(previewComposition ?? project.composition)
+                      const planStages = stages.filter(st =>
+                        st.stage_name.trim().toLowerCase() !== 'manuscript analysis' && !skipped.has(st.stage_name))
+                      const masterOf = (name: string) => stageMasters.find(m => m.stage_name === name)
+                      const msNos = new Set(manuscriptChapters.map(c => c.chapters.trim()).filter(c => /^\d+$/.test(c)).map(c => c.padStart(2, '0')))
+                      return (
+                        <>
+                        {track === 'art' && (
+                          <div className="pt-2 border-t border-border/60 space-y-1.5" data-testid="art-rows">
+                            <div className="text-[11px] font-medium text-muted">
+                              Art chapters · chapter no + art count (days per stage come from the art count) · 00 = complete book
+                            </div>
+                            <table className="text-xs">
+                              <thead>
+                                <tr className="text-muted">
+                                  <th className="text-left font-medium pr-2">Chapter</th>
+                                  <th className="text-left font-medium pr-2">Art count</th>
+                                  <th className="text-left font-medium pr-2">Path to art files</th>
+                                  {planStages.map(st => <th key={st.stage_name} className="text-left font-medium pr-2">{st.stage_name}</th>)}
+                                  <th />
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {stepAArtRows.map((r, i) => {
+                                  const nn = r.no.trim() ? r.no.trim().padStart(2, '0') : ''
+                                  const artN = r.art.trim() === '' ? null : Number(r.art)
+                                  return (
+                                    <tr key={i}>
+                                      <td className="pr-2 py-0.5 whitespace-nowrap">
+                                        <input
+                                          aria-label="Art chapter no"
+                                          value={r.no}
+                                          disabled={alreadyApproved}
+                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, no: e.target.value.replace(/\D/g, '') } : x))}
+                                          className="w-12 h-7 px-1.5 rounded border border-border bg-surface"
+                                        />
+                                        <span className="ml-1 text-muted">{nn ? (Number(nn) === 0 ? 'Book 00 - Art' : `Ch ${nn} - Art`) : ''}</span>
+                                        {nn && msNos.has(nn) && <span className="ml-1 text-emerald-600" title="Manuscript chapter exists">✓</span>}
+                                      </td>
+                                      <td className="pr-2 py-0.5">
+                                        <input
+                                          aria-label="Art count"
+                                          type="number"
+                                          min={0}
+                                          value={r.art}
+                                          disabled={alreadyApproved}
+                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, art: e.target.value } : x))}
+                                          className="w-16 h-7 px-1.5 rounded border border-border bg-surface"
+                                        />
+                                      </td>
+                                      <td className="pr-2 py-0.5">
+                                        <input
+                                          aria-label="Path to art files"
+                                          value={r.path}
+                                          placeholder="\\server\share\…\Art"
+                                          title={r.path || 'Where the Art team gets this chapter\'s files (shown with Copy on the chapter)'}
+                                          disabled={alreadyApproved}
+                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, path: e.target.value } : x))}
+                                          className="w-56 h-7 px-1.5 rounded border border-border bg-surface font-mono"
+                                        />
+                                      </td>
+                                      {planStages.map(st => {
+                                        const m = masterOf(st.stage_name)
+                                        const res = m ? stageDays(stageRule(m, project.division_code), level, artN != null ? { counts: { [ART_PLANNED_KEY]: artN } } : {}) : null
+                                        return (
+                                          <td key={st.stage_name} className="pr-2 py-0.5 text-muted" title={res?.how || undefined}>
+                                            {res?.days != null ? `${res.days} d` : '—'}
+                                          </td>
+                                        )
+                                      })}
+                                      <td className="py-0.5">
+                                        {!alreadyApproved && (
+                                          <button
+                                            type="button"
+                                            aria-label="Remove art chapter"
+                                            onClick={() => setStepAArtRows(prev => prev.filter((_, j) => j !== i))}
+                                            className="p-1 text-muted hover:text-red-600"
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                            {!alreadyApproved && (
+                              <div className="flex items-center gap-4">
+                                <button
+                                  type="button"
+                                  onClick={() => setStepAArtRows(prev => [...prev, { no: '', art: '', path: '' }])}
+                                  className="text-xs font-medium text-primary hover:underline"
+                                >
+                                  + Add art chapter
+                                </button>
+                                {!stepAArtRows.some(r => r.no.trim() !== '' && Number(r.no) === 0) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setStepAArtRows(prev => [...prev, { no: '00', art: '', path: '' }])}
+                                    className="text-xs font-medium text-primary hover:underline"
+                                    title="One art chapter for the complete book: Book 00 - Art"
+                                  >
+                                    + Complete book art (Book 00)
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {track === 'design' && (
+                          <div className="pt-2 border-t border-border/60 space-y-1.5" data-testid="design-item">
+                            <label className="text-[11px] font-medium text-muted flex items-center gap-2">
+                              Design item
+                              <input
+                                value={stepADesignTitle}
+                                placeholder="Design"
+                                disabled={alreadyApproved}
+                                onChange={e => setStepADesignTitle(e.target.value)}
+                                className="h-7 px-1.5 rounded border border-border bg-surface text-xs text-text"
+                              />
+                            </label>
+                            <div className="flex flex-wrap gap-2 text-[11px] text-muted">
+                              {planStages.map(st => {
+                                const m = masterOf(st.stage_name)
+                                const d = m ? stageDays(stageRule(m, project.division_code), level, {}).days : null
+                                return <span key={st.stage_name}>{st.stage_name}: <strong className="text-text">{d != null ? `${d} d` : '—'}</strong></span>
+                              })}
+                            </div>
+                          </div>
+                        )}
+                        <div className="pt-2 border-t border-border/60 space-y-1.5">
+                          <div className="text-[11px] font-medium text-muted">
+                            Stages for {track} track (Manuscript Analysis locked as already done):
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {stages.map(st => {
+                              const isMa = st.stage_name.trim().toLowerCase() === 'manuscript analysis'
+                              const checked = !isMa && !skipped.has(st.stage_name)
+                              return (
+                                <label
+                                  key={st.stage_name}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${
+                                    isMa
+                                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800 cursor-not-allowed'
+                                      : checked
+                                        ? 'bg-card border-border text-text cursor-pointer'
+                                        : 'bg-surface border-border text-muted line-through cursor-pointer'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={isMa || alreadyApproved}
+                                    checked={isMa ? true : checked}
+                                    onChange={() => {
+                                      if (isMa) return
+                                      setStepASkipped(prev => {
+                                        const cur = new Set(prev[track] || [])
+                                        if (cur.has(st.stage_name)) cur.delete(st.stage_name)
+                                        else cur.add(st.stage_name)
+                                        cur.add('Manuscript Analysis')
+                                        return { ...prev, [track]: Array.from(cur) }
+                                      })
+                                    }}
+                                    className="rounded border-border text-primary"
+                                  />
+                                  <span>{st.stage_name}</span>
+                                  {isMa && <span className="text-[10px] font-semibold">(Done · skipped)</span>}
+                                </label>
+                              )
+                            })}
+                          </div>
+                        </div>
+                        </>
+                      )
+                    }}
+                  />
+
+                  {!alreadyApproved && (
+                    <div className="flex justify-end pt-2">
+                      <Button
+                        size="sm"
+                        disabled={applyingWorkflows}
+                        isLoading={applyingWorkflows}
+                        onClick={handleApplyWorkflows}
+                      >
+                        {applyingWorkflows ? 'Applying…' : 'Apply workflows → build schedule'}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
       {/* Track Selection Tabs */}
       <div className="flex border-b border-border bg-card px-6 py-2 gap-4 flex-shrink-0">
@@ -1828,7 +2590,9 @@ export function ProjectPlanningPage() {
                   <span key={s.stageName} className="flex items-center gap-1.5 text-primary font-medium">
                     <span className="text-border">|</span>
                     <span>
-                      {s.stageName}: <strong>{s.pageNorm} pgs/day</strong>
+                      {s.stageName}: {s.tatKind === 'pages_per_week' && s.tatText
+                        ? <strong title="Chapters are planned in weekly groups of around this many pages; each group is due 5 working days after it starts">{s.tatText}</strong>
+                        : <strong>{s.pageNorm} pgs/day</strong>}
                     </span>
                   </span>
                 ))}
@@ -1857,7 +2621,9 @@ export function ProjectPlanningPage() {
               <div className="sticky left-0 z-30 w-fit min-w-full px-4 pt-4 pb-2 flex items-center justify-between gap-3 bg-amber-50 border-b border-amber-200">
                 <p className="text-xs text-amber-800 flex items-center gap-1.5">
                   <Calendar size={13} />
-                  {unplannedChapters.length} new chapter{unplannedChapters.length !== 1 ? 's' : ''} added after approval — plan and approve below to give them due dates.
+                  <span>
+                    <strong>New batch</strong> · {unplannedChapters.length} new chapter{unplannedChapters.length !== 1 ? 's' : ''} awaiting planning ({unplannedChapters.map(c => c.chapters).join(', ')}) — approve below to launch and send the Batch email draft.
+                  </span>
                 </p>
                 <Button
                   onClick={handleApproveNewChapters}
@@ -1929,6 +2695,8 @@ export function ProjectPlanningPage() {
           </>
         )}
       </div>
+        </>
+      )}
 
       {/* Customize Stages Modal */}
       {isCustomizeStagesOpen && (
@@ -1961,17 +2729,24 @@ export function ProjectPlanningPage() {
 
               <div className="max-h-60 overflow-y-auto space-y-1.5 border border-border rounded-lg p-2.5 bg-surface/50">
                 {(wfStagesMap[activeWorkflowName] ?? []).map((stage, idx) => {
+                  const isMaLocked = maEnabled && stage.stage_name.trim().toLowerCase() === 'manuscript analysis'
                   const currentSkipped = localSkippedStages[activeTab] || []
-                  const isChecked = !currentSkipped.includes(stage.stage_name)
+                  const isChecked = !isMaLocked && !currentSkipped.includes(stage.stage_name)
                   return (
                     <label
                       key={stage.stage_name}
-                      className="flex items-center gap-2.5 p-2 rounded-md hover:bg-card border border-transparent hover:border-border transition-colors cursor-pointer select-none text-xs"
+                      className={`flex items-center gap-2.5 p-2 rounded-md border transition-colors select-none text-xs ${
+                        isMaLocked
+                          ? 'bg-emerald-50/50 border-emerald-200 cursor-not-allowed'
+                          : 'hover:bg-card border-transparent hover:border-border cursor-pointer'
+                      }`}
                     >
                       <input
                         type="checkbox"
-                        checked={isChecked}
+                        checked={isMaLocked ? false : isChecked}
+                        disabled={isMaLocked}
                         onChange={() => {
+                          if (isMaLocked) return
                           const nextSkipped = isChecked
                             ? [...currentSkipped, stage.stage_name]
                             : currentSkipped.filter(s => s !== stage.stage_name)
@@ -1983,8 +2758,8 @@ export function ProjectPlanningPage() {
                         className="rounded border-border text-primary focus:ring-primary/40 h-4 w-4"
                       />
                       <span className="w-5 text-[11px] font-bold text-muted">{idx + 1}.</span>
-                      <span className={`font-medium ${isChecked ? 'text-text' : 'text-muted line-through'}`}>
-                        {stage.stage_name}
+                      <span className={`font-medium ${isMaLocked ? 'text-emerald-800' : isChecked ? 'text-text' : 'text-muted line-through'}`}>
+                        {stage.stage_name}{isMaLocked ? ' (Completed in MA first — skipped)' : ''}
                       </span>
                     </label>
                   )
@@ -2098,7 +2873,7 @@ export function ProjectPlanningPage() {
               </div>
               <p className="text-[11px] text-muted">
                 {sendPlanningEmail
-                  ? 'The email is sent when you confirm the re-approval.'
+                  ? 'After you confirm, the email draft opens so you can check it and choose to send it or not.'
                   : 'No email will be sent for this re-approval.'}
               </p>
             </div>

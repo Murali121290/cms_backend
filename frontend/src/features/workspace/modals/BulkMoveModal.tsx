@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { cn } from "@/utils/cn";
 
+import { workspaceApi } from "../api";
 import type { BulkAction, BulkRequest, WorkspaceItem } from "../types";
 import { chapterOf, type NameOf } from "../utils/items";
 
@@ -48,6 +49,21 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
     staleTime: 0,
   });
 
+  // Next stage a Corrections stage? One count per chapter (saved; the PM applies the new TAT in Planning).
+  const firstId = go[0]?.id;
+  const corrInfo = useQuery({
+    queryKey: ["workspace-move-preview", firstId],
+    queryFn: () => workspaceApi.moveNextPreview(firstId as number),
+    enabled: firstId != null,
+    staleTime: 0,
+  });
+  const needsCount = Boolean(corrInfo.data?.corrections_required);
+  const defaultCount = String(corrInfo.data?.corrections_estimate ?? 250);
+  const [counts, setCounts] = useState<Record<number, string>>({});
+  const countOf = (id: number) => counts[id] ?? defaultCount;
+  const countsOk = !needsCount || go.every((i) => /^\d+$/.test(countOf(i.id).trim()));
+  const corrections = needsCount ? Object.fromEntries(go.map((i) => [i.id, Number(countOf(i.id))])) : undefined;
+
   const [sendEmail, setSendEmail] = useState(true);
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
@@ -74,12 +90,13 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
   const confirm = (withEmail: boolean) => {
     const task_ids = go.map((i) => i.id); // only this stage's chapters
     if (!withEmail) {
-      onConfirm({ notify: false, task_ids });
+      onConfirm({ notify: false, task_ids, ...(corrections ? { corrections } : {}) });
       return;
     }
     onConfirm({
       task_ids,
       notify: true,
+      ...(corrections ? { corrections } : {}),
       email: { to: splitEmails(to), cc: splitEmails(cc), subject: subject.trim(), body, shipment_notes: notes.trim() || null },
     });
   };
@@ -156,8 +173,8 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
         <div className="flex w-full items-center justify-end gap-2">
           {sendEmail && config.isSuccess && validTo.length === 0 && <span className="mr-auto text-xs text-amber-700">No “To” address yet</span>}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button disabled={!n || (sendEmail && config.isLoading)} onClick={submit}>
-            Move {n} chapter{n === 1 ? "" : "s"}
+          <Button disabled={!n || (sendEmail && config.isLoading) || corrInfo.isLoading || !countsOk} onClick={submit}>
+            {`Move ${n} chapter${n === 1 ? "" : "s"}`}
           </Button>
         </div>
       }
@@ -166,7 +183,7 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
         <div className="overflow-hidden rounded-lg border border-border">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-border bg-surface text-muted">
-              <tr><th className="px-3 py-2">Chapter</th><th className="px-3 py-2">Worker / QA</th><th className="px-3 py-2">Next stage</th><th className="px-3 py-2">Next due</th></tr>
+              <tr><th className="px-3 py-2">Chapter</th><th className="px-3 py-2">Worker / QA</th><th className="px-3 py-2">Next stage</th><th className="px-3 py-2">Next due</th>{needsCount && <th className="px-3 py-2">Corrections</th>}</tr>
             </thead>
             <tbody className="divide-y divide-border">
               {go.map((i) => {
@@ -177,12 +194,29 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
                     <td className="px-3 py-1.5 text-muted">{nameOf(i.assignee_name)}{i.qa_assignee ? ` / ${nameOf(i.qa_assignee)}` : ""}</td>
                     <td className="px-3 py-1.5">{p ? p.next_stage ?? "Final stage (complete)" : i.next_stage ?? "—"}</td>
                     <td className="px-3 py-1.5 text-muted">{p?.next_stage_due_date ?? "—"}</td>
+                    {needsCount && (
+                      <td className="px-3 py-1">
+                        <input
+                          aria-label={`Corrections for ${chapterOf(i)}`}
+                          inputMode="numeric"
+                          value={countOf(i.id)}
+                          onChange={(e) => setCounts((c) => ({ ...c, [i.id]: e.target.value.replace(/[^0-9]/g, "") }))}
+                          className={cn(input, "w-20 py-1", !/^\d+$/.test(countOf(i.id)) && "border-red-400")}
+                        />
+                      </td>
+                    )}
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
+        {needsCount && (
+          <p className="rounded-lg bg-orange-50 px-3 py-2 text-xs text-orange-900 dark:bg-orange-950/30 dark:text-orange-200" data-testid="bulk-corrections-note">
+            {corrInfo.data?.next_stage} is planned on the number of corrections. Enter each chapter&apos;s count — the planned dates stay as approved;
+            the PM sees the new TAT on the Planning page and applies it with Adjust Planning.
+          </p>
+        )}
         {skip.length > 0 && (
           <p className="text-xs text-muted">{skip.length} selected chapter{skip.length > 1 ? "s" : ""} skipped — not QA-approved yet: {skip.map((i) => chapterOf(i)).join(", ")}.</p>
         )}

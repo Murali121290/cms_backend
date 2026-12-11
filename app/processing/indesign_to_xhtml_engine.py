@@ -73,13 +73,7 @@ class InDesignToXHTMLEngine:
         os.makedirs(indesign_dir, exist_ok=True)
 
         # 4. Discover linked artwork
-        from app.services.file_service import resolve_chapter_art_folder, resolve_project_common_art_files
-        common_art_files = resolve_project_common_art_files(project_dir=project_dir, db=db, project_id=project.id)
-        art_folder = resolve_chapter_art_folder(
-            project_dir=project_dir,
-            chapter_dir=chapter_dir,
-            chapter_number=chapter_code,
-        )
+        from app.services.file_service import pack_chapter_art
 
         # 5. Package .indd and artwork into temporary ZIP
         temp_zip_fd, temp_zip_path = tempfile.mkstemp(suffix=".zip")
@@ -99,19 +93,11 @@ class InDesignToXHTMLEngine:
                 # Write main .indd
                 safe_zf_write(file_path, os.path.basename(file_path))
 
-                # Write common art
-                if common_art_files:
-                    for ca_file in common_art_files:
-                        safe_zf_write(ca_file, f"artfile/{os.path.basename(ca_file)}")
-
-                # Write chapter artwork
-                if art_folder and os.path.exists(art_folder):
-                    logger.info(f"Packaging art files from: {art_folder}")
-                    for root_a, _, files_a in os.walk(art_folder):
-                        for f in files_a:
-                            full_p = os.path.join(root_a, f)
-                            rel_p = os.path.relpath(full_p, art_folder).replace("\\", "/")
-                            safe_zf_write(full_p, f"artfile/{rel_p}")
+                # Write chapter artwork + common art from the Art folder under artfile/
+                pack_chapter_art(
+                    zf, project_dir, chapter_dir, chapter_code, db, project.id,
+                    prefix="artfile", written=written_in_zip, logger=logger,
+                )
 
             # 6. Call Windows Conversion Server using Redis Lock
             if not settings.INDESIGN_SERVER_URL:

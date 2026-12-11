@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { X, Download, Loader2, AlertCircle, Clock } from 'lucide-react'
 import type { FileRow } from '@/pages/ChapterFilePage'
 import { getFileVersions, downloadFileVersion } from '@/api/files'
+import { saveBlob } from '@/utils/download'
 import type { VersionRecord } from '@/types/api'
 import { formatDateTime } from '@/utils/dateUtils'
 import { useUsersStore } from '@/stores/usersStore'
@@ -56,15 +57,8 @@ export function FileDetailPanel({ file, onClose }: FileDetailPanelProps) {
   async function handleDownloadVersion(v: VersionRecord) {
     if (!fileDbId) return
     try {
-      const { blob, filename } = await downloadFileVersion(fileDbId, v.id, v.archived_filename)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      const { blob, filename } = await downloadFileVersion(fileDbId, v.id, v.archived_filename || file.file_name)
+      saveBlob(blob, filename)
     } catch {
       // silent fail
     }
