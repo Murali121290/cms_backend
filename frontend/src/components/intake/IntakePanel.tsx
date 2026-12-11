@@ -6,6 +6,7 @@ import { inputsApi } from '@/api/inputs'
 import { projectIntake, type ProjectIntake } from '@/utils/intake'
 import { toast } from '@/store/useToastStore'
 import { IntakeChip } from './IntakeChip'
+import { useFirstName } from '@/stores/usersStore'
 
 interface Props {
   projectId: number
@@ -25,6 +26,7 @@ export function IntakePanel({ projectId, fileDetails, canSend, onSent }: Props) 
   const [due, setDue] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [sending, setSending] = useState(false)
+  const firstName = useFirstName()
 
   const ms = intake?.manuscript
   // Not needed once the project is planned: every batch and its path stay on the Project Input card.
@@ -66,8 +68,8 @@ export function IntakePanel({ projectId, fileDetails, canSend, onSent }: Props) 
           {ms.path && <div>Path: <span className="font-mono text-text break-all">{ms.path}</span></div>}
           {ms.note && <div>Note: <span className="text-text">{ms.note}</span></div>}
           <div>
-            Sent by {ms.by || '—'}{ms.due ? ` · MA due ${ms.due}` : ''}
-            {ms.state === 'with_pm' && ms.done_by ? ` · MA done by ${ms.done_by}` : ''}
+            Sent by {ms.by ? firstName(ms.by) : '—'}{ms.due ? ` · MA due ${ms.due}` : ''}
+            {ms.state === 'with_pm' && ms.done_by ? ` · MA done by ${firstName(ms.done_by)}` : ''}
           </div>
           {ms.state === 'with_pm' && canSend && (
             <div className="pt-1">

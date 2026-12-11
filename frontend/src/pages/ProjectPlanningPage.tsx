@@ -794,7 +794,7 @@ export function ProjectPlanningPage() {
   const [stepAExpanded, setStepAExpanded] = useState(true)
   const [applyingWorkflows, setApplyingWorkflows] = useState(false)
   // Art track rows the PM plans (chapter no + art count → "Ch NN - Art", days from the art count) and the Design title
-  const [stepAArtRows, setStepAArtRows] = useState<{ no: string; art: string }[]>([])
+  const [stepAArtRows, setStepAArtRows] = useState<{ no: string; art: string; path: string }[]>([])
   const [stepADesignTitle, setStepADesignTitle] = useState('')
 
   const loadPlanningData = useCallback(async (opts?: { silent?: boolean }) => {
@@ -849,10 +849,14 @@ export function ProjectPlanningPage() {
         setStepAArtWf(tw.art || '')
         setStepAArtRows(
           chsRaw
-            .filter(c => /^ch\s+\d+\s+-\s+art$/i.test(c.chapters.trim()))
+            .filter(c => /^(ch|book)\s+\d+\s+-\s+art$/i.test(c.chapters.trim()))
             .map(c => {
               const planned = c.tat_counts?.counts?.[ART_PLANNED_KEY]
-              return { no: (c.chapters.match(/\d+/)?.[0] || '').padStart(2, '0'), art: planned != null ? String(planned) : '' }
+              return {
+                no: (c.chapters.match(/\d+/)?.[0] || '').padStart(2, '0'),
+                art: planned != null ? String(planned) : '',
+                path: c.input_path || '',
+              }
             })
             .sort((a, b) => Number(a.no) - Number(b.no)),
         )
@@ -1951,7 +1955,7 @@ export function ProjectPlanningPage() {
     // chapter unless the PM entered rows.
     const artRows = stepAArtRows
       .filter(r => r.no.trim())
-      .map(r => ({ no: r.no.trim(), art: r.art.trim() === '' ? null : Number(r.art) }))
+      .map(r => ({ no: r.no.trim(), art: r.art.trim() === '' ? null : Number(r.art), path: r.path.trim() }))
     const sendArtRows = Boolean(tracks.art) && (Boolean(projectIntake(project.file_details)) || artRows.length > 0)
     if (sendArtRows && artRows.length === 0) {
       toast.error('Add at least one art chapter (chapter no + art count), or turn the Art track off.')
@@ -2311,13 +2315,14 @@ export function ProjectPlanningPage() {
                         {track === 'art' && (
                           <div className="pt-2 border-t border-border/60 space-y-1.5" data-testid="art-rows">
                             <div className="text-[11px] font-medium text-muted">
-                              Art chapters · chapter no + art count (days per stage come from the art count)
+                              Art chapters · chapter no + art count (days per stage come from the art count) · 00 = complete book
                             </div>
                             <table className="text-xs">
                               <thead>
                                 <tr className="text-muted">
                                   <th className="text-left font-medium pr-2">Chapter</th>
                                   <th className="text-left font-medium pr-2">Art count</th>
+                                  <th className="text-left font-medium pr-2">Path to art files</th>
                                   {planStages.map(st => <th key={st.stage_name} className="text-left font-medium pr-2">{st.stage_name}</th>)}
                                   <th />
                                 </tr>
@@ -2336,7 +2341,7 @@ export function ProjectPlanningPage() {
                                           onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, no: e.target.value.replace(/\D/g, '') } : x))}
                                           className="w-12 h-7 px-1.5 rounded border border-border bg-surface"
                                         />
-                                        <span className="ml-1 text-muted">{nn ? `Ch ${nn} - Art` : ''}</span>
+                                        <span className="ml-1 text-muted">{nn ? (Number(nn) === 0 ? 'Book 00 - Art' : `Ch ${nn} - Art`) : ''}</span>
                                         {nn && msNos.has(nn) && <span className="ml-1 text-emerald-600" title="Manuscript chapter exists">✓</span>}
                                       </td>
                                       <td className="pr-2 py-0.5">
@@ -2348,6 +2353,17 @@ export function ProjectPlanningPage() {
                                           disabled={alreadyApproved}
                                           onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, art: e.target.value } : x))}
                                           className="w-16 h-7 px-1.5 rounded border border-border bg-surface"
+                                        />
+                                      </td>
+                                      <td className="pr-2 py-0.5">
+                                        <input
+                                          aria-label="Path to art files"
+                                          value={r.path}
+                                          placeholder="\\server\share\…\Art"
+                                          title={r.path || 'Where the Art team gets this chapter\'s files (shown with Copy on the chapter)'}
+                                          disabled={alreadyApproved}
+                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, path: e.target.value } : x))}
+                                          className="w-56 h-7 px-1.5 rounded border border-border bg-surface font-mono"
                                         />
                                       </td>
                                       {planStages.map(st => {
@@ -2377,13 +2393,25 @@ export function ProjectPlanningPage() {
                               </tbody>
                             </table>
                             {!alreadyApproved && (
-                              <button
-                                type="button"
-                                onClick={() => setStepAArtRows(prev => [...prev, { no: '', art: '' }])}
-                                className="text-xs font-medium text-primary hover:underline"
-                              >
-                                + Add art chapter
-                              </button>
+                              <div className="flex items-center gap-4">
+                                <button
+                                  type="button"
+                                  onClick={() => setStepAArtRows(prev => [...prev, { no: '', art: '', path: '' }])}
+                                  className="text-xs font-medium text-primary hover:underline"
+                                >
+                                  + Add art chapter
+                                </button>
+                                {!stepAArtRows.some(r => r.no.trim() !== '' && Number(r.no) === 0) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setStepAArtRows(prev => [...prev, { no: '00', art: '', path: '' }])}
+                                    className="text-xs font-medium text-primary hover:underline"
+                                    title="One art chapter for the complete book: Book 00 - Art"
+                                  >
+                                    + Complete book art (Book 00)
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </div>
                         )}

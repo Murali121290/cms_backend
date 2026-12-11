@@ -24,6 +24,7 @@ import { getApiErrorMessage } from '@/api/client'
 import { toast } from '@/store/useToastStore'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
+import { useFirstName } from '@/stores/usersStore'
 
 const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Other']
 const PART_OPTIONS = ['CH', 'FM', 'BM', 'Index', 'Reference', 'Appendix', 'TOC', 'Complete Book', 'PT', 'Spread sheet']
@@ -47,6 +48,7 @@ export function MaInputsPage() {
   const [resolutions, setResolutions] = useState<Record<string, { action: 'new' | 'replace'; file_id?: number }>>({})
   const [dirty, setDirty] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const firstName = useFirstName()
   const rowsRef = useRef<MaInputFileRow[]>([])
   const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const previewSeq = useRef(0)
@@ -437,7 +439,7 @@ export function MaInputsPage() {
                 ) : null}
                 {b.assignee && (
                   <span className={`text-[10px] ${isActive ? 'opacity-85' : 'text-muted'}`}>
-                    · {b.assignee}
+                    · {firstName(b.assignee)}
                   </span>
                 )}
               </button>
@@ -531,7 +533,7 @@ export function MaInputsPage() {
               Copy
             </Button>
           </div>
-          {payload.note && <div className="text-sky-900">Note from {payload.sent_by || 'the PM'}: <span className="text-text">{payload.note}</span></div>}
+          {payload.note && <div className="text-sky-900">Note from {payload.sent_by ? firstName(payload.sent_by) : 'the PM'}: <span className="text-text">{payload.note}</span></div>}
           {payload.files.length === 0 && !isDone && (
             <div className="font-semibold text-amber-800">
               Folder is empty — copy the files from this path and add them with Upload Files below.

@@ -204,8 +204,9 @@ export const projectsApi = {
     data: {
       tracks: { design?: string | null; manuscript?: string | null; art?: string | null }
       skipped_stages?: Record<string, string[]>
-      /** Art chapters the PM planned: chapter no → "Ch NN - Art" + art count. Omit for one per manuscript chapter. */
-      art_rows?: { no: string; art: number | null }[]
+      /** Art chapters the PM planned: chapter no → "Ch NN - Art" (00 → "Book 00 - Art") + art count + where the
+       *  files are. Omit for one per manuscript chapter. */
+      art_rows?: { no: string; art: number | null; path?: string }[]
       design_title?: string
     },
   ) =>

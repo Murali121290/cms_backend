@@ -2806,9 +2806,19 @@ def api_v2_update_project(
     return _serialize_project_summary(project)
 
 
+def _art_chapter_label(no: str) -> tuple[str, str]:
+    """Art chapter name + title for a chapter number: 00 = the complete book ("Book 00 - Art" / "Book 00 Art"),
+    otherwise "Ch NN - Art" / "Chapter NN Art"."""
+    nn = (no or "").strip().zfill(2)
+    if int(nn) == 0:
+        return "Book 00 - Art", "Book 00 Art"
+    return f"Ch {nn} - Art", f"Chapter {nn} Art"
+
+
 class ArtPlanRow(BaseModel):
-    no: str                 # manuscript chapter number → "Ch NN - Art"
+    no: str                 # manuscript chapter number → "Ch NN - Art"; 00 → "Book 00 - Art" (complete book)
     art: int | None = None  # planned art count (tat_counts.counts.art_planned)
+    path: str | None = None  # where this chapter's art files are (shown with Copy on the chapter)
 
 
 class ApplyWorkflowsRequest(BaseModel):
@@ -2841,22 +2851,23 @@ def api_v2_apply_workflows(
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
-    # Art rows: "Ch NN - Art" → planned art count. Validated before anything is saved.
-    art_plan: dict[str, int | None] = {}
+    # Art rows: "Ch NN - Art" / "Book 00 - Art" → (title, planned art count, path). Validated before anything is saved.
+    art_plan: dict[str, tuple[str, int | None, str | None]] = {}
     if payload.art_rows is not None and (payload.tracks.get("art") or "").strip():
         for r in payload.art_rows:
             no = (r.no or "").strip()
-            if not no.isdigit() or int(no) <= 0:
+            if not no.isdigit():
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail=f"Art chapter number {r.no!r} must be a chapter number, e.g. 03.")
+                                    detail=f"Art chapter number {r.no!r} must be a chapter number, e.g. 03 (00 = complete book).")
             if r.art is not None and r.art < 0:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"Art count for chapter {no} can't be negative.")
-            label = f"Ch {no.zfill(2)} - Art"
+            label, title = _art_chapter_label(no)
             if label in art_plan:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail=f"Chapter {no.zfill(2)} is listed twice in Art.")
-            art_plan[label] = r.art
+                                    detail=f"{label} is listed twice in Art.")
+            path = None if r.path is None else (r.path.strip()[:1000] or "")
+            art_plan[label] = (title, r.art, path)
         if not art_plan:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                                 detail="Add at least one art chapter, or turn the Art track off.")
@@ -3025,15 +3036,14 @@ def api_v2_apply_workflows(
         # The PM's Art rows: exactly these art chapters, each with its planned art count (drives the Art TATs).
         wf_a, st_a = resolve_track_workflow(db, project, "Ch 01 - Art")
         by_label = {c.chapters: c for c in all_chapters if _ss.chapter_track(c.chapters) == "art"}
-        for label, art_n in art_plan.items():
+        for label, (title, art_n, path) in art_plan.items():
             ci = by_label.get(label)
             if ci is None:
-                nn = label.split()[1]
                 ci = ChapterInfo(
                     client=project.division_code or "",
                     project=project_code,
                     chapters=label,
-                    chapter_title=f"Chapter {nn} Art",
+                    chapter_title=title,
                     workflow=wf_a,
                     status="Received",
                     complexity_level=getattr(project, "composition", None) or "Medium",
@@ -3053,6 +3063,8 @@ def api_v2_apply_workflows(
             tc["counts"] = counts
             ci.tat_counts = tc
             flag_modified(ci, "tat_counts")
+            if path is not None:  # sent → set or clear; not sent → keep
+                ci.input_path = path or None
         # Art chapters the PM removed (nothing planned on them yet; keep any that already hold files).
         for label, ci in by_label.items():
             if label not in art_plan and db.query(models.File.id).filter(models.File.chapter_id == ci.id).first() is None:
@@ -3357,18 +3369,18 @@ def api_v2_chapters_from_path(
         existing = {c.chapters for c in db.query(ChapterInfo.chapters).filter(ChapterInfo.project == code).all()}
         for r in payload.rows:
             no = (r.no or "").strip()
-            if not no.isdigit() or int(no) <= 0:
-                _err(f"Art chapter number {r.no!r} must be a chapter number, e.g. 04.")
-            label = f"Ch {no.zfill(2)} - Art"
+            if not no.isdigit():
+                _err(f"Art chapter number {r.no!r} must be a chapter number, e.g. 04 (00 = complete book).")
+            label, _title = _art_chapter_label(no)
             if r.art is None or r.art < 0:
-                _err(f"Art count for chapter {no.zfill(2)} can't be negative.")
+                _err(f"Art count for {label} can't be negative.")
             p = (r.path or "").strip()
             if not p:
-                _err(f"Give the path for chapter {no.zfill(2)}.")
+                _err(f"Give the path for {label}.")
             if label in existing:
                 _err(f"{label} already exists — upload its files on the chapter instead.")
             if any(label == x[0] for x in art_rows):
-                _err(f"Chapter {no.zfill(2)} is listed twice.")
+                _err(f"{label} is listed twice.")
             art_rows.append((label, int(r.art), p[:1000]))
         if not art_rows:
             _err("Add at least one Art chapter.")
@@ -3402,7 +3414,7 @@ def api_v2_chapters_from_path(
     created: list[str] = []
     if track == "art":
         for label, art_n, p in art_rows:
-            ci = _new(label, f"Chapter {label.split()[1]} Art")
+            ci = _new(label, _art_chapter_label("00" if label.startswith("Book") else label.split()[1])[1])
             ci.tat_counts = {"counts": {"art_planned": art_n}}
             ci.input_path, ci.input_note = p, note
             created.append(label)

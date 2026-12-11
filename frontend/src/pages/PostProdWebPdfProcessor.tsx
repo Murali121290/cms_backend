@@ -6237,7 +6237,7 @@ export function PostProdWebPdfProcessor() {
             >
               <option value="">Unassigned</option>
               {users.filter((u) => u.active_status).map((u) => (
-                <option key={u.id} value={u.user_name}>{u.user_name}</option>
+                <option key={u.id} value={u.user_name}>{(u.first_name || '').trim() || u.user_name}</option>
               ))}
             </select>
           </div>

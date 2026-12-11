@@ -204,6 +204,28 @@ def test_send_by_path_ma_uploads_completes_and_pm_plans_tracks(client, db_sessio
     ch1_art = db_session.query(ChapterInfo).filter(ChapterInfo.project == "SPR_PATH", ChapterInfo.chapters == "Ch 01 - Art").one()
     assert ch1_art.tat_counts["counts"]["art_planned"] == 30
 
+    # Complete-book art: chapter 00 → "Book 00 - Art" / "Book 00 Art", with its count and the path to the files.
+    book_path = r"\\nas01\springer\SPR_PATH\Art\Complete"
+    assert client.post(f"/api/v2/projects/{pid}/apply-workflows", json={
+        "tracks": {"manuscript": "Non-XML Workflow", "art": "Art-01"},
+        "art_rows": [{"no": "01", "art": 30}, {"no": "00", "art": 120, "path": book_path}]}).status_code == 200
+    db_session.expire_all()
+    book = db_session.query(ChapterInfo).filter(ChapterInfo.project == "SPR_PATH", ChapterInfo.chapters == "Book 00 - Art").one()
+    assert book.chapter_title == "Book 00 Art"
+    assert book.tat_counts["counts"]["art_planned"] == 120
+    assert book.input_path == book_path and book.workflow == "Art-01"
+    assert db_session.query(ChapterInfo).filter(ChapterInfo.project == "SPR_PATH", ChapterInfo.chapters == "Ch 00 - Art").count() == 0
+    # "00" and "0" are the same row.
+    assert client.post(f"/api/v2/projects/{pid}/apply-workflows", json={
+        "tracks": {"manuscript": "Non-XML Workflow", "art": "Art-01"},
+        "art_rows": [{"no": "00", "art": 1}, {"no": "0", "art": 2}]}).status_code == 422
+    # Back to Ch 01 only for the rest of the test.
+    assert client.post(f"/api/v2/projects/{pid}/apply-workflows", json={
+        "tracks": {"manuscript": "Non-XML Workflow", "art": "Art-01"},
+        "art_rows": [{"no": "01", "art": 30}]}).status_code == 200
+    db_session.expire_all()
+    assert db_session.query(ChapterInfo).filter(ChapterInfo.project == "SPR_PATH", ChapterInfo.chapters == "Book 00 - Art").count() == 0
+
     # Approving the plan marks the intake Planned.
     assert client.put(f"/api/v2/projects/{pid}", json={"status": "Active"}).status_code == 200
     db_session.expire_all()
@@ -238,9 +260,13 @@ def test_send_by_path_ma_uploads_completes_and_pm_plans_tracks(client, db_sessio
     for body in bad:
         assert client.post(url, json=body).status_code == 422, body
     res = client.post(url, json={"track": "art", "note": "EPS inside", "rows": [
-        {"no": "4", "art": 12, "path": r"\\nas01\art\CH04"}, {"no": "05", "art": 24, "path": r"\\nas01\art\CH05"}]})
+        {"no": "4", "art": 12, "path": r"\\nas01\art\CH04"}, {"no": "05", "art": 24, "path": r"\\nas01\art\CH05"},
+        {"no": "00", "art": 80, "path": r"\\nas01\art\Book"}]})
     assert res.status_code == 200, res.text
-    assert res.json()["created"] == ["Ch 04 - Art", "Ch 05 - Art"]
+    assert res.json()["created"] == ["Ch 04 - Art", "Ch 05 - Art", "Book 00 - Art"]
+    db_session.expire_all()
+    book = db_session.query(ChapterInfo).filter(ChapterInfo.project == "SPR_PATH", ChapterInfo.chapters == "Book 00 - Art").one()
+    assert book.chapter_title == "Book 00 Art" and book.input_path == r"\\nas01\art\Book"
     assert res.json()["redirect"] == f"/projects/{pid}/planning?track=art"
     db_session.expire_all()
     c5 = db_session.query(ChapterInfo).filter(ChapterInfo.project == "SPR_PATH", ChapterInfo.chapters == "Ch 05 - Art").one()

@@ -91,7 +91,7 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
 
       {track === 'art' ? (
         <div>
-          <label className="block text-xs font-medium text-muted mb-1">Art chapters — chapter · art count · path</label>
+          <label className="block text-xs font-medium text-muted mb-1">Art chapters — chapter · art count · path (chapter 00 = complete book → Book 00 - Art)</label>
           <table className="w-full text-xs">
             <thead><tr className="text-muted text-left"><th className="py-1 w-20">Chapter</th><th className="py-1 w-24">Art count</th><th className="py-1">Path to this chapter's art</th><th /></tr></thead>
             <tbody>
