@@ -233,6 +233,22 @@ export function BodInternalJobPage() {
   const [isDispatching, setIsDispatching] = useState(false)
   const [isManualDispatching, setIsManualDispatching] = useState(false)
   const [showCsvInfoModal, setShowCsvInfoModal] = useState(false)
+  const [showIgnoredErrorsModal, setShowIgnoredErrorsModal] = useState(false)
+  const [ignoredErrorsItems, setIgnoredErrorsItems] = useState<any[]>([])
+  const [loadingIgnoredErrors, setLoadingIgnoredErrors] = useState(false)
+
+  const openIgnoredErrorsModal = async () => {
+    setShowIgnoredErrorsModal(true)
+    setLoadingIgnoredErrors(true)
+    try {
+      const { data } = await api.get(`/bod/jobs/${jobId}/ignored-issues`)
+      setIgnoredErrorsItems(data?.items || [])
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, "Failed to load ignored errors"))
+    } finally {
+      setLoadingIgnoredErrors(false)
+    }
+  }
 
   const downloadSourceCsv = async () => {
     if (!job) return
@@ -987,9 +1003,24 @@ export function BodInternalJobPage() {
               size="sm"
               onClick={() => setShowCsvInfoModal(true)}
               title="View CSV Metadata & Download Source CSV"
-              className="border-border text-text hover:bg-accent h-9 px-2.5"
+              className="border-border text-text hover:bg-accent h-9 px-3"
               leftIcon={<Info size={14} />}
-            />
+            >
+              Metadata
+            </Button>
+          )}
+
+          {(['Production', 'QC', 'Ready to Dispatch', 'Archive'].includes(job.current_stage_name) || isCompleted) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={openIgnoredErrorsModal}
+              title="View Ignored Errors"
+              className="border-border text-text hover:bg-accent h-9 px-3"
+              leftIcon={<Eye size={14} />}
+            >
+              Ignored Errors
+            </Button>
           )}
 
           {!isCompleted && (
@@ -1617,18 +1648,7 @@ export function BodInternalJobPage() {
                   <p className="text-sm font-semibold truncate text-emerald-600 dark:text-emerald-400">{job.cover_filename}</p>
                 </div>
                 <div className="flex items-center gap-2">
-                  {(job.csv_extra_data || job.source_csv_filename) && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowCsvInfoModal(true)}
-              title="View CSV Metadata & Download Source CSV"
-              className="border-border text-text hover:bg-accent h-9 px-2.5"
-              leftIcon={<Info size={14} />}
-            />
-          )}
-
-          {!isCompleted && (
+                  {!isCompleted && (
                     <div className="relative">
                       <input
                         type="file"
@@ -3546,6 +3566,57 @@ export function BodInternalJobPage() {
           </div>
         </div>
       )}
+      {showIgnoredErrorsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-text m-0">Ignored Errors</h3>
+                <p className="text-xs text-muted m-0 mt-0.5">{job?.title || job?.project_name || job?.isbn}</p>
+              </div>
+              <button
+                onClick={() => setShowIgnoredErrorsModal(false)}
+                className="text-muted hover:text-text p-1 rounded"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-4 overflow-auto">
+              {loadingIgnoredErrors ? (
+                <div className="text-xs text-muted py-8 text-center">Loading ignored errors...</div>
+              ) : ignoredErrorsItems.length === 0 ? (
+                <div className="text-xs text-muted py-8 text-center">No ignored errors recorded for this job.</div>
+              ) : (
+                <table className="w-full text-xs border-collapse border border-border">
+                  <thead>
+                    <tr className="bg-muted/30">
+                      <th className="px-2.5 py-2 text-left border border-border">Stage</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Rule ID</th>
+                      <th className="px-2.5 py-2 text-left border border-border">File</th>
+                      <th className="px-2.5 py-2 text-center border border-border">Line</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Snippet</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ignoredErrorsItems.map((item, idx) => (
+                      <tr key={idx} className="border-b border-border/60">
+                        <td className="px-2.5 py-1.5 border border-border whitespace-nowrap">{item.stage || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border font-mono whitespace-nowrap">{item.rule_id || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[180px] truncate" title={item.file_name || ''}>{item.file_name || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border text-center">{item.line_number ?? '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[180px] truncate font-mono" title={item.snippet || ''}>{item.snippet || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border">{item.reason || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showCsvInfoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
           <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
