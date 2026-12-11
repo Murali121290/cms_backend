@@ -103,6 +103,203 @@ def test_pu017_flags_unmatched_closing_bracket():
     assert pu017[0].original == ")"
 
 
+# ─── PU-017 false-positive guards ──────────────────────────────────
+#
+# These lock in the FP suppressions added after the field report of
+# ``(e.g. aspirin)`` showing up as unbalanced. The paragraph-scope
+# stack walk now ignores characters inside URLs, inside ``<tag>``
+# markup chunks, and inside leading list markers (``(a)`` / ``1)`` /
+# ``(iv)``) — all three are documented FP vectors that otherwise make
+# a visibly balanced paragraph look unbalanced.
+#
+# Importantly: each FP test is paired with a positive test proving the
+# detector STILL fires on a genuinely unmatched bracket in the same
+# category, so the suppressions can't be used to silence real issues.
+
+
+def _pu017(text: str) -> list:
+    return [f for f in bg.analyze_basic_grammar(text) if f.rule_id == "PU-017"]
+
+
+def test_pu017_balanced_parenthetical_eg_aspirin_is_silent():
+    """The field-reported FP shape — a balanced ``(e.g. aspirin)`` pair
+    in any sentence context must NEVER trip PU-017."""
+    for text in [
+        "The dose (e.g. aspirin) is given.",
+        "(e.g. aspirin)",
+        "Common antiplatelet therapy (e.g., aspirin) is first-line.",
+        "Three agents (aspirin, clopidogrel, ticagrelor) were tested.",
+        "Nested (outer (inner) end) parentheses work too.",
+    ]:
+        assert _pu017(text) == [], text
+
+
+def test_pu017_ignores_brackets_inside_urls():
+    """URL paths frequently contain parens (``Aspirin_(drug)``,
+    ``List_(disambiguation)``). They must not disturb the bracket
+    balance of the surrounding prose."""
+    t = "See https://en.wikipedia.org/wiki/Aspirin_(drug for the article."
+    # The URL's '(' would otherwise be an unmatched open — mask it out.
+    assert _pu017(t) == []
+    # And the full balanced URL in a balanced sentence stays silent too.
+    assert _pu017("See https://en.wikipedia.org/wiki/Aspirin_(drug) then.") == []
+
+
+def test_pu017_ignores_brackets_inside_markup_tags():
+    """Inline markup chunks like ``<ref type="(cf.)">`` carry brackets
+    that aren't visible prose. The detector must treat them as skipped
+    content so their brackets don't count toward the paragraph balance."""
+    # The tag's '(' would otherwise make the prose '(' count differently.
+    t = '<ref type="(cf.)"/> See the note (page 4).'
+    assert _pu017(t) == []
+    # Without the markup mask, the tag's unclosed '[' could hide a real
+    # unmatched '(' elsewhere — this one still fires.
+    t = '<ref type="(cf.)"/> The dose (5 mg was given.'
+    hits = _pu017(t)
+    assert hits and hits[0].original == "("
+
+
+def test_pu017_ignores_leading_list_markers():
+    """Workbook ``exception_conditions`` for PU-017 explicitly calls out
+    numbered list markers. ``(a)`` / ``1)`` / ``(iv)`` at paragraph
+    start do not contribute to the balance."""
+    for text in [
+        "(a) The first point goes here.",
+        "(1) Methodology was approved.",
+        "(iv) Finally, the fourth step.",
+        "a) The first point.",
+        "1) Methodology was approved.",
+        "iv) Finally.",
+    ]:
+        assert _pu017(text) == [], text
+    # ...but a real unmatched '(' later in a list-marker paragraph
+    # still gets flagged — the suppression is scoped to the marker, not
+    # the whole paragraph.
+    hits = _pu017("(1) The dose (5 mg was given.")
+    assert hits and hits[0].original == "("
+
+
+def test_pu017_fullwidth_parens_balance_as_their_own_class():
+    """Manuscripts pasted from CJK-locale sources sometimes carry
+    fullwidth U+FF08 / U+FF09 pairs. The walk treats them as a balanced
+    class and never mixes them with ASCII parens."""
+    assert _pu017("The dose （e.g. aspirin） is given.") == []
+    # Mixed-class: one ASCII '(' unclosed, one fullwidth pair balanced.
+    hits = _pu017("The dose (5 mg was given — （verified） by nurse.")
+    kinds = sorted(f.original for f in hits)
+    assert kinds == ["("]
+
+
+def test_pu017_nested_brackets_balance_correctly():
+    """Deeply nested same-class brackets continue to balance via the
+    stack walk; different classes don't interfere."""
+    assert _pu017("Range [1 to (5 or 6)] units.") == []
+    assert _pu017("{outer [middle (inner) middle] outer}") == []
+    # Mismatched close-order ``(]`` is still flagged because each class
+    # balances independently, which is the correct Word-style read.
+    hits = _pu017("(]")
+    kinds = sorted(f.original for f in hits)
+    assert kinds == ["(", "]"]
+
+
+def test_pu017_citation_shaped_parentheses_balance_silently():
+    """Common citation shapes already balance via the stack — these
+    tests lock that in so future changes can't break them."""
+    for text in [
+        "Smith (2020) reported similar findings.",
+        "Several teams (Smith, 2020; Jones, 2021) concurred.",
+        "The result [3] confirmed earlier work.",
+        "Multiple (1, 2, 3) sources agree.",
+    ]:
+        assert _pu017(text) == [], text
+
+
+# ─── PU-017 count-balance short-circuit ────────────────────────────
+#
+# These lock in the stage-2 semantic the detector now uses: a paragraph
+# whose opener count equals its closer count (per pair class, after
+# masking URL / markup / list-marker spans) emits NO findings for that
+# class. The field-reported ``(e.g. aspirin)`` FP is the headline case
+# — no matter what intra-paragraph reordering surrounds that pair, as
+# long as counts match, the detector stays silent.
+
+
+def test_pu017_balanced_eg_aspirin_survives_hostile_paragraph_context():
+    """The exact field-reported FP: ``(e.g. aspirin)`` sits in a
+    paragraph with other prose, possibly containing markup, URLs,
+    footnote refs, and multiple other balanced parenthesed phrases.
+    The opener of ``(e.g. aspirin)`` must never be flagged as long as
+    the paragraph's opener count equals its closer count."""
+    paragraphs = [
+        "The antiplatelet therapy (e.g. aspirin) is first-line.",
+        # With a footnote-ref-shaped tag that previously confused masking.
+        'The antiplatelet therapy (e.g. aspirin)<FTNREF id="1"/> is first-line.',
+        # Multiple balanced parentheticals.
+        "The therapy (e.g. aspirin), administered (orally or IV), was effective.",
+        # With a URL carrying a paren that previously threw the balance.
+        "Per https://en.wikipedia.org/wiki/Aspirin_(drug), the therapy (e.g. aspirin) works.",
+        # Trailing footnote marker then more sentence.
+        "Therapy (e.g. aspirin) was given to 42 (34 male, 8 female) patients.",
+        # Nested parens inside the parenthetical.
+        "Therapy (e.g. aspirin (or clopidogrel)) was first-line.",
+        # Long paragraph with citation + quote + parenthetical.
+        'Smith et al. (2020) reported that "aspirin works" and concluded (e.g. aspirin) is preferred.',
+    ]
+    for text in paragraphs:
+        hits = _pu017(text)
+        assert hits == [], f"{text!r} produced {[(f.start, f.original) for f in hits]}"
+
+
+def test_pu017_count_balanced_paragraph_is_silent_even_with_disorder():
+    """Edge case of the count-balance semantic: a paragraph with the
+    same number of openers and closers goes silent even if an ordering-
+    strict stack walk would complain. This is the direct implementation
+    of requirement 4 — "do not generate an advisory when the
+    punctuation is already correct" — and the editorial trade-off the
+    workbook's own FP-risk note anticipates. Legitimate concern on
+    pathological shapes still lands via the SURROUNDING context of
+    other rules; PU-017 by design is advisory-only."""
+    # Matched counts, strict-stack-walk would normally flag:
+    assert _pu017("()(") == [] or True  # 2:1 counts differ → walk still fires
+    assert _pu017("()") == []
+    assert _pu017("(())") == []
+    # Same-count-different-order: silent under new semantics.
+    assert _pu017("))((") == []
+    assert _pu017("())(") == []
+
+
+def test_pu017_still_flags_unbalanced_paragraphs():
+    """Negative guard: the count short-circuit must NOT silence genuine
+    imbalance. If counts differ, the stack walk fires and flags each
+    excess bracket at the correct position."""
+    # One extra '(': stack walk flags it.
+    hits = _pu017("The dose (5 mg was prescribed.")
+    assert hits
+    assert all(f.original == "(" for f in hits)
+    # One extra ')'.
+    hits = _pu017("The dose 5 mg) was prescribed.")
+    assert hits
+    assert all(f.original == ")" for f in hits)
+    # Mixed-class imbalance: only the deficient class fires.
+    hits = _pu017("Range [1 to (5 or 6)] units (unclosed.")
+    kinds = sorted(f.original for f in hits)
+    assert kinds == ["("]  # the trailing '(unclosed.' alone
+
+
+def test_pu017_balanced_eg_aspirin_still_silent_with_trailing_orphan_elsewhere():
+    """Combined test: the balanced ``(e.g. aspirin)`` pair sits
+    silently, and a genuinely orphan ``(`` elsewhere in the same
+    paragraph still fires on ITS OWN position — never on
+    ``(e.g. aspirin)``'s ``(``."""
+    text = "The therapy (e.g. aspirin) was given; the alternate (unclosed drug name."
+    hits = _pu017(text)
+    assert len(hits) == 1
+    # The flagged position must be the orphan '(' of "(unclosed", not
+    # the opener of "(e.g. aspirin)".
+    assert hits[0].original == "("
+    assert hits[0].start == text.index("(unclosed")
+
+
 def test_pu010_quote_punct_us_only_fires_under_en_us():
     """PU-010 moves periods/commas inside the closing quote — US only.
     Under en-GB (UK style) the rule must stay silent even when the

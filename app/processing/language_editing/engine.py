@@ -572,7 +572,7 @@ def analyze(
 # ``app/processing/language_editing/`` in a way that changes finding
 # output. Not bumping means stale results linger until the file bytes
 # or user-visible configuration happens to change.
-CACHE_VERSION: str = "v18"  # bumped for AB05 first-use shape fix: lone bare abbreviations now suggest ``expansion (ABBR)`` instead of bare expansion, and AB01/AB03/AB05 apply the active style profile's country-initialism formatting (APA → U.S./U.K./U.N./E.U.). Every Detect_List regex (phrase AND whole_word types) now compiles with lookaround guards ``(?<![A-Za-z0-9_])<escaped>(?![A-Za-z0-9_])`` so a phrase-type term like ``e coli`` cannot match mid-word by stitching the trailing ``e`` of ``ulcerative`` and the leading ``coli`` of ``colitis``. QA reported this as a generic class affecting every one of the 420 phrase-type workbook rows. The lookaround form (rather than ``\b``) correctly handles source terms that start or end with non-word characters. Fully generic — no per-term code. Also bumped for AB01 plural-abbreviation definition recognition (v16): ``_find_abbreviation_occurrences`` and the definition-attribution loop now accept the workbook's ``plural_abbreviation`` surfaces and map them to the canonical abbr, so ``red blood cells (RBCs)`` / ``intensive care units (ICUs)`` are recognised as valid definitions. (Previous v15: AB05 Single-use fix; v14: WC rule_subcategory + editorial_hint; v13: SL002 URL / markup / labeled-note guards; v12: definition-detector Pattern-1 widening + LWW-NE idempotence; v11: AB14 expansion gate + AB03 glossary suppression; v10: SL003 shape guards + List-Paragraph role flag; v9: SL002 publisher heading suffixes + segmenter list-prefix guard + AB03 related_occurrence.)
+CACHE_VERSION: str = "v21"  # bumped for PU-017 count-balance short-circuit: a paragraph whose opener count equals its closer count (per pair class, after masking URL / markup / list-marker spans) now emits NO PU-017 findings for that class. Directly implements the user requirement "do not generate an advisory when the punctuation is already correct" and ends the recurring ``(e.g. aspirin)`` field FP regardless of other content in the paragraph.  Previously v20: context-aware FP vectors masking: paragraph balance walk now skips characters inside URLs, inside <tag> markup chunks, and inside leading list markers (``(a)`` / ``1)`` / ``(iv)``); also recognises fullwidth （）as their own balanced class.  Previously v19: shared finding_sanitizer rollout: structural FP filter (NFC-identity, inverted span, zero-width-with-surface, empty suggestion, control chars) now runs across engine + spell_check + term_matcher through one audited surface.  Previously v18: AB05 first-use shape fix: lone bare abbreviations now suggest ``expansion (ABBR)`` instead of bare expansion, and AB01/AB03/AB05 apply the active style profile's country-initialism formatting (APA → U.S./U.K./U.N./E.U.). Every Detect_List regex (phrase AND whole_word types) now compiles with lookaround guards ``(?<![A-Za-z0-9_])<escaped>(?![A-Za-z0-9_])`` so a phrase-type term like ``e coli`` cannot match mid-word by stitching the trailing ``e`` of ``ulcerative`` and the leading ``coli`` of ``colitis``. QA reported this as a generic class affecting every one of the 420 phrase-type workbook rows. The lookaround form (rather than ``\b``) correctly handles source terms that start or end with non-word characters. Fully generic — no per-term code. Also bumped for AB01 plural-abbreviation definition recognition (v16): ``_find_abbreviation_occurrences`` and the definition-attribution loop now accept the workbook's ``plural_abbreviation`` surfaces and map them to the canonical abbr, so ``red blood cells (RBCs)`` / ``intensive care units (ICUs)`` are recognised as valid definitions. (Previous v15: AB05 Single-use fix; v14: WC rule_subcategory + editorial_hint; v13: SL002 URL / markup / labeled-note guards; v12: definition-detector Pattern-1 widening + LWW-NE idempotence; v11: AB14 expansion gate + AB03 glossary suppression; v10: SL003 shape guards + List-Paragraph role flag; v9: SL002 publisher heading suffixes + segmenter list-prefix guard + AB03 related_occurrence.)
 # History (this line used to re-assign CACHE_VERSION and silently undo the
 # v13–v17 bumps above): v12: footnote/endnote paragraphs are checked. v11 bumped for AB-rule semantic fixes: (1) AB14 ``case_of_expansion`` now gates on the corresponding abbreviation actually appearing in the document state — common nouns (Identification, History, Diagnosis, Hemoglobin, …) are no longer flagged when the author never uses the short form; (2) ``_is_sentence_initial`` widened to recognise bullet / enumerated / markup-tag scaffolding so AB14 skips sentence-start tokens in list items; (3) AB03 glossary suppression — ``_is_glossary_paragraph`` detects ``<TFN>CT, computed tomography; MRI, magnetic resonance imaging.`` legend / abbreviation-key paragraphs and skips them in ``build_document_state`` so a TFN appearing earlier in document order no longer makes AB03 flag the real main-text definition. (Previous v10: SL003 shape guards + List-Paragraph role flag; v9: SL002 publisher heading suffixes + segmenter list-prefix guard + AB03 related_occurrence.)
 
@@ -626,6 +626,31 @@ def is_advisory_finding(rule_id: str, category: str) -> bool:
     return rule_id in ADVISORY_RULE_IDS or category in ADVISORY_CATEGORIES
 
 
+def is_advisory_finding_row(
+    rule_id: str, category: str, original: str, suggestion: str,
+) -> bool:
+    """Row-level advisory classification for the GET /findings serializer.
+
+    Extends :func:`is_advisory_finding` with the sanitizer invariant:
+    any persisted row whose ``original`` equals ``suggestion`` (after
+    whitespace trim) MUST be advisory, because the shared
+    ``finding_sanitizer`` drops every non-advisory identity finding at
+    emit time. This catches every rule-based advisory detector (PU-017
+    unbalanced brackets, GK-001 / GK-002 / GK-003 doc-scope consistency,
+    any future ``advisory=True`` emit) without requiring the rule id
+    to be hardcoded into ``ADVISORY_RULE_IDS``.
+
+    Without this check, the frontend's ``isAdvisoryIdentity`` returned
+    False for PU-017 rows (and friends), so the UI fell into Case-1
+    diff layout and rendered ``( → (`` instead of the Case-2 message-
+    only highlight. See LanguageReviewPage ``isAdvisoryIdentity`` for
+    the UI contract.
+    """
+    if is_advisory_finding(rule_id, category):
+        return True
+    return (original or "").strip() == (suggestion or "").strip()
+
+
 # Backwards-compatible alias — callers that only know the rule_id can
 # still use this. Prefer ``is_advisory_finding(rule_id, category)`` in
 # new code.
@@ -648,23 +673,19 @@ def is_identity_suggestion(original: str, suggestion: str) -> bool:
 
 
 def _drop_identity_findings(findings: list[Finding]) -> list[Finding]:
-    """Remove findings whose suggestion is identical to the original
-    text after whitespace trimming. Nothing to apply, nothing to
-    review — these are workbook data-quality artefacts or regex
-    patterns that matched without substituting. Advisory findings
-    (``max_sentence_length`` / ``passive_voice``) intentionally emit
-    identical text as highlights; they are preserved.
+    """Thin shim retained for backward compatibility. Delegates to the
+    shared :func:`finding_sanitizer.sanitize_findings` which applies
+    the identity check PLUS every other structural false-positive
+    guard (inverted spans, zero-width spans with surface text, empty
+    suggestion on actionable findings, control-character surfaces).
+
+    Advisory findings (``max_sentence_length`` / ``passive_voice`` /
+    ``category=='term'``) deliberately ship ``original == suggestion``
+    and are preserved — the sanitizer skips the identity + empty-
+    suggestion checks for anything ``is_advisory_finding`` flags.
     """
-    out: list[Finding] = []
-    for f in findings:
-        if f.advisory or is_advisory_finding(f.rule_id, f.category):
-            out.append(f)
-            continue
-        if is_identity_suggestion(f.original, f.suggestion):
-            logger.debug(
-                "dropping identity finding rule_id=%s surface=%r suggestion=%r",
-                f.rule_id, f.original, f.suggestion,
-            )
-            continue
-        out.append(f)
-    return out
+    from app.processing.language_editing import finding_sanitizer as _fs
+    return _fs.sanitize_findings(
+        findings,
+        is_advisory=lambda f: is_advisory_finding(f.rule_id, f.category),
+    )
