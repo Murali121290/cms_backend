@@ -327,19 +327,17 @@ def send_bod_bulk_dispatch_summary_email(
     <html>
       <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6; background-color: #f4f6f9; margin: 0; padding: 20px;">
         <div style="max-width: 700px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden;">
-          <div style="background-color: #1e3a8a; color: #ffffff; padding: 18px 24px;">
-            <table style="width: 100%; border-collapse: collapse;">
-              <tr>
-                <td style="vertical-align: middle;">
-                  <div style="font-size: 20px; font-weight: bold; color: #ffffff; margin: 0;">Books on Demand – Dispatch Summary</div>
-                  <div style="font-size: 13px; color: #dbeafe; margin-top: 4px;">{subtitle_text}</div>
-                </td>
-                <td style="vertical-align: middle; text-align: right; white-space: nowrap;">
-                  <span style="display: inline-block; background-color: #3b5998; color: #ffffff; font-size: 12px; font-weight: bold; padding: 6px 12px; border-radius: 4px;">Date: {date_str}</span>
-                </td>
-              </tr>
-            </table>
-          </div>
+          <table style="width: 100%; border-collapse: collapse; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+            <tr>
+              <td style="vertical-align: middle; padding: 18px 24px; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+                <div style="font-size: 20px; font-weight: bold; color: #ffffff; margin: 0;">Books on Demand – Dispatch Summary</div>
+                <div style="font-size: 13px; color: #dbeafe; margin-top: 4px;">{subtitle_text}</div>
+              </td>
+              <td style="vertical-align: middle; text-align: right; white-space: nowrap; padding: 18px 24px; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+                <span style="display: inline-block; background-color: #3b5998; color: #ffffff; font-size: 12px; font-weight: bold; padding: 6px 12px; border-radius: 4px;">Date: {date_str}</span>
+              </td>
+            </tr>
+          </table>
           <div style="padding: 20px 24px;">
             <p style="margin-top: 0;">Dear {contact},</p>
             <p>The following {title_phrase} been dispatched via {dispatch_mode}:</p>
