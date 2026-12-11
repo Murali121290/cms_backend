@@ -24,7 +24,7 @@ def get_local_iso() -> str:
 
 
 from app.database import get_db, SessionLocal
-from app.domains.books_on_demand.models import BodJob
+from app.domains.books_on_demand.models import BodJob, BodCsvEntry
 from app.domains.books_on_demand.services.ftp_service import BodFtpService
 from app.domains.books_on_demand.utils import (
     calculate_bod_due_date,
@@ -437,6 +437,12 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
     history_csv_path = os.path.join(bod_proj_dir, "history.csv") if bod_proj_dir else None
     has_history_csv = bool(history_csv_path and os.path.exists(history_csv_path))
 
+    csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.matched_job_id == job.id).first()
+    if not csv_entry and job.isbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.isbn == job.isbn).first()
+    if not csv_entry and job.eisbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.eisbn == job.eisbn).first()
+
     return {
         "id": job.id,
         "project_name": job.project_name,
@@ -468,6 +474,8 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "due_date_history": job.due_date_history,
         "client_name": "BOD",
         "pdf_downloaded": pdf_downloaded,
+        "csv_extra_data": csv_entry.extra_data if csv_entry else None,
+        "source_csv_filename": csv_entry.source_csv_filename if csv_entry else None,
         "pdf_downloaded_at": prod_info.get("pdf_downloaded_at"),
         "ace_report_filepath": job.ace_report_filepath,
         "ace_report_filename": os.path.basename(job.ace_report_filepath) if job.ace_report_filepath else None,
@@ -495,6 +503,52 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "has_history_csv": has_history_csv,
         "history_csv_filename": "history.csv" if has_history_csv else None
     }
+
+@router.get("/jobs/{job_id}/download-source-csv")
+def download_source_csv(job_id: int, db: Session = Depends(get_db)):
+    """Download the source CSV file (or fallback CSV built from extra_data) for a BOD job."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.matched_job_id == job.id).first()
+    if not csv_entry and job.isbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.isbn == job.isbn).first()
+    if not csv_entry and job.eisbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.eisbn == job.eisbn).first()
+
+    if not csv_entry:
+        raise HTTPException(status_code=404, detail="No CSV entry found for this job")
+
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    src_name = csv_entry.source_csv_filename or f"{job.isbn or job.project_name or f'job_{job.id}'}.csv"
+
+    candidate_paths = [
+        os.path.join(upload_dir, "bod", src_name),
+        os.path.join(upload_dir, "bod", "BOD", src_name),
+        os.path.join(upload_dir, "bod", "BOD", job.project_name or "", src_name),
+    ]
+    for path in candidate_paths:
+        if path and os.path.isfile(path):
+            return FileResponse(path=path, filename=os.path.basename(path), media_type="text/csv")
+
+    if isinstance(csv_entry.extra_data, dict) and csv_entry.extra_data:
+        import csv
+        import io
+        from fastapi.responses import Response
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=list(csv_entry.extra_data.keys()))
+        writer.writeheader()
+        writer.writerow(csv_entry.extra_data)
+        return Response(
+            content=output.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{os.path.basename(src_name)}"'},
+        )
+
+    raise HTTPException(status_code=404, detail="Source CSV file not found")
+
 
 @router.get("/jobs/{job_id}/download-pdf")
 def download_pdf(job_id: int, db: Session = Depends(get_db)):
@@ -702,7 +756,7 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     version_val = _resolve_job_epub_version(job)
 
     if isbn_val:
-        zip_filename = f"{isbn_val}_{version_val}_ePub_all.zip"
+        zip_filename = f"{isbn_val}.zip"
     elif job.pdf_filename:
         zip_filename = job.pdf_filename.replace('.pdf', '.zip')
     else:

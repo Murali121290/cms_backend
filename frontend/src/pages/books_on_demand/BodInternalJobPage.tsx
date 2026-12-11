@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, Download, Upload, ArrowRight, User, CheckCircle2, Clock, Layers, Calendar, XCircle, CheckCircle, Loader2, FileText, Edit3, Check, Send, ExternalLink, Zap, Eye, FileSpreadsheet, X, Image as ImageIcon, PauseCircle, HelpCircle, AlertTriangle, RotateCcw, Paperclip, File } from 'lucide-react'
+import { ArrowLeft, Download, Upload, ArrowRight, User, CheckCircle2, Clock, Layers, Calendar, XCircle, CheckCircle, Loader2, FileText, Edit3, Check, Send, ExternalLink, Zap, Eye, FileSpreadsheet, X, Image as ImageIcon, PauseCircle, HelpCircle, AlertTriangle, RotateCcw, Paperclip, File, Info } from 'lucide-react'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useRBAC } from '@/hooks/useRBAC'
 import { usersApi } from '@/api/users'
@@ -232,6 +232,27 @@ export function BodInternalJobPage() {
 
   const [isDispatching, setIsDispatching] = useState(false)
   const [isManualDispatching, setIsManualDispatching] = useState(false)
+  const [showCsvInfoModal, setShowCsvInfoModal] = useState(false)
+
+  const downloadSourceCsv = async () => {
+    if (!job) return
+    try {
+      const response = await api.get(`/bod/jobs/${jobId}/download-source-csv`, { responseType: 'blob' })
+      const disposition = response.headers?.['content-disposition'] as string | undefined
+      const match = disposition?.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/)
+      const filename = match?.[1]?.replace(/['"]/g, '') || job.source_csv_filename || `${job.isbn || job.project_name || `job_${jobId}`}.csv`
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', filename)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, "Failed to download source CSV"))
+    }
+  }
 
   const dispatchJob = async () => {
     if (!job) return
@@ -960,6 +981,17 @@ export function BodInternalJobPage() {
             </Button>
           )}
 
+          {(job.csv_extra_data || job.source_csv_filename) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowCsvInfoModal(true)}
+              title="View CSV Metadata & Download Source CSV"
+              className="border-border text-text hover:bg-accent h-9 px-2.5"
+              leftIcon={<Info size={14} />}
+            />
+          )}
+
           {!isCompleted && (
             <Button
               variant="outline"
@@ -1585,7 +1617,18 @@ export function BodInternalJobPage() {
                   <p className="text-sm font-semibold truncate text-emerald-600 dark:text-emerald-400">{job.cover_filename}</p>
                 </div>
                 <div className="flex items-center gap-2">
-                  {!isCompleted && (
+                  {(job.csv_extra_data || job.source_csv_filename) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowCsvInfoModal(true)}
+              title="View CSV Metadata & Download Source CSV"
+              className="border-border text-text hover:bg-accent h-9 px-2.5"
+              leftIcon={<Info size={14} />}
+            />
+          )}
+
+          {!isCompleted && (
                     <div className="relative">
                       <input
                         type="file"
@@ -3500,6 +3543,58 @@ export function BodInternalJobPage() {
                 </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {showCsvInfoModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-text m-0">CSV Metadata</h3>
+                {job?.source_csv_filename && (
+                  <p className="text-xs text-muted m-0 mt-0.5">Source: {job.source_csv_filename}</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={downloadSourceCsv}
+                  leftIcon={<Download size={13} />}
+                >
+                  Download CSV
+                </Button>
+                <button
+                  onClick={() => setShowCsvInfoModal(false)}
+                  className="text-muted hover:text-text p-1 rounded"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 overflow-y-auto">
+              {job?.csv_extra_data && Object.keys(job.csv_extra_data).length > 0 ? (
+                <table className="w-full text-xs border-collapse border border-border">
+                  <thead>
+                    <tr className="bg-muted/30">
+                      <th className="px-3 py-2 text-left border border-border font-semibold text-text">Field</th>
+                      <th className="px-3 py-2 text-left border border-border font-semibold text-text">Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(job.csv_extra_data).map(([k, v]) => (
+                      <tr key={k} className="border-b border-border/60">
+                        <td className="px-3 py-1.5 border border-border font-medium text-muted">{k}</td>
+                        <td className="px-3 py-1.5 border border-border text-text break-all">{v !== null && v !== undefined && String(v) !== '' ? String(v) : '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p className="text-xs text-muted m-0">No extra CSV metadata recorded.</p>
+              )}
+            </div>
           </div>
         </div>
       )}
