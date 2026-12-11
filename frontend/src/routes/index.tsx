@@ -78,6 +78,7 @@ import { JournalSettingsPage } from '@/pages/journals/JournalSettingsPage'
 import { BodInternalPage } from '@/pages/books_on_demand/BodInternalPage'
 import { BodInternalJobPage } from '@/pages/books_on_demand/BodInternalJobPage'
 import { BodCustomerReportPage } from '@/pages/books_on_demand/BodCustomerReportPage'
+import { BodIgnoreAnalysisReportPage } from '@/pages/books_on_demand/BodIgnoreAnalysisReportPage'
 import { PostProdWebPdfProcessor } from '@/pages/PostProdWebPdfProcessor'
 import { ROLE_PERMISSIONS } from '@/config/rbacConfig'
 import { useRBAC } from '@/hooks/useRBAC'
@@ -226,6 +227,7 @@ const router = createBrowserRouter([
       { path: 'bod/internal', element: <BodInternalPage /> },
       { path: 'bod/internal/:jobId', element: <BodInternalJobPage /> },
       { path: 'bod/report', element: <BodCustomerReportPage /> },
+      { path: 'bod/ignore-analysis-report', element: <BodIgnoreAnalysisReportPage /> },
       { path: 'post-production/web-pdf-processor', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },
       { path: 'post-production/web-pdf-processor/:projectId', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },
       { path: 'reports', element: <ReportsPage /> },
