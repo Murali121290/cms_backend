@@ -523,14 +523,17 @@ async def save_folder_file(
 
             shutil.copy2(file_path, backup_path)
 
+            from app.domains.files.version_service import archived_by
             new_version = models.FileVersion(
                 file_id=file_record.id,
                 version_num=(file_record.version or 1),
                 path=backup_path,
-                uploaded_by_id=user.id,
+                **archived_by(file_record),
             )
             db.add(new_version)
             file_record.version = version_num
+            file_record.uploaded_by_id = user.id
+            file_record.uploaded_at = datetime.now(timezone.utc)
             db.commit()
         except Exception as exc:
             pass
@@ -807,7 +810,10 @@ async def convert_xhtml_to_xml_endpoint(
                 # Version archiving and DB record updating for all matching XML records
                 import shutil
                 if matching_xml_records:
+                    from app.domains.files.version_service import archived_by
                     for rec in matching_xml_records:
+                        # The archived row keeps the old version's own uploader/time (read before overwriting).
+                        prev_upload = archived_by(rec)
                         rec.uploaded_at = datetime.now(timezone.utc)
                         if user:
                             rec.uploaded_by_id = user.id
@@ -825,7 +831,7 @@ async def convert_xhtml_to_xml_endpoint(
                                     file_id=rec.id,
                                     version_num=(rec.version or 1),
                                     path=backup_path,
-                                    uploaded_by_id=user.id if user else None,
+                                    **prev_upload,
                                 )
                                 db.add(new_version)
                                 rec.version = version_num

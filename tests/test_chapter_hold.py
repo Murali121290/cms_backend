@@ -177,6 +177,67 @@ def test_chapter_on_its_own_hold_stays_held_after_project_resume(hold_world, as_
     assert _dates(db, w["task"].id) == ch1_before
 
 
+def test_hold_and_resume_emails_are_drafts_until_the_pm_sends_them(hold_world, as_user, mails):
+    w, db = hold_world, hold_world["db"]
+    pm, emp = as_user(w["pm"]), as_user(w["emp"])
+    pid, cid = w["proj"].id, w["ch1"].id
+
+    r = pm.post(f"/api/v2/projects/{pid}/chapters/hold", json={"chapter_ids": [cid], "reason": "Fig 3.2 missing"})
+    assert r.status_code == 200, r.text
+    drafts = r.json()["email_drafts"]
+    assert len(drafts) == 1 and mails == []                       # nothing sent yet
+    d = drafts[0]
+    assert d["kind"] == "chapter_hold" and d["chapters"] == ["Ch01"]
+    # To: owners + group emails of the chapter's workflow stages; CC: the PM
+    assert "ce-leads@example.com" in d["to"] and "ts-team@example.com" in d["to"]
+    assert "pm_marcus@example.com" in d["cc"]
+    assert "On Hold" in d["subject"] and "Ch01" in d["subject"]
+    assert "Fig 3.2 missing" in d["html"] and "Copyediting" in d["html"]
+
+    # only the PM / Admin may send it; the kind must match the hold
+    body = {"kind": "chapter_hold", "hold_ids": d["hold_ids"]}
+    assert emp.post(f"/api/v2/projects/{pid}/hold-email/send", json=body).status_code == 403
+    assert pm.post(f"/api/v2/projects/{pid}/hold-email/send", json={**body, "kind": "project_hold"}).status_code == 400
+    r = pm.post(f"/api/v2/projects/{pid}/hold-email/send", json={**body, "subject": "Ch01 paused"})
+    assert r.status_code == 200, r.text
+    assert len(mails) == 1 and mails[0]["subject"] == "Ch01 paused"
+    assert "ce-leads@example.com" in mails[0]["to_email"]
+
+    # resume (Planning page closes the hold): "Chapter Resumed" draft with the schedule of the stages left
+    r = pm.post(f"/api/v2/projects/{pid}/chapters/{cid}/hold/close", json={"resume_date": "2026-12-28", "note": "Figs in"})
+    d = r.json()["email_drafts"][0]
+    assert d["kind"] == "chapter_resumed" and "Resumed" in d["subject"]
+    assert "28 Dec 2026" in d["html"] and "Figs in" in d["html"] and "Typesetting" in d["html"]
+    assert len(mails) == 1                                        # still only the one approved mail
+
+
+def test_project_hold_emails_go_to_all_workflow_owners(hold_world, as_user, mails):
+    w, db = hold_world, hold_world["db"]
+    w["proj"].workflow_name = "WF"
+    db.commit()
+    pm = as_user(w["pm"])
+    pid = w["proj"].id
+    r = pm.post(f"/api/v2/projects/{pid}/hold", json={"reason": "Client to confirm scope"})
+    d = r.json()["email_drafts"][0]
+    assert d["kind"] == "project_hold" and "Project On Hold" in d["subject"]
+    assert "ce-leads@example.com" in d["to"] and "Client to confirm scope" in d["html"]
+    assert "Manuscript" in d["html"] and "Art" in d["html"]       # work paused per track
+    r = pm.post(f"/api/v2/projects/{pid}/hold/close", json={"resume_date": "2026-12-17"})
+    d = r.json()["email_drafts"][0]
+    assert d["kind"] == "project_resumed" and "17 Dec 2026" in d["html"]
+    assert mails == []
+
+
+def test_hold_email_switched_off_gives_no_draft(hold_world, as_user, monkeypatch):
+    from app.domains.workflow import transition_settings_api as ts
+    monkeypatch.setattr(ts, "_get_raw_config_for_client",
+                        lambda db, code, workflow_name=None: ({ts.CHAPTER_ON_HOLD_KEY: {"enabled": False}}, True, True))
+    w = hold_world
+    r = as_user(w["pm"]).post(f"/api/v2/projects/{w['proj'].id}/chapters/hold",
+                              json={"chapter_ids": [w["ch1"].id], "reason": "x"})
+    assert r.status_code == 200 and r.json()["email_drafts"] == []
+
+
 def test_held_chapter_files_are_frozen(hold_world, as_user):
     """Chapter or project on hold: writing the chapter's files is refused (409), even for the PM / owner."""
     from fastapi import HTTPException

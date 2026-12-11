@@ -62,7 +62,8 @@ import {
 import {
   FILE_DRAG_TYPE, childrenOf, folderCategoryForKey, folderPathLabel, sameCategory,
 } from '@/features/projects/chapterFolders/folderUtils'
-import { ArrowLeftRight, FolderPlus } from 'lucide-react'
+import { ArrowLeftRight, FolderPlus, PencilLine } from 'lucide-react'
+import { RenameFileDialog } from '@/components/files/RenameFileDialog'
 import { uiPaths } from '@/utils/appPaths'
 import { openInWordWithFallback } from '@/utils/openInWord'
 import apiClient from '@/api/client'
@@ -117,6 +118,8 @@ export interface FileRow {
   folder_id?: number | null
   /** "Figures › Chapter 1" — shown next to search hits from other folders. */
   folderPath?: string
+  /** Server says this viewer may rename the file (stage owner / project PM / Admin). */
+  canRename?: boolean
 }
 
 interface LegacyFileEntry {
@@ -934,6 +937,7 @@ export function ChapterFilePage({
   const [globalFilter, setGlobalFilter] = useState('')
   const [showBulkUpload, setShowBulkUpload] = useState(false)
   const [deleteConfirmRow, setDeleteConfirmRow] = useState<FileRow | null>(null)
+  const [renameRow, setRenameRow] = useState<FileRow | null>(null)
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false)
   const [deleteLoading, setDeleteLoading] = useState(false)
   const [generatingFigurePdf, setGeneratingFigurePdf] = useState(false)
@@ -1093,6 +1097,7 @@ export function ChapterFilePage({
         colorProfile: f.color_profile ?? undefined,
         folder_id: fileFolder(f),
         folderPath: folderCategory ? folderPathLabel(allSubFolders, fileFolder(f)) : undefined,
+        canRename: (f.available_actions ?? []).includes('rename'),
       })
 
       const out: FileRow[] = []
@@ -1541,6 +1546,16 @@ export function ChapterFilePage({
                 className="text-red-600 hover:text-red-700 hover:bg-red-50"
               >
                 <ShieldCheck size={13} />
+              </IconTooltipButton>
+            )}
+            {fid && r.canRename && !isBackup && (
+              <IconTooltipButton
+                title={lockedByOther ? `Locked by ${holder}` : 'Rename (keeps version history)'}
+                disabled={lockedByOther}
+                onClick={() => setRenameRow(r)}
+                className="text-muted hover:text-text hover:bg-surface"
+              >
+                <PencilLine size={13} />
               </IconTooltipButton>
             )}
             {isAdminUser && !isBackup && (
@@ -2390,6 +2405,20 @@ export function ChapterFilePage({
           file={refCheckFile}
           isOpen={refCheckFile !== null}
           onClose={() => setRefCheckFile(null)}
+        />
+      )}
+
+      {renameRow?.db_id && (
+        <RenameFileDialog
+          fileId={renameRow.db_id}
+          fileName={renameRow.file_name}
+          version={renameRow.version}
+          onClose={() => setRenameRow(null)}
+          onRenamed={res => {
+            toast.success(`Renamed to '${res.filename}' (v${res.version})`)
+            setRenameRow(null)
+            void filesQuery.refetch()
+          }}
         />
       )}
 

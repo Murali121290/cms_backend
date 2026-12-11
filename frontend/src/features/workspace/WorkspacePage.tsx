@@ -417,7 +417,15 @@ export function WorkspacePage() {
     body = <StatePanel title="No stages to show" body="None of your roles is mapped to a stage in Stage Master yet. Ask an admin to map your role to the stages you manage." />;
   } else if (data.role === "user" && data.user_workspace) {
     const v = data.viewer;
-    body = <EmployeeView data={data.user_workspace} viewerName={nameOf(viewer)} subtitle={[v.role || v.designation, v.team].filter(Boolean).join(" · ") || "My work"} />;
+    const view = <EmployeeView data={data.user_workspace} viewerName={nameOf(viewer)} subtitle={[v.role || v.designation, v.team].filter(Boolean).join(" · ") || "My work"} />;
+    body = data.no_mapped_stages ? (
+      <>
+        <p className="mb-2 mt-3 text-xs text-muted" data-testid="no-mapped-stages">
+          No stage is mapped to you in Stage Management — showing your own tasks.
+        </p>
+        {view}
+      </>
+    ) : view;
   } else {
     body = <StatePanel title="No workspace for your role" body="Your account doesn't have a workspace view yet. Contact an administrator if you think this is wrong." />;
   }

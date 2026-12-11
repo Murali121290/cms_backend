@@ -181,6 +181,8 @@ export interface WorkspaceDashboardResponse {
   manager_workspace: ManagerWorkspaceData | null;
   pipeline: WorkspacePipeline | null;
   generated_at?: string | null;
+  /** No stage or project is mapped to the viewer in Stage Management: only their own tasks are shown. */
+  no_mapped_stages?: boolean;
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────

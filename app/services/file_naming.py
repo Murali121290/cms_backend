@@ -712,15 +712,56 @@ def render_job_folder(rule: Optional[dict[str, Any]], project: Any, row: Optiona
     return rendered or str(_get_attr(project, "project_code") or _get_attr(project, "code") or "Inputs").strip()
 
 
+# Label used when a format has no pattern of its own for a part.
+_PART_FALLBACK_LABEL = {
+    "PT": "PT{nn}",
+    "Appendix": "App{letter}",
+    "TOC": "TOC",
+    "Complete Book": "Complete Book",
+    "Spread sheet": "Spread sheet",
+    "Index": "Index",
+    "Reference": "Reference",
+    "FM": "FM",
+    "BM": "BM",
+}
+
+
+def _fallback_part_template(rule: dict[str, Any], part: str) -> str:
+    """Build a pattern for a part the format doesn't define, from the format's own BM/FM pattern.
+
+    e.g. BEP ``{author_last:first3}{isbn:last5}_BM`` gives ``…_TOC`` / ``…_AppA``; LWW ``…-bm`` gives ``…-toc``.
+    """
+    parts = rule.get("parts") or {}
+    label = _PART_FALLBACK_LABEL.get(part) or part
+    for key in ("BM", "FM", "Index", "Reference", *parts.keys()):
+        tpl = str(parts.get(key) or "")
+        if not tpl:
+            continue
+        # Swap the key's text outside {tokens}, keeping its case style (BM / bm).
+        pieces = re.split(r"(\{[^}]*\})", tpl)
+        for i in range(len(pieces) - 1, -1, -1):
+            piece = pieces[i]
+            if piece.startswith("{"):
+                continue
+            for variant, repl in ((key, label), (key.lower(), label.lower()), (key.upper(), label.upper())):
+                pos = piece.rfind(variant)
+                if pos >= 0:
+                    # keep {tokens} inside the label (e.g. {nn}) as tokens, not lower/upper-cased text
+                    repl = re.sub(r"\{[^}]*\}", lambda m: m.group(0).lower(), repl)
+                    pieces[i] = piece[:pos] + repl + piece[pos + len(variant):]
+                    return "".join(pieces)
+    return ""
+
+
 def _base_stem(rule: dict[str, Any], project: Any, row: dict[str, Any]) -> str:
     vals = _project_token_values(project, row)
     part = str(row.get("part") or "").strip()
+    parts = rule.get("parts") or {}
     if part.upper() == "PT":
-        tpl = rule.get("part") or rule.get("chapter") or ""
+        tpl = rule.get("part") or parts.get("PT") or _fallback_part_template(rule, "PT") or rule.get("chapter") or ""
     elif part.upper() == "CH" or not part:
         tpl = rule.get("chapter") or ""
     else:
-        parts = rule.get("parts") or {}
         tpl = parts.get(part) or ""
         if not tpl:
             # case-insensitive fallback in parts dict
@@ -728,6 +769,8 @@ def _base_stem(rule: dict[str, Any], project: Any, row: dict[str, Any]) -> str:
                 if pk.lower() == part.lower():
                     tpl = pv
                     break
+        if not tpl:
+            tpl = _fallback_part_template(rule, part)
     stem = _render_template(tpl, vals)
     return _apply_case(stem, rule.get("case", "keep"))
 
@@ -960,6 +1003,10 @@ def validate(rows: Iterable[dict[str, Any]], existing_chapters: Optional[set[str
             part = (row.get("part") or "CH").strip()
             nn = (row.get("nn") or "").strip()
             ch_label = nn.zfill(2) if (part == "CH" and nn.isdigit()) else part
+            if part == "Appendix":  # App A and App B are different chapters
+                ch_label = f"App{(row.get('letter') or 'A').strip().upper()}"
+            elif part == "PT" and nn:
+                ch_label = f"PT{nn.zfill(2) if nn.isdigit() else nn}"
             if part == "CH" and nn.isdigit():
                 numbered.append(int(nn))
             if ch_label:

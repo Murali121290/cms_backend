@@ -3,7 +3,8 @@ import { useNavigate, useParams, Link } from "react-router-dom";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { ArrowLeft, Loader2, AlertCircle } from "lucide-react";
 
-import { WysiwygEditor, type WysiwygEditorHandle } from "@/features/editor";
+import { WysiwygEditor, humanAuthor, type WysiwygEditorHandle } from "@/features/editor";
+import { useSessionStore } from "@/stores/sessionStore";
 import { getFileXhtmlRuns, saveFileXhtmlRuns } from "@/api/technicalReview";
 import { getApiErrorMessage } from "@/api/client";
 import { useToast } from "@/components/ui/useToast";
@@ -21,6 +22,7 @@ export function DocxEditorPage() {
   const hasValidFile = Number.isInteger(numericFileId) && numericFileId > 0;
 
   const editorRef = useRef<WysiwygEditorHandle>(null);
+  const currentUser = humanAuthor(useSessionStore((s) => s.viewer));
   const stylesQuery = useParagraphStyles(hasValidFile ? numericFileId : null);
   const [customStyles, setCustomStyles] = useState<string[]>([]);
 
@@ -111,6 +113,7 @@ export function DocxEditorPage() {
             isSaving={saveMutation.isPending}
             saveLabel="Save changes to DOCX"
             documentTitle={query.data?.filename}
+            currentUser={currentUser}
             height="calc(100vh - 48px)"
             styles={allStyles}
             onAddStyle={handleAddStyle}

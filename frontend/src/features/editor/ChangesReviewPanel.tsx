@@ -1,6 +1,25 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { Check, X, User } from "lucide-react";
+import { Check, X, User, Bot } from "lucide-react";
 import { collectChanges } from "./TrackChanges";
+import { isToolAuthor } from "./reviewStage";
+
+function authorKindBadge(author: string) {
+  if (isToolAuthor(author)) {
+    return (
+      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wide bg-amber-950/60 text-amber-300 border border-amber-700/50">
+        Tool / AI
+      </span>
+    );
+  }
+  if (author.startsWith("S4c_")) {
+    return (
+      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wide bg-indigo-950/60 text-indigo-300 border border-indigo-700/50">
+        Human
+      </span>
+    );
+  }
+  return null;
+}
 
 interface ChangesReviewPanelProps {
   editor: any;
@@ -116,7 +135,8 @@ export function ChangesReviewPanel({ editor }: ChangesReviewPanelProps) {
           {authors.map((a) => (
             <label key={a} className="inline-flex items-center gap-1 cursor-pointer">
               <input type="checkbox" checked={!hidden.has(a)} onChange={() => toggle(a)} />
-              {a}
+              <span>{a}</span>
+              {authorKindBadge(a)}
             </label>
           ))}
         </div>
@@ -163,10 +183,13 @@ export function ChangesReviewPanel({ editor }: ChangesReviewPanelProps) {
                 </p>
 
                 <div className="flex items-center gap-2 pt-2 border-t border-slate-900/60 font-sans">
-                  <span className="text-[10px] text-slate-400 flex items-center gap-1 font-semibold truncate max-w-[50%]">
-                    <User className="w-3 h-3 text-slate-500" />
-                    {change.author}
+                  <span className="text-[10px] text-slate-400 flex items-center gap-1 font-semibold truncate max-w-[55%]">
+                    {isToolAuthor(change.author)
+                      ? <Bot className="w-3 h-3 text-amber-400 shrink-0" />
+                      : <User className="w-3 h-3 text-indigo-400 shrink-0" />}
+                    <span className="truncate">{change.author}</span>
                   </span>
+                  {authorKindBadge(change.author)}
                   <span className="ml-auto" />
                   <button
                     onClick={(e) => {

@@ -30,7 +30,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { useTechnicalReviewQuery } from "@/features/technicalReview/useTechnicalReviewQuery";
-import { WysiwygEditor, useEditorSave, type WysiwygEditorHandle } from "@/features/editor";
+import { WysiwygEditor, useEditorSave, humanAuthor, type WysiwygEditorHandle } from "@/features/editor";
+import { useSessionStore } from "@/stores/sessionStore";
 import { useFileXhtmlQuery } from "@/features/technicalReview/useFileXhtmlQuery";
 import { StylesPanel } from "@/features/structuringReview/components/EditorStylesPanel";
 import { VersionHistoryPanel } from "@/features/structuringReview/components/VersionHistoryPanel";
@@ -64,7 +65,8 @@ export function TechnicalEditorPage() {
 
   const reviewQuery = useTechnicalReviewQuery(normalizedFileId, activeStylesheet?.id);
   const xhtmlQuery = useFileXhtmlQuery(normalizedFileId);
-  const editorSave = useEditorSave(normalizedFileId);
+  const editorSave = useEditorSave(normalizedFileId, "te");
+  const currentUser = humanAuthor(useSessionStore((s) => s.viewer));
   const stylesQuery = useParagraphStyles();
   const [selectedFindingIndex, setSelectedFindingIndex] = useState(-1);
 
@@ -452,6 +454,8 @@ export function TechnicalEditorPage() {
               saveLabel="Save & Convert to DOCX"
               hideSaveButton
               documentTitle={review.file.filename}
+              currentUser={currentUser}
+              stage="te"
               height={isFullscreen ? "calc(100vh - 20px)" : "calc(100vh - 260px)"}
               styles={allStyles}
               onAddStyle={handleAddStyle}

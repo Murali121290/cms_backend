@@ -111,6 +111,9 @@ def test_v2_workspaces_unassigned_and_bulk_assign(auth_cookie_client, db_session
     )
     db_session.add_all([tl_user, operator_user])
     db_session.commit()
+    # Workspace shows a lead only the stages mapped to them in Stage Management.
+    db_session.execute(text("UPDATE stage_master SET owner_username='tl_murali' WHERE stage_name='Pre-editing'"))
+    db_session.commit()
 
     # Create unassigned Stage Details
     sd1 = StageDetail(
@@ -210,6 +213,9 @@ def test_v2_workspaces_dynamic_role_scoping(auth_cookie_client, db_session, role
         team="Editorial Team"
     )
     db_session.add_all([tl_pre, pre_editor, lang_editor])
+    db_session.commit()
+    # Workspace shows a lead only the stages mapped to them in Stage Management.
+    db_session.execute(text("UPDATE stage_master SET owner_username='tl_pre_user' WHERE stage_name='Pre-editing'"))
     db_session.commit()
 
     # Create stage details for Pre-editing (assigned to Pre Editor) and Copyediting (assigned to Language Editor)

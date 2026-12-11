@@ -18,5 +18,5 @@ export { CollaboraSidePanel } from "./CollaboraSidePanel";
 export { TinyMceEditor } from "./TinyMceEditor";
 export type { TinyMceEditorProps, TinyMceEditorHandle } from "./TinyMceEditor";
 export { CommentsPanel } from "./CommentsPanel";
-export { ReviewStageProvider, useReviewStage, stageAuthor, STAGE_AUTHOR, STAGE_LABEL } from "./reviewStage";
+export { ReviewStageProvider, useReviewStage, stageAuthor, humanAuthor, isToolAuthor, STAGE_AUTHOR, STAGE_LABEL } from "./reviewStage";
 export type { ReviewStage } from "./reviewStage";

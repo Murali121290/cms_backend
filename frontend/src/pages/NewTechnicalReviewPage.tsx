@@ -5,7 +5,7 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { getApiErrorMessage } from "@/api/client";
-import { WysiwygEditor, useEditorSave, type Occurrence } from "@/features/editor";
+import { WysiwygEditor, useEditorSave, humanAuthor, type Occurrence } from "@/features/editor";
 import { useFileXhtmlQuery } from "@/features/technicalReview/useFileXhtmlQuery";
 import { useStylesheetsQuery } from "@/features/stylesheets/useStylesheetsQuery";
 import { useTechnicalApply } from "@/features/technicalReview/useTechnicalApply";
@@ -46,10 +46,11 @@ export function NewTechnicalReviewPage({ projectId, chapterId, fileId, onComplet
   const technicalReviewQuery = useTechnicalReviewQuery(editorFileId, selectedStylesheetId);
   const stylesheetsQuery = useStylesheetsQuery(projectId);
   const technicalApply = useTechnicalApply({ projectId, chapterId, fileId: editorFileId });
-  const editorSave = useEditorSave(editorFileId);
+  const editorSave = useEditorSave(editorFileId, "te");
   const xhtmlQuery = useFileXhtmlQuery(editorFileId);
   const editorRef = useRef<any>(null);
-  const currentUser = useSessionStore((s) => s.viewer)?.username;
+  const viewer = useSessionStore((s) => s.viewer);
+  const currentUser = humanAuthor(viewer);
 
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(false);
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
@@ -636,6 +637,7 @@ export function NewTechnicalReviewPage({ projectId, chapterId, fileId, onComplet
                 trackChangesEnabled={trackChangesEnabled}
                 onTrackChangesToggle={setTrackChangesEnabled}
                 currentUser={currentUser}
+                stage="te"
                 fileId={editorFileId.toString()}
               />
             )}

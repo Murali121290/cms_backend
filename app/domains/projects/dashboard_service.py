@@ -410,9 +410,10 @@ def _workflows(db: Session, stage_names: set[str]) -> list[dict]:
 
 
 def _pipeline(db: Session, ctx: WorkspaceContext, viewer: User, stages: list[StageMaster], scope, cutoff: datetime,
-              completed_days: int, extra_people: Iterable[User] = ()) -> dict:
+              completed_days: int, extra_people: Iterable[User] = (), rows: Optional[list[StageDetail]] = None) -> dict:
     stage_names = {s.stage_name for s in stages} if scope.all_stages else set(scope.stage_names)
-    rows = _rows(db, cutoff, StageDetail.stage_name.in_(stage_names)) if stage_names else []
+    if rows is None:
+        rows = _rows(db, cutoff, StageDetail.stage_name.in_(stage_names)) if stage_names else []
     ctx.preload(rows)
     manage = access.managed_scope(db, viewer, stages)
 
@@ -454,6 +455,58 @@ def _pipeline(db: Session, ctx: WorkspaceContext, viewer: User, stages: list[Sta
     }
 
 
+def _user_workspace(db: Session, ctx: WorkspaceContext, user: User, cutoff: datetime) -> dict:
+    sds = _rows(db, cutoff, StageDetail.assignee_name == user.username)
+    # Chapters handed back to me as their QA person ("To QA"); my own stats stay on the work I do.
+    qa_rows = [r for r in _rows(db, cutoff, and_(StageDetail.qa_assignee == user.username,
+                                                 StageDetail.custody_status == custody.RETURNED))
+               if r.assignee_name != user.username]
+    ctx.preload(sds + qa_rows)
+    return {"stats": ctx.stats(sds), "assignments": [ctx.item(sd) for sd in sds + qa_rows]}
+
+
+def _scoped_workspace(db: Session, ctx: WorkspaceContext, user: User, stages: list[StageMaster], role_type: str,
+                      cutoff: datetime, completed_days: int, response: dict) -> dict:
+    """Everyone but Admin: only the stages mapped to them in Stage Management (for the rows they own), every stage
+    of the projects they are PM / Hybrid PM of, and their own tasks. Nothing mapped -> just "My tasks"."""
+    vis = access.WorkspaceVisibility(db, user, stages)
+    if not vis.has_scope:
+        response["role"] = "user"
+        response["user_workspace"] = _user_workspace(db, ctx, user, cutoff)
+        # Only worth saying to people who expect a board (leads, managers, PMs); employees just get their tasks.
+        response["no_mapped_stages"] = role_type != "user"
+        return response
+
+    response["role"] = role_type if role_type in ("manager", "teamlead") else "teamlead"
+    conds = [StageDetail.assignee_name == user.username, StageDetail.qa_assignee == user.username]
+    if vis.named:
+        conds.append(StageDetail.stage_name.in_(vis.named))
+    if vis.pm_projects:
+        conds.append(StageDetail.project.in_(vis.pm_projects))
+    rows = [r for r in _rows(db, cutoff, or_(*conds)) if vis.row_visible(r)]
+    stage_names = set(vis.named) | {r.stage_name for r in rows if r.stage_name}
+    scope = access.StageScope(stage_names=stage_names)
+
+    holders = {r.assignee_name for r in rows if r.assignee_name}
+    # The team: people holding a visible row, plus the people who work the stages mapped to the viewer (by Role).
+    team_roles = {r.lower() for s in stages if s.stage_name in vis.named for r in access.parse_stage_roles(s.roles)}
+    members = [u for u in db.query(User).filter(or_(User.username.in_(holders or {""}), User.active_status == True)).all()  # noqa: E712
+               if u.username in holders or (u.username != user.username and access._norm(u.role) in team_roles)]
+    members.sort(key=lambda m: _display_name(m).lower())
+    ctx.preload(rows)
+    by_member: dict[str, list[StageDetail]] = {}
+    for r in rows:
+        if r.assignee_name:
+            by_member.setdefault(r.assignee_name, []).append(r)
+    unassigned = [r for r in rows if not r.assignee_name]
+    member_datas = [_member_payload(ctx, m, by_member.get(m.username, [])) for m in members]
+    if unassigned:
+        member_datas.append(_unassigned_payload(ctx, unassigned))
+    response["teamlead_workspace"] = {"stats": ctx.stats(rows), "members": member_datas}
+    response["pipeline"] = _pipeline(db, ctx, user, stages, scope, cutoff, completed_days, extra_people=members, rows=rows)
+    return response
+
+
 def get_workspace_dashboard_data(db: Session, user: User, completed_days: int = DEFAULT_COMPLETED_DAYS):
     completed_days = max(1, min(int(completed_days or DEFAULT_COMPLETED_DAYS), MAX_COMPLETED_DAYS))
     ctx = WorkspaceContext(db)
@@ -487,6 +540,9 @@ def get_workspace_dashboard_data(db: Session, user: User, completed_days: int = 
         "pipeline": None,
         "generated_at": ctx.now_utc,
     }
+
+    if not access.sees_whole_workspace(user):
+        return _scoped_workspace(db, ctx, user, stages, role_type, cutoff, completed_days, response)
 
     if role_type == "user":
         sds = _rows(db, cutoff, StageDetail.assignee_name == user.username)

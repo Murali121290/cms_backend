@@ -710,6 +710,29 @@ class DraftSavePayload(BaseModel):
     rows: list[DraftRowPayload] = Field(default_factory=list)
 
 
+def _merge_draft(db: Session, current: Any, by_id: dict, inputs_ci: Optional[ChapterInfo]) -> list[dict[str, Any]]:
+    """Apply edited rows to the batch draft.
+
+    Files listed straight from the Inputs folder are not in the draft yet; they are added here
+    so their edits (Part, No., name) are not dropped and re-guessed as "CH".
+    """
+    draft: list[dict[str, Any]] = []
+    for r in (current or []):
+        if not isinstance(r, dict):
+            continue
+        row = dict(r)
+        patch = by_id.get(row.get("file_id"))
+        if patch:
+            row.update(patch.model_dump())
+        draft.append(row)
+    known = {r.get("file_id") for r in draft}
+    extra_ids = [fid for fid in by_id if fid not in known]
+    if extra_ids and inputs_ci:
+        for f in db.query(models.File).filter(models.File.id.in_(extra_ids), models.File.chapter_id == inputs_ci.id).all():
+            draft.append({"original_filename": f.filename, "status": "original", **by_id[f.id].model_dump()})
+    return draft
+
+
 @router.put("/draft")
 def save_inputs_draft(
     project_id: int,
@@ -719,31 +742,37 @@ def save_inputs_draft(
     user=Depends(get_current_user_from_cookie),
 ):
     viewer = _require_user(user)
-    project, _state, _ch_label, _inputs_ci = _load_project_and_access(
+    project, _state, _ch_label, inputs_ci = _load_project_and_access(
         db, project_id, viewer, require_open=True, batch=batch
     )
     by_id = {r.file_id: r for r in payload.rows}
 
     def _apply(st: dict[str, Any]):
-        draft = [dict(r) for r in (st.get("draft") or [])]
-        for r in draft:
-            patch = by_id.get(r.get("file_id"))
-            if patch:
-                r["type"] = patch.type
-                r["part"] = patch.part
-                r["nn"] = patch.nn
-                r["letter"] = patch.letter
-                r["fig"] = patch.fig
-                r["new_name"] = patch.new_name
-                r["not_needed"] = patch.not_needed
-                r["article_author"] = patch.article_author
-                r["article_type"] = patch.article_type
-                r["doi"] = patch.doi
-        st["draft"] = draft
+        st["draft"] = _merge_draft(db, st.get("draft"), by_id, inputs_ci)
 
     _save_batch_state(project, batch, _apply)
     db.commit()
     return {"saved": len(payload.rows)}
+
+
+@router.post("/preview")
+def preview_inputs_draft(
+    project_id: int,
+    payload: DraftSavePayload,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Suggested names + validation for unsaved edits. Saves nothing.
+
+    A row sent with an empty ``new_name`` gets the suggestion for its (new) type/part/number,
+    so changing Part re-names the file instead of keeping the old suggestion.
+    """
+    viewer = _require_user(user)
+    project, state, _ch_label, inputs_ci = _load_project_and_access(db, project_id, viewer, batch=batch)
+    by_id = {r.file_id: r for r in payload.rows}
+    draft = _merge_draft(db, state.get("draft"), by_id, inputs_ci)
+    return _build_rows_payload(db, project, {**state, "draft": draft}, inputs_ci, batch)
 
 
 class CreateChaptersPayload(BaseModel):
@@ -773,12 +802,7 @@ def create_chapters_from_inputs(
         by_id = {r.file_id: r for r in payload.rows}
 
         def _apply(st: dict[str, Any]):
-            draft = [dict(r) for r in (st.get("draft") or [])]
-            for r in draft:
-                patch = by_id.get(r.get("file_id"))
-                if patch:
-                    r.update(patch.model_dump())
-            st["draft"] = draft
+            st["draft"] = _merge_draft(db, st.get("draft"), by_id, inputs_ci)
 
         _save_batch_state(project, batch, _apply)
         db.flush()

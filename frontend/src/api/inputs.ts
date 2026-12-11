@@ -198,6 +198,12 @@ export const inputsApi = {
     return data
   },
 
+  /** Suggested names + validation for unsaved edits (nothing is saved). */
+  preview: async (projectId: number, rows: MaDraftRowPayload[], batch?: number): Promise<MaInputsPayload> => {
+    const { data } = await api.post<MaInputsPayload>(`/projects/${projectId}/inputs/preview${q(batch)}`, { rows })
+    return data
+  },
+
   createChapters: async (
     projectId: number,
     rows?: MaDraftRowPayload[],

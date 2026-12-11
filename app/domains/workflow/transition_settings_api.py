@@ -423,7 +423,14 @@ ART_BATCH_KEY = "Art Batch Planned"
 PLAN_UPDATED_KEY = "Plan Updated"
 # The three planning emails (+ re-approval) that replace the single "Planning Approved" template.
 PLAN_EVENT_KEYS = (PROJECT_LAUNCH_KEY, CHAPTER_BATCH_KEY, ART_BATCH_KEY, PLAN_UPDATED_KEY)
-EVENT_TEMPLATE_KEYS = (PLANNING_APPROVED_KEY, PROJECT_CREATED_KEY, MA_TRIGGERED_KEY, MA_COMPLETED_KEY, *PLAN_EVENT_KEYS)
+# Hold / resume emails to the stage owners (app/services/hold_email.py). Drafts: sent only after the PM approves.
+CHAPTER_ON_HOLD_KEY = "Chapter On Hold"
+CHAPTER_RESUMED_KEY = "Chapter Resumed"
+PROJECT_ON_HOLD_KEY = "Project On Hold"
+PROJECT_RESUMED_KEY = "Project Resumed"
+HOLD_EVENT_KEYS = (CHAPTER_ON_HOLD_KEY, CHAPTER_RESUMED_KEY, PROJECT_ON_HOLD_KEY, PROJECT_RESUMED_KEY)
+EVENT_TEMPLATE_KEYS = (PLANNING_APPROVED_KEY, PROJECT_CREATED_KEY, MA_TRIGGERED_KEY, MA_COMPLETED_KEY, *PLAN_EVENT_KEYS,
+                       *HOLD_EVENT_KEYS)
 
 _MAIL_FOOTER = "Regards,\nS4C Ninja Inkflow Team\n\nNote : This is an automated mail and please do not reply."
 
@@ -523,6 +530,72 @@ PLAN_EVENT_DEFAULT_ENTRIES: Dict[str, Dict[str, Any]] = {
             "{ma_details_table}\n\n"
             "{created_chapters_table}\n\n"
             "Please open the Planning page to choose workflows & stages and approve the schedule.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    CHAPTER_ON_HOLD_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "On Hold: {client_short} | {project_title_line} | {chapter_list}",
+        "body": (
+            "Hi Team,\n\n"
+            "The chapters below are on hold from {held_since}. Please stop work on them; they can't be moved or "
+            "changed until the PM resumes them. Their planned dates are kept for now.\n"
+            "## Reason\n{hold_reason}\n"
+            "## Chapters on hold\n{hold_chapter_table}\n"
+            "Put on hold by {held_by}.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    CHAPTER_RESUMED_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "Resumed: {client_short} | {project_title_line} | {chapter_list}",
+        "body": (
+            "Hi Team,\n\n"
+            "{chapter_list} is back in production. It was on hold from {held_since} to {resume_date} ({hold_reason}). "
+            "Received date for the current stage: {resume_date}.\n"
+            "## New schedule (stages not completed)\n{resume_schedule_table}\n"
+            "{resume_note_line}\n"
+            "Resumed by {resumed_by}.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    PROJECT_ON_HOLD_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "Project On Hold: {client_short} | {project_title_line}",
+        "body": (
+            "Hi Team,\n\n"
+            "The whole project is on hold from {held_since}. Please stop all work on Manuscript, Art and Design. "
+            "Nothing can be moved or changed until the PM resumes the project.\n"
+            "## Reason\n{hold_reason}\n"
+            "## Work paused\n{hold_track_summary}\n"
+            "Put on hold by {held_by}.\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    PROJECT_RESUMED_KEY: {
+        "enabled": True,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "Project Resumed: {client_short} | {project_title_line}",
+        "body": (
+            "Hi Team,\n\n"
+            "The project is back in production. It was on hold from {held_since} to {resume_date} ({hold_reason}). "
+            "Received date for the current stages: {resume_date}. The new dates are below.\n"
+            "## At a glance\n{resume_track_summary}\n"
+            "## New schedule (stages not completed)\n{resume_schedule_table}\n"
+            "{still_on_hold}\n"
+            "{resume_note_line}\n"
+            "Resumed by {resumed_by}.\n\n"
             + _MAIL_FOOTER
         ),
     },
@@ -1027,7 +1100,7 @@ def get_customer_transition_config(
     if PROJECT_CREATED_KEY not in stages_data:
         # Listed (disabled) until saved, like "Planning Approved"; not stored, so nothing is sent.
         stages_data[PROJECT_CREATED_KEY] = dict(PROJECT_CREATED_DEFAULT_ENTRY)
-    for ma_key in (MA_TRIGGERED_KEY, MA_COMPLETED_KEY):
+    for ma_key in (MA_TRIGGERED_KEY, MA_COMPLETED_KEY, *HOLD_EVENT_KEYS):
         if ma_key not in stages_data:
             stages_data[ma_key] = dict(PLAN_EVENT_DEFAULT_ENTRIES[ma_key])
     for key in PLAN_EVENT_KEYS:

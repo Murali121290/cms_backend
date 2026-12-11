@@ -144,3 +144,34 @@ describe('PlanEmailApprovalHost', () => {
     expect(apiMock.post).toHaveBeenLastCalledWith(SEND_URL, { project_code: 'PRJ001', kind: 'chapter_batch', chapters: ['15'], reason: null })
   })
 })
+
+describe('Hold / resume emails', () => {
+  it('lets the PM edit To / CC / subject and sends to the hold-email endpoint', async () => {
+    apiMock.post.mockResolvedValue({ data: { sent: true, subject: 's', to: [], cc: [] } })
+    const onFinished = vi.fn()
+    render(
+      <PlanEmailApprovalModal
+        drafts={[draft({ kind: 'chapter_hold', project_id: 7, hold_ids: [11, 12], chapters: ['03', '07'],
+          subject: 'On Hold: CUP | P1 | 03, 07', to: ['ce-owner@example.com'], cc: ['pm@example.com'] })]}
+        onFinished={onFinished}
+      />,
+    )
+    expect(screen.getByRole('dialog', { name: 'Chapter on hold email' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Ch 03, 07 paused' } })
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: 'ce-owner@example.com; ts@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Approve & send' }))
+    await waitFor(() => expect(onFinished).toHaveBeenCalled())
+    expect(apiMock.post).toHaveBeenCalledWith('/projects/7/hold-email/send', {
+      kind: 'chapter_hold', hold_ids: [11, 12], subject: 'Ch 03, 07 paused',
+      to: ['ce-owner@example.com', 'ts@example.com'], cc: ['pm@example.com'],
+    })
+  })
+
+  it("Don't send sends nothing", () => {
+    const onFinished = vi.fn()
+    render(<PlanEmailApprovalModal drafts={[draft({ kind: 'project_resumed', project_id: 7, hold_ids: [3] })]} onFinished={onFinished} />)
+    fireEvent.click(screen.getByRole('button', { name: "Don't send" }))
+    expect(onFinished).toHaveBeenCalled()
+    expect(apiMock.post).not.toHaveBeenCalled()
+  })
+})

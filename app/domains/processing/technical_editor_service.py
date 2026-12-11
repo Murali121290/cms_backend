@@ -234,9 +234,16 @@ def apply_edits(
                         "surface":       hf.get("surface", ""),
                     })
 
+            from app.core.review_stages import stage_author
+            project = (
+                db.query(models.Project).filter(models.Project.id == file_record.project_id).first()
+                if file_record.project_id else None
+            )
+            te_author = stage_author("te", project=project) or "S4c_TE"
+
             # Apply fixes targeted first
             if selected_findings:
-                apply_fixes_targeted(Path(file_path), Path(output_path), selected_findings)
+                apply_fixes_targeted(Path(file_path), Path(output_path), selected_findings, author=te_author)
             else:
                 shutil.copy2(file_path, output_path)
 
@@ -246,8 +253,14 @@ def apply_edits(
         else:
             # Fallback to legacy rule-level replace
             logger.info("Applying legacy rule-level edits via TechnicalEditor...")
+            from app.core.review_stages import stage_author
+            project = (
+                db.query(models.Project).filter(models.Project.id == file_record.project_id).first()
+                if file_record.project_id else None
+            )
+            te_author = stage_author("te", project=project) or "S4c_TE"
             editor = technical_editor_cls()
-            editor.process(file_path, output_path, replacements or {}, author="S4c_TE")  # Technical Review stage
+            editor.process(file_path, output_path, replacements or {}, author=te_author)  # Technical Review stage
 
         if os.path.exists(output_path):
             # 2. Overwrite original file in-place and increment version

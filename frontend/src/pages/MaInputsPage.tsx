@@ -47,6 +47,11 @@ export function MaInputsPage() {
   const [resolutions, setResolutions] = useState<Record<string, { action: 'new' | 'replace'; file_id?: number }>>({})
   const [dirty, setDirty] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const rowsRef = useRef<MaInputFileRow[]>([])
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const previewSeq = useRef(0)
+
+  useEffect(() => () => { if (previewTimer.current) clearTimeout(previewTimer.current) }, [])
 
   const projectBackUrl = clientId ? `/clients/${clientId}/projects/${id}` : `/projects/${id}`
 
@@ -60,7 +65,9 @@ export function MaInputsPage() {
         inputsApi.listAssignable(id).catch(() => ({ people: [] })),
       ])
       setPayload(inp)
-      setRows(inp.files || [])
+      previewSeq.current++ // a fresh load wins over any preview still in flight
+      rowsRef.current = inp.files || []
+      setRows(rowsRef.current)
       setAssignablePeople(assignRes?.people || [])
       setDirty(false)
 
@@ -91,6 +98,12 @@ export function MaInputsPage() {
   const prevBatchName = batchLabel(blockedByBatch)
   const isJournal = payload?.format?.kind === 'journal'
   const createdChapters = payload?.created_chapters ?? []
+  // Standard parts plus any extra ones the client's format defines (e.g. BEP: BCC, Keyword).
+  const partOptions = useMemo(() => {
+    const extra = Object.keys(payload?.rule?.parts ?? {})
+      .filter(k => !PART_OPTIONS.some(p => p.toLowerCase() === k.toLowerCase()))
+    return [...PART_OPTIONS, ...extra]
+  }, [payload?.rule])
 
   async function handleAssignBatch(nextAssignee: string) {
     setAssigning(true)
@@ -113,7 +126,8 @@ export function MaInputsPage() {
       nn: r.nn || '',
       letter: r.letter || '',
       fig: r.fig || '',
-      new_name: r.new_name || '',
+      // Only a name the user typed is kept; otherwise the server suggests one from type/part/number.
+      new_name: r.edited ? (r.new_name || '') : '',
       not_needed: Boolean(r.not_needed),
       article_author: r.article_author || '',
       article_type: r.article_type || '',
@@ -122,8 +136,38 @@ export function MaInputsPage() {
   }
 
   function updateRow(fileId: number, patch: Partial<MaInputFileRow>) {
-    setRows(prev => prev.map(r => (r.file_id === fileId ? { ...r, ...patch } : r)))
+    const next = rowsRef.current.map(r => (r.file_id === fileId ? { ...r, ...patch } : r))
+    rowsRef.current = next
+    setRows(next)
     setDirty(true)
+    schedulePreview()
+  }
+
+  // Re-suggest target names and re-check duplicates as soon as Type/Part/No. change (nothing is saved).
+  function schedulePreview() {
+    if (previewTimer.current) clearTimeout(previewTimer.current)
+    previewTimer.current = setTimeout(() => {
+      const seq = ++previewSeq.current
+      inputsApi.preview(id, toDraftPayloads(rowsRef.current), batch)
+        .then(res => {
+          if (seq !== previewSeq.current) return
+          const byId = new Map((res.files || []).map(f => [f.file_id, f]))
+          const merged = rowsRef.current.map(r => {
+            const s = byId.get(r.file_id)
+            if (!s) return r
+            return {
+              ...r,
+              suggested: s.suggested,
+              new_name: r.edited ? r.new_name : s.suggested,
+              warnings: s.warnings,
+            }
+          })
+          rowsRef.current = merged
+          setRows(merged)
+          setPayload(p => (p ? { ...p, errors: res.errors, warnings: res.warnings } : p))
+        })
+        .catch(() => { /* keep the edits; Save Draft still validates */ })
+    }, 300)
   }
 
   async function handleUploadUpdated(filesList: FileList | null) {
@@ -720,7 +764,7 @@ export function MaInputsPage() {
                               onChange={e => updateRow(row.file_id, { part: e.target.value })}
                               className="rounded border border-border bg-card px-2 py-1 text-xs"
                             >
-                              {PART_OPTIONS.map(p => <option key={p} value={p}>{p}</option>)}
+                              {partOptions.map(p => <option key={p} value={p}>{p}</option>)}
                             </select>
                           ) : (
                             <span className="text-muted">—</span>
@@ -792,13 +836,13 @@ export function MaInputsPage() {
                                 type="text"
                                 disabled={isDone}
                                 value={row.new_name}
-                                onChange={e => updateRow(row.file_id, { new_name: e.target.value })}
+                                onChange={e => updateRow(row.file_id, { new_name: e.target.value, edited: e.target.value.trim() !== '' })}
                                 className={`flex-1 rounded border px-2 py-1 text-xs font-mono ${hasIssue ? 'border-red-400 bg-red-50' : 'border-border bg-card'}`}
                               />
                               {row.suggested && row.new_name !== row.suggested && !isDone && (
                                 <button
                                   type="button"
-                                  onClick={() => updateRow(row.file_id, { new_name: row.suggested })}
+                                  onClick={() => updateRow(row.file_id, { new_name: row.suggested, edited: false })}
                                   title={`Reset to suggested: ${row.suggested}`}
                                   className="p-1 rounded hover:bg-surface text-muted hover:text-primary"
                                 >

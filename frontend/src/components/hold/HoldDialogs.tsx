@@ -10,6 +10,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { chaptersApi, type HoldInfo } from '@/api/chapters'
 import { toast } from '@/store/useToastStore'
+import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 
 export function apiError(err: unknown, fallback: string): string {
   const d = (err as { response?: { data?: { detail?: unknown; message?: unknown } } })?.response?.data
@@ -86,9 +87,10 @@ export function HoldChaptersDialog({ projectId, chapters, onClose, onDone }: {
     if (!reason.trim()) { setError('Enter what is missing.'); return }
     setBusy(true); setError('')
     try {
-      await chaptersApi.holdChapters(projectId, chapters.map(c => c.id), reason.trim())
+      const res = await chaptersApi.holdChapters(projectId, chapters.map(c => c.id), reason.trim())
       toast.success(`${one ? chapters[0].label : `${chapters.length} chapters`} on hold — frozen until resumed; dates unchanged.`)
       onDone()
+      showPlanEmailDrafts(res)   // "Chapter On Hold" email: sent only if the PM approves it
     } catch (err) {
       setError(apiError(err, 'Could not put on hold — nothing was changed.'))
     } finally { setBusy(false) }
@@ -125,9 +127,10 @@ export function HoldProjectDialog({ projectId, code, onClose, onDone }: {
     if (!reason.trim()) { setError('Enter the reason.'); return }
     setBusy(true); setError('')
     try {
-      await chaptersApi.holdProject(projectId, reason.trim())
+      const res = await chaptersApi.holdProject(projectId, reason.trim())
       toast.success(`${code} is on hold — all tracks frozen.`)
       onDone()
+      showPlanEmailDrafts(res)   // "Project On Hold" email: sent only if the PM approves it
     } catch (err) {
       setError(apiError(err, 'Could not put the project on hold — nothing was changed.'))
     } finally { setBusy(false) }

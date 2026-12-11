@@ -1646,6 +1646,8 @@ class WorkspaceDashboardResponse(BaseModel):
     manager_workspace: ManagerWorkspaceData | None = None
     pipeline: WorkspacePipeline | None = None
     generated_at: datetime | None = None
+    # True when no stage or project is mapped to the viewer: only their own tasks are shown.
+    no_mapped_stages: bool = False
 
 
 # ── Workspace task actions (custody lifecycle) ────────────────────────────────

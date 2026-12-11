@@ -616,6 +616,8 @@ export interface AppliedChange {
 export interface ReplaceOccurrenceOptions {
   asTrackChanges?: boolean;
   highlightOnly?: boolean;
+  /** Author stamped on tool-driven revisions (defaults to stage author, e.g. S4c_TE / S4c_LE). */
+  author?: string;
   /** Formatting the chosen option sets (p value italic/roman, bold part labels). */
   format?: ReplaceFormat | null;
   /** An empty replacement deletes the text (the "Delete" option, e.g. a removed ®). */
@@ -697,8 +699,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
   ) {
     const sidebarCollapsed = useSidebarStore((s) => s.collapsed);
     const ctxStage = useReviewStage();
-    // Word author for new tracked changes and comments: the review stage name
-    const tcAuthor = stageAuthor(stageProp ?? ctxStage) ?? currentUser ?? "Unknown";
+    // Tool/tab edits and comments carry the stage author (S4c_TE, S4c_LE, ...);
+    // human/manual edits carry the signed-in user's author (S4c_<first_name>).
+    const toolAuthor = stageAuthor(stageProp ?? ctxStage) ?? currentUser ?? "Unknown";
+    const manualAuthor = currentUser || stageAuthor(stageProp ?? ctxStage) || "Unknown";
     const [tcEnabled, setTcEnabled] = useState(trackChangesEnabled);
 
     useEffect(() => {
@@ -1074,15 +1078,15 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       }
     }, [tcEnabled, editor, onTrackChangesToggle]);
 
-    // Handle track changes author
+    // Handle track changes author (manual typing, Backspace/Delete, Cut, SpecialChar, toolbar Find & Replace)
     useEffect(() => {
       if (editor) {
         const store = (editor as any).storage?.trackChanges;
         if (store) {
-          store.author = tcAuthor;
+          store.author = manualAuthor;
         }
       }
-    }, [tcAuthor, editor]);
+    }, [manualAuthor, editor]);
 
     // Helpers for routing formatting to a selected math node vs. text ranges.
     // Detects two cases:
@@ -1600,7 +1604,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           // uses so every path stays consistent.
           trackedReplace(tr, schema, from, to, replacementText, {
             track: asTrack,
-            author: tcAuthor,
+            author: options?.author ?? toolAuthor,
             date: new Date().toISOString(),
             changeId,
             format: options?.format ?? null,
@@ -1630,7 +1634,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
 
         return true;
       },
-      [editor, tcAuthor, onContentChange]
+      [editor, toolAuthor, onContentChange]
     );
 
     const addCommentToSelection = useCallback(
@@ -2112,7 +2116,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           <CommentDialog
             open
             mode={commentDialog.mode}
-            author={tcAuthor}
+            author={toolAuthor}
             quotedText={commentDialog.quotedText}
             initialText={commentDialog.mode === "edit" ? commentDialog.initialText : ""}
             onCancel={() => setCommentDialog(null)}
@@ -3347,7 +3351,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                         />
                         <button
                           type="button"
-                          onClick={() => replaceTerm && editor?.commands.replaceCurrent(replaceTerm)}
+                          onClick={() => editor?.commands.replaceCurrent(replaceTerm)}
                           disabled={searchMatchCount === 0}
                           className="px-2 py-1 bg-slate-100 text-slate-800 text-[11px] font-semibold rounded border border-slate-300 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                         >
@@ -3355,7 +3359,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                         </button>
                         <button
                           type="button"
-                          onClick={() => replaceTerm && editor?.commands.replaceAll(replaceTerm)}
+                          onClick={() => editor?.commands.replaceAll(replaceTerm)}
                           disabled={searchMatchCount === 0}
                           className="px-2 py-1 bg-blue-600 text-white text-[11px] font-semibold rounded border border-blue-500 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                         >

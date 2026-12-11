@@ -38,6 +38,7 @@ import {
   CommentsPanel,
   ChangesReviewPanel,
   ReviewStageProvider,
+  humanAuthor,
   type WysiwygEditorHandle,
   type Occurrence
 } from '@/features/editor'
@@ -444,7 +445,7 @@ export function LanguageReviewPage() {
   }, [])
 
   const viewer = useSessionStore((s) => s.viewer)
-  const currentUser = viewer?.username
+  const currentUser = humanAuthor(viewer)
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState<string>('')
