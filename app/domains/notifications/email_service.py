@@ -279,6 +279,90 @@ S4Carlisle Inkflow Automated System
     send_email(manager_email, subject, text_body, html_body)
 
 
+def send_bod_bulk_dispatch_summary_email(
+    recipient_email: str,
+    dispatched_jobs: list[dict],
+    dispatch_mode: str = "FTP",
+    delivery_path: str = "",
+    customer_contact: str = "",
+    cc_emails: list[str] | None = None,
+):
+    """Send 1 combined summary email to the customer for a bulk dispatch batch."""
+    if not recipient_email or not dispatched_jobs:
+        return False
+
+    import os
+    from datetime import datetime
+    from app.domains.books_on_demand.config import BOD_TIMEZONE, BOD_REPORT_DATE_FORMAT
+
+    contact = (customer_contact or os.getenv("BOD_CUSTOMER_CONTACT") or "Customer").strip()
+    date_str = datetime.now(BOD_TIMEZONE).strftime(BOD_REPORT_DATE_FORMAT)
+    subject = _format_bod_subject("Books on Demand - Dispatch Summary")
+    title_phrase = "title has" if len(dispatched_jobs) == 1 else "titles have"
+
+    lines = [
+        f"- ISBN: {j.get('isbn') or '-'} | Title: {j.get('title') or j.get('project_name') or '-'} | Pages: {j.get('pages') if j.get('pages') is not None else '-'}"
+        for j in dispatched_jobs
+    ]
+    path_line_text = f"\nFTP Path: {delivery_path}\n" if delivery_path else "\n"
+    text_body = (
+        f"Books on Demand – Dispatch Summary (Date: {date_str})\n\n"
+        f"Dear {contact},\n\n"
+        f"The following {title_phrase} been dispatched via {dispatch_mode}:\n"
+        f"{path_line_text}\n"
+        + "\n".join(lines)
+        + "\n\nBest regards,\nS4Carlisle Ninja Inkflow Automated System\n"
+    )
+
+    rows_html = "".join(
+        f"<tr>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;\">{j.get('isbn') or '-'}</td>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;\">{j.get('title') or j.get('project_name') or '-'}</td>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: center;\">{j.get('pages') if j.get('pages') is not None else '-'}</td>"
+        f"</tr>"
+        for j in dispatched_jobs
+    )
+    subtitle_text = f"FTP Path: {delivery_path}" if delivery_path else f"Dispatch Mode: {dispatch_mode}"
+    html_body = f"""
+    <html>
+      <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6; background-color: #f4f6f9; margin: 0; padding: 20px;">
+        <div style="max-width: 700px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden;">
+          <table style="width: 100%; border-collapse: collapse; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+            <tr>
+              <td style="vertical-align: middle; padding: 18px 24px; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+                <div style="font-size: 20px; font-weight: bold; color: #ffffff; margin: 0;">Books on Demand – Dispatch Summary</div>
+                <div style="font-size: 13px; color: #dbeafe; margin-top: 4px;">{subtitle_text}</div>
+              </td>
+              <td style="vertical-align: middle; text-align: right; white-space: nowrap; padding: 18px 24px; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+                <span style="display: inline-block; background-color: #3b5998; color: #ffffff; font-size: 12px; font-weight: bold; padding: 6px 12px; border-radius: 4px;">Date: {date_str}</span>
+              </td>
+            </tr>
+          </table>
+          <div style="padding: 20px 24px;">
+            <p style="margin-top: 0;">Dear {contact},</p>
+            <p>The following {title_phrase} been dispatched via {dispatch_mode}:</p>
+            <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
+              <thead>
+                <tr style="background-color: #f8fafc;">
+                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">ISBN</th>
+                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">Title</th>
+                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: center; color: #1e293b;">Pages</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows_html}
+              </tbody>
+            </table>
+            <p style="color: #64748b; font-size: 13px; margin-bottom: 0;">Best regards,<br/>S4Carlisle Ninja Inkflow Automated System</p>
+          </div>
+        </div>
+      </body>
+    </html>
+    """
+    resolved_cc = cc_emails if cc_emails is not None else _bod_cc_emails()
+    return bool(send_email(recipient_email, subject, text_body, html_body, cc_emails=resolved_cc))
+
+
 def send_bod_job_completed_email(manager_email: str, project_name: str, epub_filename: str):
     subject = _format_bod_subject(f"Books on Demand - Project Completed [{project_name}]")
     
@@ -805,7 +889,7 @@ def send_bod_customer_queries_email(customer_email: str, project_name: str, quer
         "Please review the following queries for your Books on Demand project and reply to each one in Inkflow.\n\n"
         f"Project: {project_name}\n\n"
         + "\n\n".join(blocks)
-        + "\n\nBest regards,\nS4Carlisle Inkflow Automated System\n"
+        + "\n\nBest regards,\nS4Carlisle Ninja Inkflow Automated System\n"
     )
 
     def _esc(value: str) -> str:

@@ -231,6 +231,7 @@ export function BodInternalJobPage() {
   }
 
   const [isDispatching, setIsDispatching] = useState(false)
+  const [isManualDispatching, setIsManualDispatching] = useState(false)
 
   const dispatchJob = async () => {
     if (!job) return
@@ -245,6 +246,37 @@ export function BodInternalJobPage() {
       toast.error(getApiErrorMessage(err, "Failed to dispatch job to FTP"))
     } finally {
       setIsDispatching(false)
+    }
+  }
+
+  const manualDispatchJob = async () => {
+    if (!job) return
+    setIsManualDispatching(true)
+    try {
+      const response = await api.post(
+        `/bod/jobs/${jobId}/manual-dispatch`,
+        { dispatched_by: viewer?.username || undefined },
+        { responseType: 'blob' }
+      )
+      const disposition = response.headers?.['content-disposition'] as string | undefined
+      const match = disposition?.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/)
+      const filename = match?.[1]?.replace(/['"]/g, '') || `${job.isbn || job.project_name || `job_${jobId}`}_dispatch.zip`
+
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', filename)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+
+      toast.success("Manual dispatch completed! Dispatch package downloaded.")
+      fetchJob()
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, "Failed to complete manual dispatch"))
+    } finally {
+      setIsManualDispatching(false)
     }
   }
 
@@ -1063,16 +1095,28 @@ export function BodInternalJobPage() {
           )}
 
           {!isCompleted && job.current_stage_name === 'Ready to Dispatch' && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={dispatchJob}
-              disabled={isDispatching}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold h-9 px-3.5"
-              leftIcon={isDispatching ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-            >
-              {isDispatching ? 'Dispatching to FTP...' : 'Dispatch'}
-            </Button>
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={dispatchJob}
+                disabled={isDispatching || isManualDispatching}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold h-9 px-3.5"
+                leftIcon={isDispatching ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+              >
+                {isDispatching ? 'Dispatching to FTP...' : 'Dispatch to FTP'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={manualDispatchJob}
+                disabled={isDispatching || isManualDispatching}
+                className="font-semibold h-9 px-3.5"
+                leftIcon={isManualDispatching ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              >
+                {isManualDispatching ? 'Downloading Package...' : 'Dispatch'}
+              </Button>
+            </>
           )}
 
           {canUploadEpub && (
@@ -1295,90 +1339,90 @@ export function BodInternalJobPage() {
           {!isEditingAnalysis ? (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 pt-4">
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</span>
-                <p className="text-base font-bold text-text mt-1 m-0 truncate" title={job.eisbn || ''}>
-                  {job.eisbn || <span className="text-muted font-normal italic">Not set</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</span>
+                  <p className="text-base font-bold text-text mt-1 m-0 truncate" title={job.eisbn || ''}>
+                    {job.eisbn || <span className="text-muted font-normal italic">Not set</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3 col-span-2 sm:col-span-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Title</span>
-                <p className="text-base font-bold text-text mt-1 m-0 line-clamp-2" title={job.title || ''}>
-                  {job.title || <span className="text-muted font-normal italic">Not set</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3 col-span-2 sm:col-span-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Title</span>
+                  <p className="text-base font-bold text-text mt-1 m-0 line-clamp-2" title={job.title || ''}>
+                    {job.title || <span className="text-muted font-normal italic">Not set</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Pages</span>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.pdf_page_count ? `${job.pdf_page_count} pages` : <span className="text-muted font-normal italic">Not analyzed</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Pages</span>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.pdf_page_count ? `${job.pdf_page_count} pages` : <span className="text-muted font-normal italic">Not analyzed</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">PDF Type</span>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.pdf_type || <span className="text-muted font-normal italic">Not analyzed</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">PDF Type</span>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.pdf_type || <span className="text-muted font-normal italic">Not analyzed</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Language</span>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.pdf_language || <span className="text-muted font-normal italic">Not analyzed</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Language</span>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.pdf_language || <span className="text-muted font-normal italic">Not analyzed</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Complexity</span>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.complexity || <span className="text-muted font-normal italic">Not set</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Complexity</span>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.complexity || <span className="text-muted font-normal italic">Not set</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Due Date</span>
-                  {job.is_fastrack && (
-                    <span className="text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.2 rounded flex items-center gap-0.5">
-                      <Zap size={9} className="fill-amber-500" />
-                      Fastrack
-                    </span>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Due Date</span>
+                    {job.is_fastrack && (
+                      <span className="text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.2 rounded flex items-center gap-0.5">
+                        <Zap size={9} className="fill-amber-500" />
+                        Fastrack
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.due_date ? formatDate(job.due_date) : <span className="text-muted font-normal italic">No date set</span>}
+                  </p>
+                  {job.is_fastrack && job.fastrack_requested_date && (
+                    <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1 m-0 flex items-center gap-1">
+                      <Clock size={11} className="shrink-0" />
+                      Target: {formatDate(job.fastrack_requested_date)}
+                    </p>
                   )}
                 </div>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.due_date ? formatDate(job.due_date) : <span className="text-muted font-normal italic">No date set</span>}
-                </p>
-                {job.is_fastrack && job.fastrack_requested_date && (
-                  <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1 m-0 flex items-center gap-1">
-                    <Clock size={11} className="shrink-0" />
-                    Target: {formatDate(job.fastrack_requested_date)}
-                  </p>
-                )}
               </div>
-            </div>
-            {(() => {
-              const missing: string[] = []
-              if (!job.eisbn?.trim()) missing.push('eISBN')
-              if (!job.title?.trim()) missing.push('Title')
-              if (!job.pdf_page_count) missing.push('Pages')
-              if (!job.pdf_type?.trim()) missing.push('PDF Type')
-              if (!job.pdf_language?.trim() || job.pdf_language === 'None') missing.push('Language')
-              if (!job.complexity?.trim()) missing.push('Complexity')
-              if (!job.due_date) missing.push('Due Date')
-              if (missing.length === 0) return null
-              return (
-                <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-                  <AlertTriangle size={14} className="shrink-0" />
-                  <span>
-                    Complete required field{missing.length > 1 ? 's' : ''} via <strong>Edit Analysis</strong> before proceeding to Production:{' '}
-                    <strong>{missing.join(', ')}</strong>
-                  </span>
-                </div>
-              )
-            })()}
-          </>
+              {(() => {
+                const missing: string[] = []
+                if (!job.eisbn?.trim()) missing.push('eISBN')
+                if (!job.title?.trim()) missing.push('Title')
+                if (!job.pdf_page_count) missing.push('Pages')
+                if (!job.pdf_type?.trim()) missing.push('PDF Type')
+                if (!job.pdf_language?.trim() || job.pdf_language === 'None') missing.push('Language')
+                if (!job.complexity?.trim()) missing.push('Complexity')
+                if (!job.due_date) missing.push('Due Date')
+                if (missing.length === 0) return null
+                return (
+                  <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                    <AlertTriangle size={14} className="shrink-0" />
+                    <span>
+                      Complete required field{missing.length > 1 ? 's' : ''} via <strong>Edit Analysis</strong> before proceeding to Production:{' '}
+                      <strong>{missing.join(', ')}</strong>
+                    </span>
+                  </div>
+                )
+              })()}
+            </>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 pt-4">
               <div className="space-y-1">

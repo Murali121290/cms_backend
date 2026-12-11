@@ -36,6 +36,7 @@ from app.domains.notifications.email_service import (
     send_bod_qc_ready_email,
     send_bod_new_job_email,
     send_bod_job_completed_email,
+    send_bod_bulk_dispatch_summary_email,
     send_bod_ready_to_dispatch_email,
     send_bod_fastrack_alert_email
 )
@@ -397,6 +398,28 @@ def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = 
     return result
 
 
+@router.get("/jobs/dispatch-email-defaults")
+def get_dispatch_email_defaults(current_user = Depends(get_current_user_from_cookie)):
+    """Returns default To, CC, and customer contact for dispatch summary email previews."""
+    settings = get_settings()
+    to_email = getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL or ""
+    from app.domains.notifications.email_service import _bod_cc_emails
+    cc_list = _bod_cc_emails() or []
+    customer_contact = os.getenv("BOD_CUSTOMER_CONTACT") or "Customer"
+    delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+    delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+    if delivery_dir and delivery_subdir_fmt:
+        from app.domains.books_on_demand.config import BOD_TIMEZONE
+        today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+        delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+    return {
+        "to_email": to_email,
+        "cc_emails": ", ".join(cc_list),
+        "customer_contact": customer_contact,
+        "delivery_path": delivery_dir,
+    }
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: int, db: Session = Depends(get_db)):
     """Get a specific BOD job."""
@@ -673,7 +696,14 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     if not (job.epubcheck_report_filepath and os.path.exists(job.epubcheck_report_filepath)):
         raise ValueError("EPUBCheck log is missing.")
 
-    if job.pdf_filename:
+    isbn_val = _resolve_job_isbn(job)
+    if not isbn_val and job.epub_filename:
+        isbn_val = _extract_isbn_digits_from_text(job.epub_filename) or job.epub_filename.rsplit('.', 1)[0].strip()
+    version_val = _resolve_job_epub_version(job)
+
+    if isbn_val:
+        zip_filename = f"{isbn_val}_{version_val}_ePub_all.zip"
+    elif job.pdf_filename:
         zip_filename = job.pdf_filename.replace('.pdf', '.zip')
     else:
         zip_filename = (job.epub_filename or f"deliverable_{job.id}").replace('.epub', '.zip')
@@ -688,11 +718,7 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     os.makedirs(local_dir, exist_ok=True)
     zip_filepath = os.path.join(local_dir, zip_filename)
 
-    isbn_val = _resolve_job_isbn(job)
-    if not isbn_val and job.epub_filename:
-        isbn_val = _extract_isbn_digits_from_text(job.epub_filename) or job.epub_filename.rsplit('.', 1)[0].strip()
-
-    target_epub_entry_name = f"{isbn_val}_{_resolve_job_epub_version(job)}_ePub_all.epub" if isbn_val else (
+    target_epub_entry_name = f"{isbn_val}_{version_val}_ePub_all.epub" if isbn_val else (
         os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath)
     )
 
@@ -2803,9 +2829,89 @@ def dispatch_job(
     return {"message": "Job dispatched successfully and uploaded to FTP", "job": job}
 
 
+@router.post("/jobs/{job_id}/manual-dispatch")
+def manual_dispatch_job(
+    job_id: int,
+    payload: Optional[SingleDispatchPayload] = None,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Manual dispatch: skips FTP upload, marks job Completed/Archive, and returns the dispatch ZIP for download."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if job.status == "Completed" or job.current_stage_name == "Archive":
+        raise HTTPException(status_code=400, detail="Job is already completed")
+
+    user_identifier = (payload.dispatched_by if payload and payload.dispatched_by else None) or (current_user.username if current_user else None) or "System"
+    settings = get_settings()
+
+    try:
+        zip_filepath, zip_filename = _build_dispatch_zip(job, settings, db=db)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Cannot dispatch: {e}")
+
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
+    stages = [s.strip() for s in stages_str.split(",")]
+    archive_index = stages.index("Archive") if "Archive" in stages else len(stages) - 1
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    history = dict(job.stage_history) if job.stage_history else {}
+    current_stage = job.current_stage_name
+    stage_data = history.get(current_stage, {})
+    stage_data["end_time"] = now_iso
+    stage_data["dispatched_by"] = user_identifier
+    if not stage_data.get("assignee"):
+        stage_data["assignee"] = user_identifier
+    history[current_stage] = stage_data
+
+    job.current_assignee = user_identifier
+    job.dispatched_by = user_identifier
+    job.dispatched_at = datetime.now(timezone.utc)
+    job.current_stage_index = archive_index
+    job.current_stage_name = "Archive"
+    job.status = "Completed"
+
+    new_stage_data = history.get("Archive", {})
+    new_stage_data["start_time"] = now_iso
+    new_stage_data["end_time"] = now_iso
+    new_stage_data["dispatched_by"] = user_identifier
+    new_stage_data["assignee"] = user_identifier
+    history["Archive"] = new_stage_data
+
+    from sqlalchemy.orm.attributes import flag_modified
+    job.stage_history = history
+    flag_modified(job, "stage_history")
+
+    history_list = job.assigned_users if isinstance(job.assigned_users, list) else []
+    new_history = list(history_list)
+    new_history.append({
+        "user_id": user_identifier,
+        "stage": "Ready to Dispatch",
+        "time": now_iso,
+        "assigned_by": user_identifier,
+        "action": f"Manual dispatch (ZIP downloaded) by {user_identifier}"
+    })
+    job.assigned_users = new_history
+    flag_modified(job, "assigned_users")
+
+    db.commit()
+    db.refresh(job)
+
+    manager_email = settings.BOD_MANAGER_EMAIL
+    if manager_email:
+        send_bod_job_completed_email(manager_email, job.project_name, job.epub_filename or job.pdf_filename)
+
+    return FileResponse(path=zip_filepath, filename=zip_filename, media_type="application/zip")
+
+
 class BulkDispatchPayload(BaseModel):
     job_ids: List[int]
     dispatched_by: Optional[str] = None
+    send_email: bool = True
+    to_email: Optional[str] = None
+    cc_emails: Optional[str] = None
 
 
 @router.post("/jobs/bulk-dispatch")
@@ -2822,6 +2928,7 @@ def bulk_dispatch_jobs(
 
     settings = get_settings()
     results = []
+    dispatched_summary = []
     success_count = 0
     failed_count = 0
 
@@ -2844,9 +2951,35 @@ def bulk_dispatch_jobs(
         if success:
             success_count += 1
             results.append({"job_id": jid, "job_name": job.pdf_filename, "success": True})
+            dispatched_summary.append({
+                "project_name": job.project_name,
+                "isbn": job.isbn,
+                "title": job.title,
+                "pages": job.pdf_page_count,
+                "filename": job.epub_filename or job.pdf_filename,
+            })
         else:
             failed_count += 1
             results.append({"job_id": jid, "job_name": job.pdf_filename, "success": False, "error": err})
+
+    if payload.send_email and dispatched_summary:
+        customer_email = (payload.to_email or "").strip() or getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL
+        parsed_cc = [e.strip() for e in payload.cc_emails.split(",") if e.strip()] if payload.cc_emails is not None else None
+        if customer_email:
+            delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+            delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+            if delivery_dir and delivery_subdir_fmt:
+                from app.domains.books_on_demand.config import BOD_TIMEZONE
+                today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+                delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+            send_bod_bulk_dispatch_summary_email(
+                customer_email,
+                dispatched_summary,
+                dispatch_mode="FTP",
+                delivery_path=delivery_dir,
+                customer_contact=os.getenv("BOD_CUSTOMER_CONTACT", ""),
+                cc_emails=parsed_cc,
+            )
 
     return {
         "message": f"Bulk dispatch finished: {success_count} succeeded, {failed_count} failed",
@@ -2854,6 +2987,139 @@ def bulk_dispatch_jobs(
         "failed_count": failed_count,
         "results": results
     }
+
+
+@router.post("/jobs/bulk-manual-dispatch")
+def bulk_manual_dispatch_jobs(
+    payload: BulkDispatchPayload,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Bulk manual dispatch: skips FTP upload, marks eligible jobs Completed/Archive, and returns a ZIP download."""
+    if not payload.job_ids:
+        raise HTTPException(status_code=400, detail="No job IDs provided")
+
+    user_identifier = (payload.dispatched_by if payload and payload.dispatched_by else None) or (current_user.username if current_user else None) or "System"
+    settings = get_settings()
+
+    built_zips: list[tuple[str, str]] = []
+    dispatched_summary: list[dict] = []
+    errors: list[str] = []
+
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
+    stages = [s.strip() for s in stages_str.split(",")]
+    archive_index = stages.index("Archive") if "Archive" in stages else len(stages) - 1
+
+    for jid in payload.job_ids:
+        job = db.query(BodJob).filter(BodJob.id == jid, BodJob.is_deleted == False).first()
+        if not job:
+            errors.append(f"Job #{jid}: not found")
+            continue
+        if job.status == "Completed" or job.current_stage_name == "Archive":
+            errors.append(f"Job #{jid}: already completed")
+            continue
+        if job.current_stage_name != "Ready to Dispatch":
+            errors.append(f"Job #{jid}: in '{job.current_stage_name}', not 'Ready to Dispatch'")
+            continue
+
+        try:
+            zip_filepath, zip_filename = _build_dispatch_zip(job, settings, db=db)
+        except ValueError as e:
+            errors.append(f"Job #{jid}: {e}")
+            continue
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        history = dict(job.stage_history) if job.stage_history else {}
+        current_stage = job.current_stage_name
+        stage_data = history.get(current_stage, {})
+        stage_data["end_time"] = now_iso
+        stage_data["dispatched_by"] = user_identifier
+        if not stage_data.get("assignee"):
+            stage_data["assignee"] = user_identifier
+        history[current_stage] = stage_data
+
+        job.current_assignee = user_identifier
+        job.dispatched_by = user_identifier
+        job.dispatched_at = datetime.now(timezone.utc)
+        job.current_stage_index = archive_index
+        job.current_stage_name = "Archive"
+        job.status = "Completed"
+
+        new_stage_data = history.get("Archive", {})
+        new_stage_data["start_time"] = now_iso
+        new_stage_data["end_time"] = now_iso
+        new_stage_data["dispatched_by"] = user_identifier
+        new_stage_data["assignee"] = user_identifier
+        history["Archive"] = new_stage_data
+
+        from sqlalchemy.orm.attributes import flag_modified
+        job.stage_history = history
+        flag_modified(job, "stage_history")
+
+        history_list = job.assigned_users if isinstance(job.assigned_users, list) else []
+        new_history = list(history_list)
+        new_history.append({
+            "user_id": user_identifier,
+            "stage": "Ready to Dispatch",
+            "time": now_iso,
+            "assigned_by": user_identifier,
+            "action": f"Manual dispatch (ZIP downloaded) by {user_identifier}"
+        })
+        job.assigned_users = new_history
+        flag_modified(job, "assigned_users")
+
+        db.commit()
+        db.refresh(job)
+
+        manager_email = settings.BOD_MANAGER_EMAIL
+        if manager_email:
+            send_bod_job_completed_email(manager_email, job.project_name, job.epub_filename or job.pdf_filename)
+
+        built_zips.append((zip_filepath, zip_filename))
+        dispatched_summary.append({
+            "project_name": job.project_name,
+            "isbn": job.isbn,
+            "title": job.title,
+            "pages": job.pdf_page_count,
+            "filename": job.epub_filename or job.pdf_filename,
+        })
+
+    if not built_zips:
+        raise HTTPException(status_code=400, detail="; ".join(errors) if errors else "No eligible jobs for manual dispatch")
+
+    if payload.send_email and dispatched_summary:
+        customer_email = (payload.to_email or "").strip() or getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL
+        parsed_cc = [e.strip() for e in payload.cc_emails.split(",") if e.strip()] if payload.cc_emails is not None else None
+        if customer_email:
+            delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+            delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+            if delivery_dir and delivery_subdir_fmt:
+                from app.domains.books_on_demand.config import BOD_TIMEZONE
+                today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+                delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+            send_bod_bulk_dispatch_summary_email(
+                customer_email,
+                dispatched_summary,
+                dispatch_mode="FTP",
+                delivery_path=delivery_dir,
+                customer_contact=os.getenv("BOD_CUSTOMER_CONTACT", ""),
+                cc_emails=parsed_cc,
+            )
+
+    if len(built_zips) == 1:
+        zip_filepath, zip_filename = built_zips[0]
+        return FileResponse(path=zip_filepath, filename=zip_filename, media_type="application/zip")
+
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    bundle_dir = os.path.join(upload_dir, "bod")
+    os.makedirs(bundle_dir, exist_ok=True)
+    bundle_filename = f"bod_manual_dispatch_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.zip"
+    bundle_filepath = os.path.join(bundle_dir, bundle_filename)
+    with zipfile.ZipFile(bundle_filepath, 'w', zipfile.ZIP_DEFLATED) as bundle_zip:
+        for zpath, zname in built_zips:
+            bundle_zip.write(zpath, zname)
+
+    return FileResponse(path=bundle_filepath, filename=bundle_filename, media_type="application/zip")
 
 
 @router.post("/jobs/{job_id}/upload-qc-reports")
