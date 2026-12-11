@@ -18,11 +18,13 @@ from app.processing.language_editing.finding_sanitizer import (
     REASON_CONTROL_CHARS,
     REASON_EMPTY_SUGGESTION,
     REASON_IDENTITY,
+    REASON_INTERNAL_MARKER_STRIPPED,
     REASON_INVERTED_SPAN,
     REASON_ZERO_WIDTH_WITH_SURFACE,
     RejectedFinding,
     is_identity_after_normalisation,
     sanitize_findings,
+    strip_internal_markers,
 )
 from app.processing.language_editing.rules import Finding
 
@@ -271,3 +273,66 @@ class TestIsAdvisoryFindingRow:
         is trivially true → advisory."""
         from app.processing.language_editing import engine
         assert engine.is_advisory_finding_row("EP-001", "sentence", "", "")
+
+
+# ─── internal marker safety net (``⇧ / ⇪ / ⇩`` leakage) ────────────
+
+
+class TestInternalMarkerStripping:
+    """Field bug: CA-005 shipped ``⇪Hiv`` because the workbook's
+    UPPERCASE sentinel wasn't interpreted. The primary fix lives in
+    ``basic_grammar._apply_replacement``; these tests guard the
+    DEFENSE-IN-DEPTH scrub in the sanitizer so a future rule author in
+    ANY workbook that forgets to interpret the sentinel still can't
+    paste ``⇪`` into the document."""
+
+    def test_strip_internal_markers_removes_each_sentinel(self):
+        assert strip_internal_markers("⇪Hiv") == "Hiv"
+        assert strip_internal_markers("⇧January") == "January"
+        assert strip_internal_markers("⇩patients") == "patients"
+        # Mid-string, multiple, mixed.
+        assert strip_internal_markers("a⇧b⇪c⇩d") == "abcd"
+        # No-op fast path.
+        assert strip_internal_markers("plain text") == "plain text"
+        assert strip_internal_markers("") == ""
+
+    def test_sanitize_scrubs_marker_from_suggestion_and_keeps_finding(self):
+        f = _mk(original="Hiv", suggestion="⇪Hiv")
+        log: list[RejectedFinding] = []
+        out = sanitize_findings([f], reject_log=log)
+        # Scrubbing changed the suggestion to "Hiv"; identity check now
+        # drops the finding because original == suggestion post-scrub.
+        assert out == []
+        reasons = [r.reason for r in log]
+        assert REASON_INTERNAL_MARKER_STRIPPED in reasons
+        assert REASON_IDENTITY in reasons
+
+    def test_sanitize_scrubbed_actionable_finding_survives(self):
+        """When a sentinel-carrying suggestion scrubs to a value that
+        still differs from the original, the finding passes through
+        with the clean suggestion. Models a workbook that fails to
+        interpret ``⇪`` for a Hiv→HIV conversion AND the suggestion
+        would be something distinct from original after scrub."""
+        f = _mk(original="Hiv", suggestion="⇪HIV")  # marker on already-upper text
+        log: list[RejectedFinding] = []
+        out = sanitize_findings([f], reject_log=log)
+        assert len(out) == 1
+        assert out[0].suggestion == "HIV"
+        assert "⇪" not in out[0].suggestion
+        # The scrub event IS logged even though the finding survived.
+        assert any(r.reason == REASON_INTERNAL_MARKER_STRIPPED for r in log)
+
+    def test_sanitize_never_lets_marker_reach_output(self):
+        """End-to-end invariant: for any mix of valid / sentinel-tainted
+        findings, every surviving suggestion is marker-free."""
+        batch = [
+            _mk(rule_id="A", original="colour", suggestion="color"),
+            _mk(rule_id="B", original="Hiv",    suggestion="⇪HIV"),
+            _mk(rule_id="C", original="january", suggestion="⇧January"),
+            _mk(rule_id="D", original="Patients", suggestion="⇩patients"),
+            _mk(rule_id="E", original="x",       suggestion="⇪x"),  # scrubs to identity
+        ]
+        out = sanitize_findings(batch)
+        assert [f.rule_id for f in out] == ["A", "B", "C", "D"]
+        for f in out:
+            assert "⇧" not in f.suggestion and "⇪" not in f.suggestion and "⇩" not in f.suggestion

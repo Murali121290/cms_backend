@@ -366,10 +366,40 @@ def _editor_message(rule: dict[str, Any]) -> str:
     return str(msg).strip() or "Basic grammar / punctuation finding."
 
 
+"""Leading case-transform sentinels used in the Basic Grammar workbook.
+
+These Unicode arrow glyphs are INTERNAL FORMATTING MARKERS authored into
+the ``replacement`` column — NOT literal characters that should ever
+reach a reviewer's suggestion field or the document. Convention:
+
+  ``⇧\\1``  — apply sentence-initial capitalisation to the expanded body
+              (CA-003 month names, CA-004 nationalities, WC-012/013
+              sentence-start fixes after wordiness deletion).
+  ``⇪\\1``  — apply UPPERCASE to the expanded body (CA-005 well-known
+              acronyms: ``Hiv`` → ``HIV``).
+  ``⇩\\1``  — apply lowercase to the expanded body (CA-006 common nouns
+              mis-capitalised mid-sentence).
+
+Field bug that motivated this: the sentinel was never interpreted by
+``_apply_replacement``, so CA-005 shipped ``⇪Hiv`` as the suggestion
+and Accept pasted the literal ``⇪`` glyph into the document.
+"""
+_CASE_TRANSFORM_SENTINELS: dict[str, Any] = {
+    "⇧": lambda s: s[:1].upper() + s[1:] if s else s,
+    "⇪": str.upper,
+    "⇩": str.lower,
+}
+
+
 def _apply_replacement(replacement: Any, match: re.Match) -> str:
     """Workbook replacement semantics:
       * empty / None    — no textual suggestion (use original)
       * '∅'             — delete the match (replacement = '')
+      * leading ⇧/⇪/⇩  — strip the sentinel, expand the remaining
+                          template, then apply the corresponding case
+                          transform to the whole expanded result. See
+                          ``_CASE_TRANSFORM_SENTINELS`` for the full
+                          sentinel inventory.
       * any other       — re.Match.expand() template with \\1, \\2 refs
     """
     if replacement is None:
@@ -379,10 +409,15 @@ def _apply_replacement(replacement: Any, match: re.Match) -> str:
         return match.group(0)
     if s.strip() == "∅":
         return ""
+    transform = None
+    if s[0] in _CASE_TRANSFORM_SENTINELS:
+        transform = _CASE_TRANSFORM_SENTINELS[s[0]]
+        s = s[1:]
     try:
-        return match.expand(s)
+        expanded = match.expand(s)
     except (re.error, IndexError):
         return match.group(0)
+    return transform(expanded) if transform is not None else expanded
 
 
 # ────────────────────────────────────────────────────────────────────

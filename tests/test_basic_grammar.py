@@ -286,6 +286,104 @@ def test_pu017_still_flags_unbalanced_paragraphs():
     assert kinds == ["("]  # the trailing '(unclosed.' alone
 
 
+# ─── Case-transform sentinels (⇧ / ⇪ / ⇩) ──────────────────────────
+#
+# Field bug: CA-005 shipped suggestions like ``⇪Hiv`` because the
+# workbook's internal "UPPERCASE the following group" marker was never
+# interpreted by ``_apply_replacement``. Accepting the suggestion
+# pasted the literal ``⇪`` glyph into the manuscript. These tests
+# lock in the interpretation + strip semantics across every sentinel
+# used by the workbook today, plus a guard that sentinels NEVER reach
+# the final suggestion string.
+
+
+def _bg_findings(text: str, rule_id: str) -> list:
+    return [f for f in bg.analyze_basic_grammar(text) if f.rule_id == rule_id]
+
+
+def test_ca005_uppercase_sentinel_produces_hiv_not_marker():
+    """``Hiv`` → ``HIV`` with no ``⇪`` leaking into the suggestion."""
+    hits = _bg_findings("The Hiv test was negative.", "CA-005")
+    assert hits, "CA-005 should fire on 'Hiv'"
+    assert hits[0].original == "Hiv"
+    assert hits[0].suggestion == "HIV"
+    assert "⇪" not in hits[0].suggestion
+
+
+def test_ca005_fires_on_every_acronym_variant_in_the_rule():
+    """Sweep every acronym the CA-005 rule pattern names so a future
+    workbook edit that adds / removes an acronym keeps the sentinel
+    stripping intact for every variant."""
+    for word, expected in [
+        ("Dna", "DNA"), ("Rna", "RNA"), ("Hiv", "HIV"),
+        ("Mri", "MRI"), ("Icu", "ICU"), ("Cpr", "CPR"),
+        ("Fda", "FDA"), ("Nih", "NIH"), ("Cdc", "CDC"),
+        ("Bmi", "BMI"), ("Ecg", "ECG"), ("Eeg", "EEG"),
+    ]:
+        hits = _bg_findings(f"The {word} test was clear.", "CA-005")
+        assert hits, f"CA-005 missed {word!r}"
+        assert hits[0].suggestion == expected
+        assert "⇪" not in hits[0].suggestion
+
+
+def test_ca003_initial_cap_sentinel_produces_month_name():
+    """``january`` → ``January`` with no ``⇧`` leaking."""
+    hits = _bg_findings("The trial began in january and ended on friday.", "CA-003")
+    assert hits
+    assert all("⇧" not in f.suggestion for f in hits)
+    # Each hit capitalises its own captured word.
+    assert {f.suggestion for f in hits} == {"January", "Friday"}
+
+
+def test_ca004_initial_cap_sentinel_produces_nationality():
+    """``indian`` → ``Indian`` with no ``⇧`` leaking."""
+    hits = _bg_findings("The cohort included indian and european adults.", "CA-004")
+    assert hits
+    assert all("⇧" not in f.suggestion for f in hits)
+    assert {f.suggestion for f in hits} == {"Indian", "European"}
+
+
+def test_ca006_lowercase_sentinel_produces_common_noun():
+    """``Patients`` mid-sentence → ``patients`` with no ``⇩`` leaking."""
+    hits = _bg_findings("We enrolled Patients with diabetes.", "CA-006")
+    assert hits
+    assert hits[0].suggestion == "patients"
+    assert "⇩" not in hits[0].suggestion
+
+
+def test_apply_replacement_handles_each_sentinel_in_isolation():
+    """Unit-level test of the helper itself, independent of any rule."""
+    import re as _re
+    m = _re.search(r"(\w+)", "hello")
+    assert bg._apply_replacement("⇪\\1", m) == "HELLO"
+    assert bg._apply_replacement("⇩\\1", m) == "hello"
+    assert bg._apply_replacement("⇧\\1", m) == "Hello"
+    # Legacy (no sentinel) behaviour unchanged.
+    assert bg._apply_replacement("\\1", m) == "hello"
+    assert bg._apply_replacement("", m) == "hello"
+    assert bg._apply_replacement(None, m) == "hello"
+    # Empty expansion keeps initial-cap safe.
+    m2 = _re.search(r"()", "")
+    assert bg._apply_replacement("⇧\\1", m2) == ""
+
+
+def test_sentinels_never_leak_into_any_suggestion_across_workbook():
+    """Document-level invariant: no CA-* / WC-* finding emitted by the
+    engine may ever ship a ``⇧/⇪/⇩`` glyph in its suggestion. Sweeps
+    one representative example sentence per sentinel-using rule."""
+    probes = [
+        "The trial began in january and ended on friday.",  # CA-003 ⇧
+        "The cohort included indian adults.",               # CA-004 ⇧
+        "The Hiv test was clear.",                          # CA-005 ⇪
+        "We enrolled Patients with diabetes.",              # CA-006 ⇩
+    ]
+    for text in probes:
+        for f in bg.analyze_basic_grammar(text):
+            assert "⇧" not in f.suggestion, (f.rule_id, f.suggestion)
+            assert "⇪" not in f.suggestion, (f.rule_id, f.suggestion)
+            assert "⇩" not in f.suggestion, (f.rule_id, f.suggestion)
+
+
 def test_pu017_balanced_eg_aspirin_still_silent_with_trailing_orphan_elsewhere():
     """Combined test: the balanced ``(e.g. aspirin)`` pair sits
     silently, and a genuinely orphan ``(`` elsewhere in the same

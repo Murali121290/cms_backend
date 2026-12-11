@@ -70,6 +70,30 @@ logger = logging.getLogger(__name__)
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
 
 
+# Internal workbook formatting markers that must never reach a reviewer's
+# suggestion or the saved document. The Basic Grammar workbook uses
+# these as leading sentinels on ``replacement`` templates to request a
+# case transformation (see ``basic_grammar._CASE_TRANSFORM_SENTINELS``);
+# the ``_apply_replacement`` helper interprets and strips them. This
+# regex is the LAST-LINE defence: if a future rule author in any other
+# workbook pastes a template that retains the sentinel glyph, the
+# sanitizer scrubs it before persistence instead of writing ``⇪Hiv``
+# into a reviewer's Accept flow.
+_INTERNAL_MARKER_RE = re.compile(r"[⇧⇪⇩]")
+
+
+def strip_internal_markers(text: str) -> str:
+    """Remove any internal workbook formatting marker (``⇧``, ``⇪``,
+    ``⇩``) that a rule emitter failed to interpret. Returns the input
+    unchanged when no marker is present — cheap no-op on the hot path.
+    """
+    if not text:
+        return text
+    if not _INTERNAL_MARKER_RE.search(text):
+        return text
+    return _INTERNAL_MARKER_RE.sub("", text)
+
+
 # Reason codes — stable strings so tests / logs / dashboards can grep
 # for a specific class of drop.
 REASON_IDENTITY = "identity_after_normalisation"
@@ -77,6 +101,7 @@ REASON_INVERTED_SPAN = "inverted_span"
 REASON_ZERO_WIDTH_WITH_SURFACE = "zero_width_span_with_non_empty_original"
 REASON_EMPTY_SUGGESTION = "empty_suggestion_on_actionable_finding"
 REASON_CONTROL_CHARS = "control_characters_in_text"
+REASON_INTERNAL_MARKER_STRIPPED = "internal_marker_stripped_from_suggestion"
 
 
 @dataclass(frozen=True)
@@ -175,6 +200,38 @@ def sanitize_findings(
             # impossible shape, usually a position-translation bug.
             _drop(REASON_ZERO_WIDTH_WITH_SURFACE)
             continue
+
+        # Internal-marker safety net. If a rule emitter forgot to
+        # interpret a leading ``⇧/⇪/⇩`` sentinel (see docstring at the
+        # top of the module), scrub the marker from the suggestion
+        # in-place and keep the finding — the body of the suggestion
+        # is still useful even if the case transform is lost. Logged
+        # so QA sees the author's mistake without the reviewer paying
+        # for it. Runs BEFORE the identity check so a suggestion that
+        # becomes equal to ``original`` after scrubbing is dropped by
+        # the identity branch below.
+        if suggestion and _INTERNAL_MARKER_RE.search(suggestion):
+            scrubbed = strip_internal_markers(suggestion)
+            logger.debug(
+                "sanitize_findings scrubbed internal marker rule_id=%s "
+                "category=%s original=%r suggestion=%r → %r",
+                rule_id, category, original, suggestion, scrubbed,
+            )
+            if reject_log is not None:
+                reject_log.append(RejectedFinding(
+                    rule_id=rule_id, category=category,
+                    original=original, suggestion=suggestion,
+                    reason=REASON_INTERNAL_MARKER_STRIPPED,
+                    start=start, end=end,
+                ))
+            try:
+                setattr(f, "suggestion", scrubbed)
+                suggestion = scrubbed
+            except (AttributeError, TypeError):
+                # Immutable duck-type (e.g. frozen dataclass). Drop the
+                # finding rather than ship the marker to the reviewer.
+                _drop(REASON_INTERNAL_MARKER_STRIPPED)
+                continue
 
         # Advisory findings deliberately ship ``original == suggestion``
         # and sometimes an empty suggestion — skip the semantic checks.
