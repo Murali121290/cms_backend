@@ -185,6 +185,19 @@ export async function deleteFile(fileId: number) {
   return response.data;
 }
 
+export interface FileRenameResponse {
+  file_id: number;
+  filename: string;
+  version: number;
+}
+
+/** Rename a file and keep its history: vN is archived under the old name, the renamed file becomes vN+1.
+ *  Pass the base name only; the extension is kept. */
+export async function renameFile(fileId: number, newName: string) {
+  const response = await apiClient.patch<FileRenameResponse>(`/files/${fileId}/rename`, { new_name: newName });
+  return response.data;
+}
+
 export async function uploadChapterFiles({
   projectId,
   chapterId,

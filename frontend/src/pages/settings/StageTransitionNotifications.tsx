@@ -66,6 +66,10 @@ const EVENT_TEMPLATE_DESCRIPTIONS: Record<string, string> = {
   'Chapter Batch Planned': 'Email sent when a new chapter batch is added and the plan updated (manuscript workflow owners).',
   'Art Batch Planned': 'Email sent when new Art is added and the Art schedule planned (Art workflow owners).',
   'Plan Updated': 'Email sent when the plan is re-approved with date changes only.',
+  'Chapter On Hold': "Email to the chapter's workflow stage owners when the PM puts chapters on hold (sent after the PM approves it).",
+  'Chapter Resumed': "Email to the chapter's workflow stage owners when the PM resumes a chapter, with its new dates.",
+  'Project On Hold': 'Email to the stage owners of all three workflows when the PM puts the project on hold.',
+  'Project Resumed': 'Email to the stage owners of all three workflows when the PM resumes the project, with the new dates.',
 }
 
 export function StageTransitionNotifications() {

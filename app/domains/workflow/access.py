@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 from fastapi import Depends, HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.domains.auth.models import User
@@ -330,6 +331,81 @@ def owned_scope(db: Session, user: User, stages: Optional[list[StageMaster]] = N
             scope.member_role_names.update(r.lower() for r in parse_stage_roles(st.roles))
     scope.member_role_names.discard(_norm(user.role))
     return scope
+
+
+def pm_project_codes(db: Session, user: Optional[User]) -> set[str]:
+    """Projects where the user is the PM or the Hybrid PM."""
+    if not user or not user.username:
+        return set()
+    from app.domains.projects.models import Project
+    rows = db.query(Project.project_code).filter(or_(Project.project_manager == user.username,
+                                                     Project.hybrid_project_manager == user.username)).all()
+    return {code for (code,) in rows if code}
+
+
+def _default_owner_is(stage: StageMaster, user: User) -> bool:
+    """The stage's default owner is this user: the named owner in Stage Management, or (none named) the Stage Master
+    owner role — the same rule the owner_username backfill uses. PM-role stages are per project, not per person."""
+    named = (getattr(stage, "owner_username", None) or "").strip()
+    if named:
+        return named == user.username
+    return stage_owner_matches(stage, user) and not owner_is_project_pm(stage)
+
+
+class WorkspaceVisibility:
+    """What a non-Admin sees in the Workspace: the stages mapped to them (named owner, "Owner by client", or the
+    owner role when no owner is named) for the rows they own, every stage of the projects they are PM / Hybrid PM of,
+    and anything assigned to them (as worker or QA)."""
+
+    def __init__(self, db: Session, user: User, stages: Optional[list[StageMaster]] = None):
+        self.db, self.user = db, user
+        stages = stages if stages is not None else active_stages(db)
+        self.stages = {s.stage_name: s for s in stages}
+        self.pm_projects = pm_project_codes(db, user)
+        self.named: set[str] = set()
+        for st in stages:
+            per_client = stage_client_owners(st)
+            if _default_owner_is(st, user) or user.username in per_client.values():
+                self.named.add(st.stage_name)
+            elif owner_per_project(st) and self.pm_projects:
+                self.named.add(st.stage_name)   # "Project's PM" stage: theirs on their own projects
+        self._cache: dict[tuple, bool] = {}
+
+    @property
+    def has_scope(self) -> bool:
+        return bool(self.named or self.pm_projects)
+
+    def owns_row(self, stage_name: Optional[str], project: Optional[str], client: Optional[str] = None) -> bool:
+        if not stage_name or stage_name not in self.named:
+            return False
+        key = (stage_name, project, client)
+        if key not in self._cache:
+            st = self.stages.get(stage_name) or get_stage(self.db, stage_name)
+            ok = False
+            if st is not None:
+                code = project_client_code(self.db, project, client) if stage_client_owners(st) else None
+                named = stage_owner_username(st, code)
+                if named == PROJECT_PM_OWNER or (not named and owner_is_project_pm(st)):
+                    ok = project in self.pm_projects
+                elif named:
+                    ok = named == self.user.username
+                else:
+                    ok = stage_owner_matches(st, self.user)
+            self._cache[key] = ok
+        return self._cache[key]
+
+    def row_visible(self, sd) -> bool:
+        uname = self.user.username
+        if sd.assignee_name == uname or (getattr(sd, "qa_assignee", None) and sd.qa_assignee == uname):
+            return True
+        if sd.project in self.pm_projects:
+            return True
+        return self.owns_row(sd.stage_name, sd.project, getattr(sd, "client", None))
+
+
+def sees_whole_workspace(user: Optional[User]) -> bool:
+    """Only Admin sees every stage and project in the Workspace."""
+    return bool(user) and _is_admin_role(user)
 
 
 def teamlead_scope(db: Session, user: User, stages: Optional[list[StageMaster]] = None) -> StageScope:

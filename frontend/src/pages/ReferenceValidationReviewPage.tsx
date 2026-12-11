@@ -35,7 +35,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { uiPaths } from "@/utils/appPaths";
-import { WysiwygEditor, type WysiwygEditorHandle, ChangesReviewPanel, CommentsPanel, ReviewStageProvider } from "@/features/editor";
+import { WysiwygEditor, type WysiwygEditorHandle, ChangesReviewPanel, CommentsPanel, ReviewStageProvider, humanAuthor } from "@/features/editor";
 import { LockBanner, useFileEditLock } from "@/features/fileLocks";
 import { useSessionStore } from "@/stores/sessionStore";
 import {
@@ -1543,7 +1543,7 @@ export function ReferenceValidationReviewPage() {
                 styles={review.styles}
                 charStyles={review.styles}
                 onActiveCharStyleChange={setActiveStyleUnderCursor}
-                currentUser={viewer?.username}
+                currentUser={humanAuthor(viewer)}
                 stage="reference"
                 fileId={normalizedFileId?.toString()}
               />

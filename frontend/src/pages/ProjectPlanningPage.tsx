@@ -1161,8 +1161,11 @@ export function ProjectPlanningPage() {
       const saved = await executeApprove(`Resumed from hold — received ${resumeDate}`, resumeTargets, { notify: false })
       if (!saved) return
       try {
-        if (resumeMode.kind === 'project') await chaptersApi.closeProjectHold(project.id, resumeDate)
-        else await chaptersApi.closeChapterHold(project.id, resumeMode.chapterId, resumeDate)
+        const closed = resumeMode.kind === 'project'
+          ? await chaptersApi.closeProjectHold(project.id, resumeDate)
+          : await chaptersApi.closeChapterHold(project.id, resumeMode.chapterId, resumeDate)
+        // "Chapter / Project Resumed" email to the stage owners (replaces "Plan Updated"): sent only if approved
+        showPlanEmailDrafts(closed)
       } catch (err) {
         toast.error(apiError(err, 'The new dates are saved, but the hold could not be closed — press Approve & resume again.'))
         return

@@ -18,6 +18,10 @@ export const EVENT_TEMPLATE_KEYS = [
   'Chapter Batch Planned',
   'Art Batch Planned',
   'Plan Updated',
+  'Chapter On Hold',
+  'Chapter Resumed',
+  'Project On Hold',
+  'Project Resumed',
 ] as const
 
 /** Plan-email placeholders (filled by the server for the planning event templates). */
@@ -28,6 +32,19 @@ export const PLAN_EMAIL_PLACEHOLDERS: { key: string; description: string; sample
   { key: '{plan_changes_table}', description: 'Old → new due dates changed by the re-approval', sample: '[Plan changes table]' },
   { key: '{art_summary_table}', description: 'Art batch table (Art chapter · Figures · Linked manuscript chapter)', sample: '[Art batch table]' },
   { key: '{track_summary}', description: 'Track summary chips (Manuscript n chapters · Design · Art n)', sample: 'Manuscript 12 chapters · Design · Art 4' },
+  // Hold / resume emails
+  { key: '{chapter_list}', description: 'Chapters on hold / resumed, e.g. "03, 07"', sample: '03, 07' },
+  { key: '{hold_reason}', description: 'Why it was put on hold', sample: 'Fig 3.2 and Table 3.1 missing' },
+  { key: '{held_since}', description: 'Date the hold started', sample: '10 Dec 2026' },
+  { key: '{held_by}', description: 'Who put it on hold', sample: 'Hema S' },
+  { key: '{resume_date}', description: 'Received date for the current stage on resume', sample: '17 Dec 2026' },
+  { key: '{resumed_by}', description: 'Who resumed it', sample: 'Hema S' },
+  { key: '{resume_note_line}', description: 'The PM\'s note on resume (empty when none)', sample: 'Note from PM: Figures received' },
+  { key: '{hold_chapter_table}', description: 'Chapters on hold (Chapter · Title · Current stage · Owner · Due)', sample: '[Chapters on hold table]' },
+  { key: '{hold_track_summary}', description: 'Work paused per track (Track · Chapters · Stages now)', sample: '[Work paused table]' },
+  { key: '{resume_schedule_table}', description: 'New dates of the stages not completed (old → new)', sample: '[New schedule table]' },
+  { key: '{resume_track_summary}', description: 'Per track: chapters, last due before and now', sample: '[At a glance table]' },
+  { key: '{still_on_hold}', description: 'Chapters still on their own hold after a project resume', sample: 'Still on hold: 07' },
 ]
 
 /** One "Owner by client" entry of a stage (read-only, from Stage Management). */

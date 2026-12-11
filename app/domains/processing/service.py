@@ -1408,14 +1408,19 @@ def start_process(
 
             shutil.copy2(file_path, backup_path)
 
+            from app.domains.files.version_service import archived_by
+            from app.utils.timezone import now_ist_naive
             new_version = models.FileVersion(
                 file_id=file_record.id,
                 version_num=(file_record.version or 1),
                 path=backup_path,
-                uploaded_by_id=user.id,
+                **archived_by(file_record),
             )
             db.add(new_version)
             file_record.version = version_num
+            # The new current version is the one this run produces: credit it to the person who ran it.
+            file_record.uploaded_by_id = user.id
+            file_record.uploaded_at = now_ist_naive()
             db.commit()
             logger.info(f"Auto-backup created: {backup_filename}")
         except Exception as exc:

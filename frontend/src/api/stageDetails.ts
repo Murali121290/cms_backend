@@ -58,11 +58,18 @@ export interface PlanningEmailPreview {
   html_body: string
 }
 
-export type PlanEmailKind = 'launch' | 'chapter_batch' | 'art_batch' | 'plan_updated'
+export type HoldEmailKind = 'chapter_hold' | 'chapter_resumed' | 'project_hold' | 'project_resumed'
+export type PlanEmailKind = 'launch' | 'chapter_batch' | 'art_batch' | 'plan_updated' | HoldEmailKind
 
-/** A plan email built by the server but not sent: shown for approval, sent via `sendPlanEmail`. */
+export const HOLD_EMAIL_KINDS: readonly HoldEmailKind[] = ['chapter_hold', 'chapter_resumed', 'project_hold', 'project_resumed']
+export const isHoldEmailKind = (k: string): k is HoldEmailKind => (HOLD_EMAIL_KINDS as readonly string[]).includes(k)
+
+/** A plan / hold email built by the server but not sent: shown for approval, sent via `sendPlanEmail`
+ *  (hold emails: `chaptersApi.sendHoldEmail` with `project_id` + `hold_ids`). */
 export interface PlanEmailDraft {
   kind: PlanEmailKind
+  project_id?: number
+  hold_ids?: number[]
   project_code: string
   chapters: string[]
   reason: string | null

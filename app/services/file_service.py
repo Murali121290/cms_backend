@@ -700,6 +700,102 @@ def get_file_for_download(db: Session, *, file_id: int):
     return None
 
 
+_BAD_NAME_CHARS = set('\\/:*?"<>|')
+
+
+class RenameError(Exception):
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(message)
+        self.status_code, self.code, self.message = status_code, code, message
+
+
+def can_rename_file(db: Session, user, file_record) -> bool:
+    """Rename is for Admin, the project's PM / Hybrid PM, and the owner of the chapter's current stage
+    (named owner in Stage Management, or the stage's owner/lead). Project-level files: Admin and PM only."""
+    from app.domains.workflow import access
+    from app.domains.workflow.models import ChapterInfo
+    if not user or not file_record:
+        return False
+    if access.is_admin(user) or access._is_admin_role(user):
+        return True
+    project = db.get(Project, file_record.project_id) if file_record.project_id else None
+    if project and access.is_user_project_pm(db, user, project.project_code):
+        return True
+    chapter = db.get(ChapterInfo, file_record.chapter_id) if file_record.chapter_id else None
+    if not chapter or not chapter.stage_name:
+        return False
+    stage = access.get_stage(db, chapter.stage_name)
+    return (access.is_named_stage_owner(db, stage, user, chapter.project, getattr(chapter, "client", None))
+            or access.leads_stage(db, user, chapter.stage_name, chapter.project))
+
+
+def rename_file(db: Session, *, file_record, new_name: str, actor) -> models.File:
+    """Rename a file in place and keep its history: the current file is archived as vN under its old name and
+    the renamed file becomes vN+1 on the same row. Only the base name changes; the extension stays."""
+    old_name = file_record.filename or ""
+    stem, ext = os.path.splitext(old_name)
+    base = (new_name or "").strip()
+    # The user edits the base name only; drop an extension they typed if it is the file's own.
+    if ext and base.lower().endswith(ext.lower()):
+        base = base[: -len(ext)].rstrip()
+    if not base or base in (".", "..") or any(c in _BAD_NAME_CHARS for c in base):
+        raise RenameError(400, "INVALID_NAME", 'Enter a valid file name (no \\ / : * ? " < > |).')
+    final = f"{base}{ext}"
+    if final == old_name:
+        raise RenameError(400, "NAME_UNCHANGED", "That is already the file's name.")
+
+    clash = db.query(models.File).filter(
+        models.File.id != file_record.id,
+        models.File.project_id == file_record.project_id,
+        models.File.chapter_id == file_record.chapter_id,
+        models.File.category == file_record.category,
+        func.lower(models.File.filename) == final.lower(),
+    ).first()
+    if clash:
+        raise RenameError(409, "NAME_TAKEN", f"A file named {final} already exists here.")
+
+    physical = file_record.path
+    if physical and (not os.path.isabs(physical) or not os.path.exists(physical)):
+        from app.domains.processing.service import resolve_physical_file_path
+        physical = resolve_physical_file_path(physical, UPLOAD_DIR)
+    if not physical or not os.path.exists(physical):
+        raise RenameError(404, "FILE_MISSING", "The file is missing on disk, so it can't be renamed.")
+    folder = os.path.dirname(physical)
+    target = os.path.join(folder, final)
+    # A different file (case-only renames excepted) already sits at that path on disk.
+    if os.path.exists(target) and os.path.normcase(os.path.abspath(target)) != os.path.normcase(os.path.abspath(physical)):
+        raise RenameError(409, "NAME_TAKEN", f"A file named {final} already exists in this folder.")
+
+    # Archive vN under the old name (keeps vN's own uploader/time), then move the file.
+    version_service.archive_existing_file(
+        db, existing_file=file_record, base_path=folder, uploaded_by_id=actor.id,
+        source_path=physical, reason=f"Renamed to {final}",
+    )
+    try:
+        os.replace(physical, target)
+    except OSError as exc:
+        db.rollback()
+        raise RenameError(500, "RENAME_FAILED", f"Could not rename the file on disk: {exc}")
+
+    stored = file_record.path or ""
+    file_record.path = target if os.path.isabs(stored) or not stored else os.path.join(os.path.dirname(stored), final)
+    file_record.filename = final
+    file_record.version = (file_record.version or 1) + 1
+    file_record.uploaded_by_id = actor.id
+    file_record.uploaded_at = now_ist_naive()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            os.replace(target, physical)   # put the file back so disk and DB agree
+        except OSError:
+            pass
+        raise
+    db.refresh(file_record)
+    return file_record
+
+
 def delete_file_and_capture_context(db: Session, *, file_id: int):
     file_record = db.query(models.File).filter(models.File.id == file_id).first()
     if not file_record:

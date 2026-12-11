@@ -1000,6 +1000,10 @@ def schedule(db: Session, actor: User, stage_name: str, date_from: date, date_to
     if not include_completed:
         conds.append(StageDetail.stage_status != "Completed")
     rows = db.query(StageDetail).filter(*conds).order_by(StageDetail.planned_start_date, StageDetail.id).limit(MAX_SCHEDULE_ROWS + 1).all()
+    if not access.sees_whole_workspace(actor):
+        # Same rule as the Workspace board: mapped stages, own projects (PM), own tasks.
+        vis = access.WorkspaceVisibility(db, actor)
+        rows = [r for r in rows if vis.row_visible(r)]
     truncated = len(rows) > MAX_SCHEDULE_ROWS
     rows = rows[:MAX_SCHEDULE_ROWS]
 

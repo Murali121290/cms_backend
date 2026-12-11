@@ -233,6 +233,10 @@ export const chaptersApi = {
   closeProjectHold: (projectId: number, resumeDate: string, note?: string) =>
     api.post<{ hold: HoldInfo; status: string }>(`/projects/${projectId}/hold/close`, { resume_date: resumeDate, note }).then(r => r.data),
 
+  /** Send a hold / resume email the PM approved (rebuilt by the server from the hold rows). */
+  sendHoldEmail: (projectId: number, payload: { kind: string; hold_ids: number[]; subject?: string; to?: string[]; cc?: string[] }) =>
+    api.post<{ sent: boolean; subject: string; to: string[]; cc: string[] }>(`/projects/${projectId}/hold-email/send`, payload).then(r => r.data),
+
   createFromPath: (
     projectId: number,
     payload: {

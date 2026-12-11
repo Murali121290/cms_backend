@@ -546,7 +546,7 @@ def _resolve_chapter_number(row: dict[str, Any], *, has_book: bool = False) -> t
             return "Book 00 - Art", "Book 00 Art"
         if part == "FM":
             return "FM - Art", "Front matter Art"
-        if part in {"BM", "Index", "Reference", "TOC"}:
+        if part in {"BM", "Index", "Reference", "TOC"} or part not in {"CH", "PT", "Appendix", ""}:
             return "BM - Art", "Back matter Art"
         digits = nn.zfill(2) if nn.isdigit() else (nn or "01")
         return f"Ch {digits} - Art", f"Chapter {digits} Art"
@@ -560,6 +560,10 @@ def _resolve_chapter_number(row: dict[str, Any], *, has_book: bool = False) -> t
         return ch, f"Appendix {letter}"
     if part == "Complete Book" or nn == "00":
         return "00", "Complete Book"
+    if part not in {"CH", "PT", ""}:
+        # Other parts (Spread sheet, or a format's own extras such as BCC / Keyword) go with back matter,
+        # not into chapter 01.
+        return "BM", "Back matter"
     digits = nn.zfill(2) if nn.isdigit() else (nn or "01")
     stem = os.path.splitext(os.path.basename(display_name))[0] if display_name else f"Chapter {digits}"
     return digits, stem or f"Chapter {digits}"

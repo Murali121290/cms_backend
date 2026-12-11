@@ -471,6 +471,17 @@ def _serialize_file_record(file_record: models.File, *, viewer: models.User, db:
         actions.append("download_with_lock")
     if file_record.category == "Manuscript":
         actions.append("structuring_review")
+    if db is not None and viewer is not None:
+        # Rename: stage owner / project PM / Admin. Same answer for every file of a chapter: work it out once.
+        cache = db.info.setdefault("can_rename_cache", {})
+        key = (viewer.id, file_record.project_id, file_record.chapter_id)
+        if key not in cache:
+            try:
+                cache[key] = file_service.can_rename_file(db, viewer, file_record)
+            except Exception:
+                cache[key] = False
+        if cache[key]:
+            actions.append("rename")
 
     size_bytes = None
     file_size = None
@@ -3178,7 +3189,9 @@ def api_v2_hold_chapters(project_id: int, payload: ChapterHoldRequest, db: Sessi
                                 detail=f"Only the project's PM or an Admin can put {info.chapters} on hold.")
     held = chapter_hold.hold_chapters(db, project.project_code, infos, payload.reason, viewer.username)
     db.commit()
-    return {"held": [chapter_hold.serialize(h) for h in held]}
+    from app.services import hold_email
+    return {"held": [chapter_hold.serialize(h) for h in held],
+            "email_drafts": hold_email.drafts(db, project, hold_email.CHAPTER_HOLD, held, actor=viewer.username)}
 
 
 @router.post("/projects/{project_id}/chapters/{chapter_id}/resume/preview")
@@ -3218,7 +3231,9 @@ def api_v2_hold_project(project_id: int, payload: ProjectHoldRequest, db: Sessio
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can put the project on hold.")
     h = chapter_hold.hold_project(db, project, payload.reason, viewer.username)
     db.commit()
-    return {"hold": chapter_hold.serialize(h), "status": project.status}
+    from app.services import hold_email
+    return {"hold": chapter_hold.serialize(h), "status": project.status,
+            "email_drafts": hold_email.drafts(db, project, hold_email.PROJECT_HOLD, [h], actor=viewer.username)}
 
 
 @router.post("/projects/{project_id}/resume/preview")
@@ -3261,7 +3276,11 @@ def api_v2_close_chapter_hold(project_id: int, chapter_id: int, payload: HoldRes
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can resume it.")
     hold = chapter_hold.close_chapter_hold(db, project.project_code, info, payload.resume_date, payload.note, viewer.username)
     db.commit()
-    return {"hold": hold, "status": info.status}
+    from app.domains.workflow.models import ChapterHold
+    from app.services import hold_email
+    row = db.get(ChapterHold, hold["id"])
+    return {"hold": hold, "status": info.status,
+            "email_drafts": hold_email.drafts(db, project, hold_email.CHAPTER_RESUMED, [row], actor=viewer.username)}
 
 
 @router.post("/projects/{project_id}/hold/close")
@@ -3275,7 +3294,32 @@ def api_v2_close_project_hold(project_id: int, payload: HoldResumeRequest, db: S
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can resume the project.")
     hold = chapter_hold.close_project_hold(db, project, payload.resume_date, payload.note, viewer.username)
     db.commit()
-    return {"hold": hold, "status": project.status}
+    from app.domains.workflow.models import ChapterHold
+    from app.services import hold_email
+    row = db.get(ChapterHold, hold["id"])
+    return {"hold": hold, "status": project.status,
+            "email_drafts": hold_email.drafts(db, project, hold_email.PROJECT_RESUMED, [row], actor=viewer.username)}
+
+
+class HoldEmailSendRequest(BaseModel):
+    kind: str
+    hold_ids: list[int]
+    subject: str | None = None
+    to: list[str] | None = None
+    cc: list[str] | None = None
+
+
+@router.post("/projects/{project_id}/hold-email/send")
+def api_v2_send_hold_email(project_id: int, payload: HoldEmailSendRequest, db: Session = Depends(database.get_db),
+                           user=Depends(get_current_user_from_cookie)):
+    """Send a hold / resume email the PM approved in the popup (rebuilt from the hold rows)."""
+    from app.domains.workflow import access as _access
+    from app.services import hold_email
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can send this email.")
+    return hold_email.send(db, project, payload.kind, payload.hold_ids, subject=payload.subject, to=payload.to,
+                           cc=payload.cc, actor=viewer.username)
 
 
 @router.post("/projects/{project_id}/chapters/from-path")
@@ -4961,6 +5005,46 @@ def api_v2_delete_file(
     )
     file_service.delete_file_and_capture_context(db, file_id=file_id)
     return schemas_v2.FileDeleteResponse(deleted=deleted_info, redirect_to=redirect_to)
+
+
+class FileRenameRequest(BaseModel):
+    new_name: str
+
+
+@router.patch("/files/{file_id}/rename")
+def api_v2_rename_file(
+    file_id: int,
+    payload: FileRenameRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Rename a file and keep its version history: vN is archived under the old name, the renamed file is vN+1.
+    Only the stage owner of the chapter's current stage, the project's PM / Hybrid PM, or Admin."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED",
+                               message="Authentication required.")
+    file_record = db.query(models.File).filter(models.File.id == file_id).first()
+    if not file_record:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="FILE_NOT_FOUND", message="File not found.")
+    if not file_service.can_rename_file(db, viewer, file_record):
+        return _error_response(status_code=status.HTTP_403_FORBIDDEN, code="RENAME_NOT_ALLOWED",
+                               message="Only the stage owner, the project's PM or an Admin can rename files.")
+    chapter = db.get(ChapterInfo, file_record.chapter_id) if file_record.chapter_id else None
+    if chapter is not None:
+        if (chapter.chapters or "").strip().lower().startswith("inputs") and chapter.stage_name == "Manuscript Analysis":
+            return _error_response(status_code=status.HTTP_409_CONFLICT, code="MA_IN_PROGRESS",
+                                   message="Project Input files can't be renamed while Manuscript Analysis is running.")
+        from app.services import chapter_hold
+        chapter_hold.ensure_not_frozen(db, chapter, viewer)
+    from app.domains.files import lock_service
+    lock_service.assert_can_modify(db, file_record, viewer)
+    try:
+        renamed = file_service.rename_file(db, file_record=file_record, new_name=payload.new_name, actor=viewer)
+    except file_service.RenameError as exc:
+        return _error_response(status_code=exc.status_code, code=exc.code, message=exc.message)
+    return {"file_id": renamed.id, "filename": renamed.filename, "version": renamed.version,
+            "file": _serialize_file_record(renamed, viewer=viewer, db=db)}
 
 
 @router.post("/files/{file_id}/checkout", response_model=schemas_v2.FileCheckoutResponse)
@@ -8133,9 +8217,12 @@ def api_v2_get_file_xhtml(
 
 
 def _save_author(stage, viewer) -> str:
-    """Word author for new tracked changes: the review stage (S4c_TE …), else the login name."""
-    from app.core.review_stages import stage_author
-    return stage_author(stage, default=None) or getattr(viewer, "username", None) or "S4c"
+    """Fallback Word author for untagged tracked changes: S4c_<first_name> on TE/LE, else stage."""
+    from app.core.review_stages import human_author, normalize_stage, stage_author
+    norm = normalize_stage(stage)
+    if norm in ("te", "le") and viewer is not None:
+        return human_author(viewer)
+    return stage_author(stage, default=None) or human_author(viewer, default="S4c")
 
 
 def _audit_save(db, viewer, file_id: int, payload, result=None) -> None:
@@ -8174,6 +8261,7 @@ def api_v2_save_file_xhtml(
             file_id=file_id,
             html_content=payload.html_content,
             username=_save_author(payload.stage, viewer),
+            uploaded_by_id=getattr(viewer, "id", None),
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, result.get("file_id"))
@@ -8240,6 +8328,7 @@ def api_v2_save_file_xhtml_runs(
             file_id=file_id,
             html_content=payload.html_content,
             username=_save_author(payload.stage, viewer),
+            uploaded_by_id=getattr(viewer, "id", None),
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, result.get("file_id"))

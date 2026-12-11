@@ -5,7 +5,7 @@ import { getApiErrorMessage } from "@/api/client";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
-import { WysiwygEditor, useEditorSaveRuns, type WysiwygEditorHandle } from "@/features/editor";
+import { WysiwygEditor, useEditorSaveRuns, humanAuthor, type WysiwygEditorHandle } from "@/features/editor";
 import { useParagraphStyles } from "@/features/editor/useParagraphStyles";
 import { LeftStructuringSidebar } from "@/features/structuringReview/components/LeftStructuringSidebar";
 import { useStructuringReviewQuery } from "@/features/structuringReview/useStructuringReviewQuery";
@@ -32,7 +32,7 @@ export function NewStructuringReviewPage({ projectId, chapterId, fileId, onCompl
   const xhtmlQuery = useFileXhtmlRunsQuery(fileId);
   const editorSave = useEditorSaveRuns(fileId);
   const stylesQuery = useParagraphStyles(fileId);
-  const currentUser = useSessionStore((s) => s.viewer)?.username;
+  const currentUser = humanAuthor(useSessionStore((s) => s.viewer));
   const [customStyles, setCustomStyles] = useState<string[]>([]);
 
   if (reviewQuery.isPending) {
@@ -99,6 +99,7 @@ export function NewStructuringReviewPage({ projectId, chapterId, fileId, onCompl
             styles={allStyles}
             onAddStyle={handleAddStyle}
             currentUser={currentUser}
+            stage="tagging"
             fileId={fileId.toString()}
             leftSidebarSlot={
               <LeftStructuringSidebar

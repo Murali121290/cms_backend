@@ -3565,12 +3565,13 @@ def export_redlined_docx(
                 docx_io.apply_highlight_change(para, start=f.start_offset, end=f.end_offset, color=color)
             else:
                 target_text = f.edited_text if f.status == "edited" and f.edited_text else f.suggestion
+                from app.core.review_stages import stage_author
                 docx_io.apply_tracked_change(
                     para,
                     start=f.start_offset,
                     end=f.end_offset,
                     new_text=target_text,
-                    author="S4c_LE"
+                    author=stage_author("le") or "S4c_LE"
                 )
 
     # 1. Archive previous file version in Archive/ folder before overwriting
