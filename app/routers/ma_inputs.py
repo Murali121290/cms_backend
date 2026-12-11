@@ -282,6 +282,9 @@ def _build_rows_payload(
         })
 
     existing_chs = _existing_manuscript_chapters(db, project, inputs_ci.id if inputs_ci else None) if (batch and int(batch) > 1) else set()
+    # Chapters this batch created itself are not "already existing" (Sync / Re-check after Create Chapters).
+    own = {str(c).strip() for c in (state.get("created_chapters") or []) if c}
+    existing_chs = {c for c in existing_chs if c.strip() not in own}
     validation = file_naming.validate(out_rows, existing_chapters=existing_chs)
     for r in out_rows:
         r["warnings"] = validation["row_issues"].get(r["file_id"], [])
@@ -322,7 +325,219 @@ def _build_rows_payload(
         "errors": validation["errors"],
         "warnings": validation["warnings"],
         "created_chapters": created_chs,
+        # Art for the PM. mode "plan": the first plan (project-wide, filled into Planning Step A → Art track);
+        # mode "batch": art that came with this batch (created as art chapters on Complete & Notify PM).
+        **_art_payload(db, project, state, effective_batch, out_rows),
     }
+
+
+def _plan_approved(project: Project) -> bool:
+    """Same rule the Planning page uses (alreadyApproved): once the plan is approved the PM owns the art rows."""
+    return (project.status or "") in {"Active", "Completed", "On Hold"}
+
+
+def _art_mode(project: Project, batch_no: int) -> str:
+    """"plan" = batch 1 before the plan is approved (Step A); "batch" = a later batch, or anything after approval."""
+    return "batch" if (batch_no > 1 or _plan_approved(project)) else "plan"
+
+
+def _art_plan_of(project: Project) -> dict[str, Any]:
+    fd = project.file_details if isinstance(project.file_details, dict) else {}
+    ma = fd.get("ma_first") if isinstance(fd.get("ma_first"), dict) else {}
+    plan = ma.get("art_plan") if isinstance(ma.get("art_plan"), dict) else {}
+    return {
+        "rows": list(plan.get("rows") or []),
+        "saved_by": plan.get("saved_by"),
+        "saved_at": plan.get("saved_at"),
+    }
+
+
+def _batch_art_of(state: dict[str, Any]) -> dict[str, Any]:
+    plan = state.get("batch_art") if isinstance(state.get("batch_art"), dict) else {}
+    return {
+        "rows": list(plan.get("rows") or []),
+        "saved_by": plan.get("saved_by"),
+        "saved_at": plan.get("saved_at"),
+    }
+
+
+def _existing_art_labels(db: Session, project: Project) -> set[str]:
+    return {
+        c.chapters for c in db.query(ChapterInfo.chapters).filter(ChapterInfo.project == project.project_code).all()
+        if c.chapters and stage_service.chapter_track(c.chapters) == "art"
+    }
+
+
+def _art_payload(db: Session, project: Project, state: dict[str, Any], batch_no: int, out_rows: list[dict]) -> dict[str, Any]:
+    mode = _art_mode(project, batch_no)
+    if mode == "plan":
+        return {"art_plan": _art_plan_of(project), "art_plan_mode": "plan", "art_plan_locked": False,
+                "batch_chapters": [], "existing_art_chapters": []}
+    # Manuscript chapter numbers in this batch (for the "+ Art for Ch NN" quick-add).
+    nos: list[str] = []
+    for r in out_rows:
+        if r.get("not_needed") or r.get("type") != "Manuscript" or (r.get("part") or "CH") != "CH":
+            continue
+        nn = str(r.get("nn") or "").strip()
+        if nn.isdigit() and int(nn) > 0 and nn.zfill(2) not in nos:
+            nos.append(nn.zfill(2))
+    for c in (state.get("created_chapters") or []):
+        s = str(c).strip()
+        if s.isdigit() and int(s) > 0 and s.zfill(2) not in nos:
+            nos.append(s.zfill(2))
+    own = {str(c) for c in (state.get("created_chapters") or [])}
+    return {
+        "art_plan": _batch_art_of(state),
+        "art_plan_mode": "batch",
+        "art_plan_locked": (state.get("step") or "analysis") == "done",
+        "batch_chapters": sorted(nos, key=int),
+        # Art chapters already on the project (not made by this batch) — can't be added again.
+        "existing_art_chapters": sorted(_existing_art_labels(db, project) - own),
+    }
+
+
+class ArtPlanRowPayload(BaseModel):
+    part: str = "CH"           # CH | Book | FM | BM | App | PT
+    no: Optional[str] = None   # chapter / part number, or appendix letter
+    art: Optional[int] = None  # planned art count
+    path: Optional[str] = None  # where the art files are
+
+
+class ArtPlanPayload(BaseModel):
+    rows: list[ArtPlanRowPayload] = Field(default_factory=list)
+
+
+def _create_batch_art_chapters(db: Session, project: Project, state: dict[str, Any], batch: Optional[int]) -> list[str]:
+    """Create the art chapters listed for this batch (awaiting planning), with art count and path.
+
+    An art chapter this batch already made from Art files just gets the count and path. Labels go into the
+    batch's created_chapters, so the PM sees them with the batch and an art-only batch can complete."""
+    from app.routers.api_v2 import resolve_track_workflow
+    from app.services import art_labels
+
+    rows = [r for r in (_batch_art_of(state)["rows"]) if isinstance(r, dict) and r.get("label")]
+    if not rows:
+        return []
+    code = project.project_code
+    own = {str(c) for c in (state.get("created_chapters") or [])}
+    by_label = {
+        c.chapters: c for c in db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
+        if c.chapters and stage_service.chapter_track(c.chapters) == "art"
+    }
+    clash = [r["label"] for r in rows if r["label"] in by_label and r["label"] not in own]
+    if clash:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"{', '.join(clash)} already exist{'s' if len(clash) == 1 else ''} — remove from this batch's art.")
+    wf, start = resolve_track_workflow(db, project, rows[0]["label"])
+    if not wf:
+        pm = project.project_manager or "the PM"
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"The project has no Art workflow yet — ask {pm} to choose the Art workflow first.")
+
+    made: list[str] = []
+    for r in rows:
+        label = r["label"]
+        _lbl, title = art_labels.art_label(r.get("part"), r.get("no"))
+        ci = by_label.get(label)
+        if ci is None:
+            ci = ChapterInfo(
+                client=project.division_code or "", project=code, chapters=label, chapter_title=title,
+                workflow=wf, status="Received", complexity_level=getattr(project, "composition", None) or "Medium",
+                stage_level=1, stage_name=start, published_status="Draft",
+                priority=getattr(project, "priority", None) or "Normal",
+                project_manager_name=getattr(project, "project_manager", None),
+            )
+            db.add(ci)
+        tc = dict(ci.tat_counts or {}) if isinstance(ci.tat_counts, dict) else {}
+        counts = dict(tc.get("counts") or {})
+        if r.get("art") is not None:
+            counts["art_planned"] = int(r["art"])
+        tc["counts"] = counts
+        ci.tat_counts = tc
+        flag_modified(ci, "tat_counts")
+        if r.get("path"):
+            ci.input_path = r["path"]
+        made.append(label)
+
+    def _apply(st: dict[str, Any]):
+        cur = list(st.get("created_chapters") or [])
+        st["created_chapters"] = cur + [lbl for lbl in made if lbl not in cur]
+    _save_batch_state(project, batch, _apply)
+    db.flush()
+    return made
+
+
+@router.put("/art-plan")
+def save_art_plan(
+    project_id: int,
+    payload: ArtPlanPayload,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """MA team saves the art (part · no/letter · art count · path).
+
+    Batch 1 before approval: the art plan the PM sees in Planning Step A.
+    A later batch (or after approval): the art that came with this batch, created on Complete & Notify PM."""
+    from app.services import art_labels
+
+    viewer = _require_user(user)
+    project, state, _ch_label, _inputs_ci = _load_project_and_access(db, project_id, viewer, batch=batch)
+    batch_no = int(batch) if (batch and int(batch) >= 1) else 1
+    mode = _art_mode(project, batch_no)
+    if mode == "batch" and (state.get("step") or "analysis") == "done":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="This batch is already sent to the PM — the PM changes its art in Planning.")
+    existing = _existing_art_labels(db, project) - {str(c) for c in (state.get("created_chapters") or [])} \
+        if mode == "batch" else set()
+
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for r in payload.rows:
+        try:
+            label, _title = art_labels.art_label(r.part, r.no)
+            part = art_labels.normalize_part(r.part)
+        except art_labels.ArtLabelError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        if r.art is not None and r.art < 0:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=f"Art count for {label} can't be negative.")
+        if label in seen:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=f"{label} is listed twice in the art plan.")
+        seen.add(label)
+        if label in existing:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=f"{label} already exists — upload its files on that chapter.")
+        # Store the parsed form so CH 00 is saved as the complete book, letters upper-case, numbers 2-digit.
+        p_part, p_no = art_labels.parse_art_label(label) or (part, (r.no or "").strip())
+        rows.append({
+            "part": p_part,
+            "no": p_no,
+            "label": label,
+            "art": r.art,
+            "path": (r.path or "").strip()[:1000],
+        })
+
+    entry = {"rows": rows, "saved_by": viewer.username, "saved_at": now_ist_naive().isoformat(timespec="minutes")}
+    if mode == "batch":
+        def _apply(st: dict[str, Any]):
+            st["batch_art"] = entry
+        _save_batch_state(project, batch, _apply)
+        db.commit()
+        return _batch_art_of({"batch_art": entry})
+
+    if _plan_approved(project):  # (mode "plan" is never approved; kept for safety)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Plan approved — the PM changes art chapters in Planning.")
+    fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+    ma = dict(fd.get("ma_first") or {}) if isinstance(fd.get("ma_first"), dict) else {}
+    ma["art_plan"] = entry
+    fd["ma_first"] = ma
+    project.file_details = fd
+    flag_modified(project, "file_details")
+    db.commit()
+    return _art_plan_of(project)
 
 
 @router.get("")
@@ -1004,9 +1219,13 @@ def complete_project_inputs(
     user=Depends(get_current_user_from_cookie),
 ):
     viewer = _require_user(user)
-    project, _state, _ch_label, _inputs_ci = _load_project_and_access(
+    project, state, _ch_label, _inputs_ci = _load_project_and_access(
         db, project_id, viewer, require_open=True, batch=batch
     )
+    batch_no = int(batch) if (batch and int(batch) >= 1) else 1
+    if _art_mode(project, batch_no) == "batch":
+        ma_intake.ensure_previous_batch_done(project, batch_no)
+        _create_batch_art_chapters(db, project, state, batch)
     return ma_intake.complete_inputs_task(
         db,
         project,

@@ -641,6 +641,19 @@ def can_send_inputs(db: Session, user: Optional[User], project) -> bool:
     return primary_role(user) in MANAGER_ROLES
 
 
+def can_edit_project_info(db: Session, user: Optional[User], project) -> bool:
+    """Edit project information (everything except project code and client): the project's PM / Hybrid PM,
+    any Estimation Manager, or an Admin. An Estimation Operator: their own project until hand-off."""
+    from app.services import project_intake
+    if not user:
+        return False
+    if is_admin(user) or project_intake.is_estimation_manager(user):
+        return True
+    if project_intake.is_estimation_user(user):
+        return project_intake.can_edit_estimation_project(user, project)
+    return is_user_project_pm(db, user, project.project_code)
+
+
 def ensure_not_estimation(user: Optional[User], action: str = "do this") -> None:
     if is_estimation_user(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,

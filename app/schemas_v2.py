@@ -156,6 +156,9 @@ class ProjectSummary(BaseModel):
     created_at: str | None = None
     updated_at: str | None = None
     is_delayed: bool = False
+    author_name: str | None = None
+    # Whether the viewer may edit project information (PM / Hybrid PM of the project, Estimation Manager, Admin).
+    can_edit_info: bool | None = None
     # Additive projects-list fields (B5/B6); only filled by the list endpoints.
     chapter_status_counts: dict[str, int] | None = None
     current_stages: list[dict] | None = None
@@ -1356,6 +1359,13 @@ class ProjectUpdateRequest(BaseModel):
     reason: str | None = None
     skipped_stages: dict[str, list[str]] | None = None
     skipped_stages_history: list[dict[str, Any]] | None = None
+    # Project information (PM / Hybrid PM of the project, Estimation Manager, Admin). Project code is never editable.
+    project_title: str | None = None
+    author_name: str | None = None
+    sample_chapter: str | None = None
+    xml_standard: str | None = None
+    manuscript_pages: int | None = None
+    chapter_count: int | None = None
 
 
 class UploadZipChapterEntry(BaseModel):

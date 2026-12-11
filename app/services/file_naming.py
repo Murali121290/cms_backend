@@ -634,6 +634,7 @@ def _project_token_values(project: Any, row: dict[str, Any]) -> dict[str, str]:
         row.get("author_last")
         or row.get("author")
         or _get_attr(project, "author")
+        or _get_attr(project, "author_name")
         or fd.get("author")
         or fd.get("author_name")
         or ""

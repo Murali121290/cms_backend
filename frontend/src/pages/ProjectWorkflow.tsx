@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { batchLabel } from '@/utils/batchLabel'
+import { canEditProjectInfo } from '@/utils/projectEdit'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
@@ -1723,6 +1724,8 @@ export function ProjectWorkflow() {
     (project.project_manager === viewer.username || project.hybrid_project_manager === viewer.username)
   // Only the project's PM and Admin put chapters / the project on hold, resume, and keep file access while held.
   const canManageHolds = isProjectPm || canAccess(['admin'])
+  // Edit project information: the project's PM / Hybrid PM, an Estimation Manager or an Admin.
+  const canEditInfo = canEditProjectInfo(project, { username: viewer?.username, isAdmin: canAccess(['admin']), roles })
   const projectFrozenForMe = !!projectHold && !canManageHolds
   const chapterFrozenForMe = (ch: Chapter) => !canManageHolds && chapterHoldByLabel.has(ch.chapters)
   const canHoldChapter = (ch: Chapter) => canManageHolds && !projectHold && ch.status !== 'complete'
@@ -2426,13 +2429,15 @@ export function ProjectWorkflow() {
                 >
                   <Info size={14} />
                 </button>
-                <button
-                  onClick={() => setIsEditOpen(true)}
-                  title="Edit project"
-                  className="p-1 rounded text-muted hover:text-primary hover:bg-surface transition-colors"
-                >
-                  <Edit2 size={14} />
-                </button>
+                {canEditInfo && (
+                  <button
+                    onClick={() => setIsEditOpen(true)}
+                    title="Edit project"
+                    className="p-1 rounded text-muted hover:text-primary hover:bg-surface transition-colors"
+                  >
+                    <Edit2 size={14} />
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     const isPm = project.project_manager === viewer?.username || project.hybrid_project_manager === viewer?.username

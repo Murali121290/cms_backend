@@ -1391,6 +1391,21 @@ def send_ma_completed_email(
             if effective_batch > 1
             else f"Chapters have been created from Project Input/{batch_folder}/ (source copies kept) and are awaiting planning."
         )
+    # The MA team's art plan (Inputs page → Art plan for PM), one line, only when there is one.
+    # A batch's own art (Batch 2+, or after approval) wins over the first plan.
+    from app.services.art_labels import art_batch_summary, art_plan_summary
+    _fd = project.file_details if isinstance(getattr(project, "file_details", None), dict) else {}
+    _ma = _fd.get("ma_first") if isinstance(_fd.get("ma_first"), dict) else {}
+    _b = ((_ma.get("batches") or {}) if isinstance(_ma.get("batches"), dict) else {}).get(str(effective_batch)) or {}
+    _batch_art = (_b.get("batch_art") or {}) if isinstance(_b, dict) and isinstance(_b.get("batch_art"), dict) else {}
+    if _batch_art.get("rows"):
+        _art_line = art_batch_summary(_batch_art.get("rows"))
+    elif effective_batch == 1:
+        _art_line = art_plan_summary(((_ma.get("art_plan") or {}) if isinstance(_ma.get("art_plan"), dict) else {}).get("rows"))
+    else:
+        _art_line = ""
+    if _art_line:
+        summary_line = f"{summary_line} {_art_line}"
 
     all_chs = [
         c for c in db.query(ChapterInfo).filter(ChapterInfo.project == code).all()

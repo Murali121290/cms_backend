@@ -99,12 +99,15 @@ def test_estimation_visibility_and_edit_until_handoff(client, db_session, monkey
     _login_as(client, est["megha"])
     assert client.put(f"/api/v2/projects/{p_priya}", json={"project_manager": "pm_u", "priority": "Low"}).status_code == 200
 
-    # Hand-off: the PM sends to MA → both read-only.
+    # Hand-off: the PM sends to MA → the Operator is read-only; the Estimation Manager can still edit
+    # project information (but never status / workflow).
     _login_as(client, users["pm_u"])
     assert client.post(f"/api/v2/projects/{p_ravi}/inputs/send", data={"path": r"\\nas\in\x"}).status_code == 200
-    for who in ("ravi_est", "megha"):
-        _login_as(client, est[who])
-        assert client.put(f"/api/v2/projects/{p_ravi}", json={"priority": "Low"}).status_code == 403
+    _login_as(client, est["ravi_est"])
+    assert client.put(f"/api/v2/projects/{p_ravi}", json={"priority": "Low"}).status_code == 403
+    _login_as(client, est["megha"])
+    assert client.put(f"/api/v2/projects/{p_ravi}", json={"priority": "Low"}).status_code == 200
+    assert client.put(f"/api/v2/projects/{p_ravi}", json={"status": "Active"}).status_code == 403
     # Admin keeps full access.
     _login_as(client, users["admin_u"])
     assert client.put(f"/api/v2/projects/{p_ravi}", json={"priority": "Low"}).status_code == 200

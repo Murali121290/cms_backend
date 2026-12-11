@@ -542,12 +542,18 @@ def _resolve_chapter_number(row: dict[str, Any], *, has_book: bool = False) -> t
     display_name = str(row.get("new_name") or row.get("filename") or "").strip()
 
     if row_type == "Art":
+        # Same names as the MA art plan / Planning Step A (app/services/art_labels.py).
+        from app.services.art_labels import art_label
         if has_book or nn == "00" or part == "Complete Book":
-            return "Book 00 - Art", "Book 00 Art"
+            return art_label("Book")
         if part == "FM":
-            return "FM - Art", "Front matter Art"
+            return art_label("FM")
         if part in {"BM", "Index", "Reference", "TOC"} or part not in {"CH", "PT", "Appendix", ""}:
-            return "BM - Art", "Back matter Art"
+            return art_label("BM")
+        if part == "Appendix" and len(letter) == 1 and letter.isalpha():
+            return art_label("App", letter)
+        if part == "PT" and nn.isdigit() and int(nn) > 0:
+            return art_label("PT", nn)
         digits = nn.zfill(2) if nn.isdigit() else (nn or "01")
         return f"Ch {digits} - Art", f"Chapter {digits} Art"
 

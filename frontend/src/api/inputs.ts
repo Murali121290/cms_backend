@@ -95,6 +95,32 @@ export interface MaInputsPayload {
   errors: string[]
   warnings: string[]
   created_chapters?: string[]
+  /** MA team's art plan for the PM (project-wide); filled into Planning Step A → Art track. */
+  art_plan?: MaArtPlan
+  /** Read-only: plan mode once the plan is approved; batch mode once the batch is sent to the PM. */
+  art_plan_locked?: boolean
+  /** 'plan' = first plan (Planning Step A); 'batch' = art that came with this batch (created on Complete). */
+  art_plan_mode?: 'plan' | 'batch'
+  /** Batch mode: this batch's manuscript chapter numbers ("61", "62") for "+ Art for Ch NN". */
+  batch_chapters?: string[]
+  /** Batch mode: art chapters already on the project — can't be added again. */
+  existing_art_chapters?: string[]
+}
+
+export interface MaArtPlanRow {
+  /** CH | Book | FM | BM | App | PT */
+  part: string
+  /** chapter / part number, or the appendix letter */
+  no: string
+  label?: string
+  art: number | null
+  path: string
+}
+
+export interface MaArtPlan {
+  rows: MaArtPlanRow[]
+  saved_by?: string | null
+  saved_at?: string | null
 }
 
 export interface MaUploadUpdatedResponse {
@@ -145,6 +171,15 @@ const q = (batch?: number) => (batch && batch > 1 ? `?batch=${batch}` : '')
 export const inputsApi = {
   get: async (projectId: number, batch?: number): Promise<MaInputsPayload> => {
     const { data } = await api.get<MaInputsPayload>(`/projects/${projectId}/inputs${q(batch)}`)
+    return data
+  },
+
+  saveArtPlan: async (
+    projectId: number,
+    rows: Array<{ part: string; no: string; art: number | null; path: string }>,
+    batch?: number,
+  ): Promise<MaArtPlan> => {
+    const { data } = await api.put<MaArtPlan>(`/projects/${projectId}/inputs/art-plan${q(batch)}`, { rows })
     return data
   },
 

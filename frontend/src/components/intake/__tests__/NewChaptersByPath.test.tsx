@@ -46,8 +46,27 @@ describe('NewChaptersByPath', () => {
     await waitFor(() => expect(onDone).toHaveBeenCalledWith({ track: 'art', redirect: '/projects/7/planning?track=art' }))
     expect(chaptersApi.createFromPath).toHaveBeenCalledWith(7, {
       track: 'art', workflow_name: 'SPC-Art', note: undefined,
-      rows: [{ no: '04', art: 12, path: '\\\\nas\\art\\CH04' }, { no: '05', art: 8, path: '\\\\nas\\art\\CH04' }],
+      rows: [{ part: 'CH', no: '04', art: 12, path: '\\\\nas\\art\\CH04' }, { part: 'CH', no: '05', art: 8, path: '\\\\nas\\art\\CH04' }],
     })
+  })
+
+  it('art: FM, appendix and complete book rows get their automatic names', async () => {
+    vi.mocked(chaptersApi.createFromPath).mockResolvedValue({ track: 'art', created: ['App B - Art'], redirect: '/x' })
+    render(<NewChaptersByPath projectId={7} track="art" onCancel={vi.fn()} onDone={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Art part 1'), { target: { value: 'App' } })
+    fireEvent.change(screen.getByLabelText('Art chapter 1'), { target: { value: 'b1' } })
+    expect((screen.getByLabelText('Art chapter 1') as HTMLInputElement).value).toBe('B')
+    expect(screen.getByText('App B - Art')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Art part 1'), { target: { value: 'FM' } })
+    expect(screen.queryByLabelText('Art chapter 1')).toBeNull()        // FM needs no number
+    expect(screen.getByText('FM - Art')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Art part 1'), { target: { value: 'App' } })
+    fireEvent.change(screen.getByLabelText('Art chapter 1'), { target: { value: 'B' } })
+    fireEvent.change(screen.getByLabelText('Art count 1'), { target: { value: '9' } })
+    fireEvent.change(screen.getByLabelText('Art path 1'), { target: { value: 'p' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create Art chapters' }))
+    await waitFor(() => expect(chaptersApi.createFromPath).toHaveBeenCalled())
+    expect(vi.mocked(chaptersApi.createFromPath).mock.calls[0][1]).toMatchObject({ rows: [{ part: 'App', no: 'B', art: 9, path: 'p' }] })
   })
 
   it('design: item + path, then opens Design planning', async () => {

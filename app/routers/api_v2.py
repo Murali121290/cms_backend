@@ -365,6 +365,8 @@ def _serialize_project_summary(project: Project, extra: dict | None = None):
         created_at=cat,
         updated_at=uat,
         is_delayed=is_delayed,
+        author_name=getattr(project, "author_name", None)
+        or ((project.file_details or {}).get("author_name") if isinstance(project.file_details, dict) else None),
         **(extra or {}),
     )
 
@@ -1208,7 +1210,9 @@ def api_v2_project_detail(
             message="Project not found.",
         )
 
-    project_summary = _serialize_project_summary(project)
+    from app.domains.workflow import access as _access
+    project_summary = _serialize_project_summary(
+        project, extra={"can_edit_info": _access.can_edit_project_info(db, viewer, project)})
     return schemas_v2.ProjectDetailResponse(
         project=schemas_v2.ProjectDetail(
             **project_summary.model_dump(),
@@ -2395,6 +2399,10 @@ def api_v2_project_bootstrap(
         parsed_po_data["po_filename"] = po_file.filename
 
     project.file_details = parsed_po_data
+    # The author has its own column (file_details keeps it too, for older readers).
+    _author = str(parsed_po_data.get("author_name") or "").strip()
+    if _author:
+        project.author_name = _author[:500]
 
     if po_file is not None and po_file.filename:
         try:
@@ -2673,13 +2681,27 @@ def api_v2_update_project(
         )
 
     from app.services import project_intake
+    from app.domains.workflow import access as _access
     is_est = project_intake.is_estimation_user(viewer)
+    is_est_mgr = project_intake.is_estimation_manager(viewer)
     if is_est:
-        # Estimation Team: edit details (incl. the PM) only until the PM sends the manuscript to MA; never plan.
-        if not project_intake.can_edit_estimation_project(viewer, project):
+        # Estimation Manager: may edit project information at any time. Operator: only their own, until the
+        # PM sends the manuscript to MA. Neither plans (status / workflow).
+        if not is_est_mgr and not project_intake.can_edit_estimation_project(viewer, project):
             raise HTTPException(status_code=403, detail="This project is with the PM now; the Estimation Team can only view it.")
         if payload.status is not None or payload.workflow_name is not None:
             raise HTTPException(status_code=403, detail="The Estimation Team can't change the project's status or workflow.")
+
+    # Project information: only the project's PM / Hybrid PM, an Estimation Manager or an Admin
+    # (Estimation Operators: their own project until hand-off, checked above).
+    sent = payload.model_dump(exclude_unset=True)
+    info_sent = [f for f in sent if f in _PROJECT_INFO_FIELDS and sent[f] is not None]
+    if info_sent and not is_est and not _access.can_edit_project_info(db, viewer, project):
+        raise HTTPException(status_code=403,
+                            detail="Only the project's PM, an Estimation Manager or an Admin can edit project information.")
+    if payload.client_id is not None and project.client_id and int(payload.client_id) != int(project.client_id):
+        raise HTTPException(status_code=409, detail="The client of a project can't be changed.")
+    info_before = {f: _info_value(project, f) for f in info_sent}
 
     if payload.status is not None:
         if (payload.status or "").strip().lower() == "active" and project_intake.ms_state(project) == project_intake.WITH_PM:
@@ -2705,6 +2727,46 @@ def api_v2_update_project(
         _v = getattr(payload, _f, None)
         if _v is not None:
             setattr(project, _f, _v)
+
+    # Newly editable information.
+    if payload.project_title is not None:
+        t = payload.project_title.strip()
+        if not t:
+            raise HTTPException(status_code=422, detail="Project title can't be empty.")
+        project.project_title = t[:2000]
+    for _f in ("xml_standard", "chapter_count"):
+        _v = getattr(payload, _f, None)
+        if _v is not None:
+            setattr(project, _f, _v)
+    if payload.author_name is not None or payload.sample_chapter is not None:
+        from sqlalchemy.orm.attributes import flag_modified as _flag
+        _fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+        if payload.author_name is not None:
+            project.author_name = payload.author_name.strip()[:500] or None
+            _fd["author_name"] = project.author_name or ""   # kept in step for older readers
+        if payload.sample_chapter is not None:
+            _fd["sample_chapter"] = payload.sample_chapter.strip()
+        project.file_details = _fd
+        _flag(project, "file_details")
+
+    # Change history of project information: who changed what (old → new) and when.
+    changes = {}
+    for f in info_sent:
+        after = _info_value(project, f)
+        before = info_before.get(f)
+        if before in (None, "") and after in (None, "", 0):
+            continue  # an empty field saved as empty / 0 is not a change
+        if after != before:
+            changes[f] = [info_before.get(f), after]
+    if changes:
+        from datetime import datetime as _dt_h, timezone as _tz_h
+        from sqlalchemy.orm.attributes import flag_modified as _flag_h
+        _fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+        hist = list(_fd.get("info_history") or [])
+        hist.append({"at": _dt_h.now(_tz_h.utc).isoformat(timespec="seconds"), "by": viewer.username, "changes": changes})
+        _fd["info_history"] = hist[-200:]
+        project.file_details = _fd
+        _flag_h(project, "file_details")
 
     if payload.due_date is not None:
         from datetime import date as _date, datetime as _datetime, timezone as _timezone
@@ -2803,20 +2865,40 @@ def api_v2_update_project(
         }, synchronize_session=False)
         db.commit()
 
-    return _serialize_project_summary(project)
+    return _serialize_project_summary(
+        project, extra={"can_edit_info": _access.can_edit_project_info(db, viewer, project)})
 
 
-def _art_chapter_label(no: str) -> tuple[str, str]:
-    """Art chapter name + title for a chapter number: 00 = the complete book ("Book 00 - Art" / "Book 00 Art"),
-    otherwise "Ch NN - Art" / "Chapter NN Art"."""
-    nn = (no or "").strip().zfill(2)
-    if int(nn) == 0:
-        return "Book 00 - Art", "Book 00 Art"
-    return f"Ch {nn} - Art", f"Chapter {nn} Art"
+# Project-information fields of PUT /projects/{id} that only the project's PM / Hybrid PM, an Estimation
+# Manager or an Admin may change. Status, workflow, skipped stages, due date, composition (sent by plan
+# approval), PM / Hybrid PM (edit_assignee permission) and priority keep their own rules.
+_PROJECT_INFO_FIELDS = {
+    "project_title", "author_name", "sample_chapter", "xml_standard", "manuscript_pages", "chapter_count",
+    "client_project_manager", "copyediting_level", "category", "edition", "color", "trim_size", "copyright_year",
+    "estimated_pages", "actual_pages", "division_code", "customer_contact", "sales_person", "isbn_no",
+    "billing_location", "billing_type", "project_type", "alt_text", "accessibility",
+}
+
+
+def _info_value(project, field: str):
+    if field == "sample_chapter":
+        fd = project.file_details if isinstance(project.file_details, dict) else {}
+        return fd.get("sample_chapter")
+    return getattr(project, field, None)
+
+
+def _art_row_label(part: str | None, no: str | None) -> tuple[str, str]:
+    """(label, title) for an art row (see app/services/art_labels.py); a bad row is a 422."""
+    from app.services import art_labels as _al
+    try:
+        return _al.art_label(part, no)
+    except _al.ArtLabelError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
 
 class ArtPlanRow(BaseModel):
-    no: str                 # manuscript chapter number → "Ch NN - Art"; 00 → "Book 00 - Art" (complete book)
+    part: str = "CH"        # CH | Book | FM | BM | App | PT  (see app/services/art_labels.py)
+    no: str | None = None   # chapter / part number, or the appendix letter; CH 00 = "Book 00 - Art"
     art: int | None = None  # planned art count (tat_counts.counts.art_planned)
     path: str | None = None  # where this chapter's art files are (shown with Copy on the chapter)
 
@@ -2855,14 +2937,10 @@ def api_v2_apply_workflows(
     art_plan: dict[str, tuple[str, int | None, str | None]] = {}
     if payload.art_rows is not None and (payload.tracks.get("art") or "").strip():
         for r in payload.art_rows:
-            no = (r.no or "").strip()
-            if not no.isdigit():
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail=f"Art chapter number {r.no!r} must be a chapter number, e.g. 03 (00 = complete book).")
+            label, title = _art_row_label(r.part, r.no)
             if r.art is not None and r.art < 0:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail=f"Art count for chapter {no} can't be negative.")
-            label, title = _art_chapter_label(no)
+                                    detail=f"Art count for {label} can't be negative.")
             if label in art_plan:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{label} is listed twice in Art.")
@@ -3113,7 +3191,8 @@ def api_v2_apply_workflows(
 
 
 class PathArtRow(BaseModel):
-    no: str              # chapter number → "Ch NN - Art"
+    part: str = "CH"     # CH | Book | FM | BM | App | PT  (see app/services/art_labels.py)
+    no: str | None = None  # chapter / part number or appendix letter → "Ch NN - Art", "App A - Art", …
     art: int = 0         # planned art count (tat_counts.counts.art_planned)
     path: str            # where this chapter's art is (shown with Copy; the system never reads it)
 
@@ -3364,14 +3443,11 @@ def api_v2_chapters_from_path(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
 
     # Validate everything before saving anything.
-    art_rows: list[tuple[str, int, str]] = []
+    art_rows: list[tuple[str, str, int, str]] = []
     if track == "art":
         existing = {c.chapters for c in db.query(ChapterInfo.chapters).filter(ChapterInfo.project == code).all()}
         for r in payload.rows:
-            no = (r.no or "").strip()
-            if not no.isdigit():
-                _err(f"Art chapter number {r.no!r} must be a chapter number, e.g. 04 (00 = complete book).")
-            label, _title = _art_chapter_label(no)
+            label, title = _art_row_label(r.part, r.no)
             if r.art is None or r.art < 0:
                 _err(f"Art count for {label} can't be negative.")
             p = (r.path or "").strip()
@@ -3381,7 +3457,7 @@ def api_v2_chapters_from_path(
                 _err(f"{label} already exists — upload its files on the chapter instead.")
             if any(label == x[0] for x in art_rows):
                 _err(f"{label} is listed twice.")
-            art_rows.append((label, int(r.art), p[:1000]))
+            art_rows.append((label, title, int(r.art), p[:1000]))
         if not art_rows:
             _err("Add at least one Art chapter.")
     else:
@@ -3413,8 +3489,8 @@ def api_v2_chapters_from_path(
 
     created: list[str] = []
     if track == "art":
-        for label, art_n, p in art_rows:
-            ci = _new(label, _art_chapter_label("00" if label.startswith("Book") else label.split()[1])[1])
+        for label, title, art_n, p in art_rows:
+            ci = _new(label, title)
             ci.tat_counts = {"counts": {"art_planned": art_n}}
             ci.input_path, ci.input_note = p, note
             created.append(label)
@@ -14961,16 +15037,30 @@ def api_v2_get_project_bookmap(
     for ci in db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all():
         if _ss.chapter_track(ci.chapters) != "art":
             continue
-        m = _re.search(r"(\d+)", ci.chapters or "")
-        if not m:
-            continue
-        key = m.group(1).zfill(2)
+        from app.services.art_labels import art_summary_key as _art_key
+        key = _art_key(ci.chapters)
+        if key is None:
+            m = _re.search(r"(\d+)", ci.chapters or "")
+            if not m:
+                continue
+            key = m.group(1).zfill(2)
         n = ci.art_count
         if n:
             art_uploaded[key] = art_uploaded.get(key, 0) + n
         planned = ((ci.tat_counts or {}).get("counts") or {}).get("art_planned") if isinstance(ci.tat_counts, dict) else None
         if planned is not None:
             art_planned[key] = int(planned)
+    # The MA team's art plan counts until the PM plans that art chapter (the chapter's own count wins).
+    from app.services.art_labels import art_summary_key as _art_key
+    _fd = project.file_details if isinstance(project.file_details, dict) else {}
+    _ma = _fd.get("ma_first") if isinstance(_fd.get("ma_first"), dict) else {}
+    _plan = _ma.get("art_plan") if isinstance(_ma.get("art_plan"), dict) else {}
+    for r in (_plan.get("rows") or []):
+        if not isinstance(r, dict) or r.get("art") is None:
+            continue
+        key = _art_key(r.get("label") or "")
+        if key is not None and key not in art_planned:
+            art_planned[key] = int(r["art"])
     return {"project_id": project.id, "project_code": project.project_code, "bookmap": bookmap_data,
             "art_uploaded": art_uploaded, "art_planned": art_planned}
 
