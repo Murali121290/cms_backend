@@ -1648,33 +1648,7 @@ export function BodInternalJobPage() {
                   <p className="text-sm font-semibold truncate text-emerald-600 dark:text-emerald-400">{job.cover_filename}</p>
                 </div>
                 <div className="flex items-center gap-2">
-                  {(job.csv_extra_data || job.source_csv_filename) && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowCsvInfoModal(true)}
-              title="View CSV Metadata & Download Source CSV"
-              className="border-border text-text hover:bg-accent h-9 px-3"
-              leftIcon={<Info size={14} />}
-            >
-              Metadata
-            </Button>
-          )}
-
-          {(['Production', 'QC', 'Ready to Dispatch', 'Archive'].includes(job.current_stage_name) || isCompleted) && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={openIgnoredErrorsModal}
-              title="View Ignored Errors"
-              className="border-border text-text hover:bg-accent h-9 px-3"
-              leftIcon={<Eye size={14} />}
-            >
-              Ignored Errors
-            </Button>
-          )}
-
-          {!isCompleted && (
+                  {!isCompleted && (
                     <div className="relative">
                       <input
                         type="file"
