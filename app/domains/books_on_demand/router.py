@@ -690,6 +690,80 @@ def get_ignored_issues_report(
     return {"total": len(items), "items": items}
 
 
+@router.get("/jobs/{job_id}/ignored-issues")
+def get_job_ignored_issues(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Returns ignored epub_validator issues for a single BOD job."""
+    import json
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    try:
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+    except Exception:
+        EV_UPLOAD_DIR = None
+
+    stage_sources: list[tuple[str, list]] = []
+    bod_candidates = []
+    for c in (job.project_name, _resolve_job_isbn(job), job.isbn):
+        if c and c not in bod_candidates:
+            bod_candidates.append(c)
+    for cand_dir in bod_candidates:
+        bod_dir = os.path.join(upload_dir, "bod", "BOD", cand_dir)
+        for fname, stg in (
+            ("ignored_issues_QC.json", "QC"),
+            ("ignored_issues_production.json", "Production"),
+            ("ignored_issues.json", ""),
+        ):
+            fpath = os.path.join(bod_dir, fname)
+            if os.path.isfile(fpath):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, list):
+                        stage_sources.append((stg, loaded))
+                except Exception:
+                    pass
+        if stage_sources:
+            break
+
+    if not stage_sources and EV_UPLOAD_DIR:
+        for cand in (_resolve_job_isbn(job), job.isbn, job.project_name):
+            if not cand:
+                continue
+            ev_path = os.path.join(EV_UPLOAD_DIR, cand, "ignored_issues.json")
+            if os.path.isfile(ev_path):
+                try:
+                    with open(ev_path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, list):
+                        stage_sources.append(("", loaded))
+                    break
+                except Exception:
+                    pass
+
+    items = []
+    for stg, data in stage_sources:
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            items.append({
+                "stage": stg,
+                "rule_id": entry.get("rule_id"),
+                "file_name": entry.get("file_name"),
+                "line_number": entry.get("line_number"),
+                "snippet": entry.get("snippet"),
+                "reason": entry.get("reason"),
+            })
+    return {"total": len(items), "items": items}
+
+
 @router.post("/sync-ignored-issues")
 def sync_all_ignored_issues_to_bod(
     db: Session = Depends(get_db),
