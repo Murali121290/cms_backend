@@ -136,6 +136,11 @@ export function BodInternalPage() {
     jobName?: string;
     jobIds?: number[];
   } | null>(null)
+  const [manualSendEmail, setManualSendEmail] = useState(false)
+  const [manualToEmail, setManualToEmail] = useState('')
+  const [manualCcEmails, setManualCcEmails] = useState('')
+  const [manualCustomerContact, setManualCustomerContact] = useState('Customer')
+  const [manualDeliveryPath, setManualDeliveryPath] = useState('')
 
   // Edit Due Date Modal states
   const [showEditDueDateModal, setShowEditDueDateModal] = useState<any>(null)
@@ -1396,14 +1401,35 @@ export function BodInternalPage() {
 
   const handleBulkDispatch = async () => {
     if (selectedJobIds.length === 0) return
+    setManualSendEmail(false)
+    try {
+      const { data } = await api.get('/bod/jobs/dispatch-email-defaults')
+      setManualToEmail(data?.to_email || '')
+      setManualCcEmails(data?.cc_emails || '')
+      setManualCustomerContact(data?.customer_contact || 'Customer')
+      setManualDeliveryPath(data?.delivery_path || '')
+    } catch {
+      // Fallback to empty defaults if endpoint is unavailable
+    }
     setConfirmDispatchModal({
       type: 'bulk',
+      mode: 'ftp',
       jobIds: [...selectedJobIds]
     })
   }
 
-  const handleBulkManualDispatch = () => {
+  const handleBulkManualDispatch = async () => {
     if (selectedJobIds.length === 0) return
+    setManualSendEmail(false)
+    try {
+      const { data } = await api.get('/bod/jobs/dispatch-email-defaults')
+      setManualToEmail(data?.to_email || '')
+      setManualCcEmails(data?.cc_emails || '')
+      setManualCustomerContact(data?.customer_contact || 'Customer')
+      setManualDeliveryPath(data?.delivery_path || '')
+    } catch {
+      // Fallback to empty defaults if endpoint is unavailable
+    }
     setConfirmDispatchModal({
       type: 'bulk',
       mode: 'manual',
@@ -1420,7 +1446,10 @@ export function BodInternalPage() {
         '/bod/jobs/bulk-manual-dispatch',
         {
           job_ids: jobIds,
-          dispatched_by: viewer?.username || undefined
+          dispatched_by: viewer?.username || undefined,
+          send_email: manualSendEmail,
+          to_email: manualToEmail,
+          cc_emails: manualCcEmails,
         },
         { responseType: 'blob' }
       )
@@ -1453,7 +1482,10 @@ export function BodInternalPage() {
     try {
       const { data } = await api.post('/bod/jobs/bulk-dispatch', {
         job_ids: jobIds,
-        dispatched_by: viewer?.username || undefined
+        dispatched_by: viewer?.username || undefined,
+        send_email: manualSendEmail,
+        to_email: manualToEmail,
+        cc_emails: manualCcEmails,
       })
       if (data.failed_count === 0) {
         toast.success(`All ${data.success_count} job(s) dispatched successfully to FTP!`)
@@ -3551,14 +3583,108 @@ export function BodInternalPage() {
                   <p>
                     Are you sure you want to dispatch <span className="font-bold text-foreground">{confirmDispatchModal.jobName}</span> to the Books on Demand FTP server?
                   </p>
-                ) : confirmDispatchModal.mode === 'manual' ? (
-                  <p>
-                    Are you sure you want to manually dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> (skip FTP upload and download ZIP)?
-                  </p>
                 ) : (
-                  <p>
-                    Are you sure you want to dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> to the Books on Demand FTP server?
-                  </p>
+                  <div className="space-y-3">
+                    {confirmDispatchModal.mode === 'manual' ? (
+                      <p>
+                        Are you sure you want to manually dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> (skip FTP upload and download ZIP)?
+                      </p>
+                    ) : (
+                      <p>
+                        Are you sure you want to dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> to the Books on Demand FTP server?
+                      </p>
+                    )}
+
+                    <div className="p-2.5 rounded-lg border border-border bg-background/60 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-text">Send Dispatch Summary Email?</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setManualSendEmail(true)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${manualSendEmail ? 'bg-emerald-600 text-white' : 'bg-card border border-border text-muted hover:text-text'}`}
+                          >
+                            Yes
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setManualSendEmail(false)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${!manualSendEmail ? 'bg-slate-600 text-white' : 'bg-card border border-border text-muted hover:text-text'}`}
+                          >
+                            No
+                          </button>
+                        </div>
+                      </div>
+
+                      {manualSendEmail && (
+                        <div className="space-y-2 pt-1 border-t border-border/60">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-muted mb-0.5">To</label>
+                            <input
+                              type="email"
+                              value={manualToEmail}
+                              onChange={(e) => setManualToEmail(e.target.value)}
+                              placeholder="customer@example.com"
+                              className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-muted mb-0.5">CC (comma-separated)</label>
+                            <input
+                              type="text"
+                              value={manualCcEmails}
+                              onChange={(e) => setManualCcEmails(e.target.value)}
+                              placeholder="manager@example.com, team@example.com"
+                              className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            />
+                          </div>
+
+                          <div className="rounded border border-border bg-card overflow-hidden">
+                            <div className="bg-[#1e3a8a] text-white px-3 py-2 flex items-center justify-between">
+                              <div>
+                                <div className="text-xs font-bold">Books on Demand – Dispatch Summary</div>
+                                {manualDeliveryPath && (
+                                  <div className="text-[10px] text-blue-100">
+                                    FTP Path: {manualDeliveryPath}
+                                  </div>
+                                )}
+                              </div>
+                              <span className="text-[10px] font-bold bg-[#3b5998] px-2 py-0.5 rounded">
+                                Date: {new Date().toLocaleDateString('en-US')}
+                              </span>
+                            </div>
+                            <div className="p-2.5 space-y-1.5 text-[11px] text-text">
+                              <div>Dear {manualCustomerContact},</div>
+                              <div>The following Title have been dispatched via FTP</div>
+                              <div className="max-h-28 overflow-y-auto border border-border rounded">
+                                <table className="w-full text-[10px] border-collapse">
+                                  <thead className="bg-muted/30">
+                                    <tr>
+                                      <th className="px-2 py-1 text-left border-b border-border">ISBN</th>
+                                      <th className="px-2 py-1 text-left border-b border-border">Title</th>
+                                      <th className="px-2 py-1 text-center border-b border-border">Pages</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {(confirmDispatchModal.jobIds || []).map((jid) => {
+                                      const j = jobs.find(item => item.id === jid)
+                                      return (
+                                        <tr key={jid} className="border-b border-border/50 last:border-b-0">
+                                          <td className="px-2 py-1 text-left">{j?.isbn || '-'}</td>
+                                          <td className="px-2 py-1 text-left truncate max-w-[160px]">{j?.title || j?.project_name || '-'}</td>
+                                          <td className="px-2 py-1 text-center">{j?.pdf_page_count ?? '-'}</td>
+                                        </tr>
+                                      )
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {(() => {

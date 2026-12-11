@@ -36,6 +36,7 @@ from app.domains.notifications.email_service import (
     send_bod_qc_ready_email,
     send_bod_new_job_email,
     send_bod_job_completed_email,
+    send_bod_bulk_dispatch_summary_email,
     send_bod_ready_to_dispatch_email,
     send_bod_fastrack_alert_email
 )
@@ -395,6 +396,28 @@ def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = 
         }
         result.append(job_dict)
     return result
+
+
+@router.get("/jobs/dispatch-email-defaults")
+def get_dispatch_email_defaults(current_user = Depends(get_current_user_from_cookie)):
+    """Returns default To, CC, and customer contact for dispatch summary email previews."""
+    settings = get_settings()
+    to_email = getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL or ""
+    from app.domains.notifications.email_service import _bod_cc_emails
+    cc_list = _bod_cc_emails() or []
+    customer_contact = os.getenv("BOD_CUSTOMER_CONTACT") or "Customer"
+    delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+    delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+    if delivery_dir and delivery_subdir_fmt:
+        from app.domains.books_on_demand.config import BOD_TIMEZONE
+        today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+        delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+    return {
+        "to_email": to_email,
+        "cc_emails": ", ".join(cc_list),
+        "customer_contact": customer_contact,
+        "delivery_path": delivery_dir,
+    }
 
 
 @router.get("/jobs/{job_id}")
@@ -2886,6 +2909,9 @@ def manual_dispatch_job(
 class BulkDispatchPayload(BaseModel):
     job_ids: List[int]
     dispatched_by: Optional[str] = None
+    send_email: bool = True
+    to_email: Optional[str] = None
+    cc_emails: Optional[str] = None
 
 
 @router.post("/jobs/bulk-dispatch")
@@ -2902,6 +2928,7 @@ def bulk_dispatch_jobs(
 
     settings = get_settings()
     results = []
+    dispatched_summary = []
     success_count = 0
     failed_count = 0
 
@@ -2924,9 +2951,35 @@ def bulk_dispatch_jobs(
         if success:
             success_count += 1
             results.append({"job_id": jid, "job_name": job.pdf_filename, "success": True})
+            dispatched_summary.append({
+                "project_name": job.project_name,
+                "isbn": job.isbn,
+                "title": job.title,
+                "pages": job.pdf_page_count,
+                "filename": job.epub_filename or job.pdf_filename,
+            })
         else:
             failed_count += 1
             results.append({"job_id": jid, "job_name": job.pdf_filename, "success": False, "error": err})
+
+    if payload.send_email and dispatched_summary:
+        customer_email = (payload.to_email or "").strip() or getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL
+        parsed_cc = [e.strip() for e in payload.cc_emails.split(",") if e.strip()] if payload.cc_emails is not None else None
+        if customer_email:
+            delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+            delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+            if delivery_dir and delivery_subdir_fmt:
+                from app.domains.books_on_demand.config import BOD_TIMEZONE
+                today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+                delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+            send_bod_bulk_dispatch_summary_email(
+                customer_email,
+                dispatched_summary,
+                dispatch_mode="FTP",
+                delivery_path=delivery_dir,
+                customer_contact=os.getenv("BOD_CUSTOMER_CONTACT", ""),
+                cc_emails=parsed_cc,
+            )
 
     return {
         "message": f"Bulk dispatch finished: {success_count} succeeded, {failed_count} failed",
@@ -2950,6 +3003,7 @@ def bulk_manual_dispatch_jobs(
     settings = get_settings()
 
     built_zips: list[tuple[str, str]] = []
+    dispatched_summary: list[dict] = []
     errors: list[str] = []
 
     stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
@@ -3022,9 +3076,35 @@ def bulk_manual_dispatch_jobs(
             send_bod_job_completed_email(manager_email, job.project_name, job.epub_filename or job.pdf_filename)
 
         built_zips.append((zip_filepath, zip_filename))
+        dispatched_summary.append({
+            "project_name": job.project_name,
+            "isbn": job.isbn,
+            "title": job.title,
+            "pages": job.pdf_page_count,
+            "filename": job.epub_filename or job.pdf_filename,
+        })
 
     if not built_zips:
         raise HTTPException(status_code=400, detail="; ".join(errors) if errors else "No eligible jobs for manual dispatch")
+
+    if payload.send_email and dispatched_summary:
+        customer_email = (payload.to_email or "").strip() or getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL
+        parsed_cc = [e.strip() for e in payload.cc_emails.split(",") if e.strip()] if payload.cc_emails is not None else None
+        if customer_email:
+            delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+            delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+            if delivery_dir and delivery_subdir_fmt:
+                from app.domains.books_on_demand.config import BOD_TIMEZONE
+                today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+                delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+            send_bod_bulk_dispatch_summary_email(
+                customer_email,
+                dispatched_summary,
+                dispatch_mode="FTP",
+                delivery_path=delivery_dir,
+                customer_contact=os.getenv("BOD_CUSTOMER_CONTACT", ""),
+                cc_emails=parsed_cc,
+            )
 
     if len(built_zips) == 1:
         zip_filepath, zip_filename = built_zips[0]
