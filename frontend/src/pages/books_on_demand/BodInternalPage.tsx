@@ -47,6 +47,7 @@ export function BodInternalPage() {
   // Selection states for bulk dispatch
   const [selectedJobIds, setSelectedJobIds] = useState<number[]>([])
   const [isBulkDispatching, setIsBulkDispatching] = useState(false)
+  const [isBulkManualDispatching, setIsBulkManualDispatching] = useState(false)
   const [dispatchingJobId, setDispatchingJobId] = useState<number | null>(null)
 
   // Form states
@@ -130,10 +131,16 @@ export function BodInternalPage() {
   // Dispatch Confirmation Modal states
   const [confirmDispatchModal, setConfirmDispatchModal] = useState<{
     type: 'single' | 'bulk';
+    mode?: 'ftp' | 'manual';
     jobId?: number;
     jobName?: string;
     jobIds?: number[];
   } | null>(null)
+  const [manualSendEmail, setManualSendEmail] = useState(false)
+  const [manualToEmail, setManualToEmail] = useState('')
+  const [manualCcEmails, setManualCcEmails] = useState('')
+  const [manualCustomerContact, setManualCustomerContact] = useState('Customer')
+  const [manualDeliveryPath, setManualDeliveryPath] = useState('')
 
   // Edit Due Date Modal states
   const [showEditDueDateModal, setShowEditDueDateModal] = useState<any>(null)
@@ -1394,10 +1401,79 @@ export function BodInternalPage() {
 
   const handleBulkDispatch = async () => {
     if (selectedJobIds.length === 0) return
+    setManualSendEmail(false)
+    try {
+      const { data } = await api.get('/bod/jobs/dispatch-email-defaults')
+      setManualToEmail(data?.to_email || '')
+      setManualCcEmails(data?.cc_emails || '')
+      setManualCustomerContact(data?.customer_contact || 'Customer')
+      setManualDeliveryPath(data?.delivery_path || '')
+    } catch {
+      // Fallback to empty defaults if endpoint is unavailable
+    }
     setConfirmDispatchModal({
       type: 'bulk',
+      mode: 'ftp',
       jobIds: [...selectedJobIds]
     })
+  }
+
+  const handleBulkManualDispatch = async () => {
+    if (selectedJobIds.length === 0) return
+    setManualSendEmail(false)
+    try {
+      const { data } = await api.get('/bod/jobs/dispatch-email-defaults')
+      setManualToEmail(data?.to_email || '')
+      setManualCcEmails(data?.cc_emails || '')
+      setManualCustomerContact(data?.customer_contact || 'Customer')
+      setManualDeliveryPath(data?.delivery_path || '')
+    } catch {
+      // Fallback to empty defaults if endpoint is unavailable
+    }
+    setConfirmDispatchModal({
+      type: 'bulk',
+      mode: 'manual',
+      jobIds: selectedJobIds
+    })
+  }
+
+  const executeBulkManualDispatch = async (jobIds: number[]) => {
+    if (jobIds.length === 0) return
+    setConfirmDispatchModal(null)
+    setIsBulkManualDispatching(true)
+    try {
+      const response = await api.post(
+        '/bod/jobs/bulk-manual-dispatch',
+        {
+          job_ids: jobIds,
+          dispatched_by: viewer?.username || undefined,
+          send_email: manualSendEmail,
+          to_email: manualToEmail,
+          cc_emails: manualCcEmails,
+        },
+        { responseType: 'blob' }
+      )
+      const disposition = response.headers?.['content-disposition'] as string | undefined
+      const match = disposition?.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/)
+      const filename = match?.[1]?.replace(/['"]/g, '') || `bod_manual_dispatch.zip`
+
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', filename)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+
+      toast.success(`Manual dispatch completed for ${jobIds.length} job(s)!`)
+      setSelectedJobIds([])
+      fetchJobs(true)
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to complete bulk manual dispatch'))
+    } finally {
+      setIsBulkManualDispatching(false)
+    }
   }
 
   const executeBulkDispatch = async (jobIds: number[]) => {
@@ -1406,7 +1482,10 @@ export function BodInternalPage() {
     try {
       const { data } = await api.post('/bod/jobs/bulk-dispatch', {
         job_ids: jobIds,
-        dispatched_by: viewer?.username || undefined
+        dispatched_by: viewer?.username || undefined,
+        send_email: manualSendEmail,
+        to_email: manualToEmail,
+        cc_emails: manualCcEmails,
       })
       if (data.failed_count === 0) {
         toast.success(`All ${data.success_count} job(s) dispatched successfully to FTP!`)
@@ -2302,15 +2381,25 @@ export function BodInternalPage() {
             <Button
               size="sm"
               onClick={handleBulkDispatch}
-              disabled={isBulkDispatching}
+              disabled={isBulkDispatching || isBulkManualDispatching}
               className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-7 px-3 flex items-center gap-1.5"
               leftIcon={isBulkDispatching ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
             >
-              {isBulkDispatching ? 'Dispatching to FTP...' : `Dispatch Selected (${selectedJobIds.length})`}
+              {isBulkDispatching ? 'Dispatching to FTP...' : `Dispatch to FTP Selected (${selectedJobIds.length})`}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleBulkManualDispatch}
+              disabled={isBulkDispatching || isBulkManualDispatching}
+              className="text-xs h-7 px-3 flex items-center gap-1.5"
+              leftIcon={isBulkManualDispatching ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+            >
+              {isBulkManualDispatching ? 'Downloading...' : `Dispatch (${selectedJobIds.length})`}
             </Button>
             <button
               onClick={() => setSelectedJobIds([])}
-              disabled={isBulkDispatching}
+              disabled={isBulkDispatching || isBulkManualDispatching}
               className="text-xs text-muted hover:text-text px-2 py-1 transition-colors font-medium"
             >
               Cancel
@@ -3471,8 +3560,14 @@ export function BodInternalPage() {
                     <Send size={18} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-text m-0">Confirm FTP Dispatch</h3>
-                    <p className="text-[11px] text-muted m-0 mt-0.5">Package deliverables and upload to FTP server</p>
+                    <h3 className="text-sm font-bold text-text m-0">
+                      {confirmDispatchModal.mode === 'manual' ? 'Confirm Manual Dispatch' : 'Confirm FTP Dispatch'}
+                    </h3>
+                    <p className="text-[11px] text-muted m-0 mt-0.5">
+                      {confirmDispatchModal.mode === 'manual'
+                        ? 'Skip FTP upload and download dispatch package'
+                        : 'Package deliverables and upload to FTP server'}
+                    </p>
                   </div>
                 </div>
                 <button
@@ -3489,9 +3584,109 @@ export function BodInternalPage() {
                     Are you sure you want to dispatch <span className="font-bold text-foreground">{confirmDispatchModal.jobName}</span> to the Books on Demand FTP server?
                   </p>
                 ) : (
-                  <p>
-                    Are you sure you want to dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> to the Books on Demand FTP server?
-                  </p>
+                  <div className="space-y-3">
+                    {confirmDispatchModal.mode === 'manual' ? (
+                      <p>
+                        Are you sure you want to manually dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> (skip FTP upload and download ZIP)?
+                      </p>
+                    ) : (
+                      <p>
+                        Are you sure you want to dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> to the Books on Demand FTP server?
+                      </p>
+                    )}
+
+                    <div className="p-2.5 rounded-lg border border-border bg-background/60 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-text">Send Dispatch Summary Email?</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setManualSendEmail(true)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${manualSendEmail ? 'bg-emerald-600 text-white' : 'bg-card border border-border text-muted hover:text-text'}`}
+                          >
+                            Yes
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setManualSendEmail(false)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${!manualSendEmail ? 'bg-slate-600 text-white' : 'bg-card border border-border text-muted hover:text-text'}`}
+                          >
+                            No
+                          </button>
+                        </div>
+                      </div>
+
+                      {manualSendEmail && (
+                        <div className="space-y-2 pt-1 border-t border-border/60">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-muted mb-0.5">To</label>
+                            <input
+                              type="email"
+                              value={manualToEmail}
+                              onChange={(e) => setManualToEmail(e.target.value)}
+                              placeholder="customer@example.com"
+                              className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-muted mb-0.5">CC (comma-separated)</label>
+                            <input
+                              type="text"
+                              value={manualCcEmails}
+                              onChange={(e) => setManualCcEmails(e.target.value)}
+                              placeholder="manager@example.com, team@example.com"
+                              className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            />
+                          </div>
+
+                          <div className="rounded border border-border bg-card overflow-hidden">
+                            <div className="bg-[#1e3a8a] text-white px-3 py-2 flex items-center justify-between">
+                              <div>
+                                <div className="text-xs font-bold">Books on Demand – Dispatch Summary</div>
+                                {manualDeliveryPath && (
+                                  <div className="text-[10px] text-blue-100">
+                                    FTP Path: {manualDeliveryPath}
+                                  </div>
+                                )}
+                              </div>
+                              <span className="text-[10px] font-bold bg-[#3b5998] px-2 py-0.5 rounded">
+                                Date: {new Date().toLocaleDateString('en-US')}
+                              </span>
+                            </div>
+                            <div className="p-2.5 space-y-1.5 text-[11px] text-text">
+                              <div>Dear {manualCustomerContact},</div>
+                              <div>
+                                The following {(confirmDispatchModal.jobIds?.length ?? 0) === 1 ? 'title has' : 'titles have'} been dispatched via FTP:
+                              </div>
+                              <div className="max-h-28 overflow-y-auto border border-border rounded">
+                                <table className="w-full text-[10px] border-collapse">
+                                  <thead className="bg-muted/30">
+                                    <tr>
+                                      <th className="px-2 py-1 text-left border-b border-border">ISBN</th>
+                                      <th className="px-2 py-1 text-left border-b border-border">Title</th>
+                                      <th className="px-2 py-1 text-center border-b border-border">Pages</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {(confirmDispatchModal.jobIds || []).map((jid) => {
+                                      const j = jobs.find(item => item.id === jid)
+                                      return (
+                                        <tr key={jid} className="border-b border-border/50 last:border-b-0">
+                                          <td className="px-2 py-1 text-left">{j?.isbn || '-'}</td>
+                                          <td className="px-2 py-1 text-left truncate max-w-[160px]">{j?.title || j?.project_name || '-'}</td>
+                                          <td className="px-2 py-1 text-center">{j?.pdf_page_count ?? '-'}</td>
+                                        </tr>
+                                      )
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {(() => {
@@ -3571,13 +3766,17 @@ export function BodInternalPage() {
                       if (confirmDispatchModal.type === 'single' && confirmDispatchModal.jobId) {
                         executeSingleDispatch(confirmDispatchModal.jobId)
                       } else if (confirmDispatchModal.type === 'bulk' && confirmDispatchModal.jobIds) {
-                        executeBulkDispatch(confirmDispatchModal.jobIds)
+                        if (confirmDispatchModal.mode === 'manual') {
+                          executeBulkManualDispatch(confirmDispatchModal.jobIds)
+                        } else {
+                          executeBulkDispatch(confirmDispatchModal.jobIds)
+                        }
                       }
                     }}
                     className="px-4 py-1.5 bg-emerald-600 text-white font-bold rounded-lg hover:bg-emerald-700 transition-colors flex items-center gap-1.5 text-xs shadow-xs"
                   >
-                    <Send size={13} />
-                    Yes, Dispatch to FTP
+                    {confirmDispatchModal.mode === 'manual' ? <Download size={13} /> : <Send size={13} />}
+                    {confirmDispatchModal.mode === 'manual' ? 'Yes, Manual Dispatch' : 'Yes, Dispatch to FTP'}
                   </button>
                 </div>
               </div>
