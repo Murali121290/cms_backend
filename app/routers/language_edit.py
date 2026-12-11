@@ -36,6 +36,7 @@ from app.processing.language_editing import (
     custom_dict,
     docx_io,
     engine,
+    finding_sanitizer,
     segmenter,
     spell_check,
 )
@@ -1317,24 +1318,21 @@ def start_language_edit_analysis(
         # Typo scan (pyspellchecker). Skipped automatically if the lib isn't
         # importable. Category = "typo" so it's a distinct chip in the UI,
         # never conflated with the existing "spelling" (house-style) findings.
-        for ty in spell_check.spell_check_paragraph(
+        #
+        # Every typo flows through the shared ``finding_sanitizer`` so the
+        # structural FP guarantees (NFC-identity drop, inverted / zero-width
+        # span drop, empty-suggestion drop, control-char drop) run in lock
+        # step with the engine's workbook findings. Advisory flagging is
+        # irrelevant here — a typo is always actionable.
+        raw_typos = list(spell_check.spell_check_paragraph(
             text, spell_checker,
             whitelist=spell_whitelist,
             exclude_spans=rule_spans,
             protected_spans=protected_spans,
             doc_cache=_doc_spell_cache,
-        ):
-            # Defensive: pyspellchecker can occasionally propose the same
-            # surface back (dictionary misconfiguration, custom whitelist
-            # loop). Identity suggestions have nothing for the reviewer
-            # to accept — drop them at the source, mirroring the engine
-            # filter so the two sources behave uniformly.
-            if engine.is_identity_suggestion(ty.original, ty.suggestion):
-                logger.debug(
-                    "dropping identity typo finding rule_id=%s surface=%r suggestion=%r",
-                    ty.rule_id, ty.original, ty.suggestion,
-                )
-                continue
+        ))
+        typos = finding_sanitizer.sanitize_findings(raw_typos)
+        for ty in typos:
             total_findings_count += 1
             typo_count += 1
             findings_to_insert.append(LanguageEditFinding(
@@ -1779,15 +1777,15 @@ def start_spell_check_only(
                 "spell_check_only: quoted-text spans failed for para %s", para_idx,
             )
 
-        for ty in spell_check.spell_check_paragraph(
+        raw_typos = list(spell_check.spell_check_paragraph(
             text, spell_checker,
             whitelist=spell_whitelist,
             exclude_spans=[],  # no rule findings in this mode → no spans to dedup against
             protected_spans=protected_spans,
             doc_cache=_doc_spell_cache,
-        ):
-            if engine.is_identity_suggestion(ty.original, ty.suggestion):
-                continue
+        ))
+        # Same shared structural FP guard as the full-analyze path.
+        for ty in finding_sanitizer.sanitize_findings(raw_typos):
             typo_count += 1
             findings_to_insert.append(LanguageEditFinding(
                 job_id=job_uuid,
@@ -2539,7 +2537,9 @@ def _serialize_finding_row(
             f.original_text,
             f.suggestion,
         ),
-        "advisory": engine.is_advisory_finding(f.rule_id, f.category),
+        "advisory": engine.is_advisory_finding_row(
+            f.rule_id, f.category, f.original_text or "", f.suggestion or "",
+        ),
         "source_badge": (
             "LWW-NE"
             if isinstance(f.rule_id, str) and f.rule_id.startswith("LWW-NE-")
