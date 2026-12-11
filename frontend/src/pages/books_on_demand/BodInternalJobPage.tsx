@@ -1003,9 +1003,11 @@ export function BodInternalJobPage() {
               size="sm"
               onClick={() => setShowCsvInfoModal(true)}
               title="View CSV Metadata & Download Source CSV"
-              className="border-border text-text hover:bg-accent h-9 px-2.5"
+              className="border-border text-text hover:bg-accent h-9 px-3"
               leftIcon={<Info size={14} />}
-            />
+            >
+              Metadata
+            </Button>
           )}
 
           {(['Production', 'QC', 'Ready to Dispatch', 'Archive'].includes(job.current_stage_name) || isCompleted) && (
@@ -1652,9 +1654,11 @@ export function BodInternalJobPage() {
               size="sm"
               onClick={() => setShowCsvInfoModal(true)}
               title="View CSV Metadata & Download Source CSV"
-              className="border-border text-text hover:bg-accent h-9 px-2.5"
+              className="border-border text-text hover:bg-accent h-9 px-3"
               leftIcon={<Info size={14} />}
-            />
+            >
+              Metadata
+            </Button>
           )}
 
           {(['Production', 'QC', 'Ready to Dispatch', 'Archive'].includes(job.current_stage_name) || isCompleted) && (
