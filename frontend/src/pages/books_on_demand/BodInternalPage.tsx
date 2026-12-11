@@ -47,6 +47,7 @@ export function BodInternalPage() {
   // Selection states for bulk dispatch
   const [selectedJobIds, setSelectedJobIds] = useState<number[]>([])
   const [isBulkDispatching, setIsBulkDispatching] = useState(false)
+  const [isBulkManualDispatching, setIsBulkManualDispatching] = useState(false)
   const [dispatchingJobId, setDispatchingJobId] = useState<number | null>(null)
 
   // Form states
@@ -130,6 +131,7 @@ export function BodInternalPage() {
   // Dispatch Confirmation Modal states
   const [confirmDispatchModal, setConfirmDispatchModal] = useState<{
     type: 'single' | 'bulk';
+    mode?: 'ftp' | 'manual';
     jobId?: number;
     jobName?: string;
     jobIds?: number[];
@@ -1400,6 +1402,51 @@ export function BodInternalPage() {
     })
   }
 
+  const handleBulkManualDispatch = () => {
+    if (selectedJobIds.length === 0) return
+    setConfirmDispatchModal({
+      type: 'bulk',
+      mode: 'manual',
+      jobIds: selectedJobIds
+    })
+  }
+
+  const executeBulkManualDispatch = async (jobIds: number[]) => {
+    if (jobIds.length === 0) return
+    setConfirmDispatchModal(null)
+    setIsBulkManualDispatching(true)
+    try {
+      const response = await api.post(
+        '/bod/jobs/bulk-manual-dispatch',
+        {
+          job_ids: jobIds,
+          dispatched_by: viewer?.username || undefined
+        },
+        { responseType: 'blob' }
+      )
+      const disposition = response.headers?.['content-disposition'] as string | undefined
+      const match = disposition?.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/)
+      const filename = match?.[1]?.replace(/['"]/g, '') || `bod_manual_dispatch.zip`
+
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', filename)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+
+      toast.success(`Manual dispatch completed for ${jobIds.length} job(s)!`)
+      setSelectedJobIds([])
+      fetchJobs(true)
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to complete bulk manual dispatch'))
+    } finally {
+      setIsBulkManualDispatching(false)
+    }
+  }
+
   const executeBulkDispatch = async (jobIds: number[]) => {
     setConfirmDispatchModal(null)
     setIsBulkDispatching(true)
@@ -2302,15 +2349,25 @@ export function BodInternalPage() {
             <Button
               size="sm"
               onClick={handleBulkDispatch}
-              disabled={isBulkDispatching}
+              disabled={isBulkDispatching || isBulkManualDispatching}
               className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-7 px-3 flex items-center gap-1.5"
               leftIcon={isBulkDispatching ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
             >
-              {isBulkDispatching ? 'Dispatching to FTP...' : `Dispatch Selected (${selectedJobIds.length})`}
+              {isBulkDispatching ? 'Dispatching to FTP...' : `Dispatch to FTP Selected (${selectedJobIds.length})`}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleBulkManualDispatch}
+              disabled={isBulkDispatching || isBulkManualDispatching}
+              className="text-xs h-7 px-3 flex items-center gap-1.5"
+              leftIcon={isBulkManualDispatching ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+            >
+              {isBulkManualDispatching ? 'Downloading...' : `Dispatch (${selectedJobIds.length})`}
             </Button>
             <button
               onClick={() => setSelectedJobIds([])}
-              disabled={isBulkDispatching}
+              disabled={isBulkDispatching || isBulkManualDispatching}
               className="text-xs text-muted hover:text-text px-2 py-1 transition-colors font-medium"
             >
               Cancel
@@ -3471,8 +3528,14 @@ export function BodInternalPage() {
                     <Send size={18} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-text m-0">Confirm FTP Dispatch</h3>
-                    <p className="text-[11px] text-muted m-0 mt-0.5">Package deliverables and upload to FTP server</p>
+                    <h3 className="text-sm font-bold text-text m-0">
+                      {confirmDispatchModal.mode === 'manual' ? 'Confirm Manual Dispatch' : 'Confirm FTP Dispatch'}
+                    </h3>
+                    <p className="text-[11px] text-muted m-0 mt-0.5">
+                      {confirmDispatchModal.mode === 'manual'
+                        ? 'Skip FTP upload and download dispatch package'
+                        : 'Package deliverables and upload to FTP server'}
+                    </p>
                   </div>
                 </div>
                 <button
@@ -3487,6 +3550,10 @@ export function BodInternalPage() {
                 {confirmDispatchModal.type === 'single' ? (
                   <p>
                     Are you sure you want to dispatch <span className="font-bold text-foreground">{confirmDispatchModal.jobName}</span> to the Books on Demand FTP server?
+                  </p>
+                ) : confirmDispatchModal.mode === 'manual' ? (
+                  <p>
+                    Are you sure you want to manually dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> (skip FTP upload and download ZIP)?
                   </p>
                 ) : (
                   <p>
@@ -3571,13 +3638,17 @@ export function BodInternalPage() {
                       if (confirmDispatchModal.type === 'single' && confirmDispatchModal.jobId) {
                         executeSingleDispatch(confirmDispatchModal.jobId)
                       } else if (confirmDispatchModal.type === 'bulk' && confirmDispatchModal.jobIds) {
-                        executeBulkDispatch(confirmDispatchModal.jobIds)
+                        if (confirmDispatchModal.mode === 'manual') {
+                          executeBulkManualDispatch(confirmDispatchModal.jobIds)
+                        } else {
+                          executeBulkDispatch(confirmDispatchModal.jobIds)
+                        }
                       }
                     }}
                     className="px-4 py-1.5 bg-emerald-600 text-white font-bold rounded-lg hover:bg-emerald-700 transition-colors flex items-center gap-1.5 text-xs shadow-xs"
                   >
-                    <Send size={13} />
-                    Yes, Dispatch to FTP
+                    {confirmDispatchModal.mode === 'manual' ? <Download size={13} /> : <Send size={13} />}
+                    {confirmDispatchModal.mode === 'manual' ? 'Yes, Manual Dispatch' : 'Yes, Dispatch to FTP'}
                   </button>
                 </div>
               </div>
