@@ -24,7 +24,7 @@ def get_local_iso() -> str:
 
 
 from app.database import get_db, SessionLocal
-from app.domains.books_on_demand.models import BodJob
+from app.domains.books_on_demand.models import BodJob, BodCsvEntry
 from app.domains.books_on_demand.services.ftp_service import BodFtpService
 from app.domains.books_on_demand.utils import (
     calculate_bod_due_date,
@@ -437,6 +437,12 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
     history_csv_path = os.path.join(bod_proj_dir, "history.csv") if bod_proj_dir else None
     has_history_csv = bool(history_csv_path and os.path.exists(history_csv_path))
 
+    csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.matched_job_id == job.id).first()
+    if not csv_entry and job.isbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.isbn == job.isbn).first()
+    if not csv_entry and job.eisbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.eisbn == job.eisbn).first()
+
     return {
         "id": job.id,
         "project_name": job.project_name,
@@ -468,6 +474,8 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "due_date_history": job.due_date_history,
         "client_name": "BOD",
         "pdf_downloaded": pdf_downloaded,
+        "csv_extra_data": csv_entry.extra_data if csv_entry else None,
+        "source_csv_filename": csv_entry.source_csv_filename if csv_entry else None,
         "pdf_downloaded_at": prod_info.get("pdf_downloaded_at"),
         "ace_report_filepath": job.ace_report_filepath,
         "ace_report_filename": os.path.basename(job.ace_report_filepath) if job.ace_report_filepath else None,
@@ -495,6 +503,327 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "has_history_csv": has_history_csv,
         "history_csv_filename": "history.csv" if has_history_csv else None
     }
+
+def _sync_ignored_issues_to_bod(
+    job: BodJob,
+    settings,
+    ev_project_id: Optional[str] = None,
+    stage_name: Optional[str] = None,
+) -> Optional[str]:
+    """Copies ignored_issues.json from epub_validator into the BOD job folder, named by stage if provided."""
+    try:
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+    except Exception:
+        return None
+
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    if not job.project_name:
+        return None
+    bod_dir = os.path.join(upload_dir, "bod", "BOD", job.project_name)
+    os.makedirs(bod_dir, exist_ok=True)
+
+    if stage_name == "Production":
+        dest_filename = "ignored_issues_production.json"
+    elif stage_name == "QC":
+        dest_filename = "ignored_issues_QC.json"
+    else:
+        dest_filename = "ignored_issues.json"
+    dest_path = os.path.join(bod_dir, dest_filename)
+
+    candidates = []
+    for c in (ev_project_id, _resolve_job_isbn(job), job.isbn, job.project_name):
+        if c and c not in candidates:
+            candidates.append(c)
+
+    for cand in candidates:
+        src_path = os.path.join(EV_UPLOAD_DIR, cand, "ignored_issues.json")
+        if os.path.isfile(src_path):
+            shutil.copy2(src_path, dest_path)
+            return dest_path
+    return dest_path if os.path.isfile(dest_path) else None
+
+
+@router.get("/ignored-issues-report")
+def get_ignored_issues_report(
+    format: str = "json",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Consolidated report of all ignored epub_validator issues for dispatched BOD jobs (optionally filtered by dispatch date)."""
+    import json
+    from app.domains.books_on_demand.config import BOD_TIMEZONE
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    try:
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+    except Exception:
+        EV_UPLOAD_DIR = None
+
+    query = db.query(BodJob).filter(BodJob.is_deleted == False)
+    if start_date or end_date:
+        query = query.filter(BodJob.dispatched_at.isnot(None))
+    jobs = query.order_by(BodJob.dispatched_at.desc(), BodJob.id.desc()).all()
+
+    items = []
+    for job in jobs:
+        if start_date or end_date:
+            if not job.dispatched_at:
+                continue
+            disp_dt = job.dispatched_at
+            if disp_dt.tzinfo is None:
+                disp_dt = disp_dt.replace(tzinfo=timezone.utc)
+            disp_ymd = disp_dt.astimezone(BOD_TIMEZONE).strftime("%Y-%m-%d")
+            if start_date and disp_ymd < start_date:
+                continue
+            if end_date and disp_ymd > end_date:
+                continue
+
+        stage_sources: list[tuple[str, list]] = []
+        bod_candidates = []
+        for c in (job.project_name, _resolve_job_isbn(job), job.isbn):
+            if c and c not in bod_candidates:
+                bod_candidates.append(c)
+        for cand_dir in bod_candidates:
+            bod_dir = os.path.join(upload_dir, "bod", "BOD", cand_dir)
+            for fname, stg in (
+                ("ignored_issues_QC.json", "QC"),
+                ("ignored_issues_production.json", "Production"),
+                ("ignored_issues.json", ""),
+            ):
+                fpath = os.path.join(bod_dir, fname)
+                if os.path.isfile(fpath):
+                    try:
+                        with open(fpath, "r", encoding="utf-8") as f:
+                            loaded = json.load(f)
+                        if isinstance(loaded, list):
+                            stage_sources.append((stg, loaded))
+                    except Exception:
+                        pass
+            if stage_sources:
+                break
+
+        if not stage_sources and EV_UPLOAD_DIR:
+            for cand in (_resolve_job_isbn(job), job.isbn, job.project_name):
+                if not cand:
+                    continue
+                ev_path = os.path.join(EV_UPLOAD_DIR, cand, "ignored_issues.json")
+                if os.path.isfile(ev_path):
+                    try:
+                        with open(ev_path, "r", encoding="utf-8") as f:
+                            loaded = json.load(f)
+                        if isinstance(loaded, list):
+                            stage_sources.append(("", loaded))
+                        break
+                    except Exception:
+                        pass
+
+        for stg, data in stage_sources:
+            for entry in data:
+                if not isinstance(entry, dict):
+                    continue
+                items.append({
+                    "job_id": job.id,
+                    "isbn": job.isbn or _resolve_job_isbn(job),
+                    "title": job.title or job.project_name,
+                    "project_name": job.project_name,
+                    "stage": stg,
+                    "status": job.status or "Active",
+                    "rule_id": entry.get("rule_id"),
+                    "file_name": entry.get("file_name"),
+                    "line_number": entry.get("line_number"),
+                    "snippet": entry.get("snippet"),
+                    "reason": entry.get("reason"),
+                })
+
+    if format.lower() in ("xlsx", "excel"):
+        import io
+        from fastapi.responses import Response
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Ignore Analysis"
+        headers = ["ISBN", "Title", "Project Name", "Stage", "Status", "Rule ID", "File Name", "Line Number", "Snippet", "Reason"]
+        ws.append(headers)
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
+        for item in items:
+            ws.append([
+                item.get("isbn"),
+                item.get("title"),
+                item.get("project_name"),
+                item.get("stage"),
+                item.get("status"),
+                item.get("rule_id"),
+                item.get("file_name"),
+                item.get("line_number"),
+                item.get("snippet"),
+                item.get("reason"),
+            ])
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="bod_ignored_issues_report.xlsx"'},
+        )
+
+    if format.lower() == "csv":
+        import csv
+        import io
+        from fastapi.responses import Response
+        output = io.StringIO()
+        fieldnames = ["job_id", "isbn", "title", "project_name", "stage", "status", "rule_id", "file_name", "line_number", "snippet", "reason"]
+        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(items)
+        return Response(
+            content=output.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="bod_ignored_issues_report.csv"'},
+        )
+
+    return {"total": len(items), "items": items}
+
+
+@router.get("/jobs/{job_id}/ignored-issues")
+def get_job_ignored_issues(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Returns ignored epub_validator issues for a single BOD job."""
+    import json
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    try:
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+    except Exception:
+        EV_UPLOAD_DIR = None
+
+    stage_sources: list[tuple[str, list]] = []
+    bod_candidates = []
+    for c in (job.project_name, _resolve_job_isbn(job), job.isbn):
+        if c and c not in bod_candidates:
+            bod_candidates.append(c)
+    for cand_dir in bod_candidates:
+        bod_dir = os.path.join(upload_dir, "bod", "BOD", cand_dir)
+        for fname, stg in (
+            ("ignored_issues_QC.json", "QC"),
+            ("ignored_issues_production.json", "Production"),
+            ("ignored_issues.json", ""),
+        ):
+            fpath = os.path.join(bod_dir, fname)
+            if os.path.isfile(fpath):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, list):
+                        stage_sources.append((stg, loaded))
+                except Exception:
+                    pass
+        if stage_sources:
+            break
+
+    if not stage_sources and EV_UPLOAD_DIR:
+        for cand in (_resolve_job_isbn(job), job.isbn, job.project_name):
+            if not cand:
+                continue
+            ev_path = os.path.join(EV_UPLOAD_DIR, cand, "ignored_issues.json")
+            if os.path.isfile(ev_path):
+                try:
+                    with open(ev_path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, list):
+                        stage_sources.append(("", loaded))
+                    break
+                except Exception:
+                    pass
+
+    items = []
+    for stg, data in stage_sources:
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            items.append({
+                "stage": stg,
+                "rule_id": entry.get("rule_id"),
+                "file_name": entry.get("file_name"),
+                "line_number": entry.get("line_number"),
+                "snippet": entry.get("snippet"),
+                "reason": entry.get("reason"),
+            })
+    return {"total": len(items), "items": items}
+
+
+@router.post("/sync-ignored-issues")
+def sync_all_ignored_issues_to_bod(
+    db: Session = Depends(get_db),
+):
+    """One-time / on-demand sync: copies existing ignored_issues.json from epub_validator into each BOD job folder."""
+    settings = get_settings()
+    jobs = db.query(BodJob).filter(BodJob.is_deleted == False).all()
+    synced = 0
+    for job in jobs:
+        dest = _sync_ignored_issues_to_bod(job, settings)
+        if dest:
+            synced += 1
+    return {"message": f"Synced ignored_issues.json for {synced} job(s)", "synced_count": synced}
+
+
+@router.get("/jobs/{job_id}/download-source-csv")
+def download_source_csv(job_id: int, db: Session = Depends(get_db)):
+    """Download the source CSV file (or fallback CSV built from extra_data) for a BOD job."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.matched_job_id == job.id).first()
+    if not csv_entry and job.isbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.isbn == job.isbn).first()
+    if not csv_entry and job.eisbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.eisbn == job.eisbn).first()
+
+    if not csv_entry:
+        raise HTTPException(status_code=404, detail="No CSV entry found for this job")
+
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    src_name = csv_entry.source_csv_filename or f"{job.isbn or job.project_name or f'job_{job.id}'}.csv"
+
+    candidate_paths = [
+        os.path.join(upload_dir, "bod", src_name),
+        os.path.join(upload_dir, "bod", "BOD", src_name),
+        os.path.join(upload_dir, "bod", "BOD", job.project_name or "", src_name),
+    ]
+    for path in candidate_paths:
+        if path and os.path.isfile(path):
+            return FileResponse(path=path, filename=os.path.basename(path), media_type="text/csv")
+
+    if isinstance(csv_entry.extra_data, dict) and csv_entry.extra_data:
+        import csv
+        import io
+        from fastapi.responses import Response
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=list(csv_entry.extra_data.keys()))
+        writer.writeheader()
+        writer.writerow(csv_entry.extra_data)
+        return Response(
+            content=output.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{os.path.basename(src_name)}"'},
+        )
+
+    raise HTTPException(status_code=404, detail="Source CSV file not found")
+
 
 @router.get("/jobs/{job_id}/download-pdf")
 def download_pdf(job_id: int, db: Session = Depends(get_db)):
@@ -702,7 +1031,7 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     version_val = _resolve_job_epub_version(job)
 
     if isbn_val:
-        zip_filename = f"{isbn_val}_{version_val}_ePub_all.zip"
+        zip_filename = f"{isbn_val}.zip"
     elif job.pdf_filename:
         zip_filename = job.pdf_filename.replace('.pdf', '.zip')
     else:
@@ -3772,6 +4101,8 @@ def sync_qc_reports_and_complete(
             status_code=400,
             detail=f"Cannot sync reports from EPUB Validator when job is in '{job.current_stage_name}'.",
         )
+
+    _sync_ignored_issues_to_bod(job, get_settings(), stage_name=job.current_stage_name)
 
     folder_name = job.project_name or (job.pdf_filename.rsplit('.', 1)[0] if job.pdf_filename else f"bod_job_{job.id}")
     folder_name = re.sub(r'[^a-zA-Z0-9_\-]', '_', folder_name)

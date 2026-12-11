@@ -4,6 +4,7 @@ import { Plus, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, XCi
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useRBAC } from '@/hooks/useRBAC'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useUsersStore } from '@/stores/usersStore'
 import { usersApi } from '@/api/users'
 import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
@@ -20,6 +21,7 @@ import {
 
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
+  useUsersStore(s => s.usersByUsername) // re-render once names load ("Uploaded By")
   const navigate = useNavigate()
   const { isAdmin, isManager, hasRole } = useRBAC()
   // What this user may do on the BOD page; the server decides (roles are set in config.py)
@@ -141,6 +143,46 @@ export function BodInternalPage() {
   const [manualCcEmails, setManualCcEmails] = useState('')
   const [manualCustomerContact, setManualCustomerContact] = useState('Customer')
   const [manualDeliveryPath, setManualDeliveryPath] = useState('')
+
+  // Admin-only Ignore Analysis modal states
+  const [showIgnoreAnalysisModal, setShowIgnoreAnalysisModal] = useState(false)
+  const [ignoreStartDate, setIgnoreStartDate] = useState('')
+  const [ignoreEndDate, setIgnoreEndDate] = useState('')
+  const [ignoreReportItems, setIgnoreReportItems] = useState<any[]>([])
+  const [loadingIgnoreReport, setLoadingIgnoreReport] = useState(false)
+
+  const fetchIgnoreAnalysisReport = async (start = ignoreStartDate, end = ignoreEndDate) => {
+    setLoadingIgnoreReport(true)
+    try {
+      const { data } = await api.get('/bod/ignored-issues-report', {
+        params: { start_date: start || undefined, end_date: end || undefined }
+      })
+      setIgnoreReportItems(data?.items || [])
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to load ignore analysis report'))
+    } finally {
+      setLoadingIgnoreReport(false)
+    }
+  }
+
+  const downloadIgnoreAnalysisCsv = async (start = ignoreStartDate, end = ignoreEndDate) => {
+    try {
+      const response = await api.get('/bod/ignored-issues-report', {
+        params: { format: 'csv', start_date: start || undefined, end_date: end || undefined },
+        responseType: 'blob'
+      })
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', `bod_ignored_issues_${start || 'all'}_to_${end || 'all'}.csv`)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to download ignore analysis CSV'))
+    }
+  }
 
   // Edit Due Date Modal states
   const [showEditDueDateModal, setShowEditDueDateModal] = useState<any>(null)
@@ -1520,6 +1562,7 @@ export function BodInternalPage() {
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-4">
+
           {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
             <button
               onClick={() => navigate('/bod/report')}
@@ -1557,6 +1600,16 @@ export function BodInternalPage() {
               <List size={15} />
             </button>
           </div>
+
+          {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
+            <Button
+              variant="outline"
+              onClick={() => navigate('/bod/ignore-analysis-report')}
+              leftIcon={<AlertCircle size={15} />}
+            >
+              Ignored Errors Report
+            </Button>
+          )}
 
           {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
             <Button onClick={() => setShowAddJobModal(true)} leftIcon={<Plus size={15} />}>
@@ -4403,7 +4456,7 @@ export function BodInternalPage() {
                         </p>
                       )}
                       <p className="text-[10px] text-muted m-0 pt-1">
-                        Stage: <span className="font-semibold text-text">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text">{fItem.user || 'Unknown'}</span>
+                        Stage: <span className="font-semibold text-text">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text">{fItem.user ? useUsersStore.getState().firstNameOf(fItem.user) : 'Unknown'}</span>
                       </p>
                     </div>
                   ))}
@@ -4740,6 +4793,107 @@ export function BodInternalPage() {
                     </div>
                   )}
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {showIgnoreAnalysisModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-5xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-text m-0">Ignore Analysis — Consolidated Report</h3>
+                <p className="text-xs text-muted m-0 mt-0.5">Ignored epub_validator messages for dispatched jobs by dispatch date</p>
+              </div>
+              <button
+                onClick={() => setShowIgnoreAnalysisModal(false)}
+                className="text-muted hover:text-text p-1 rounded"
+              >
+                <XCircle size={18} />
+              </button>
+            </div>
+            <div className="px-5 py-3 border-b border-border bg-background/50 flex flex-wrap items-end gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-muted mb-1">Dispatch Start Date</label>
+                <input
+                  type="date"
+                  value={ignoreStartDate}
+                  onChange={(e) => setIgnoreStartDate(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-muted mb-1">Dispatch End Date</label>
+                <input
+                  type="date"
+                  value={ignoreEndDate}
+                  onChange={(e) => setIgnoreEndDate(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text"
+                />
+              </div>
+              <Button
+                size="sm"
+                onClick={() => fetchIgnoreAnalysisReport(ignoreStartDate, ignoreEndDate)}
+                disabled={loadingIgnoreReport}
+              >
+                {loadingIgnoreReport ? 'Loading...' : 'Load Report'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setIgnoreStartDate('')
+                  setIgnoreEndDate('')
+                  fetchIgnoreAnalysisReport('', '')
+                }}
+                disabled={loadingIgnoreReport}
+              >
+                Show All
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => downloadIgnoreAnalysisCsv(ignoreStartDate, ignoreEndDate)}
+                leftIcon={<Download size={13} />}
+              >
+                Download CSV
+              </Button>
+            </div>
+            <div className="p-4 overflow-auto flex-1">
+              {loadingIgnoreReport ? (
+                <div className="text-xs text-muted py-8 text-center">Loading ignored issues...</div>
+              ) : ignoreReportItems.length === 0 ? (
+                <div className="text-xs text-muted py-8 text-center">No ignored issues found for the selected dispatch date range.</div>
+              ) : (
+                <table className="w-full text-xs border-collapse border border-border">
+                  <thead>
+                    <tr className="bg-muted/30">
+                      <th className="px-2.5 py-2 text-left border border-border">ISBN</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Title</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Stage</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Rule ID</th>
+                      <th className="px-2.5 py-2 text-left border border-border">File</th>
+                      <th className="px-2.5 py-2 text-center border border-border">Line</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Snippet</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ignoreReportItems.map((item, idx) => (
+                      <tr key={idx} className="border-b border-border/60">
+                        <td className="px-2.5 py-1.5 border border-border whitespace-nowrap">{item.isbn || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[180px] truncate" title={item.title || ''}>{item.title || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border whitespace-nowrap">{item.stage || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border font-mono whitespace-nowrap">{item.rule_id || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[160px] truncate" title={item.file_name || ''}>{item.file_name || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border text-center">{item.line_number ?? '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[160px] truncate font-mono" title={item.snippet || ''}>{item.snippet || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border">{item.reason || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
             </div>
           </div>

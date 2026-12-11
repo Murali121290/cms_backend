@@ -78,6 +78,39 @@ def test_extra_parts_go_to_back_matter_not_chapter_01():
     assert _resolve_chapter_number({"type": "Manuscript", "part": "Appendix", "letter": "b"})[0] == "AppB"
 
 
+def test_ma_triggered_mail_shows_first_name_not_login(client, db_session, monkeypatch):
+    from app.domains.notifications import email_service
+    from app.domains.workflow.api_v1 import send_ma_triggered_email
+
+    users, lww_client = _setup_world(db_session)
+    monkeypatch.setattr(email_service, "send_email", lambda **kw: None)
+    _login_as(client, users["pm_u"])
+    proj_id = _bootstrap(client, lww_client)
+
+    res = send_ma_triggered_email(proj_id, triggered_by="pm_u", dry_run=True, db=db_session)
+    assert res is not None
+    assert "Triggered by (PM): Pm_U" in res["body_text"]
+    assert "Triggered by (PM): pm_u" not in res["body_text"]
+
+
+def test_ma_completed_mail_shows_first_name_not_login(client, db_session, monkeypatch):
+    from app.domains.notifications import email_service
+    from app.domains.projects.models import Project
+    from app.domains.workflow.api_v1 import send_ma_completed_email
+
+    users, lww_client = _setup_world(db_session)
+    _login_as(client, users["pm_u"])
+    monkeypatch.setattr(email_service, "send_email", lambda **kw: None)
+    proj_id = _bootstrap(client, lww_client)
+
+    sent = []
+    monkeypatch.setattr(email_service, "send_email", lambda **kw: sent.append(kw))
+    send_ma_completed_email(db_session, db_session.get(Project, proj_id), actor="ashok")
+    assert sent, "MA completed mail was not built"
+    assert "Completed by: Ashok" in sent[0]["text_body"]
+    assert "Completed by: ashok" not in sent[0]["text_body"]
+
+
 def _row(r, **kw):
     out = {k: r.get(k) or "" for k in ("type", "part", "nn", "letter", "fig", "article_author", "article_type", "doi")}
     out.update(file_id=r["file_id"], new_name="", not_needed=False)

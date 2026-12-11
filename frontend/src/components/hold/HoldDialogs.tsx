@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/Button'
 import { chaptersApi, type HoldInfo } from '@/api/chapters'
 import { toast } from '@/store/useToastStore'
 import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
+import { useFirstName } from '@/stores/usersStore'
 
 export function apiError(err: unknown, fallback: string): string {
   const d = (err as { response?: { data?: { detail?: unknown; message?: unknown } } })?.response?.data
@@ -29,10 +30,11 @@ export const fmtDay = (iso: string | null | undefined) =>
 
 /** Slate "On hold · since 10 Dec · reason" chip. */
 export function HoldChip({ hold, compact }: { hold: HoldInfo; compact?: boolean }) {
+  const firstName = useFirstName()
   return (
     <span
       className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full border border-slate-300 bg-slate-100 text-slate-700 max-w-full"
-      title={`On hold since ${fmtDay(hold.held_at)}${hold.held_by ? ` by ${hold.held_by}` : ''}: ${hold.reason}`}
+      title={`On hold since ${fmtDay(hold.held_at)}${hold.held_by ? ` by ${firstName(hold.held_by)}` : ''}: ${hold.reason}`}
       data-testid="hold-chip"
     >
       <PauseCircle size={11} className="shrink-0" />

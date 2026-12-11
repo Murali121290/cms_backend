@@ -3,11 +3,12 @@ import { Plus, X } from 'lucide-react'
 import { inputsApi } from '@/api/inputs'
 import { chaptersApi } from '@/api/chapters'
 import { batchLabel } from '@/utils/batchLabel'
+import { ART_PART_OPTIONS, artLabel, artPartInput, cleanArtNo } from '@/utils/artLabels'
 import { toast } from '@/store/useToastStore'
 
 export type PathTrack = 'manuscript' | 'art' | 'design'
 
-interface ArtRow { no: string; art: string; path: string }
+interface ArtRow { part: string; no: string; art: string; path: string }
 
 interface Props {
   projectId: number
@@ -31,7 +32,9 @@ function apiError(err: unknown, fallback: string): string {
 }
 
 const nextNo = (rows: ArtRow[]) => {
-  const last = Number(rows[rows.length - 1]?.no || 0)
+  const prev = rows[rows.length - 1]
+  if (prev && prev.part !== 'CH') return ''
+  const last = Number(prev?.no || 0)
   return Number.isFinite(last) ? String(last + 1).padStart(2, '0') : ''
 }
 
@@ -42,7 +45,7 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
   const [note, setNote] = useState('')
   const [due, setDue] = useState(defaultDue || '')
   const [title, setTitle] = useState('')
-  const [rows, setRows] = useState<ArtRow[]>([{ no: '', art: '', path: '' }])
+  const [rows, setRows] = useState<ArtRow[]>([{ part: 'CH', no: '', art: '', path: '' }])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -50,7 +53,7 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
   const artMissing = rows.filter(r => !r.path.trim()).length
   const artTotal = rows.reduce((a, r) => a + (Number(r.art) || 0), 0)
   const ready = track === 'art'
-    ? rows.length > 0 && rows.every(r => /^\d+$/.test(r.no.trim()) && Number(r.no) > 0 && r.path.trim() && r.art.trim() !== '' && Number(r.art) >= 0)
+    ? rows.length > 0 && rows.every(r => artLabel(r.part, r.no) && r.path.trim() && r.art.trim() !== '' && Number(r.art) >= 0)
     : path.trim().length > 0
   const batchName = batchLabel(nextBatchNo ?? 2)
 
@@ -65,7 +68,7 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
       } else {
         const res = await chaptersApi.createFromPath(projectId, track === 'art'
           ? { track, workflow_name: workflowName, note: note.trim() || undefined,
-              rows: rows.map(r => ({ no: r.no.trim(), art: Number(r.art) || 0, path: r.path.trim() })) }
+              rows: rows.map(r => ({ part: r.part, no: r.no.trim(), art: Number(r.art) || 0, path: r.path.trim() })) }
           : { track, workflow_name: workflowName, title: title.trim() || undefined, path: path.trim(), note: note.trim() || undefined })
         toast.success(track === 'art' ? `${res.created.length} Art chapter(s) added — plan them now` : 'Design item added — plan it now')
         onDone({ track, redirect: res.redirect })
@@ -91,13 +94,23 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
 
       {track === 'art' ? (
         <div>
-          <label className="block text-xs font-medium text-muted mb-1">Art chapters — chapter · art count · path</label>
+          <label className="block text-xs font-medium text-muted mb-1">Art chapters — part · no / letter · art count · path (Book 00 - Art, FM - Art, Ch 04 - Art, App A - Art, BM - Art)</label>
           <table className="w-full text-xs">
-            <thead><tr className="text-muted text-left"><th className="py-1 w-20">Chapter</th><th className="py-1 w-24">Art count</th><th className="py-1">Path to this chapter's art</th><th /></tr></thead>
+            <thead><tr className="text-muted text-left"><th className="py-1 w-36">Part</th><th className="py-1 w-20">No / Letter</th><th className="py-1 w-24">Art count</th><th className="py-1">Path to this chapter's art</th><th /></tr></thead>
             <tbody>
               {rows.map((r, i) => (
                 <tr key={i}>
-                  <td className="pr-1 py-0.5"><input className={INPUT} value={r.no} placeholder="04" aria-label={`Art chapter ${i + 1}`} onChange={e => patch(i, { no: e.target.value })} /></td>
+                  <td className="pr-1 py-0.5">
+                    <select className={INPUT} value={r.part} aria-label={`Art part ${i + 1}`} onChange={e => patch(i, { part: e.target.value, no: '' })}>
+                      {ART_PART_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  </td>
+                  <td className="pr-1 py-0.5 whitespace-nowrap">
+                    {artPartInput(r.part)
+                      ? <input className={INPUT} value={r.no} placeholder={artPartInput(r.part) === 'letter' ? 'A' : '04'} aria-label={`Art chapter ${i + 1}`} onChange={e => patch(i, { no: cleanArtNo(r.part, e.target.value) })} />
+                      : <span className="text-muted">—</span>}
+                    <span className="block text-[10px] text-muted">{artLabel(r.part, r.no)}</span>
+                  </td>
                   <td className="pr-1 py-0.5"><input className={INPUT} type="number" min={0} value={r.art} placeholder="12" aria-label={`Art count ${i + 1}`} onChange={e => patch(i, { art: e.target.value })} /></td>
                   <td className="pr-1 py-0.5"><input className={`${INPUT} font-mono`} value={r.path} placeholder="\\server\share\Art\CH04" aria-label={`Art path ${i + 1}`} onChange={e => patch(i, { path: e.target.value })} /></td>
                   <td>{rows.length > 1 && <button type="button" aria-label={`Remove row ${i + 1}`} className="p-1 text-muted hover:text-danger" onClick={() => setRows(rs => rs.filter((_, j) => j !== i))}><X size={13} /></button>}</td>
@@ -106,7 +119,7 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
             </tbody>
           </table>
           <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px]">
-            <button type="button" className="inline-flex items-center gap-1 text-primary hover:underline" onClick={() => setRows(rs => [...rs, { no: nextNo(rs), art: '', path: rs[rs.length - 1]?.path || '' }])}><Plus size={11} /> Row</button>
+            <button type="button" className="inline-flex items-center gap-1 text-primary hover:underline" onClick={() => setRows(rs => [...rs, { part: 'CH', no: nextNo(rs), art: '', path: rs[rs.length - 1]?.path || '' }])}><Plus size={11} /> Row</button>
             <button type="button" className="text-primary hover:underline" onClick={() => setRows(rs => rs.map(r => ({ ...r, path: r.path || rs[0]?.path || '' })))}>Fill path down</button>
             <span className="text-muted">{rows.length} chapter{rows.length === 1 ? '' : 's'} · {artTotal} art{artMissing ? <b className="text-danger"> · {artMissing} without a path</b> : null}</span>
           </div>

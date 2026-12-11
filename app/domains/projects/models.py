@@ -24,6 +24,7 @@ class Project(Base):
     sales_person     = Column(String(255), nullable=True)
     priority         = Column(String(50),  nullable=True)
     project_title    = Column(Text,        nullable=True)
+    author_name      = Column(String(500), nullable=True)   # also mirrored in file_details["author_name"]
     edition          = Column(String(50),  nullable=True)
     color            = Column(String(100), nullable=True)
     trim_size        = Column(String(50),  nullable=True)

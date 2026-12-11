@@ -21,9 +21,10 @@ import { stageDetailsApi, type StageHistoryEntry, type PlanningEmailPreview } fr
 import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSessionStore } from '@/stores/sessionStore'
-import { useUsersStore } from '@/stores/usersStore'
+import { useFirstName, useUsersStore } from '@/stores/usersStore'
 import { formatDateTime } from '@/utils/dateUtils'
 import { projectIntake } from '@/utils/intake'
+import { ART_PART_OPTIONS, artLabel, artPartInput, cleanArtNo, compareArtRows, parseArtLabel } from '@/utils/artLabels'
 import { ART_PLANNED_KEY, WEEK_DAYS, dailyPageNorm, effectiveRule, levelIndex, stageDays, tatSummary, weekCount, weekTolerance, type TatChapter, type TatKind, type TatRule } from '@/utils/tat'
 
 function getUserFullName(u?: { first_name?: string | null; last_name?: string | null; username?: string } | null): string | null {
@@ -45,6 +46,15 @@ function getUserFullName(u?: { first_name?: string | null; last_name?: string | 
 // (see create_project_with_initial_files), not real manuscript chapters — they shouldn't
 // take up rows in the per-chapter planning/scheduling grid.
 const VIRTUAL_CHAPTER_NAMES = new Set(['Design', 'CE support'])
+
+/** One Art row in Step A. src: 'saved' = art chapter already exists, 'ma' = from the MA art plan, '' = added here. */
+interface StepAArtRow {
+  part: string
+  no: string
+  art: string
+  path: string
+  src: 'saved' | 'ma' | ''
+}
 
 function isInputsChapterName(name: string | null | undefined): boolean {
   const low = (name || '').trim().toLowerCase()
@@ -794,7 +804,11 @@ export function ProjectPlanningPage() {
   const [stepAExpanded, setStepAExpanded] = useState(true)
   const [applyingWorkflows, setApplyingWorkflows] = useState(false)
   // Art track rows the PM plans (chapter no + art count → "Ch NN - Art", days from the art count) and the Design title
-  const [stepAArtRows, setStepAArtRows] = useState<{ no: string; art: string }[]>([])
+  // part: CH | Book | FM | BM | App | PT (utils/artLabels); src: 'saved' = an art chapter already planned,
+  // 'ma' = filled from the MA team's art plan, '' = added here.
+  const [stepAArtRows, setStepAArtRows] = useState<StepAArtRow[]>([])
+  const [maArtPlanBy, setMaArtPlanBy] = useState<{ by: string | null; at: string | null } | null>(null)
+  const firstNameOf = useFirstName()
   const [stepADesignTitle, setStepADesignTitle] = useState('')
 
   const loadPlanningData = useCallback(async (opts?: { silent?: boolean }) => {
@@ -845,17 +859,41 @@ export function ProjectPlanningPage() {
         setStepADesignWf(tw.design || '')
         setStepAMsEnabled(Boolean(tw.manuscript || hasMsChs || (!tw.design && !tw.art)))
         setStepAMsWf(tw.manuscript || proj.workflow_name || '')
-        setStepAArtEnabled(Boolean(tw.art || hasArtChs))
+        const maPlan = maFirstMeta?.art_plan && typeof maFirstMeta.art_plan === 'object' ? maFirstMeta.art_plan : null
+        const maPlanRows: any[] = Array.isArray(maPlan?.rows) ? maPlan.rows : []
+        setStepAArtEnabled(Boolean(tw.art || hasArtChs || maPlanRows.length > 0))
         setStepAArtWf(tw.art || '')
-        setStepAArtRows(
-          chsRaw
-            .filter(c => /^ch\s+\d+\s+-\s+art$/i.test(c.chapters.trim()))
-            .map(c => {
-              const planned = c.tat_counts?.counts?.[ART_PLANNED_KEY]
-              return { no: (c.chapters.match(/\d+/)?.[0] || '').padStart(2, '0'), art: planned != null ? String(planned) : '' }
-            })
-            .sort((a, b) => Number(a.no) - Number(b.no)),
-        )
+        setMaArtPlanBy(maPlanRows.length ? { by: maPlan?.saved_by || null, at: maPlan?.saved_at || null } : null)
+        // Art chapters already planned keep their values; the MA art plan fills blanks and adds missing rows.
+        const merged = new Map<string, StepAArtRow>()
+        for (const c of chsRaw) {
+          const parsed = parseArtLabel(c.chapters)
+          if (!parsed) continue
+          const planned = c.tat_counts?.counts?.[ART_PLANNED_KEY]
+          merged.set(artLabel(parsed.part, parsed.no), {
+            part: parsed.part,
+            no: parsed.no,
+            art: planned != null ? String(planned) : '',
+            path: c.input_path || '',
+            src: 'saved',
+          })
+        }
+        for (const r of maPlanRows) {
+          const part = String(r?.part || 'CH')
+          const no = String(r?.no ?? '')
+          const label = artLabel(part, no)
+          if (!label) continue
+          const art = r?.art != null ? String(r.art) : ''
+          const path = String(r?.path || '')
+          const have = merged.get(label)
+          if (have) {
+            merged.set(label, { ...have, art: have.art || art, path: have.path || path })
+          } else {
+            const p = parseArtLabel(label)
+            merged.set(label, { part: p?.part || part, no: p?.no ?? no, art, path, src: 'ma' })
+          }
+        }
+        setStepAArtRows(Array.from(merged.values()).sort(compareArtRows))
         setStepADesignTitle(chsRaw.find(c => c.chapters === 'Design')?.chapter_title || '')
 
         const ensureMaSkipped = (arr?: string[]) => Array.from(new Set([...(arr || []), 'Manuscript Analysis']))
@@ -1376,6 +1414,33 @@ export function ProjectPlanningPage() {
     () => alreadyApproved ? chapters.filter(ch => !plannedChapterNumbers.has(ch.chapters)) : [],
     [alreadyApproved, chapters, plannedChapterNumbers]
   )
+
+  // "Batch 3 ready to plan · Manuscript: 61, 62 · Art: Ch 61 - Art (18 art)" — which MA batch made these chapters.
+  const newBatchSummary = useMemo(() => {
+    const fd = (project?.file_details as Record<string, any> | null) || {}
+    const batches = fd?.ma_first?.batches && typeof fd.ma_first.batches === 'object' ? fd.ma_first.batches : {}
+    const names = new Set(unplannedChapters.map(c => c.chapters))
+    const nos = Object.entries(batches as Record<string, any>)
+      .filter(([, b]) => Array.isArray(b?.created_chapters) && b.created_chapters.some((x: string) => names.has(String(x))))
+      .map(([k]) => Number(k))
+      .filter(n => Number.isFinite(n))
+      .sort((a, b) => a - b)
+    const title = nos.length ? `${nos.map(n => batchLabel(n)).join(' + ')} ready to plan` : 'New batch'
+    const ms: string[] = []
+    const art: string[] = []
+    const other: string[] = []
+    for (const c of unplannedChapters) {
+      if (parseArtLabel(c.chapters) || /\bart\b/i.test(c.chapters)) {
+        const n = c.tat_counts?.counts?.[ART_PLANNED_KEY]
+        art.push(n != null ? `${c.chapters} (${n} art)` : c.chapters)
+      } else if (c.chapters === 'Design') {
+        other.push('Design')
+      } else {
+        ms.push(c.chapters)
+      }
+    }
+    return { title, ms, art, other }
+  }, [project?.file_details, unplannedChapters])
 
   const plannedChapters = useMemo(
     () => alreadyApproved ? chapters.filter(ch => plannedChapterNumbers.has(ch.chapters)) : chapters,
@@ -1950,8 +2015,8 @@ export function ProjectPlanningPage() {
     // Projects created without inputs plan Art from the PM's rows; others keep one art chapter per manuscript
     // chapter unless the PM entered rows.
     const artRows = stepAArtRows
-      .filter(r => r.no.trim())
-      .map(r => ({ no: r.no.trim(), art: r.art.trim() === '' ? null : Number(r.art) }))
+      .filter(r => artPartInput(r.part) === null || r.no.trim())
+      .map(r => ({ part: r.part, no: r.no.trim(), art: r.art.trim() === '' ? null : Number(r.art), path: r.path.trim() }))
     const sendArtRows = Boolean(tracks.art) && (Boolean(projectIntake(project.file_details)) || artRows.length > 0)
     if (sendArtRows && artRows.length === 0) {
       toast.error('Add at least one art chapter (chapter no + art count), or turn the Art track off.')
@@ -2311,33 +2376,70 @@ export function ProjectPlanningPage() {
                         {track === 'art' && (
                           <div className="pt-2 border-t border-border/60 space-y-1.5" data-testid="art-rows">
                             <div className="text-[11px] font-medium text-muted">
-                              Art chapters · chapter no + art count (days per stage come from the art count)
+                              Art chapters · chapter no + art count (days per stage come from the art count) · 00 = complete book
                             </div>
+                            {maArtPlanBy && (
+                              <div className="text-[11px] text-muted" data-testid="art-rows-from-ma">
+                                Rows filled from the MA art plan
+                                {maArtPlanBy.by ? ` (${firstNameOf(maArtPlanBy.by)}${maArtPlanBy.at ? `, ${maArtPlanBy.at.slice(0, 10)}` : ''})` : ''}
+                                {' — '}
+                                <span className="px-1.5 py-px rounded-full border text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200">from MA</span>
+                                {' / '}
+                                <span className="px-1.5 py-px rounded-full border text-[10px] bg-blue-50 text-blue-700 border-blue-200">saved</span>
+                                {' = art chapter already planned. You can change any value.'}
+                              </div>
+                            )}
                             <table className="text-xs">
                               <thead>
                                 <tr className="text-muted">
+                                  <th className="text-left font-medium pr-2">Part</th>
                                   <th className="text-left font-medium pr-2">Chapter</th>
                                   <th className="text-left font-medium pr-2">Art count</th>
+                                  <th className="text-left font-medium pr-2">Path to art files</th>
                                   {planStages.map(st => <th key={st.stage_name} className="text-left font-medium pr-2">{st.stage_name}</th>)}
                                   <th />
                                 </tr>
                               </thead>
                               <tbody>
                                 {stepAArtRows.map((r, i) => {
-                                  const nn = r.no.trim() ? r.no.trim().padStart(2, '0') : ''
+                                  const nn = r.part === 'CH' && r.no.trim() ? r.no.trim().padStart(2, '0') : ''
                                   const artN = r.art.trim() === '' ? null : Number(r.art)
+                                  const noKind = artPartInput(r.part)
+                                  const label = artLabel(r.part, r.no)
                                   return (
                                     <tr key={i}>
-                                      <td className="pr-2 py-0.5 whitespace-nowrap">
-                                        <input
-                                          aria-label="Art chapter no"
-                                          value={r.no}
+                                      <td className="pr-2 py-0.5">
+                                        <select
+                                          aria-label="Art part"
+                                          value={r.part}
                                           disabled={alreadyApproved}
-                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, no: e.target.value.replace(/\D/g, '') } : x))}
-                                          className="w-12 h-7 px-1.5 rounded border border-border bg-surface"
-                                        />
-                                        <span className="ml-1 text-muted">{nn ? `Ch ${nn} - Art` : ''}</span>
+                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, part: e.target.value, no: '' } : x))}
+                                          className="h-7 px-1 rounded border border-border bg-surface"
+                                        >
+                                          {ART_PART_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                                        </select>
+                                      </td>
+                                      <td className="pr-2 py-0.5 whitespace-nowrap">
+                                        {noKind ? (
+                                          <input
+                                            aria-label="Art chapter no"
+                                            value={r.no}
+                                            placeholder={noKind === 'letter' ? 'A' : '01'}
+                                            disabled={alreadyApproved}
+                                            onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, no: cleanArtNo(x.part, e.target.value) } : x))}
+                                            className="w-12 h-7 px-1.5 rounded border border-border bg-surface"
+                                          />
+                                        ) : (
+                                          <span className="inline-block w-12 text-muted">—</span>
+                                        )}
+                                        <span className="ml-1 text-muted">{label}</span>
                                         {nn && msNos.has(nn) && <span className="ml-1 text-emerald-600" title="Manuscript chapter exists">✓</span>}
+                                        {r.src === 'ma' && (
+                                          <span className="ml-1 px-1.5 py-px rounded-full border text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200" title="Filled from the MA art plan">from MA</span>
+                                        )}
+                                        {r.src === 'saved' && maArtPlanBy && (
+                                          <span className="ml-1 px-1.5 py-px rounded-full border text-[10px] bg-blue-50 text-blue-700 border-blue-200" title="Art chapter already planned — its values are kept">saved</span>
+                                        )}
                                       </td>
                                       <td className="pr-2 py-0.5">
                                         <input
@@ -2348,6 +2450,17 @@ export function ProjectPlanningPage() {
                                           disabled={alreadyApproved}
                                           onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, art: e.target.value } : x))}
                                           className="w-16 h-7 px-1.5 rounded border border-border bg-surface"
+                                        />
+                                      </td>
+                                      <td className="pr-2 py-0.5">
+                                        <input
+                                          aria-label="Path to art files"
+                                          value={r.path}
+                                          placeholder="\\server\share\…\Art"
+                                          title={r.path || 'Where the Art team gets this chapter\'s files (shown with Copy on the chapter)'}
+                                          disabled={alreadyApproved}
+                                          onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, path: e.target.value } : x))}
+                                          className="w-56 h-7 px-1.5 rounded border border-border bg-surface font-mono"
                                         />
                                       </td>
                                       {planStages.map(st => {
@@ -2377,13 +2490,35 @@ export function ProjectPlanningPage() {
                               </tbody>
                             </table>
                             {!alreadyApproved && (
-                              <button
-                                type="button"
-                                onClick={() => setStepAArtRows(prev => [...prev, { no: '', art: '' }])}
-                                className="text-xs font-medium text-primary hover:underline"
-                              >
-                                + Add art chapter
-                              </button>
+                              <div className="flex items-center gap-4">
+                                <button
+                                  type="button"
+                                  onClick={() => setStepAArtRows(prev => [...prev, { part: 'CH', no: '', art: '', path: '', src: '' }])}
+                                  className="text-xs font-medium text-primary hover:underline"
+                                >
+                                  + Add art chapter
+                                </button>
+                                {!stepAArtRows.some(r => artLabel(r.part, r.no) === 'Book 00 - Art') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setStepAArtRows(prev => [...prev, { part: 'Book', no: '', art: '', path: '', src: '' }])}
+                                    className="text-xs font-medium text-primary hover:underline"
+                                    title="One art chapter for the complete book: Book 00 - Art"
+                                  >
+                                    + Complete book art (Book 00)
+                                  </button>
+                                )}
+                                {(['FM', 'BM', 'App'] as const).map(p => (
+                                  <button
+                                    key={p}
+                                    type="button"
+                                    onClick={() => setStepAArtRows(prev => [...prev, { part: p, no: '', art: '', path: '', src: '' }])}
+                                    className="text-xs font-medium text-primary hover:underline"
+                                  >
+                                    + {p === 'App' ? 'Appendix' : p} art
+                                  </button>
+                                ))}
+                              </div>
                             )}
                           </div>
                         )}
@@ -2593,8 +2728,12 @@ export function ProjectPlanningPage() {
               <div className="sticky left-0 z-30 w-fit min-w-full px-4 pt-4 pb-2 flex items-center justify-between gap-3 bg-amber-50 border-b border-amber-200">
                 <p className="text-xs text-amber-800 flex items-center gap-1.5">
                   <Calendar size={13} />
-                  <span>
-                    <strong>New batch</strong> · {unplannedChapters.length} new chapter{unplannedChapters.length !== 1 ? 's' : ''} awaiting planning ({unplannedChapters.map(c => c.chapters).join(', ')}) — approve below to launch and send the Batch email draft.
+                  <span data-testid="new-batch-summary">
+                    <strong>{newBatchSummary.title}</strong> · {unplannedChapters.length} new chapter{unplannedChapters.length !== 1 ? 's' : ''} awaiting planning
+                    {newBatchSummary.ms.length > 0 && <> · 📄 Manuscript: {newBatchSummary.ms.join(', ')}</>}
+                    {newBatchSummary.art.length > 0 && <> · 🎨 Art: {newBatchSummary.art.join(', ')}</>}
+                    {newBatchSummary.other.length > 0 && <> · {newBatchSummary.other.join(', ')}</>}
+                    {' '}— approve below to launch and send the Batch email draft.
                   </span>
                 </p>
                 <Button

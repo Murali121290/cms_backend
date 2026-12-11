@@ -46,6 +46,22 @@ function chapterKey(component: string | null | undefined): string {
   return m ? m[1].padStart(2, '0') : ''
 }
 
+/** Book Map row → key of its art chapter in the bookmap art summary: "01" (Ch 01 - Art), "00" (Book 00 - Art),
+ *  "FM - Art", "BM - Art", "App A - Art", "PT 01 - Art"; '' when the row has no art chapter. */
+function artKey(component: string | null | undefined): string {
+  const c = (component || '').trim()
+  const ch = chapterKey(c)
+  if (ch) return ch === '00' ? '00' : ch
+  if (/^(book|book 00|complete book)$/i.test(c)) return '00'
+  if (/^(fm|front matter)$/i.test(c)) return 'FM - Art'
+  if (/^(bm|back matter)$/i.test(c)) return 'BM - Art'
+  const app = c.match(/^(?:appendix|app)\s*([a-z])$/i)
+  if (app) return `App ${app[1].toUpperCase()} - Art`
+  const pt = c.match(/^(?:part|pt)\s*(\d+)$/i)
+  if (pt) return `PT ${pt[1].padStart(2, '0')} - Art`
+  return ''
+}
+
 function formatComponentName(raw: string | null | undefined): string {
   if (!raw) return ''
   const trimmed = raw.trim()
@@ -152,6 +168,8 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null)
   // Art files uploaded per chapter ("01" → n): these rows' art count follows the uploads
   const [artUploaded, setArtUploaded] = useState<Record<string, number>>({})
+  // Art count planned per art chapter (Planning Step A, or the MA art plan before Apply), same keys
+  const [artPlanned, setArtPlanned] = useState<Record<string, number>>({})
 
   // Load existing book map from project or initialize from chapters/breakdown
   useEffect(() => {
@@ -166,7 +184,8 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
         const res = await projectsApi.getBookmap(project.id).catch(() => null)
         const savedBookmap = res?.bookmap
         const uploaded = res?.art_uploaded ?? {}
-        if (isMounted) setArtUploaded(uploaded)
+        const planned = res?.art_planned ?? {}
+        if (isMounted) { setArtUploaded(uploaded); setArtPlanned(planned) }
 
         // Project chapters: used to start a new book map and to fill CE Pages
         let projectChapters: Chapter[] = []
@@ -182,11 +201,13 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
           if (k && c.word_count != null) cePages[k] = Math.floor(c.word_count / 250)
         }
 
-        // Once the Art team has uploaded the finished art, the Book Map's art count follows the uploaded files.
+        // Art count: the art the Art team uploaded; before that, the planned art count (Planning / MA art plan);
+        // otherwise the value typed in the Book Map.
         // An empty CE Pages cell shows the chapter's CE pages; a value typed in the Book Map is kept.
         const withArt = <T extends { component: string; ce_pages?: number | '' }>(list: T[]): T[] => list.map(it => {
           const k = chapterKey(it.component)
-          const n = uploaded[k]
+          const ak = artKey(it.component)
+          const n = ak ? (uploaded[ak] ?? planned[ak]) : undefined
           let next = n != null ? { ...it, art_count: n } : it
           if ((next.ce_pages == null || next.ce_pages === '') && cePages[k] != null) next = { ...next, ce_pages: cePages[k] }
           return next
@@ -563,8 +584,10 @@ export function ProjectBookMapModal({ isOpen, onClose, project, onSuccess }: Pro
                             onChange={e => handleCellChange(idx, 'art_count', e.target.value === '' ? '' : Number(e.target.value))}
                             className="w-full bg-surface border border-border rounded px-2 py-1 text-xs text-right focus:ring-1 focus:ring-primary outline-none"
                           />
-                        ) : artUploaded[chapterKey(row.component)] != null ? (
+                        ) : artUploaded[artKey(row.component)] != null ? (
                           <span title="Art files the Art team uploaded to this chapter's Art track">{row.art_count}</span>
+                        ) : artPlanned[artKey(row.component)] != null ? (
+                          <span title="Planned art count (Planning / MA art plan)" data-testid="bookmap-art-planned">{row.art_count}</span>
                         ) : (
                           row.art_count !== '' ? row.art_count : '—'
                         )}

@@ -1135,6 +1135,19 @@ def queue_project_created_email(background_tasks: Optional[BackgroundTasks], pro
         logging.getLogger(__name__).warning("Could not queue project-created email for %s: %s", project_id, e)
 
 
+def _first_name_of(db, ident: Optional[str]) -> Optional[str]:
+    """Callers pass the login (viewer.username, e.g. "2149"); MA mails show the person's first name.
+    Falls back to the login when the user has no first name."""
+    if not ident or db is None:
+        return ident
+    from sqlalchemy import or_ as _or
+    from app.domains.auth.models import User
+    u = db.query(User).filter(_or(User.username == ident, User.email == ident)).first()
+    if u is not None and (u.first_name or "").strip():
+        return u.first_name.strip()
+    return ident
+
+
 def send_ma_triggered_email(
     project_id: int,
     *,
@@ -1200,6 +1213,8 @@ def send_ma_triggered_email(
             b_entry = batches.get(str(batch_no)) if isinstance(batches, dict) else None
             ma_due = (b_entry or {}).get("due") if isinstance(b_entry, dict) else ma_meta.get("due")
 
+        trigger_name = _first_name_of(db, triggered_by)
+
         effective_batch = max(1, int(batch_no or 1))
         batch_name = stage_service.batch_display(effective_batch)
         # Path + note the PM gave for this batch (the "Give path" option: the folder starts empty).
@@ -1226,7 +1241,7 @@ def send_ma_triggered_email(
             "{ma_due_date}": _fmt_email_date(ma_due, default="As per SLA") or "As per SLA",
             "{ma_owner}": ma_owner_name,
             "{file_count}": str(file_count),
-            "{pm_name}": triggered_by or pm_name or "Project Manager",
+            "{pm_name}": trigger_name or pm_name or "Project Manager",
             "{summary_line}": summary_line,
         }
         subj = entry.get("subject") or PLAN_EVENT_DEFAULT_ENTRIES[MA_TRIGGERED_KEY]["subject"]
@@ -1376,6 +1391,21 @@ def send_ma_completed_email(
             if effective_batch > 1
             else f"Chapters have been created from Project Input/{batch_folder}/ (source copies kept) and are awaiting planning."
         )
+    # The MA team's art plan (Inputs page → Art plan for PM), one line, only when there is one.
+    # A batch's own art (Batch 2+, or after approval) wins over the first plan.
+    from app.services.art_labels import art_batch_summary, art_plan_summary
+    _fd = project.file_details if isinstance(getattr(project, "file_details", None), dict) else {}
+    _ma = _fd.get("ma_first") if isinstance(_fd.get("ma_first"), dict) else {}
+    _b = ((_ma.get("batches") or {}) if isinstance(_ma.get("batches"), dict) else {}).get(str(effective_batch)) or {}
+    _batch_art = (_b.get("batch_art") or {}) if isinstance(_b, dict) and isinstance(_b.get("batch_art"), dict) else {}
+    if _batch_art.get("rows"):
+        _art_line = art_batch_summary(_batch_art.get("rows"))
+    elif effective_batch == 1:
+        _art_line = art_plan_summary(((_ma.get("art_plan") or {}) if isinstance(_ma.get("art_plan"), dict) else {}).get("rows"))
+    else:
+        _art_line = ""
+    if _art_line:
+        summary_line = f"{summary_line} {_art_line}"
 
     all_chs = [
         c for c in db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
@@ -1409,7 +1439,7 @@ def send_ma_completed_email(
         "{batch_label}": batch_label,
         "{batch_name}": batch_name,
         "{summary_line}": summary_line,
-        "{actor}": actor or "MA Team",
+        "{actor}": _first_name_of(db, actor) or "MA Team",
     }
     subj = entry.get("subject") or "{client_name} - {project_code} : {batch_label}Manuscript Analysis Completed"
     for k, v in inline.items():

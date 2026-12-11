@@ -242,7 +242,7 @@ export const chaptersApi = {
     payload: {
       track: 'art' | 'design'
       workflow_name?: string
-      rows?: { no: string; art: number; path: string }[]
+      rows?: { part?: string; no: string; art: number; path: string }[]
       title?: string
       path?: string
       note?: string

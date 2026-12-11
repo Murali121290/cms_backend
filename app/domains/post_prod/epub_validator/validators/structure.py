@@ -436,8 +436,8 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
                 continue
             else:
                 chars.append('_')
-        # Do not collapse consecutive underscores: e.g. 'ß ' -> '__'
-        slug = ''.join(chars).strip('_')
+        # Collapse consecutive underscores into a single '_'
+        slug = re.sub(r'_+', '_', ''.join(chars)).strip('_')
         return slug
 
     # Read front matter titles dynamically from rule_config

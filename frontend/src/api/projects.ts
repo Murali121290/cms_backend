@@ -79,6 +79,9 @@ export interface Project extends ProjectSummary {
     timestamp?: string | null
   }> | null
   file_details?: Record<string, unknown> | null
+  author_name?: string | null
+  /** Server: the viewer may edit project information (PM / Hybrid PM of the project, Estimation Manager, Admin). */
+  can_edit_info?: boolean | null
   created_at?: string
   updated_at?: string
 }
@@ -153,6 +156,16 @@ export interface ProjectUpdate {
   due_date?: string | null
   reason?: string | null
   skipped_stages?: Record<string, string[]> | null
+  // Project information (PM / Hybrid PM of the project, Estimation Manager, Admin)
+  project_title?: string | null
+  author_name?: string | null
+  sample_chapter?: string | null
+  xml_standard?: string | null
+  category?: string | null
+  division_code?: string | null
+  customer_contact?: string | null
+  sales_person?: string | null
+  chapter_count?: number | null
 }
 
 export interface Chapter extends ChapterSummary {
@@ -204,8 +217,9 @@ export const projectsApi = {
     data: {
       tracks: { design?: string | null; manuscript?: string | null; art?: string | null }
       skipped_stages?: Record<string, string[]>
-      /** Art chapters the PM planned: chapter no → "Ch NN - Art" + art count. Omit for one per manuscript chapter. */
-      art_rows?: { no: string; art: number | null }[]
+      /** Art chapters the PM planned: chapter no → "Ch NN - Art" (00 → "Book 00 - Art") + art count + where the
+       *  files are. Omit for one per manuscript chapter. */
+      art_rows?: { part?: string; no: string; art: number | null; path?: string }[]
       design_title?: string
     },
   ) =>

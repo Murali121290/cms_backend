@@ -24,6 +24,8 @@ import { getApiErrorMessage } from '@/api/client'
 import { toast } from '@/store/useToastStore'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
+import { useFirstName } from '@/stores/usersStore'
+import { MaArtPlanCard } from '@/components/intake/MaArtPlanCard'
 
 const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Other']
 const PART_OPTIONS = ['CH', 'FM', 'BM', 'Index', 'Reference', 'Appendix', 'TOC', 'Complete Book', 'PT', 'Spread sheet']
@@ -47,6 +49,7 @@ export function MaInputsPage() {
   const [resolutions, setResolutions] = useState<Record<string, { action: 'new' | 'replace'; file_id?: number }>>({})
   const [dirty, setDirty] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const firstName = useFirstName()
   const rowsRef = useRef<MaInputFileRow[]>([])
   const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const previewSeq = useRef(0)
@@ -98,6 +101,8 @@ export function MaInputsPage() {
   const prevBatchName = batchLabel(blockedByBatch)
   const isJournal = payload?.format?.kind === 'journal'
   const createdChapters = payload?.created_chapters ?? []
+  // An art-only batch can be completed once its art rows are saved (the art chapters are made on Complete).
+  const hasBatchArt = payload?.art_plan_mode === 'batch' && (payload?.art_plan?.rows?.length ?? 0) > 0
   // Standard parts plus any extra ones the client's format defines (e.g. BEP: BCC, Keyword).
   const partOptions = useMemo(() => {
     const extra = Object.keys(payload?.rule?.parts ?? {})
@@ -437,7 +442,7 @@ export function MaInputsPage() {
                 ) : null}
                 {b.assignee && (
                   <span className={`text-[10px] ${isActive ? 'opacity-85' : 'text-muted'}`}>
-                    · {b.assignee}
+                    · {firstName(b.assignee)}
                   </span>
                 )}
               </button>
@@ -531,7 +536,7 @@ export function MaInputsPage() {
               Copy
             </Button>
           </div>
-          {payload.note && <div className="text-sky-900">Note from {payload.sent_by || 'the PM'}: <span className="text-text">{payload.note}</span></div>}
+          {payload.note && <div className="text-sky-900">Note from {payload.sent_by ? firstName(payload.sent_by) : 'the PM'}: <span className="text-text">{payload.note}</span></div>}
           {payload.files.length === 0 && !isDone && (
             <div className="font-semibold text-amber-800">
               Folder is empty — copy the files from this path and add them with Upload Files below.
@@ -685,12 +690,12 @@ export function MaInputsPage() {
               </Button>
               <Button
                 size="sm"
-                disabled={busy || isLockedByPrev || createdChapters.length === 0}
+                disabled={busy || isLockedByPrev || (createdChapters.length === 0 && !hasBatchArt)}
                 title={
                   isLockedByPrev
                     ? `Complete ${prevBatchName} first`
-                    : createdChapters.length === 0
-                      ? 'Create chapters first before completing MA'
+                    : createdChapters.length === 0 && !hasBatchArt
+                      ? 'Create chapters (or save the art for this batch) before completing MA'
                       : undefined
                 }
                 onClick={handleComplete}
@@ -871,6 +876,21 @@ export function MaInputsPage() {
           </table>
         </div>
       </div>
+
+      {/* Art plan for the PM (project-wide): filled into Planning Step A → Art track */}
+      {(step !== 'analysis' || payload.art_plan_mode === 'batch') && (
+        <MaArtPlanCard
+          projectId={id}
+          plan={payload.art_plan}
+          locked={Boolean(payload.art_plan_locked)}
+          onSaved={plan => setPayload(prev => (prev ? { ...prev, art_plan: plan } : prev))}
+          mode={payload.art_plan_mode ?? 'plan'}
+          batch={batch}
+          batchName={batchName}
+          batchChapters={payload.batch_chapters ?? []}
+          existingArt={payload.existing_art_chapters ?? []}
+        />
+      )}
 
       {/* Created Chapters Summary */}
       {createdChapters.length > 0 && (

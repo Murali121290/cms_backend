@@ -69,6 +69,53 @@ interface EditForm {
   alt_text: string
   accessibility: string
   isbn_no: string
+  project_title: string
+  author_name: string
+  sample_chapter: string
+  division_code: string
+  customer_contact: string
+  client_project_manager: string
+  category: string
+  sales_person: string
+  copyediting_level: string
+  manuscript_pages: string
+}
+
+const EMPTY_FORM: EditForm = {
+  project_manager: '', hybrid_project_manager: '', composition: '', edition: '', color: '', trim_size: '',
+  copyright_year: '', estimated_pages: '', actual_pages: '', due_date: '', reason: '', billing_location: '',
+  billing_type: '', project_type: '', alt_text: '', accessibility: '', isbn_no: '',
+  project_title: '', author_name: '', sample_chapter: '', division_code: '', customer_contact: '',
+  client_project_manager: '', category: '', sales_person: '', copyediting_level: '', manuscript_pages: '',
+}
+
+/** Author: the projects.author_name column, falling back to the PO details kept in file_details. */
+export function projectAuthor(project: Project): string {
+  const fd = (project.file_details || {}) as Record<string, any>
+  if (project.author_name) return project.author_name
+  if (fd.author_name) return String(fd.author_name)
+  if (Array.isArray(fd.author_names)) return fd.author_names.join(', ')
+  return fd.author_names ? String(fd.author_names) : ''
+}
+
+const INFO_FIELD_LABELS: Record<string, string> = {
+  project_title: 'Title', author_name: 'Author', sample_chapter: 'Sample Chapter', xml_standard: 'XML Standard',
+  manuscript_pages: 'Manuscript Pages', chapter_count: 'Chapter Count', client_project_manager: 'Client PM',
+  copyediting_level: 'Copyediting Level', category: 'Category', edition: 'Edition', color: 'Color',
+  trim_size: 'Trim Size', copyright_year: 'Copyright Year', estimated_pages: 'Estimated Pages',
+  actual_pages: 'Actual Pages', division_code: 'Division Code', customer_contact: 'Customer Contact',
+  sales_person: 'Sales Person', isbn_no: 'ISBN No', billing_location: 'Billing Location',
+  billing_type: 'Billing Type', project_type: 'Project Type', alt_text: 'Alt Text', accessibility: 'Accessibility',
+}
+
+function Locked({ label, value }: { label: string; value: string | null | undefined }) {
+  return (
+    <div className="flex flex-col gap-0.5" data-testid={`locked-${label.toLowerCase().replace(/\s+/g, '-')}`}>
+      <p className="text-[11px] text-muted font-medium uppercase tracking-wide">🔒 {label}</p>
+      <p className="text-sm text-text">{value || '—'}</p>
+      <p className="text-[10px] text-muted italic mt-0.5">Can't be changed</p>
+    </div>
+  )
 }
 
 interface ProjectInfoModalProps {
@@ -91,25 +138,7 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
 
   const pmUsers = pmCandidates(users || [])
 
-  const [form, setForm] = useState<EditForm>({
-    project_manager: '',
-    hybrid_project_manager: '',
-    composition: '',
-    edition: '',
-    color: '',
-    trim_size: '',
-    copyright_year: '',
-    estimated_pages: '',
-    actual_pages: '',
-    due_date: '',
-    reason: '',
-    billing_location: '',
-    billing_type: '',
-    project_type: '',
-    alt_text: '',
-    accessibility: '',
-    isbn_no: '',
-  })
+  const [form, setForm] = useState<EditForm>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [chapterManuscriptPages, setChapterManuscriptPages] = useState<number | null>(null)
   const [chapterWordCount, setChapterWordCount] = useState<number | null>(null)
@@ -151,6 +180,16 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         alt_text: project.alt_text ?? '',
         accessibility: project.accessibility ?? '',
         isbn_no: project.isbn_no ?? '',
+        project_title: project.project_title ?? '',
+        author_name: projectAuthor(project),
+        sample_chapter: String(((project.file_details || {}) as Record<string, any>).sample_chapter ?? ''),
+        division_code: project.division_code ?? '',
+        customer_contact: project.customer_contact ?? '',
+        client_project_manager: project.client_project_manager ?? '',
+        category: project.category ?? '',
+        sales_person: project.sales_person ?? '',
+        copyediting_level: project.copyediting_level ?? '',
+        manuscript_pages: project.manuscript_pages != null ? String(project.manuscript_pages) : '',
       })
     }
   }, [project])
@@ -203,6 +242,15 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         setSaving(false)
         return
       }
+      if (!form.project_title.trim() && project.project_title) {
+        toast.error("Project title can't be empty.")
+        setSaving(false)
+        return
+      }
+      // Text fields are sent only when changed, so an untouched empty field is not a "change".
+      const changedText = (key: keyof EditForm, orig: string) =>
+        form[key].trim() !== orig.trim() ? form[key].trim() : undefined
+      const fd = (project.file_details || {}) as Record<string, any>
 
       const data: ProjectUpdate = {
         project_manager: form.project_manager || null,
@@ -222,13 +270,25 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         accessibility: form.accessibility || null,
         isbn_no: form.isbn_no || null,
         reason: isDueDateChanged && form.reason.trim() ? form.reason.trim() : null,
+        project_title: changedText('project_title', project.project_title ?? ''),
+        author_name: changedText('author_name', projectAuthor(project)),
+        sample_chapter: changedText('sample_chapter', String(fd.sample_chapter ?? '')),
+        division_code: changedText('division_code', project.division_code ?? ''),
+        customer_contact: changedText('customer_contact', project.customer_contact ?? ''),
+        client_project_manager: changedText('client_project_manager', project.client_project_manager ?? ''),
+        category: changedText('category', project.category ?? ''),
+        sales_person: changedText('sales_person', project.sales_person ?? ''),
+        copyediting_level: changedText('copyediting_level', project.copyediting_level ?? ''),
+        manuscript_pages: form.manuscript_pages !== (project.manuscript_pages != null ? String(project.manuscript_pages) : '')
+          ? (form.manuscript_pages ? Number(form.manuscript_pages) : 0) : undefined,
       }
       const updated = await projectsApi.update(project.id, data)
       toast.success('Project updated')
       onUpdated(updated)
       onClose()
-    } catch {
-      toast.error('Failed to update project')
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail
+      toast.error(typeof detail === 'string' ? detail : 'Failed to update project')
     } finally {
       setSaving(false)
     }
@@ -278,11 +338,59 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         {/* ── Project Information ── */}
         <Section title="Project Information" icon={BookOpen} />
 
-        <InfoField label="Project Code" value={project.project_code} />
-        <InfoField label="Customer Name" value={project.client_name} />
-        <InfoField label="Division Code" value={project.division_code} />
-        <InfoField label="Customer Contact" value={project.customer_contact} />
-        <InfoField label="Category" value={project.category} />
+        {mode === 'view' ? (
+          <>
+            <InfoField label="Project Code" value={project.project_code} />
+            <InfoField label="Customer Name" value={project.client_name} />
+            <InfoField label="Division Code" value={project.division_code} />
+            <InfoField label="Customer Contact" value={project.customer_contact} />
+            <InfoField label="Category" value={project.category} />
+          </>
+        ) : (
+          <>
+            <div className="col-span-2">
+              <Input label="Project Title" value={form.project_title} onChange={e => set('project_title', e.target.value)} placeholder="Full project title" />
+            </div>
+            <Locked label="Project Code" value={project.project_code} />
+            <Locked label="Customer Name" value={project.client_name} />
+            <Input label="Division Code" value={form.division_code} onChange={e => set('division_code', e.target.value)} placeholder="e.g. KLUPA02" />
+            <Input label="Customer Contact" value={form.customer_contact} onChange={e => set('customer_contact', e.target.value)} placeholder="Email or phone" />
+            <Input label="Category" value={form.category} onChange={e => set('category', e.target.value)} placeholder="e.g. Book, Journal, Report" />
+            <div className="flex flex-col gap-0.5">
+              <Input label="Author" value={form.author_name} onChange={e => set('author_name', e.target.value)} placeholder="e.g. Sharon Jensen, DNP, MD, RN" />
+              <p className="text-[10px] text-muted italic">Files already named keep their names; new files use the new value.</p>
+            </div>
+            <Input label="Sample Chapter" value={form.sample_chapter} onChange={e => set('sample_chapter', e.target.value)} placeholder="e.g. Chapter 18" />
+            <Input label="Project Manager (Client)" value={form.client_project_manager} onChange={e => set('client_project_manager', e.target.value)} placeholder="Client's project manager" />
+            <Select
+              label="Copyediting Level"
+              value={form.copyediting_level}
+              onChange={e => set('copyediting_level', e.target.value)}
+              options={[
+                ...(['Level 1', 'Level 2', 'Level 3'].includes(form.copyediting_level) || !form.copyediting_level
+                  ? [] : [{ value: form.copyediting_level, label: form.copyediting_level }]),
+                { value: 'Level 1', label: 'Level 1' },
+                { value: 'Level 2', label: 'Level 2' },
+                { value: 'Level 3', label: 'Level 3' },
+              ]}
+              placeholder="Select copyediting level"
+            />
+            <Select
+              label="Sales Person"
+              value={form.sales_person}
+              onChange={e => set('sales_person', e.target.value)}
+              options={[
+                ...((users || []).some(u => u.user_name === form.sales_person) || !form.sales_person
+                  ? [] : [{ value: form.sales_person, label: form.sales_person }]),
+                ...(users || []).filter(u => u.active_status || u.user_name === form.sales_person).map(u => ({
+                  value: u.user_name,
+                  label: u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name,
+                })),
+              ]}
+              placeholder="Select sales person"
+            />
+          </>
+        )}
         <InfoField label="Project Type" value={formatProjectType(project.project_type ?? form.project_type)} />
         <InfoField label="Composition" value={project.composition} />
         <InfoField label="Workflow" value={project.workflow_name} />
@@ -321,7 +429,9 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
             />
           </>
         )}
-        <InfoField label="Sales Person" value={project.sales_person ? useUsersStore.getState().getUserDisplayNameByUsername(project.sales_person) : '—'} />
+        {mode === 'view' && (
+          <InfoField label="Sales Person" value={project.sales_person ? useUsersStore.getState().getUserDisplayNameByUsername(project.sales_person) : '—'} />
+        )}
         {mode === 'view' ? (
           <>
             <InfoField label="Billing Location" value={project.billing_location} />
@@ -375,12 +485,15 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
               ]}
               placeholder="Select accessibility"
             />
-            <Input
-              label="ISBN No"
-              value={form.isbn_no}
-              onChange={e => set('isbn_no', e.target.value)}
-              placeholder="e.g. 978-3-16-148410-0"
-            />
+            <div className="flex flex-col gap-0.5">
+              <Input
+                label="ISBN No"
+                value={form.isbn_no}
+                onChange={e => set('isbn_no', e.target.value)}
+                placeholder="e.g. 978-3-16-148410-0"
+              />
+              <p className="text-[10px] text-muted italic">Files already named keep their names; new files use the new value.</p>
+            </div>
             <Select
               label="Project Type"
               value={form.project_type}
@@ -453,22 +566,30 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         )}
 
         {/* Manuscript Pages — sum of each chapter's manuscript pages, kept in sync as chapters update */}
-        <InfoField label="Manuscript Pages" value={manuscriptPages} />
+        {mode === 'edit' ? (
+          <Input
+            label="Manuscript Pages"
+            value={form.manuscript_pages}
+            onChange={e => set('manuscript_pages', e.target.value)}
+            type="number"
+            placeholder={String(manuscriptPages)}
+            hint={chapterManuscriptPages ? `Chapters add up to ${chapterManuscriptPages}` : undefined}
+          />
+        ) : (
+          <InfoField label="Manuscript Pages" value={manuscriptPages} />
+        )}
         <InfoField label="CE Pages" value={cePages} />
         <InfoField label="Estimated Pages" value={project.estimated_pages} />
         <InfoField label="Chapter Count" value={project.chapter_count} />
 
         {/* ── Extracted PO Metadata (if available) ── */}
-        {((project.file_details as any)?.author_name || (project.file_details as any)?.author_names?.length || (project.file_details as any)?.sample_chapter || (project.file_details as any)?.ebook_isbn || (project.file_details as any)?.publisher) && (
+        {((mode === 'view' && (projectAuthor(project) || (project.file_details as any)?.sample_chapter)) || (project.file_details as any)?.ebook_isbn || (project.file_details as any)?.publisher) && (
           <>
             <Section title="Extracted PO Details" icon={BookOpen} />
-            {((project.file_details as any)?.author_name || (project.file_details as any)?.author_names?.length) && (
-              <InfoField
-                label="Author"
-                value={(project.file_details as any)?.author_name || (Array.isArray((project.file_details as any)?.author_names) ? (project.file_details as any)?.author_names.join(', ') : (project.file_details as any)?.author_names)}
-              />
+            {mode === 'view' && projectAuthor(project) && (
+              <InfoField label="Author" value={projectAuthor(project)} />
             )}
-            {(project.file_details as any)?.sample_chapter && (
+            {mode === 'view' && (project.file_details as any)?.sample_chapter && (
               <InfoField label="Sample Chapter" value={(project.file_details as any)?.sample_chapter} />
             )}
             {(project.file_details as any)?.ebook_isbn && (
@@ -575,6 +696,31 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
             </div>
           )}
         </div>
+
+        {/* ── Project information change history (who changed what, old → new) ── */}
+        {Array.isArray((project.file_details as any)?.info_history) && (project.file_details as any).info_history.length > 0 && (
+          <>
+            <Section title="Project Information Change History" icon={History} />
+            <div className="col-span-2 space-y-2 pt-1" data-testid="info-history">
+              {[...(project.file_details as any).info_history].reverse().slice(0, 30).map((entry: any, idx: number) => (
+                <div key={idx} className="bg-surface border border-border rounded-lg p-3 text-xs">
+                  <div className="flex justify-between gap-3 text-[11px] text-muted mb-1">
+                    <span>Changed By: <span className="font-medium text-text/90">{entry.by ? useUsersStore.getState().getUserDisplayNameByUsername(entry.by) : 'Unknown'}</span></span>
+                    <span className="whitespace-nowrap">{entry.at ? formatDateTime(entry.at) : '—'}</span>
+                  </div>
+                  {Object.entries(entry.changes || {}).map(([field, pair]: [string, any]) => (
+                    <div key={field} className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-muted font-medium">{INFO_FIELD_LABELS[field] || field}:</span>
+                      <span className="text-muted line-through">{Array.isArray(pair) && pair[0] != null && pair[0] !== '' ? String(pair[0]) : '—'}</span>
+                      <ArrowRight size={11} className="text-muted" />
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">{Array.isArray(pair) && pair[1] != null && pair[1] !== '' ? String(pair[1]) : '—'}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
 
         {/* ── Due Date Change History ── */}
         {project.due_date_history && Array.isArray(project.due_date_history) && project.due_date_history.length > 0 && (

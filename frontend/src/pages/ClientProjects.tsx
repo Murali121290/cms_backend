@@ -1,4 +1,5 @@
 import { pmCandidates } from '@/utils/pmRoles'
+import { canEditProjectInfo } from '@/utils/projectEdit'
 import { IntakeChip } from '@/components/intake/IntakeChip'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -270,8 +271,9 @@ interface ProjectCardProps {
 }
 
 function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo, onOpenWorkflow, onOpenPlanning, onOpenBookMap, onOpenHistory, onDelete }: ProjectCardProps) {
-  const { canAccess } = useRBAC()
-  const canEdit = canAccess(['admin', 'manager'])
+  const { canAccess, viewer, roles } = useRBAC()
+  // Edit project information: the project's PM / Hybrid PM, an Estimation Manager or an Admin.
+  const canEdit = canEditProjectInfo(project, { username: viewer?.username, isAdmin: canAccess(['admin']), roles })
   const isFastTrack = project.priority === 'Fast Track'
 
   const [chapters, setChapters] = useState<Chapter[]>([])
