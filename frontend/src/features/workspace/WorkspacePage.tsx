@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 
 import { getApiErrorMessage } from "@/api/client";
@@ -6,6 +6,7 @@ import { useUsersStore } from "@/stores/usersStore";
 import { getUserDisplayName } from "@/utils/userUtils";
 
 import { BulkActionBar } from "./components/BulkActionBar";
+import { VisibleSelectableContext } from "./components/SelectionTools";
 import { Freshness } from "./components/Header";
 import { rankPeople } from "./components/AssigneePicker";
 import { ErrorPanel, StatePanel, WorkspaceSkeleton } from "./components/Primitives";
@@ -54,6 +55,19 @@ export function WorkspacePage() {
   const todayKey = toDayKey(new Date(nowMs));
   const [dialog, setDialog] = useState<Dialog>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // Chapters the shown table/board lets you tick (for the bar's "Select all N"); display only. Kept in a ref so
+  // reporting them never re-renders the page on its own — only while a selection (and so the bar) is showing.
+  const visibleRef = useRef<number[]>([]);
+  const selectedSize = useRef(0);
+  selectedSize.current = selected.size;
+  const [, refreshBar] = useReducer((n: number) => n + 1, 0);
+  const reportVisible = useCallback((ids: number[]) => {
+    const prev = visibleRef.current;
+    if (prev.length === ids.length && prev.every((x, i) => x === ids[i])) return;
+    visibleRef.current = ids;
+    if (selectedSize.current > 0) refreshBar();
+  }, []);
+  const visibleIds = visibleRef.current;
 
   const usersByUsername = useUsersStore((s) => s.usersByUsername);
   const fetchUsers = useUsersStore((s) => s.fetchUsers);
@@ -437,9 +451,24 @@ export function WorkspacePage() {
         <span className="text-sm font-semibold text-text">My Workspace</span>
         {data && <Freshness updatedAt={query.dataUpdatedAt} nowMs={nowMs} fetching={query.isFetching} onRefresh={() => void query.refetch()} onHelp={() => setDialog({ kind: "help" })} />}
       </div>
-      {ui ? <WorkspaceUiContext.Provider value={ui}>{body}{renderDialog()}
+      {ui ? <WorkspaceUiContext.Provider value={ui}><VisibleSelectableContext.Provider value={reportVisible}>{body}</VisibleSelectableContext.Provider>{renderDialog()}
         {isLead && (url.tab === "queue" || url.tab === "board") && (
-          <BulkActionBar selected={selectedItems} onClear={() => setSelected(new Set())} onAction={onBulkAction} />
+          <BulkActionBar
+            selected={selectedItems}
+            onClear={() => setSelected(new Set())}
+            onAction={onBulkAction}
+            selectAll={visibleIds.some((id) => !selected.has(id))
+              ? { count: visibleIds.length, run: () => setSelected((prev) => new Set([...prev, ...visibleIds])) }
+              : undefined}
+            onExport={() => {
+              try {
+                exportQueueToExcel(selectedItems, nameOf, false, "selected");
+                toast.info(`Exported ${selectedItems.length} selected chapter${selectedItems.length === 1 ? "" : "s"}.`);
+              } catch (err) {
+                toast.error(getApiErrorMessage(err, "Export failed."));
+              }
+            }}
+          />
         )}
       </WorkspaceUiContext.Provider> : body}
     </div>
