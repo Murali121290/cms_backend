@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createColumnHelper, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { Link } from "react-router-dom";
 import { Clock, Download, FolderOpen, Search, X } from "lucide-react";
@@ -19,6 +19,7 @@ import {
 import { AssigneePicker, rankPeople } from "./AssigneePicker";
 import { ColumnFilter } from "./ColumnFilter";
 import { CustodyBadge, DueLabel, LockedName, PriorityBadge, StatePanel, ToneBadge } from "./Primitives";
+import { GroupBySwitch, GroupHeaderRow, groupRows, useGroupBy, useOpenGroups, useRangeSelect, useReportVisible, useSelectAllShortcut } from "./SelectionTools";
 
 interface Props {
   items: WorkspaceItem[];
@@ -58,12 +59,12 @@ export function QueueTable({ items, stageOptions, currentStage, filters, onFilte
     if (headerBox.current) headerBox.current.indeterminate = someSelected && !allSelected;
   }, [someSelected, allSelected]);
 
-  const toggle = (id: number, on: boolean) => {
-    const next = new Set(selected);
-    if (on) next.add(id);
-    else next.delete(id);
-    onSelected(next);
-  };
+  const selectableIds = useMemo(() => selectable.map((r) => r.id), [selectable]);
+  const rangeClick = useRangeSelect(selectableIds, selected, onSelected);
+  useSelectAllShortcut(selectableIds, selected, onSelected);
+  useReportVisible(selectableIds);
+  const [groupBy, setGroupBy] = useGroupBy();
+  const openGroups = useOpenGroups();
 
   const optionsFor = useCallback((key: ColumnKey) => () => columnOptions(items, filters, key, ui.nameOf), [items, filters, ui.nameOf]);
 
@@ -116,7 +117,8 @@ export function QueueTable({ items, stageOptions, currentStage, filters, onFilte
             type="checkbox"
             aria-label={`Select ${chapterOf(row.original)}`}
             checked={selected.has(row.original.id)}
-            onChange={(e) => toggle(row.original.id, e.target.checked)}
+            onClick={(e) => rangeClick(row.original.id, e)}
+            onChange={() => undefined}
             className="size-4 accent-primary"
           />
         ) : null,
@@ -244,6 +246,37 @@ export function QueueTable({ items, stageOptions, currentStage, filters, onFilte
   const table = useReactTable({ data: rows, columns, getCoreRowModel: getCoreRowModel(), getRowId: (r) => String(r.id) });
   const active = hasActiveFilters(filters);
   const columnFilters = activeColumnFilters(filters);
+  const tableRows = table.getRowModel().rows;
+  const groups = groupRows(tableRows, groupBy, (r) => r.original);
+  const allGroupsOpen = groups.length > 0 && groups.every((g) => openGroups.isOpen(g.key));
+  const selectableSet = new Set(selectableIds);
+  const renderRow = (row: (typeof tableRows)[number]) => (
+    <tr
+      key={row.id}
+      aria-busy={ui.pending.has(row.original.id) || undefined}
+      className={cn(
+        "border-t border-border align-middle max-md:relative max-md:block max-md:px-1 max-md:py-2",
+        selected.has(row.original.id) && "bg-blue-50/70 dark:bg-blue-950/30",
+        ui.pending.has(row.original.id) && "opacity-55",
+      )}
+    >
+      {row.getVisibleCells().map((cell) => (
+        <td
+          key={cell.id}
+          data-label={LABELS[cell.column.id] ?? ""}
+          className={cn(
+            "px-3 py-2",
+            cell.column.id === "pages" && "text-right",
+            cell.column.id === "actions" && "text-right",
+            "max-md:flex max-md:items-center max-md:justify-between max-md:gap-3 max-md:py-1 max-md:text-right max-md:before:text-xs max-md:before:text-muted max-md:before:content-[attr(data-label)]",
+            cell.column.id === "select" && "max-md:absolute max-md:top-2 max-md:right-2 max-md:before:content-none",
+          )}
+        >
+          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+        </td>
+      ))}
+    </tr>
+  );
 
   return (
     <div>
@@ -272,6 +305,12 @@ export function QueueTable({ items, stageOptions, currentStage, filters, onFilte
           <option value="all">Any priority</option>
           {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
         </select>
+        <GroupBySwitch value={groupBy} onChange={(g) => { setGroupBy(g); openGroups.setAll([], false); }} />
+        {groups.length > 0 && (
+          <Button size="sm" variant="ghost" onClick={() => openGroups.setAll(groups.map((g) => g.key), !allGroupsOpen)}>
+            {allGroupsOpen ? "Collapse all" : "Expand all"}
+          </Button>
+        )}
         <span className="flex-1" />
         {active && <Button size="sm" variant="ghost" onClick={onClear} leftIcon={<X className="size-3.5" />}>Clear filters</Button>}
         <Button
@@ -358,33 +397,23 @@ export function QueueTable({ items, stageOptions, currentStage, filters, onFilte
               ))}
             </thead>
             <tbody className="max-md:block">
-              {table.getRowModel().rows.map((row) => (
-                <tr
-                  key={row.id}
-                  aria-busy={ui.pending.has(row.original.id) || undefined}
-                  className={cn(
-                    "border-t border-border align-middle max-md:relative max-md:block max-md:px-1 max-md:py-2",
-                    selected.has(row.original.id) && "bg-blue-50/70 dark:bg-blue-950/30",
-                    ui.pending.has(row.original.id) && "opacity-55",
-                  )}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      data-label={LABELS[cell.column.id] ?? ""}
-                      className={cn(
-                        "px-3 py-2",
-                        cell.column.id === "pages" && "text-right",
-                        cell.column.id === "actions" && "text-right",
-                        "max-md:flex max-md:items-center max-md:justify-between max-md:gap-3 max-md:py-1 max-md:text-right max-md:before:text-xs max-md:before:text-muted max-md:before:content-[attr(data-label)]",
-                        cell.column.id === "select" && "max-md:absolute max-md:top-2 max-md:right-2 max-md:before:content-none",
-                      )}
-                    >
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  ))}
-                </tr>
-              ))}
+              {groups.length === 0
+                ? tableRows.map(renderRow)
+                : groups.map((g) => (
+                  <Fragment key={g.key}>
+                    <GroupHeaderRow
+                      group={g}
+                      items={g.rows.map((r) => r.original)}
+                      open={openGroups.isOpen(g.key)}
+                      onToggle={() => openGroups.toggle(g.key)}
+                      colSpan={columns.length}
+                      selectableIds={g.rows.map((r) => r.original.id).filter((id) => selectableSet.has(id))}
+                      selected={selected}
+                      onSelected={onSelected}
+                    />
+                    {openGroups.isOpen(g.key) && g.rows.map(renderRow)}
+                  </Fragment>
+                ))}
             </tbody>
           </table>
         </div>

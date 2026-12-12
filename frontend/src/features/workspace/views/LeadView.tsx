@@ -115,6 +115,17 @@ export function LeadView(p: Props) {
 
       <StageBanner stages={pipeline.stages} stage={stage} onStage={p.onStage} nextStageHint={nextStage} counts={openCounts} />
 
+      {stageOpen.length === 0 && openCounts.size > 0 && (
+        <nav aria-label="Stages with chapters" className="-mt-1.5 mb-3.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2 text-sm">
+          <span className="text-muted">No open chapters in {stage.stage_name}. Stages with chapters:</span>
+          {[...openCounts].sort((a, b) => b[1] - a[1]).map(([name, n]) => (
+            <button key={name} type="button" onClick={() => p.onStage(name)} className="rounded-full border border-border bg-card px-2.5 py-0.5 font-semibold text-primary hover:border-primary/60">
+              {name} <span className="font-normal text-muted tabular-nums">{n}</span>
+            </button>
+          ))}
+        </nav>
+      )}
+
       <StatCards
         cards={stage.direct_move ? [
           { key: "stage", value: stageOpen.length, label: "In stage", hint: nextStage ? `Moves to ${nextStage}` : "Direct move · no QA", tone: "accent", onClick: () => p.onJump("all", stage.stage_name) },

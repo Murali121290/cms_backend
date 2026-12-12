@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Clock, Download, FolderOpen, Search, X } from "lucide-react";
 import { toast } from "sonner";
@@ -14,6 +14,7 @@ import { exportQueueToExcel } from "../utils/exportQueue";
 import { chapterOf, clientOf, pagesOf, pmOf, sortItems, textMatch, type ColumnOption, type NameOf, type SortKey } from "../utils/items";
 import { ColumnFilter } from "./ColumnFilter";
 import { DueLabel, StatePanel } from "./Primitives";
+import { GroupBySwitch, GroupHeaderRow, groupRows, useGroupBy, useOpenGroups, useRangeSelect, useReportVisible, useSelectAllShortcut } from "./SelectionTools";
 
 /** Columns with an Excel-style header filter. */
 export type DirectFilterKey = "job" | "client" | "pm" | "with" | "due" | "status";
@@ -167,6 +168,16 @@ export function DirectStageTable({ items, canMove, selected, onSelected, onExpor
     if (headerBox.current) headerBox.current.indeterminate = someOn && !allOn;
   }, [someOn, allOn]);
 
+  const movableIds = useMemo(() => movable.map((i) => i.id), [movable]);
+  const rangeClick = useRangeSelect(movableIds, selected, onSelected);
+  useSelectAllShortcut(movableIds, selected, onSelected);
+  useReportVisible(movableIds);
+  const [groupBy, setGroupBy] = useGroupBy();
+  const openGroups = useOpenGroups();
+  const groups = groupRows(rows, groupBy, (i) => i);
+  const allGroupsOpen = groups.length > 0 && groups.every((g) => openGroups.isOpen(g.key));
+  const movableSet = new Set(movableIds);
+
   const toggle = (ids: number[], on: boolean) => {
     const next = new Set(selected);
     ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
@@ -226,6 +237,112 @@ export function DirectStageTable({ items, canMove, selected, onSelected, onExpor
     );
   };
 
+  const renderRow = (i: WorkspaceItem, idx: number) => {
+                const sla = slaStatus(i, todayKey);
+                const move = canMove(i);
+                const pending = ui.pending.has(i.id);
+                const link = i.project_id && i.chapter_id ? uiPaths.chapterDetail(i.project_id, i.chapter_id) : null;
+                const inputsMatch = /^inputs(?:\s+b(\d+))?$/i.exec((i.chapters || "").trim());
+                const inputsLink = i.project_id && inputsMatch
+                  ? `/projects/${i.project_id}/inputs${inputsMatch[1] ? `?batch=${inputsMatch[1]}` : ""}`
+                  : link;
+                return (
+                  <tr
+                    key={i.id}
+                    aria-busy={pending || undefined}
+                    data-sla={sla}
+                    className={cn(
+                      "border-t border-border align-middle",
+                      idx % 2 === 1 && "bg-background/60",
+                      sla === "Late" && "bg-red-50 dark:bg-red-950/30",
+                      sla === "Due soon" && "bg-amber-50 dark:bg-amber-950/30",
+                      selected.has(i.id) && "bg-blue-50 dark:bg-blue-950/40",
+                      pending && "opacity-55",
+                    )}
+                  >
+                    <td className="px-3 py-2">
+                      {move ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${chapterOf(i)}`}
+                          checked={selected.has(i.id)}
+                          onClick={(e) => rangeClick(i.id, e)}
+                          onChange={() => undefined}
+                          className="size-4 accent-primary"
+                        />
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-2 font-semibold whitespace-nowrap text-text">
+                      {inputsLink ? (
+                        <Link to={inputsLink} className="hover:text-primary hover:underline" title={inputsMatch ? "Open Inputs MA workspace" : "Open chapter folder"}>{chapterOf(i)}</Link>
+                      ) : (
+                        chapterOf(i)
+                      )}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-xs whitespace-nowrap text-text">{i.project || "—"}</td>
+                    <td className="max-w-64 truncate px-3 py-2 text-muted" title={titleOf(i)}>
+                      {titleOf(i)}
+                      {i.ma_substatus && <span className="block text-[11px] font-medium text-blue-700 dark:text-blue-300">{i.ma_substatus}</span>}
+                      {showStage && <span className="block text-[11px]">{i.stage_name}</span>}
+                    </td>
+                    <td className="px-3 py-2 text-text" title={i.client}>{clientOf(i)}</td>
+                    <td className="px-3 py-2 text-muted">{pmOf(i)}</td>
+                    <td className="px-3 py-2 whitespace-nowrap text-text">{i.assignee_name ? nameOf(i.assignee_name) : <span className="text-muted">Unassigned</span>}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{pagesOf(i)}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      <span className="text-xs text-muted">{fmtDay(i.planned_end_date)} · </span>
+                      <DueLabel info={dueInfo(i, todayKey)} />
+                    </td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      <span
+                        className={cn(
+                          "rounded-full px-2 py-0.5 text-[11.5px] font-semibold",
+                          sla === "Late" && "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200",
+                          sla === "Due soon" && "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200",
+                          sla === "On time" && "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200",
+                        )}
+                      >
+                        {sla}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        {/* Stage owner hands the chapter to a team member (no QA); that person moves it on when done. */}
+                        {ui.canManage(i.stage_name, i) && (i.custody_status === "unassigned" || i.custody_status === "in_progress") && (
+                          <Button size="sm" variant="ghost" disabled={pending} onClick={() => ui.open.assign(i)}>
+                            {i.custody_status === "unassigned" ? "Assign" : "Reassign"}
+                          </Button>
+                        )}
+                        {move && (
+                          <Button size="sm" variant="secondary" disabled={pending} onClick={() => ui.open.moveNext(i)}>
+                            {i.next_stage ? `Move to ${i.next_stage}` : "Mark complete"} →
+                          </Button>
+                        )}
+                        {link && (
+                          <Link
+                            to={link}
+                            aria-label={`Open chapter folder for ${chapterOf(i)}`}
+                            title="Open chapter folder"
+                            className="grid size-7 place-items-center rounded-lg border border-border text-muted hover:text-text"
+                          >
+                            <FolderOpen className="size-3.5" aria-hidden="true" />
+                          </Link>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => ui.open.activity(i)}
+                          aria-label={`Activity for ${chapterOf(i)}`}
+                          title="Activity"
+                          className="grid size-7 place-items-center rounded-lg border border-border text-muted hover:text-text"
+                        >
+                          <Clock className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </span>
+                    </td>
+                  </tr>
+                );
+  };
+
   return (
     <div>
       <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -242,6 +359,12 @@ export function DirectStageTable({ items, canMove, selected, onSelected, onExpor
             className="w-full rounded-lg border border-border bg-card py-1.5 pr-3 pl-8 text-sm"
           />
         </label>
+        <GroupBySwitch value={groupBy} onChange={(g) => { setGroupBy(g); openGroups.setAll([], false); }} />
+        {groups.length > 0 && (
+          <Button size="sm" variant="ghost" onClick={() => openGroups.setAll(groups.map((g) => g.key), !allGroupsOpen)}>
+            {allGroupsOpen ? "Collapse all" : "Expand all"}
+          </Button>
+        )}
         {filtered && (
           <Button size="sm" variant="ghost" onClick={clearAll} leftIcon={<X className="size-3.5" />}>Clear filters</Button>
         )}
@@ -334,110 +457,23 @@ export function DirectStageTable({ items, canMove, selected, onSelected, onExpor
                   </td>
                 </tr>
               )}
-              {rows.map((i, idx) => {
-                const sla = slaStatus(i, todayKey);
-                const move = canMove(i);
-                const pending = ui.pending.has(i.id);
-                const link = i.project_id && i.chapter_id ? uiPaths.chapterDetail(i.project_id, i.chapter_id) : null;
-                const inputsMatch = /^inputs(?:\s+b(\d+))?$/i.exec((i.chapters || "").trim());
-                const inputsLink = i.project_id && inputsMatch
-                  ? `/projects/${i.project_id}/inputs${inputsMatch[1] ? `?batch=${inputsMatch[1]}` : ""}`
-                  : link;
-                return (
-                  <tr
-                    key={i.id}
-                    aria-busy={pending || undefined}
-                    data-sla={sla}
-                    className={cn(
-                      "border-t border-border align-middle",
-                      idx % 2 === 1 && "bg-background/60",
-                      sla === "Late" && "bg-red-50 dark:bg-red-950/30",
-                      sla === "Due soon" && "bg-amber-50 dark:bg-amber-950/30",
-                      selected.has(i.id) && "bg-blue-50 dark:bg-blue-950/40",
-                      pending && "opacity-55",
-                    )}
-                  >
-                    <td className="px-3 py-2">
-                      {move ? (
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${chapterOf(i)}`}
-                          checked={selected.has(i.id)}
-                          onChange={(e) => toggle([i.id], e.target.checked)}
-                          className="size-4 accent-primary"
-                        />
-                      ) : null}
-                    </td>
-                    <td className="px-3 py-2 font-semibold whitespace-nowrap text-text">
-                      {inputsLink ? (
-                        <Link to={inputsLink} className="hover:text-primary hover:underline" title={inputsMatch ? "Open Inputs MA workspace" : "Open chapter folder"}>{chapterOf(i)}</Link>
-                      ) : (
-                        chapterOf(i)
-                      )}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs whitespace-nowrap text-text">{i.project || "—"}</td>
-                    <td className="max-w-64 truncate px-3 py-2 text-muted" title={titleOf(i)}>
-                      {titleOf(i)}
-                      {i.ma_substatus && <span className="block text-[11px] font-medium text-blue-700 dark:text-blue-300">{i.ma_substatus}</span>}
-                      {showStage && <span className="block text-[11px]">{i.stage_name}</span>}
-                    </td>
-                    <td className="px-3 py-2 text-text" title={i.client}>{clientOf(i)}</td>
-                    <td className="px-3 py-2 text-muted">{pmOf(i)}</td>
-                    <td className="px-3 py-2 whitespace-nowrap text-text">{i.assignee_name ? nameOf(i.assignee_name) : <span className="text-muted">Unassigned</span>}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{pagesOf(i)}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      <span className="text-xs text-muted">{fmtDay(i.planned_end_date)} · </span>
-                      <DueLabel info={dueInfo(i, todayKey)} />
-                    </td>
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      <span
-                        className={cn(
-                          "rounded-full px-2 py-0.5 text-[11.5px] font-semibold",
-                          sla === "Late" && "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200",
-                          sla === "Due soon" && "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200",
-                          sla === "On time" && "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200",
-                        )}
-                      >
-                        {sla}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        {/* Stage owner hands the chapter to a team member (no QA); that person moves it on when done. */}
-                        {ui.canManage(i.stage_name, i) && (i.custody_status === "unassigned" || i.custody_status === "in_progress") && (
-                          <Button size="sm" variant="ghost" disabled={pending} onClick={() => ui.open.assign(i)}>
-                            {i.custody_status === "unassigned" ? "Assign" : "Reassign"}
-                          </Button>
-                        )}
-                        {move && (
-                          <Button size="sm" variant="secondary" disabled={pending} onClick={() => ui.open.moveNext(i)}>
-                            {i.next_stage ? `Move to ${i.next_stage}` : "Mark complete"} →
-                          </Button>
-                        )}
-                        {link && (
-                          <Link
-                            to={link}
-                            aria-label={`Open chapter folder for ${chapterOf(i)}`}
-                            title="Open chapter folder"
-                            className="grid size-7 place-items-center rounded-lg border border-border text-muted hover:text-text"
-                          >
-                            <FolderOpen className="size-3.5" aria-hidden="true" />
-                          </Link>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => ui.open.activity(i)}
-                          aria-label={`Activity for ${chapterOf(i)}`}
-                          title="Activity"
-                          className="grid size-7 place-items-center rounded-lg border border-border text-muted hover:text-text"
-                        >
-                          <Clock className="size-3.5" aria-hidden="true" />
-                        </button>
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
+              {groups.length === 0
+                ? rows.map((i, idx) => renderRow(i, idx))
+                : groups.map((g) => (
+                  <Fragment key={g.key}>
+                    <GroupHeaderRow
+                      group={g}
+                      items={g.rows}
+                      open={openGroups.isOpen(g.key)}
+                      onToggle={() => openGroups.toggle(g.key)}
+                      colSpan={11}
+                      selectableIds={g.rows.map((i) => i.id).filter((id) => movableSet.has(id))}
+                      selected={selected}
+                      onSelected={onSelected}
+                    />
+                    {openGroups.isOpen(g.key) && g.rows.map((i, idx) => renderRow(i, idx))}
+                  </Fragment>
+                ))}
             </tbody>
           </table>
         </div>

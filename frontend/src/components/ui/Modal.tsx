@@ -24,6 +24,8 @@ interface ModalProps {
   size?: ModalSize;
   confirmLabel?: string;
   loading?: boolean;
+  /** Optional extra classes for the title (default look unchanged). */
+  titleClassName?: string;
 }
 
 const sizeClasses: Record<ModalSize, string> = {
@@ -49,6 +51,7 @@ export function Modal({
   footer,
   size = "md",
   confirmLabel = "Confirm",
+  titleClassName,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -158,7 +161,7 @@ export function Modal({
               <div className="flex items-start justify-between gap-4">
                 <h2
                   id={titleId}
-                  className="text-lg font-semibold text-text leading-snug"
+                  className={cn("text-lg font-semibold text-text leading-snug", titleClassName)}
                 >
                   {title}
                 </h2>

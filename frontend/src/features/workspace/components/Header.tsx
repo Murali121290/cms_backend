@@ -15,10 +15,10 @@ export function Hero({ title, subtitle, rate, delayed, total }: { title: string;
   return (
     <section className="mt-2 mb-4 flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-text">{title}</h1>
-        <p className="mt-1 text-sm text-muted">{subtitle}</p>
+        <h1 className="font-serif text-3xl font-bold tracking-tight text-text">{title}</h1>
+        <p className="mt-1 text-[15px] text-muted">{subtitle}</p>
       </div>
-      <div className="flex items-center gap-3 rounded-2xl border border-border bg-card py-2.5 pr-4 pl-2.5">
+      <div className="flex items-center gap-3 rounded-2xl border border-border bg-card py-2.5 pr-4 pl-2.5 shadow-sm">
         <KraRing rate={rate} />
         <div className="text-left">
           <small className="block text-xs text-muted">On-time rate (KRA)</small>
@@ -59,7 +59,7 @@ export function StageBanner({ stages, stage, onStage, nextStageHint, counts }: {
   };
   const eyebrow = "text-[11px] font-semibold tracking-wider text-muted uppercase";
   return (
-    <section aria-label="Stage details" className="mb-3.5 flex flex-wrap items-center gap-x-7 gap-y-3 rounded-2xl border border-border bg-card px-4 py-3">
+    <section aria-label="Stage details" className="mb-3.5 flex flex-wrap items-center gap-x-7 gap-y-3 rounded-2xl border border-border bg-card px-5 py-3.5 shadow-sm">
       <div className="flex flex-col gap-0.5">
         <label htmlFor="workspace-stage" className={eyebrow}>Stage</label>
         {stages.length > 1 ? (
@@ -123,18 +123,18 @@ export function StatCards({ cards }: { cards: StatCardSpec[] }) {
       {cards.map((c) => {
         const inner: ReactNode = (
           <>
-            <span aria-hidden="true" className={cn("absolute inset-y-0 left-0 w-[3px]", c.tone ? TONE_CLASSES[c.tone].dot : "bg-border")} />
-            <div className="text-2xl font-bold tracking-tight text-text tabular-nums">{c.value}</div>
-            <div className="text-[12.5px] text-muted">{c.label}</div>
+            <span aria-hidden="true" className={cn("absolute inset-y-0 left-0 w-1", c.tone ? TONE_CLASSES[c.tone].dot : "bg-border")} />
+            <div className="text-[28px] leading-tight font-bold tracking-tight text-text tabular-nums">{c.value}</div>
+            <div className="text-[13px] font-semibold text-text">{c.label}</div>
             {c.hint && <div className="mt-0.5 text-[11.5px] text-muted/80">{c.hint}</div>}
           </>
         );
         return c.onClick ? (
-          <button key={c.key} type="button" onClick={c.onClick} className="relative overflow-hidden rounded-xl border border-border bg-card px-3.5 py-3 text-left hover:border-slate-400">
+          <button key={c.key} type="button" onClick={c.onClick} className="relative overflow-hidden rounded-2xl border border-border bg-card px-4 py-3 text-left shadow-sm transition-colors hover:border-primary/60 focus-visible:outline-2 focus-visible:outline-primary">
             {inner}
           </button>
         ) : (
-          <div key={c.key} className="relative overflow-hidden rounded-xl border border-border bg-card px-3.5 py-3">{inner}</div>
+          <div key={c.key} className="relative overflow-hidden rounded-2xl border border-border bg-card px-4 py-3 shadow-sm">{inner}</div>
         );
       })}
     </div>
@@ -154,10 +154,10 @@ export function Tabs({ tabs, current, onChange }: { tabs: { key: WorkspaceTab; l
           aria-controls="workspace-tabpanel"
           title={`Shortcut: ${i + 1}`}
           onClick={() => onChange(t.key)}
-          className={cn("-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-semibold whitespace-nowrap", current === t.key ? "border-primary text-text" : "border-transparent text-muted hover:text-text")}
+          className={cn("-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-semibold whitespace-nowrap", current === t.key ? "border-primary text-primary" : "border-transparent text-muted hover:text-text")}
         >
           {t.label}
-          {t.count != null && <span className="rounded-full bg-slate-200 px-1.5 text-[11px] text-muted tabular-nums dark:bg-slate-700">{t.count}</span>}
+          {t.count != null && <span className={cn("rounded-full px-1.5 text-[11px] tabular-nums", current === t.key ? "bg-primary/15 text-primary" : "bg-slate-200 text-muted dark:bg-slate-700")}>{t.count}</span>}
         </button>
       ))}
     </div>
