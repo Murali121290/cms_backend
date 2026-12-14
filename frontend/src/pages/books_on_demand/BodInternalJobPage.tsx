@@ -929,10 +929,20 @@ export function BodInternalJobPage() {
       {/* Header / Breadcrumb */}
       <div className="flex items-center gap-3 text-muted">
         <button
-          onClick={() => navigate('/bod/internal')}
+          onClick={() => {
+            const from = new URLSearchParams(window.location.search).get('from')
+            if (from === 'suspended') navigate('/bod/suspended')
+            else if (from === 'dispatched') navigate('/bod/dispatched')
+            else navigate('/bod/internal')
+          }}
           className="hover:text-primary transition-colors flex items-center gap-1 text-sm font-semibold"
         >
-          <ArrowLeft size={16} /> Back to Jobs
+          <ArrowLeft size={16} />{' '}
+          {new URLSearchParams(window.location.search).get('from') === 'suspended'
+            ? 'Back to Suspended'
+            : new URLSearchParams(window.location.search).get('from') === 'dispatched'
+            ? 'Back to Dispatched'
+            : 'Back to Jobs'}
         </button>
       </div>
 
