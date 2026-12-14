@@ -835,9 +835,10 @@ def watch_ftp_for_new_pdfs():
                 if subdir_fmt:
                     today_subdir = datetime.now(KOLKATA_TZ).strftime(subdir_fmt)
                     sub_path = f"{target_dir.rstrip('/')}/{today_subdir}" if target_dir != "/" else f"/{today_subdir}"
+                    abs_sub_path = sub_path if sub_path.startswith("/") else f"/{sub_path}"
                     try:
-                        ftp.ftp.cwd(sub_path)
-                        target_dir = sub_path
+                        ftp.ftp.cwd(abs_sub_path)
+                        target_dir = abs_sub_path
                         logger.info(f"Switched to today's BOD FTP folder: {target_dir}")
                     except Exception as e:
                         logger.info(f"Today's BOD subfolder '{today_subdir}' not found in '{target_dir}' ({e}); checking base path.")
