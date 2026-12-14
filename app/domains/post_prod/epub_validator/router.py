@@ -8,6 +8,7 @@ Provides two groups of endpoints:
 """
 import asyncio
 import io
+import logging
 import os
 import shutil
 import zipfile
@@ -18,6 +19,8 @@ from typing import Optional
 from datetime import datetime
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.database import get_db
 from app.domains.auth.security import get_current_user_from_cookie, get_user_full_name
@@ -1172,8 +1175,14 @@ def export_qa_report(
         )
         with open(tmp_path, "rb") as f:
             xlsx_bytes = f.read()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to generate QA report for %s", folder_name)
+        raise HTTPException(status_code=500, detail=f"Failed to generate QA report: {exc}")
     finally:
-        os.remove(tmp_path)
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
         
     return Response(
         content=xlsx_bytes,
