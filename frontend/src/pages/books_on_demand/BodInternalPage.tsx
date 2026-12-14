@@ -1050,7 +1050,7 @@ export function BodInternalPage() {
 
   const filteredJobs = baseJobs.filter(j => {
     const jobCompleted = isJobCompleted(j)
-    if (jobCompleted) return false
+    if (jobCompleted || j.status === 'Suspended') return false
 
     let matchesFilter = true
     if (cardFilter === 'total_all' || cardFilter === 'all') {
@@ -1078,25 +1078,25 @@ export function BodInternalPage() {
     } else if (cardFilter === 'suspended') {
       matchesFilter = !jobCompleted && j.status === 'Suspended'
     } else if (cardFilter === 'analysis_all' || cardFilter === 'fresh_all' || (cardFilter as any) === 'fresh') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && j.status !== 'Hold'
     } else if (cardFilter === 'analysis_today' || cardFilter === 'fresh_today') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && isCreatedToday(j.created_at)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && j.status !== 'Hold' && isCreatedToday(j.created_at)
     } else if (cardFilter === 'analysis_previous' || cardFilter === 'fresh_previous') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && !isCreatedToday(j.created_at)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && j.status !== 'Hold' && !isCreatedToday(j.created_at)
     } else if (cardFilter === 'prod_all') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Production'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold'
     } else if (cardFilter === 'prod_yts') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded
     } else if (cardFilter === 'prod_in_progress') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)
     } else if (cardFilter === 'qc_all') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'QC'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold'
     } else if (cardFilter === 'qc_yts') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && !j.stage_history?.QC?.qc_started
+      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold' && !j.stage_history?.QC?.qc_started
     } else if (cardFilter === 'qc_in_progress') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && Boolean(j.stage_history?.QC?.qc_started)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold' && Boolean(j.stage_history?.QC?.qc_started)
     } else if (cardFilter === 'ready_to_dispatch') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold'
     } else if (cardFilter === 'overdue') {
       matchesFilter = Boolean(overdueRefDate && !jobCompleted && j.status !== 'Hold' && !isJobRevised(j) && isOverdue(j.due_date, overdueRefDate))
     } else if (cardFilter === 'today_due') {
@@ -2398,7 +2398,7 @@ export function BodInternalPage() {
 
             {/* 5. Suspended */}
             <div
-              onClick={() => setCardFilter(cardFilter === 'suspended' ? 'all' : 'suspended')}
+              onClick={() => navigate('/bod/suspended')}
               className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'suspended' ? 'border-rose-500/60 ring-2 ring-rose-500/20 bg-rose-500/5' : 'border-border/80 hover:border-rose-500/40'}`}
               title="Click to view all suspended jobs"
             >

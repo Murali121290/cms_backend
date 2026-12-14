@@ -304,7 +304,7 @@ export const BodDispatchedPage: React.FC = () => {
                   return (
                     <tr
                       key={job.id}
-                      onClick={() => navigate(`/bod/internal/${job.id}`)}
+                      onClick={() => navigate(`/bod/internal/${job.id}?from=dispatched`)}
                       className="hover:bg-accent/50 cursor-pointer transition-colors group"
                     >
                       <td className="px-4 py-3 font-mono font-semibold text-text group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
