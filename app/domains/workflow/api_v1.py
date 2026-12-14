@@ -468,8 +468,10 @@ def _filter_stage_details_for_viewer(
     viewer,
     skip: int = 0,
     limit: int = 500,
+    all_clients: bool = False,
 ) -> List[StageDetail]:
-    """Scope stage details cleanly by deleted status and logged-in user's customer_access."""
+    """Scope stage details cleanly by deleted status and logged-in user's customer_access
+    (all_clients=True skips the customer_access part, as for an admin)."""
     from sqlalchemy import false, func, or_, select
     from app.domains.clients.models import Client
     from app.domains.projects.models import Project
@@ -503,7 +505,7 @@ def _filter_stage_details_for_viewer(
         _attach_link_ids(db, rows, codes)
         return rows
 
-    if is_admin_viewer:
+    if is_admin_viewer or all_clients:
         return _attach_titles(list(db.execute(stmt.offset(skip).limit(limit)).scalars().all()))
 
     allowed_raw = [
@@ -561,11 +563,16 @@ def _filter_stage_details_for_viewer(
 def list_stage_details(
     skip: int = 0,
     limit: int = 500,
+    all_data: bool = False,
     db: Session = Depends(get_db),
     viewer=Depends(get_current_user_from_cookie),
 ):
     if viewer is None:
         return crud.get_stage_details(db, skip=skip, limit=limit)
+    if all_data:
+        # Company-wide reports (Schedules Report, Project Info & Timeline): every signed-in user sees all clients.
+        # Same rows an admin gets; non-deleted projects only.
+        return _filter_stage_details_for_viewer(db, viewer, skip=skip, limit=limit, all_clients=True)
     return _filter_stage_details_for_viewer(db, viewer, skip=skip, limit=limit)
 
 

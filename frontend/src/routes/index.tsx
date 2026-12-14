@@ -98,6 +98,7 @@ const ScheduleReport = lazy(() => import('@/Reports/ScheduleReport'))
 const TodaySchedule = lazy(() => import('@/Reports/TodaySchedule'))
 const ProjectSchedule = lazy(() => import('@/Reports/ProjectSchedule'))
 const MyWorkReport = lazy(() => import('@/Reports/MyWorkReport'))
+const OperationsPage = lazy(() => import('@/Reports/Operations/OperationsPage'))
 const PostProduction = lazyPage(() => import('@/pages/PostProduction'), 'PostProduction')
 const PostProdWordConversion = lazyPage(() => import('@/pages/PostProdWordConversion'), 'PostProdWordConversion')
 const PostProdChaptersPage = lazyPage(() => import('@/pages/PostProdChaptersPage'), 'PostProdChaptersPage')
@@ -278,6 +279,7 @@ export const router = createBrowserRouter([
       { path: 'reports/today-schedule', element: <TodaySchedule /> },
       { path: 'reports/project-schedule', element: <ProjectSchedule /> },
       { path: 'reports/my-work', element: <MyWorkReport /> },
+      { path: 'reports/operations', element: <OperationsPage /> },
 
       // ── Review pages without fileId (legacy patterns) ───────────────────────
       { path: 'projects/:projectId/chapters/:chapterId/technical-review', element: <TechnicalReviewPage /> },

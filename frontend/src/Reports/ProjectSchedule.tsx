@@ -32,6 +32,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { uiPaths } from "@/utils/appPaths";
+import { formatReportChapter, formatReportChapterHeading } from "@/Reports/chapterDisplay";
 
 /** Name links sit inside the clickable (drill-down) row: follow the link only. */
 const stopRowClick = (e: React.MouseEvent) => e.stopPropagation();
@@ -218,6 +219,14 @@ const ProjectSchedule = () => {
         </span>
       );
     }
+    if (low.includes("hold")) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+          <Clock size={10} />
+          {raw}
+        </span>
+      );
+    }
     if (low.includes("yts") || low.includes("yet to start")) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
@@ -346,10 +355,11 @@ const ProjectSchedule = () => {
     const fetchProjectData = async () => {
       try {
         setLoading(true);
+        // all_data: this report shows every project and client to every signed-in user
         const [projectsRes, stageDetails, chaptersList, usersRes] = await Promise.all([
-          projectsApi.list(0, 1000),
-          api.get<any[]>("/api/v1/stage-details").then((r) => r.data),
-          api.get<any[]>("/chapters/").then((r) => r.data),
+          api.get<Awaited<ReturnType<typeof projectsApi.list>>>("/projects", { params: { offset: 0, limit: 5000, all_data: true } }).then((r) => r.data),
+          api.get<any[]>("/api/v1/stage-details", { params: { limit: 1000000, all_data: true } }).then((r) => r.data),
+          api.get<any[]>("/chapters/", { params: { all_data: true } }).then((r) => r.data),
           api.get<any[]>("/api/v1/users-lookup").then((r) => r.data).catch(() => []),
         ]);
 
@@ -474,6 +484,8 @@ const ProjectSchedule = () => {
     return ["--ALL--", ...Array.from(clients)];
   }, [projectData]);
 
+  const visibleColumns = useMemo(() => projectScheduleColumns.filter((c) => c.visible), []);
+
   const filteredData = useMemo(() => {
     if (selectedProject) return [selectedProject];
 
@@ -509,7 +521,7 @@ const ProjectSchedule = () => {
       }
 
       // Column Filters
-      for (const col of projectScheduleColumns) {
+      for (const col of visibleColumns) {
         if (col.id === "start_date" || col.id === "due_date") continue;
 
         const filterVal = colFilters[col.id];
@@ -537,6 +549,7 @@ const ProjectSchedule = () => {
 
     return data;
   }, [
+    visibleColumns,
     colFilters,
     sortConfig,
     selectedProject,
@@ -600,8 +613,6 @@ const ProjectSchedule = () => {
     setDueDateTo("");
   };
 
-  const visibleColumns = useMemo(() => projectScheduleColumns.filter((c) => c.visible), []);
-
   // Sliced data for lazy loading / high performance rendering
   const displayedData = useMemo(() => {
     return filteredData.slice(0, visibleCount);
@@ -626,7 +637,7 @@ const ProjectSchedule = () => {
         "Project Start Date": selectedProject.startDate,
         "Project Due Date": selectedProject.dueDate,
         "Project Status": selectedProject.remarks,
-        Chapter: `Chapter ${ch.chapterNumber}`,
+        Chapter: formatReportChapterHeading(ch.chapterNumber),
         Assignee: ch.assigneeName || "-",
         "Chapter Start Date": ch.startDate || "-",
         "Chapter Due Date": ch.dueDate || "-",
@@ -657,7 +668,7 @@ const ProjectSchedule = () => {
             dataObj[col.label] = "-";
           } else {
             dataObj[col.label] = row.chapters
-              .map((ch) => `${ch.chapterNumber}: ${ch.stages[col.fieldKey] || "Pending"}`)
+              .map((ch) => `${formatReportChapter(ch.chapterNumber)}: ${ch.stages[col.fieldKey] || "Pending"}`)
               .join(", ");
           }
         }
@@ -710,7 +721,7 @@ const ProjectSchedule = () => {
         selectedProject.altText || "-",
         selectedProject.accessibility || "-",
         String(selectedProject.copyrightYear),
-        `Chapter ${ch.chapterNumber}`,
+        formatReportChapterHeading(ch.chapterNumber),
         ch.assigneeName || "-",
         ch.startDate || "-",
         ch.dueDate || "-",
@@ -752,7 +763,7 @@ const ProjectSchedule = () => {
         } else if (col.source === "chapter_stage") {
           if (!row.chapters || row.chapters.length === 0) return "-";
           return row.chapters
-            .map((ch) => `${ch.chapterNumber}: ${ch.stages[col.fieldKey] || "Pending"}`)
+            .map((ch) => `${formatReportChapter(ch.chapterNumber)}: ${ch.stages[col.fieldKey] || "Pending"}`)
             .join("\n");
         }
         return "-";
@@ -886,7 +897,12 @@ const ProjectSchedule = () => {
     }
 
     if (col.id === "status") {
-      const statuses = ["--ALL--", ...Array.from(new Set(projectData.map((row) => row.remarks).filter(Boolean)))];
+      const discovered = projectData.map((row) => row.remarks).filter(Boolean);
+      const hasHold = discovered.some((s) => s.toLowerCase().includes("hold"));
+      const statuses = [
+        "--ALL--",
+        ...Array.from(new Set([...discovered, ...(hasHold ? [] : ["Hold"])])),
+      ];
       return (
         <select
           value={value}
@@ -1447,9 +1463,7 @@ const ProjectSchedule = () => {
                       <tr key={ch.chapterNumber} className="hover:bg-surface/50 transition-colors">
                         <td className="px-3.5 py-2.5 font-bold text-text">
                           {(() => {
-                            const label = ch.chapterNumber.startsWith("Ch ") || ch.chapterNumber.toLowerCase().includes("design") || ch.chapterNumber.toLowerCase().includes("ce support")
-                              ? ch.chapterNumber
-                              : `Chapter ${ch.chapterNumber}`;
+                            const label = formatReportChapterHeading(ch.chapterNumber);
                             return selectedProject.projectId && ch.chapterId
                               ? <Link to={uiPaths.clientChapter(selectedProject.clientId, selectedProject.projectId, ch.chapterId)} className="hover:underline">{label}</Link>
                               : label;

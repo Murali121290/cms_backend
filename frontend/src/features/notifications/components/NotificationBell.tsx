@@ -37,7 +37,7 @@ export function NotificationBell() {
     return `Notifications (${notifications.length})`;
   }, [notifications.length, notificationsQuery.isError, notificationsQuery.isPending]);
 
-  // â”€â”€ Outside click â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Outside click ──────────────────────────────────────────────────────────
   useEffect(() => {
     if (!isOpen) return;
 
@@ -51,7 +51,7 @@ export function NotificationBell() {
     return () => document.removeEventListener("mousedown", handleMouseDown);
   }, [isOpen]);
 
-  // â”€â”€ Escape key â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Escape key ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!isOpen) return;
 
@@ -120,7 +120,7 @@ export function NotificationBell() {
           {/* Body */}
           {notificationsQuery.isPending ? (
             <div className="px-4 py-6 text-center text-sm text-muted">
-              Loadingâ€¦
+              Loading…
             </div>
           ) : notificationsQuery.isError ? (
             <div className="px-4 py-6 text-center text-sm text-danger">

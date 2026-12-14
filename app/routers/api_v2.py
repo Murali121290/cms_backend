@@ -1126,6 +1126,7 @@ def api_v2_dashboard_workspaces(
 def api_v2_projects(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1),
+    all_data: bool = Query(False, description="Company-wide reports: every non-deleted project, for any signed-in user"),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -1137,7 +1138,11 @@ def api_v2_projects(
             message="Authentication required.",
         )
 
-    query = _get_filtered_projects_query(db, viewer)
+    if all_data:
+        from app.domains.projects.models import Project
+        query = db.query(Project).filter(Project.is_deleted != True)  # noqa: E712
+    else:
+        query = _get_filtered_projects_query(db, viewer)
     total = query.count()
     projects = query.offset(offset).limit(limit).all()
     return schemas_v2.ProjectsListResponse(
@@ -10309,7 +10314,8 @@ class BulkUpdateStatusPayload(BaseModel):
     status: str
 
 @router.get("/chapters/", response_model=List[ChapterInfoResponse])
-def api_v2_list_chapters(db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+def api_v2_list_chapters(all_data: bool = Query(False, description="Company-wide reports: every chapter, for any signed-in user"),
+                         db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
     viewer = _require_cookie_user(user)
     if not viewer:
         return _error_response(
@@ -10319,7 +10325,7 @@ def api_v2_list_chapters(db: Session = Depends(database.get_db), user=Depends(ge
         )
     from app.domains.auth.rbac_config import has_permission
     from sqlalchemy import select
-    if has_permission(viewer, "view_all_chapters"):
+    if all_data or has_permission(viewer, "view_all_chapters"):
         return list(db.execute(select(ChapterInfo)).scalars().all())
     from app.domains.workflow import access as wf_access
     owned = wf_access.visible_stage_names(db, viewer)

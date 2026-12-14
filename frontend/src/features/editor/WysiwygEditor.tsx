@@ -2143,7 +2143,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           />
         )}
 
-        {/* â”€â”€ Toolbar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── Toolbar ─────────────────────────────────────────────────────── */}
         {!hideToolbar && (
           <div className="sticky top-0 z-10 bg-[#090d16] border-b border-slate-800 px-3 py-2 flex items-center gap-1.5 overflow-x-auto shadow-md flex-wrap">
 
@@ -2722,7 +2722,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
             Navigation pane next to the document — see the
             ``showFindReplace`` block inside the Document Area below. */}
 
-        {/* â”€â”€ Link Dialog â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── Link Dialog ─────────────────────────────────────────────────── */}
         {showLinkDialog && (
           <div className="bg-slate-900 border-b border-slate-700 px-4 py-2 flex items-center gap-3">
             <LinkIcon className="w-4 h-4 text-blue-400 shrink-0" />
@@ -2939,7 +2939,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           );
         })()}
 
-        {/* â”€â”€ Document Area â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── Document Area ────────────────────────────────────────────────── */}
         {/* Non-scrolling flex row that owns the Find popover anchor —
             ``position: relative`` here, ``overflow-hidden`` on parent.
             The popover is a SIBLING of the inner scrolling column, so
@@ -3566,7 +3566,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           </div>
         </div>
 
-        {/* â”€â”€ Save Bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── Save Bar ─────────────────────────────────────────────────────── */}
         <div
           className={
             inlineSaveBar
@@ -3614,7 +3614,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
             {/* Word / char count */}
             <span className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono">
               <FileText className="w-3.5 h-3.5" />
-              {wordCount.toLocaleString()} words Â· {charCount.toLocaleString()} chars
+              {wordCount.toLocaleString()} words · {charCount.toLocaleString()} chars
             </span>
 
             {tcEnabled && (
@@ -3625,7 +3625,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           </div>
         </div>
 
-        {/* â”€â”€ Editor CSS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── Editor CSS ───────────────────────────────────────────────────── */}
         <style>{`
         /* ── SDT Block (Word Content Control) ─────────────────────────────── */
         .sdt-block {

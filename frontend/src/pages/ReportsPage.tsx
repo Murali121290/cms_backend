@@ -1,10 +1,11 @@
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Card, CardBody } from '@/components/ui/Card'
-import { FolderSearch, FileText, CalendarDays, ArrowRight, Briefcase } from 'lucide-react'
+import { FolderSearch, FileText, CalendarDays, ArrowRight, Briefcase, ClipboardList } from 'lucide-react'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useRBAC } from '@/hooks/useRBAC'
+import { OperationsCard } from '@/Reports/Operations/OperationsCard'
 
 export function ReportsPage() {
   const navigate = useNavigate()
@@ -78,6 +79,13 @@ export function ReportsPage() {
       path: '/reports/today-schedule',
       color: 'text-violet-500 bg-violet-50 dark:bg-violet-950/30',
     },
+    {
+      title: 'Current Schedules',
+      description: 'All projects and clients: filter by client, project, workflow, stage and team, see stage vs MSS count, and export to Excel.',
+      icon: ClipboardList,
+      path: '/reports/operations?tab=schedules',
+      color: 'text-amber-600 bg-amber-50 dark:bg-amber-950/30',
+    },
   ]
 
   return (
@@ -89,7 +97,10 @@ export function ReportsPage() {
         </p>
       </div>
 
-      <div className={`grid grid-cols-1 ${canAccessMyWork ? 'sm:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'} gap-6`}>
+      {/* Operations Center is admin-only for now; everyone else gets Current Schedules via its own card */}
+      {isAdmin && <OperationsCard />}
+
+      <div className={`grid grid-cols-1 ${canAccessMyWork ? 'sm:grid-cols-2 lg:grid-cols-5' : 'sm:grid-cols-2 lg:grid-cols-4'} gap-6`}>
         {reportCards.map((card) => {
           const Icon = card.icon
           return (

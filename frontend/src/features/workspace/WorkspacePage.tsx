@@ -173,8 +173,14 @@ export function WorkspacePage() {
   const isLead = Boolean(data?.pipeline && (data.role === "teamlead" || data.role === "manager"));
   const stageInfo = useMemo(() => {
     if (!stages.length) return null;
-    return stages.find((s) => s.stage_name === url.stage) ?? stages.find((s) => s.can_manage) ?? stages[0];
-  }, [stages, url.stage]);
+    // Opens on the first stage you manage that has open chapters (owners of many "Project's PM" stages would
+    // otherwise land on an empty one); a stage in the URL always wins.
+    const withWork = new Set((data?.pipeline?.items ?? []).filter(isOpen).map((i) => i.stage_name));
+    return stages.find((s) => s.stage_name === url.stage)
+      ?? stages.find((s) => s.can_manage && withWork.has(s.stage_name))
+      ?? stages.find((s) => s.can_manage)
+      ?? stages[0];
+  }, [stages, url.stage, data]);
 
   useShortcuts(
     {

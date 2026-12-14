@@ -184,7 +184,7 @@ export function UploadZone({
             </span>
           </p>
           {descParts.length > 0 && (
-            <p className="text-xs text-muted mt-1">{descParts.join(" Â· ")}</p>
+            <p className="text-xs text-muted mt-1">{descParts.join(" · ")}</p>
           )}
         </div>
 

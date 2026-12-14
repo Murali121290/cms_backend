@@ -37,6 +37,15 @@ interface Props {
   onExport: (rows: WorkspaceItem[], filtered: boolean) => void;
 }
 
+/** "A, B" for a few stages; for many, the count and only the ones with open chapters (busiest first). */
+export function ownerScope(managed: string[], openCounts: ReadonlyMap<string, number>): string {
+  if (!managed.length) return "no managed stages";
+  if (managed.length <= 4) return managed.join(", ");
+  const busy = managed.filter((s) => (openCounts.get(s) ?? 0) > 0).sort((a, b) => (openCounts.get(b) ?? 0) - (openCounts.get(a) ?? 0));
+  const shown = busy.slice(0, 4).join(", ") + (busy.length > 4 ? ` +${busy.length - 4} more` : "");
+  return `${managed.length} stages · ${busy.length ? `${busy.length} with work: ${shown}` : "none with open chapters"}`;
+}
+
 export function LeadView(p: Props) {
   const ui = useWorkspaceUi();
   const { data, pipeline, stage } = p;
@@ -86,7 +95,7 @@ export function LeadView(p: Props) {
         title={isManager ? "Production overview" : `Good morning, ${p.viewerName.split(" ")[0]}`}
         subtitle={isManager
           ? `All stages · ${open.length} active chapters · ${open.filter((i) => i.custody_status === "returned_for_review").length} waiting for sign-off · ${open.filter((i) => i.custody_status === "qa_approved").length} ready to move`
-          : `Stage owner · ${managed.join(", ") || "no managed stages"} · ${day}`}
+          : `Stage owner · ${ownerScope(managed, openCounts)} · ${day}`}
         rate={stats?.kra_meet_rate ?? 100}
         delayed={open.filter(isLate).length}
         total={open.length}

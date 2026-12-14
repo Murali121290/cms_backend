@@ -99,6 +99,18 @@ describe("Restyle parity: same actions as the move rules", () => {
     expect(within(bar).queryByRole("button", { name: /^Select all/ })).not.toBeInTheDocument();
   });
 
+  it("an owner of many stages gets a short subtitle and opens on a stage with work (URL stage still wins)", async () => {
+    const many = ["Job Initiation", "Pre-editing", "Reprint", "Collation", "Archive", "Copyediting"].map((n) => stage(n));
+    api.getDashboard.mockResolvedValue(leadDashboard(items, { stages: many }));
+    const { unmount } = renderRoute({ path: "/workspace", initialEntry: "/workspace", element: <WorkspacePage /> });
+    expect(await screen.findByText(/Stage owner · 6 stages · 1 with work: Copyediting ·/)).toBeInTheDocument();
+    expect(screen.queryByText(/Pre-editing, Reprint/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Stage")).toHaveTextContent("Copyediting");
+    unmount();
+    renderRoute({ path: "/workspace", initialEntry: "/workspace?stage=Reprint", element: <WorkspacePage /> });
+    await waitFor(() => expect(screen.getByLabelText("Stage")).toHaveTextContent("Reprint"));
+  });
+
   it("an empty stage links to the stages that have chapters", async () => {
     api.getDashboard.mockResolvedValue(leadDashboard(items, { stages: [stage("Indexing"), stage("Copyediting")] }));
     renderRoute({ path: "/workspace", initialEntry: "/workspace?stage=Indexing", element: <WorkspacePage /> });
