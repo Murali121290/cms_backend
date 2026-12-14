@@ -43,7 +43,7 @@ type FileActionKind = "download" | "checkout" | "cancel_checkout" | "delete";
 type SortKey = "uploaded_at" | "version" | "filename";
 type SortDir = "asc" | "desc";
 
-// â”€â”€â”€ File type config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── File type config ─────────────────────────────────────────────────────────
 
 interface FileTypeConfig {
   Icon: React.ElementType;
@@ -70,14 +70,14 @@ function getFileTypeConfig(filename: string, mimeType: string): FileTypeConfig {
   if (ext === "zip" || ext === "rar")
     return { Icon: Archive,   color: "#6B6560", bg: "#F0EBE4", badge: "ZIP"  };
 
-  // Fallback â€” derive badge from extension or mime
+  // Fallback — derive badge from extension or mime
   const badge = ext
     ? ext.toUpperCase().slice(0, 4)
     : (mimeType.split("/").pop() ?? "FILE").toUpperCase().slice(0, 4);
   return { Icon: File, color: "#6B6560", bg: "#F5F4F1", badge };
 }
 
-// â”€â”€â”€ Portal Tooltip â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Portal Tooltip ───────────────────────────────────────────────────────────
 
 function PortalTooltip({ label, x, y }: { label: string; x: number; y: number }) {
   return createPortal(
@@ -108,7 +108,7 @@ function PortalTooltip({ label, x, y }: { label: string; x: number; y: number })
   );
 }
 
-// â”€â”€â”€ Action Icon Button â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Action Icon Button ───────────────────────────────────────────────────────
 
 interface ActionIconBtnProps {
   label: string;
@@ -159,7 +159,7 @@ function ActionIconBtn({ label, disabled, onClick, children }: ActionIconBtnProp
   );
 }
 
-// â”€â”€â”€ Action Link Icon â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Action Link Icon ─────────────────────────────────────────────────────────
 
 function ActionLinkIcon({ label, to, children }: {
   label: string; to: string; children: React.ReactNode;
@@ -201,7 +201,7 @@ function ActionLinkIcon({ label, to, children }: {
   );
 }
 
-// â”€â”€â”€ Action Download Link â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Action Download Link ─────────────────────────────────────────────────────
 
 function ActionDownloadLink({ label, href, children }: {
   label: string; href: string; children: React.ReactNode;
@@ -244,7 +244,7 @@ function ActionDownloadLink({ label, href, children }: {
   );
 }
 
-// â”€â”€â”€ Sortable column header â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Sortable column header ───────────────────────────────────────────────────
 
 function SortableHeader({
   label,
@@ -389,7 +389,7 @@ function InlineFileVersionsList({
     <>
       {sortedVersions.map((v, idx) => {
         const isLast = idx === sortedVersions.length - 1;
-        const treeConnector = isLast ? "â””â”€â”€" : "â”œâ”€â”€";
+        const treeConnector = isLast ? "â””──" : "â”œ──";
         const uploadedDate = formatDate(v.uploaded_at);
 
         return (
@@ -542,7 +542,7 @@ function InlineFileVersionsList({
   );
 }
 
-// â”€â”€â”€ ChapterFilesTable â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── ChapterFilesTable ────────────────────────────────────────────────────────
 
 interface ChapterFilesTableProps {
   projectId: number;
@@ -622,7 +622,7 @@ export function ChapterFilesTable({
       return sortDir === "asc" ? cmp : -cmp;
     });
 
-  // Highest version across current view â€” used to mark the "latest" dot in VER cell
+  // Highest version across current view — used to mark the "latest" dot in VER cell
   const maxVersion = filteredFiles.length > 0
     ? Math.max(...filteredFiles.map((f) => f.version))
     : 0;
@@ -646,7 +646,7 @@ export function ChapterFilesTable({
     <>
       <div>
         <table className="w-full border-collapse" style={{ tableLayout: "fixed" }}>
-          {/* Authoritative column widths â€” 7 cols, no separate icon col (icon lives inside filename cell) */}
+          {/* Authoritative column widths — 7 cols, no separate icon col (icon lives inside filename cell) */}
           <colgroup>
             <col style={{ width: "28px" }} />   {/* chevron */}
             <col />                              {/* filename (flex-1, absorbs remaining) */}
@@ -657,14 +657,14 @@ export function ChapterFilesTable({
             <col style={{ width: "96px" }} />   {/* actions */}
           </colgroup>
 
-          {/* â”€â”€ Table header â”€â”€ */}
+          {/* ── Table header ── */}
           <thead style={{
             backgroundColor: "#F5F4F1",
             borderTop: "1px solid #E2DDD6",
             borderBottom: "2px solid #E2DDD6",
           }}>
             <tr style={{ height: "36px" }}>
-              {/* Chevron â€” no label */}
+              {/* Chevron — no label */}
               <th className="px-2" aria-label="Expand row" />
 
               {/* FILENAME */}
@@ -676,7 +676,7 @@ export function ChapterFilesTable({
                 onSort={handleSort}
               />
 
-              {/* TYPE â€” sortable */}
+              {/* TYPE — sortable */}
               <SortableHeader
                 label="Type"
                 colKey="filename"
@@ -686,7 +686,7 @@ export function ChapterFilesTable({
                 align="center"
               />
 
-              {/* VER â€” sortable */}
+              {/* VER — sortable */}
               <SortableHeader
                 label="Ver"
                 colKey="version"
@@ -696,7 +696,7 @@ export function ChapterFilesTable({
                 align="center"
               />
 
-              {/* UPLOADED â€” sortable */}
+              {/* UPLOADED — sortable */}
               <SortableHeader
                 label="Uploaded"
                 colKey="uploaded_at"
@@ -705,7 +705,7 @@ export function ChapterFilesTable({
                 onSort={handleSort}
               />
 
-              {/* STATUS â€” not sortable */}
+              {/* STATUS — not sortable */}
               <th className="px-3" style={{ textAlign: "center" }}>
                 <span style={{
                   fontSize: "11px", fontWeight: 500,
@@ -716,7 +716,7 @@ export function ChapterFilesTable({
                 </span>
               </th>
 
-              {/* ACTIONS â€” not sortable */}
+              {/* ACTIONS — not sortable */}
               <th className="px-3" style={{ textAlign: "right" }}>
                 <span style={{
                   fontSize: "11px", fontWeight: 500,
@@ -729,7 +729,7 @@ export function ChapterFilesTable({
             </tr>
           </thead>
 
-          {/* â”€â”€ Table body â”€â”€ */}
+          {/* ── Table body ── */}
           <tbody>
             {filteredFiles.map((file, index) => {
               const isExpanded    = expandedFileId === file.id;
@@ -756,7 +756,7 @@ export function ChapterFilesTable({
 
               return (
                 <Fragment key={file.id}>
-                  {/* â”€â”€ File row â”€â”€ */}
+                  {/* ── File row ── */}
                   <tr
                     style={{
                       backgroundColor: rowBg,
@@ -771,7 +771,7 @@ export function ChapterFilesTable({
                       setMenuState({ file, anchor: { type: "cursor", x: e.clientX, y: e.clientY } });
                     }}
                   >
-                    {/* â”€â”€ Chevron â”€â”€ */}
+                    {/* ── Chevron ── */}
                     <td
                       className="px-2 py-3"
                       style={{ verticalAlign: "middle", cursor: "pointer" }}
@@ -790,7 +790,7 @@ export function ChapterFilesTable({
                       />
                     </td>
 
-                    {/* â”€â”€ Filename (icon embedded) â”€â”€ */}
+                    {/* ── Filename (icon embedded) ── */}
                     <td
                       className="px-3 py-3"
                       style={{
@@ -840,7 +840,7 @@ export function ChapterFilesTable({
                       </div>
                     </td>
 
-                    {/* â”€â”€ Type chip â”€â”€ */}
+                    {/* ── Type chip ── */}
                     <td className="px-3 py-3" style={{ verticalAlign: "middle", textAlign: "center" }}>
                       <span style={{
                         fontFamily: "ui-monospace, monospace",
@@ -857,7 +857,7 @@ export function ChapterFilesTable({
                       </span>
                     </td>
 
-                    {/* â”€â”€ Version â”€â”€ */}
+                    {/* ── Version ── */}
                     <td className="px-3 py-3" style={{ verticalAlign: "middle", textAlign: "center" }}>
                       <button
                         type="button"
@@ -898,14 +898,14 @@ export function ChapterFilesTable({
                       </button>
                     </td>
 
-                    {/* â”€â”€ Uploaded â”€â”€ */}
+                    {/* ── Uploaded ── */}
                     <td className="px-3 py-3" style={{ verticalAlign: "middle" }}>
                       <span style={{ fontSize: "12px", color: "#6B6560", whiteSpace: "nowrap" }}>
                         {uploadedDate}
                       </span>
                     </td>
 
-                    {/* â”€â”€ Status / Lock â”€â”€ */}
+                    {/* ── Status / Lock ── */}
                     <td className="px-3 py-3" style={{ verticalAlign: "middle", textAlign: "center" }}>
                       {file.lock.is_checked_out ? (
                         <span style={{
@@ -936,7 +936,7 @@ export function ChapterFilesTable({
                       )}
                     </td>
 
-                    {/* â”€â”€ Actions (4 inline: Download Â· Preview Â· Edit Â· More) â”€â”€ */}
+                    {/* ── Actions (4 inline: Download · Preview · Edit · More) ── */}
                     <td
                       className="px-2 py-3"
                       style={{ verticalAlign: "middle" }}
@@ -970,7 +970,7 @@ export function ChapterFilesTable({
                     </td>
                   </tr>
 
-                  {/* â”€â”€ Version History Sub-rows â”€â”€ */}
+                  {/* ── Version History Sub-rows ── */}
                   {expandedVersions[file.id] && (
                     <InlineFileVersionsList
                       fileId={file.id}
@@ -981,7 +981,7 @@ export function ChapterFilesTable({
                     />
                   )}
 
-                  {/* â”€â”€ Details row (animated expand) â”€â”€ */}
+                  {/* ── Details row (animated expand) ── */}
                   <tr style={{ borderBottom: isExpanded ? "1px solid #E2DDD6" : "none" }}>
                     <td colSpan={7} style={{ padding: 0, border: "none" }}>
                       <div style={{

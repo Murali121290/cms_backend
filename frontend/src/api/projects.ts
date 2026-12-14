@@ -187,8 +187,9 @@ export interface ChapterFile extends FileRecord {
 }
 
 export const projectsApi = {
-  list: (offset = 0, limit = 100) =>
-    api.get<ProjectsListResponse>('/projects', { params: { offset, limit } }).then(r => r.data),
+  /** opts.allData: company-wide reports — every non-deleted project, for any signed-in user. */
+  list: (offset = 0, limit = 100, opts?: { allData?: boolean }) =>
+    api.get<ProjectsListResponse>('/projects', { params: { offset, limit, ...(opts?.allData ? { all_data: true } : {}) } }).then(r => r.data),
 
   getByClient: (clientId: number) =>
     api.get<Project[]>(`/projects/client/${clientId}`).then(r => r.data),

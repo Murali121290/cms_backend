@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { chaptersApi } from "@/api/chapters";
 import { getApiErrorMessage } from "@/api/client";
 import { Button } from "@/components/ui/Button";
-import { Modal } from "@/components/ui/Modal";
+import { WsModal as Modal } from "../components/WsModal";
 import { cn } from "@/utils/cn";
 
 import { workspaceApi } from "../api";

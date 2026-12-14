@@ -37,6 +37,15 @@ interface Props {
   onExport: (rows: WorkspaceItem[], filtered: boolean) => void;
 }
 
+/** "A, B" for a few stages; for many, the count and only the ones with open chapters (busiest first). */
+export function ownerScope(managed: string[], openCounts: ReadonlyMap<string, number>): string {
+  if (!managed.length) return "no managed stages";
+  if (managed.length <= 4) return managed.join(", ");
+  const busy = managed.filter((s) => (openCounts.get(s) ?? 0) > 0).sort((a, b) => (openCounts.get(b) ?? 0) - (openCounts.get(a) ?? 0));
+  const shown = busy.slice(0, 4).join(", ") + (busy.length > 4 ? ` +${busy.length - 4} more` : "");
+  return `${managed.length} stages · ${busy.length ? `${busy.length} with work: ${shown}` : "none with open chapters"}`;
+}
+
 export function LeadView(p: Props) {
   const ui = useWorkspaceUi();
   const { data, pipeline, stage } = p;
@@ -86,7 +95,7 @@ export function LeadView(p: Props) {
         title={isManager ? "Production overview" : `Good morning, ${p.viewerName.split(" ")[0]}`}
         subtitle={isManager
           ? `All stages · ${open.length} active chapters · ${open.filter((i) => i.custody_status === "returned_for_review").length} waiting for sign-off · ${open.filter((i) => i.custody_status === "qa_approved").length} ready to move`
-          : `Stage owner · ${managed.join(", ") || "no managed stages"} · ${day}`}
+          : `Stage owner · ${ownerScope(managed, openCounts)} · ${day}`}
         rate={stats?.kra_meet_rate ?? 100}
         delayed={open.filter(isLate).length}
         total={open.length}
@@ -114,6 +123,17 @@ export function LeadView(p: Props) {
       )}
 
       <StageBanner stages={pipeline.stages} stage={stage} onStage={p.onStage} nextStageHint={nextStage} counts={openCounts} />
+
+      {stageOpen.length === 0 && openCounts.size > 0 && (
+        <nav aria-label="Stages with chapters" className="-mt-1.5 mb-3.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2 text-sm">
+          <span className="text-muted">No open chapters in {stage.stage_name}. Stages with chapters:</span>
+          {[...openCounts].sort((a, b) => b[1] - a[1]).map(([name, n]) => (
+            <button key={name} type="button" onClick={() => p.onStage(name)} className="rounded-full border border-border bg-card px-2.5 py-0.5 font-semibold text-primary hover:border-primary/60">
+              {name} <span className="font-normal text-muted tabular-nums">{n}</span>
+            </button>
+          ))}
+        </nav>
+      )}
 
       <StatCards
         cards={stage.direct_move ? [

@@ -27,10 +27,10 @@ interface Props {
 function Section({ title, tone, children, count }: { title: string; tone: Tone; count: number; children: React.ReactNode }) {
   return (
     <section className="mb-6">
-      <h2 className="mb-2.5 flex items-center gap-2 text-[15px] font-semibold text-text">
+      <h2 className="mb-2.5 flex items-center gap-2 font-serif text-lg font-bold text-text">
         <span className={cn("size-2.5 rounded-full", TONE_CLASSES[tone].dot)} aria-hidden="true" />
         {title}
-        <span className="rounded-full bg-slate-200 px-2 text-[11px] text-muted tabular-nums dark:bg-slate-700">{count}</span>
+        <span className="rounded-full bg-slate-200 px-2 font-sans text-[11px] font-semibold text-muted tabular-nums dark:bg-slate-700">{count}</span>
       </h2>
       {children}
     </section>

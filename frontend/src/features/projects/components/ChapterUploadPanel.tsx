@@ -162,7 +162,7 @@ export function ChapterUploadPanel({
             disabled={!canSubmit}
             type="submit"
           >
-            {isPending ? "Uploadingâ€¦" : "Upload"}
+            {isPending ? "Uploading…" : "Upload"}
           </button>
           {(result || statusMessage || errorMessage) && (
             <button

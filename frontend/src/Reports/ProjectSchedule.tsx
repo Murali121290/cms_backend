@@ -32,9 +32,24 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { uiPaths } from "@/utils/appPaths";
+import { formatReportChapter, formatReportChapterHeading } from "@/Reports/chapterDisplay";
 
 /** Name links sit inside the clickable (drill-down) row: follow the link only. */
 const stopRowClick = (e: React.MouseEvent) => e.stopPropagation();
+
+/** Show an ISO date ("2026-11-24" or "2026-11-24T…") as DD-MM-YYYY; anything else is returned unchanged.
+ *  Rows keep ISO values so the From/To filters and sorting still compare correctly. */
+const toDMY = (v: unknown): string => {
+  const s = v == null ? "" : String(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : s;
+};
+const DATE_COLUMN_IDS = new Set(["start_date", "due_date"]);
+/** A project-column value as displayed / exported (dates as DD-MM-YYYY). */
+const projectCellValue = (row: Record<string, unknown>, col: { id: string; fieldKey: string }) => {
+  const val = row[col.fieldKey];
+  return DATE_COLUMN_IDS.has(col.id) ? toDMY(val) : val;
+};
 
 type ProjectRow = {
   clientName: string;
@@ -218,6 +233,14 @@ const ProjectSchedule = () => {
         </span>
       );
     }
+    if (low.includes("hold")) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+          <Clock size={10} />
+          {raw}
+        </span>
+      );
+    }
     if (low.includes("yts") || low.includes("yet to start")) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
@@ -346,10 +369,11 @@ const ProjectSchedule = () => {
     const fetchProjectData = async () => {
       try {
         setLoading(true);
+        // all_data: this report shows every project and client to every signed-in user
         const [projectsRes, stageDetails, chaptersList, usersRes] = await Promise.all([
-          projectsApi.list(0, 1000),
-          api.get<any[]>("/api/v1/stage-details").then((r) => r.data),
-          api.get<any[]>("/chapters/").then((r) => r.data),
+          projectsApi.list(0, 5000, { allData: true }),
+          api.get<any[]>("/api/v1/stage-details", { params: { limit: 1000000, all_data: true } }).then((r) => r.data),
+          api.get<any[]>("/chapters/", { params: { all_data: true } }).then((r) => r.data),
           api.get<any[]>("/api/v1/users-lookup").then((r) => r.data).catch(() => []),
         ]);
 
@@ -474,6 +498,8 @@ const ProjectSchedule = () => {
     return ["--ALL--", ...Array.from(clients)];
   }, [projectData]);
 
+  const visibleColumns = useMemo(() => projectScheduleColumns.filter((c) => c.visible), []);
+
   const filteredData = useMemo(() => {
     if (selectedProject) return [selectedProject];
 
@@ -509,7 +535,7 @@ const ProjectSchedule = () => {
       }
 
       // Column Filters
-      for (const col of projectScheduleColumns) {
+      for (const col of visibleColumns) {
         if (col.id === "start_date" || col.id === "due_date") continue;
 
         const filterVal = colFilters[col.id];
@@ -537,6 +563,7 @@ const ProjectSchedule = () => {
 
     return data;
   }, [
+    visibleColumns,
     colFilters,
     sortConfig,
     selectedProject,
@@ -600,8 +627,6 @@ const ProjectSchedule = () => {
     setDueDateTo("");
   };
 
-  const visibleColumns = useMemo(() => projectScheduleColumns.filter((c) => c.visible), []);
-
   // Sliced data for lazy loading / high performance rendering
   const displayedData = useMemo(() => {
     return filteredData.slice(0, visibleCount);
@@ -623,13 +648,13 @@ const ProjectSchedule = () => {
         "Alt Text": selectedProject.altText,
         Accessibility: selectedProject.accessibility,
         "Copyright Year": selectedProject.copyrightYear,
-        "Project Start Date": selectedProject.startDate,
-        "Project Due Date": selectedProject.dueDate,
+        "Project Start Date": toDMY(selectedProject.startDate),
+        "Project Due Date": toDMY(selectedProject.dueDate),
         "Project Status": selectedProject.remarks,
-        Chapter: `Chapter ${ch.chapterNumber}`,
+        Chapter: formatReportChapterHeading(ch.chapterNumber),
         Assignee: ch.assigneeName || "-",
-        "Chapter Start Date": ch.startDate || "-",
-        "Chapter Due Date": ch.dueDate || "-",
+        "Chapter Start Date": toDMY(ch.startDate) || "-",
+        "Chapter Due Date": toDMY(ch.dueDate) || "-",
         "Chapter Manuscript Pages": ch.manuscriptPages || 0,
         "Current Stage": ch.currentStage || "-",
         "Overall Status": ch.status || "-",
@@ -645,7 +670,7 @@ const ProjectSchedule = () => {
       const dataObj: Record<string, any> = {};
       visibleColumns.forEach((col) => {
         if (col.source === "project") {
-          dataObj[col.label] = row[col.fieldKey as keyof ProjectRow] ?? "";
+          dataObj[col.label] = projectCellValue(row as unknown as Record<string, unknown>, col) ?? "";
         } else if (col.source === "custom") {
           if (col.id === "chapters_status") {
             dataObj[col.label] = row.chaptersStatus || "0/0";
@@ -657,7 +682,7 @@ const ProjectSchedule = () => {
             dataObj[col.label] = "-";
           } else {
             dataObj[col.label] = row.chapters
-              .map((ch) => `${ch.chapterNumber}: ${ch.stages[col.fieldKey] || "Pending"}`)
+              .map((ch) => `${formatReportChapter(ch.chapterNumber)}: ${ch.stages[col.fieldKey] || "Pending"}`)
               .join(", ");
           }
         }
@@ -710,10 +735,10 @@ const ProjectSchedule = () => {
         selectedProject.altText || "-",
         selectedProject.accessibility || "-",
         String(selectedProject.copyrightYear),
-        `Chapter ${ch.chapterNumber}`,
+        formatReportChapterHeading(ch.chapterNumber),
         ch.assigneeName || "-",
-        ch.startDate || "-",
-        ch.dueDate || "-",
+        toDMY(ch.startDate) || "-",
+        toDMY(ch.dueDate) || "-",
         String(ch.manuscriptPages || 0),
         ch.currentStage || "-",
         ch.status || "-",
@@ -743,7 +768,7 @@ const ProjectSchedule = () => {
     const tableRows = filteredData.map((row) => {
       return visibleColumns.map((col) => {
         if (col.source === "project") {
-          return String(row[col.fieldKey as keyof ProjectRow] ?? "");
+          return String(projectCellValue(row as unknown as Record<string, unknown>, col) ?? "");
         } else if (col.source === "custom") {
           if (col.id === "chapters_status") {
             return row.chaptersStatus || "0/0";
@@ -752,7 +777,7 @@ const ProjectSchedule = () => {
         } else if (col.source === "chapter_stage") {
           if (!row.chapters || row.chapters.length === 0) return "-";
           return row.chapters
-            .map((ch) => `${ch.chapterNumber}: ${ch.stages[col.fieldKey] || "Pending"}`)
+            .map((ch) => `${formatReportChapter(ch.chapterNumber)}: ${ch.stages[col.fieldKey] || "Pending"}`)
             .join("\n");
         }
         return "-";
@@ -837,7 +862,7 @@ const ProjectSchedule = () => {
         );
       }
 
-      return <span className="text-xs text-text">{val ? String(val) : <span className="text-muted">—</span>}</span>;
+      return <span className="text-xs text-text">{val ? (DATE_COLUMN_IDS.has(col.id) ? toDMY(val) : String(val)) : <span className="text-muted">—</span>}</span>;
     } else if (col.source === "custom" && col.id === "chapters_status") {
       const parts = (row.chaptersStatus || "0/0").split("/");
       const done = Number(parts[0]) || 0;
@@ -886,7 +911,12 @@ const ProjectSchedule = () => {
     }
 
     if (col.id === "status") {
-      const statuses = ["--ALL--", ...Array.from(new Set(projectData.map((row) => row.remarks).filter(Boolean)))];
+      const discovered = projectData.map((row) => row.remarks).filter(Boolean);
+      const hasHold = discovered.some((s) => s.toLowerCase().includes("hold"));
+      const statuses = [
+        "--ALL--",
+        ...Array.from(new Set([...discovered, ...(hasHold ? [] : ["Hold"])])),
+      ];
       return (
         <select
           value={value}
@@ -1447,17 +1477,15 @@ const ProjectSchedule = () => {
                       <tr key={ch.chapterNumber} className="hover:bg-surface/50 transition-colors">
                         <td className="px-3.5 py-2.5 font-bold text-text">
                           {(() => {
-                            const label = ch.chapterNumber.startsWith("Ch ") || ch.chapterNumber.toLowerCase().includes("design") || ch.chapterNumber.toLowerCase().includes("ce support")
-                              ? ch.chapterNumber
-                              : `Chapter ${ch.chapterNumber}`;
+                            const label = formatReportChapterHeading(ch.chapterNumber);
                             return selectedProject.projectId && ch.chapterId
                               ? <Link to={uiPaths.clientChapter(selectedProject.clientId, selectedProject.projectId, ch.chapterId)} className="hover:underline">{label}</Link>
                               : label;
                           })()}
                         </td>
                         <td className="px-3.5 py-2.5 text-text">{ch.assigneeName || <span className="text-muted">—</span>}</td>
-                        <td className="px-3.5 py-2.5 text-muted">{ch.startDate || "—"}</td>
-                        <td className="px-3.5 py-2.5 text-muted">{ch.dueDate || "—"}</td>
+                        <td className="px-3.5 py-2.5 text-muted">{toDMY(ch.startDate) || "—"}</td>
+                        <td className="px-3.5 py-2.5 text-muted">{toDMY(ch.dueDate) || "—"}</td>
                         <td className="px-3.5 py-2.5 font-mono text-text">{ch.manuscriptPages || 0}</td>
                         <td className="px-3.5 py-2.5">
                           {ch.currentStage ? (

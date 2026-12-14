@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import api from "@/api/client";
 import { uiPaths } from "@/utils/appPaths";
+import { formatReportChapter, formatReportChapterHeading } from "@/Reports/chapterDisplay";
 import { rolesApi, type RolesMaster } from "@/api/workflow";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -648,6 +649,7 @@ const TodaySchedule = () => {
           row.projectCode.toLowerCase().includes(q) ||
           row.projectTitle.toLowerCase().includes(q) ||
           row.chapterNumber.toLowerCase().includes(q) ||
+          formatReportChapter(row.chapterNumber).toLowerCase().includes(q) ||
           row.stageName.toLowerCase().includes(q) ||
           row.assignee.toLowerCase().includes(q) ||
           row.client.toLowerCase().includes(q) ||
@@ -786,7 +788,7 @@ const TodaySchedule = () => {
       Client: r.client,
       "Project Code": r.projectCode,
       "Project Title": r.projectTitle,
-      Chapter: r.chapterNumber,
+      Chapter: formatReportChapter(r.chapterNumber),
       "Planned Stage": r.stageName,
       "Current Stage": r.currentStage,
       Assignee: r.assignee,
@@ -1303,11 +1305,7 @@ const TodaySchedule = () => {
                       {/* Chapter */}
                       <td className="px-3.5 py-3 font-semibold text-text whitespace-nowrap">
                         {(() => {
-                          const label = row.chapterNumber.startsWith("Ch ") ||
-                            row.chapterNumber.toLowerCase().includes("design") ||
-                            row.chapterNumber.toLowerCase().includes("ce support")
-                            ? row.chapterNumber
-                            : `Chapter ${row.chapterNumber}`;
+                          const label = formatReportChapterHeading(row.chapterNumber);
                           return row.projectId && row.chapterId
                             ? <Link to={uiPaths.clientChapter(row.clientId, row.projectId, row.chapterId)} className="hover:underline">{label}</Link>
                             : label;

@@ -10,6 +10,7 @@ import { isOpen } from "../utils/dates";
 import { byUrgency } from "../utils/items";
 import { boardMove, bulkActionsFor, canMoveDirect } from "../utils/moves";
 import { DirectStageTable } from "./DirectStageTable";
+import { useReportVisible } from "./SelectionTools";
 import { EmptyBox } from "./Primitives";
 import { TaskCard } from "./TaskCard";
 
@@ -54,6 +55,12 @@ export function PipelineBoard({ items, filtered, readOnly, selected, onSelected,
     ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
     onSelected(next);
   };
+
+  // Cards that can be ticked (for the bar's "Select all N"); the direct-move table reports its own rows.
+  useReportVisible(
+    selectable && !direct ? columns.flatMap((c) => c.items.filter((i) => groupActions(i).length > 0).map((i) => i.id)) : [],
+    !direct,
+  );
 
   const onDragStart = (e: DragEvent<HTMLElement>, item: WorkspaceItem) => {
     e.dataTransfer.effectAllowed = "move";

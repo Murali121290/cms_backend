@@ -95,7 +95,7 @@ export function ChapterToolbar({ viewMode, onViewModeChange, onUpload, onDownloa
       {/* Divider */}
       <div className="w-px h-5 bg-background mx-1" aria-hidden="true" />
 
-      {/* Edit action icons (Cut / Copy / Paste / Delete) â€” enabled when files are selected */}
+      {/* Edit action icons (Cut / Copy / Paste / Delete) — enabled when files are selected */}
       {(
         [
           { Icon: Scissors, label: "Cut" },
@@ -144,7 +144,7 @@ export function ChapterToolbar({ viewMode, onViewModeChange, onUpload, onDownloa
           onClick={onDownload}
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" />
-          {isDownloading ? "Downloadingâ€¦" : "Download"}
+          {isDownloading ? "Downloading…" : "Download"}
         </button>
       )}
 

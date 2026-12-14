@@ -49,6 +49,8 @@ from app.routers import ma_inputs
 app.include_router(ma_inputs.router, prefix="/api/v2", tags=["MA Inputs"])
 from app.routers import stage_import as stage_import_router
 app.include_router(stage_import_router.router, prefix="/api/v2", tags=["Stage Import"])
+from app.routers import reports_ops
+app.include_router(reports_ops.router, prefix="/api/v2")  # /api/v2/reports/ops — role-scoped Operations report
 
 
 @app.on_event("startup")
