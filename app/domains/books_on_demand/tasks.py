@@ -1165,6 +1165,7 @@ def watch_ftp_for_new_pdfs():
                         override_language=False,
                     )
                     _apply_version_from_filename(new_job, pdf_name)
+                    ensure_auto_queries(new_job, now_iso)
                     if pdf_is_empty:
                         _open_zero_kb_hold(new_job, now_iso)
                     db.add(new_job)
