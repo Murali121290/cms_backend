@@ -834,12 +834,14 @@ def watch_ftp_for_new_pdfs():
                 subdir_fmt = (getattr(settings, "BOD_FTP_DAILY_SUBDIR_FORMAT", "frontlist_%Y_%m_%d") or "").strip()
                 if subdir_fmt:
                     today_subdir = datetime.now(KOLKATA_TZ).strftime(subdir_fmt)
+                    sub_path = f"{target_dir.rstrip('/')}/{today_subdir}" if target_dir != "/" else f"/{today_subdir}"
+                    abs_sub_path = sub_path if sub_path.startswith("/") else f"/{sub_path}"
                     try:
-                        ftp.ftp.cwd(today_subdir)
-                        target_dir = f"{target_dir.rstrip('/')}/{today_subdir}" if target_dir != "/" else f"/{today_subdir}"
+                        ftp.ftp.cwd(abs_sub_path)
+                        target_dir = abs_sub_path
                         logger.info(f"Switched to today's BOD FTP folder: {target_dir}")
-                    except Exception:
-                        logger.info(f"Today's BOD subfolder '{today_subdir}' not found in '{target_dir}'; checking base path.")
+                    except Exception as e:
+                        logger.info(f"Today's BOD subfolder '{today_subdir}' not found in '{target_dir}' ({e}); checking base path.")
                     
                 state_path = _ftp_state_path(bod_upload_dir)
                 last_fetch_dt, seen_at_last_ts = _load_ftp_fetch_state(db, state_path)
@@ -1165,6 +1167,7 @@ def watch_ftp_for_new_pdfs():
                         override_language=False,
                     )
                     _apply_version_from_filename(new_job, pdf_name)
+                    ensure_auto_queries(new_job, now_iso)
                     if pdf_is_empty:
                         _open_zero_kb_hold(new_job, now_iso)
                     db.add(new_job)
