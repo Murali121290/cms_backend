@@ -86,6 +86,7 @@ import { JournalArticleFilesPage } from '@/pages/journals/JournalArticleFilesPag
 import { JournalSettingsPage } from '@/pages/journals/JournalSettingsPage'
 import { BodInternalPage } from '@/pages/books_on_demand/BodInternalPage'
 import { BodDispatchedPage } from '@/pages/books_on_demand/BodDispatchedPage'
+import { BodSuspendedPage } from '@/pages/books_on_demand/BodSuspendedPage'
 import { BodInternalJobPage } from '@/pages/books_on_demand/BodInternalJobPage'
 import { BodCustomerReportPage } from '@/pages/books_on_demand/BodCustomerReportPage'
 import { BodIgnoreAnalysisReportPage } from '@/pages/books_on_demand/BodIgnoreAnalysisReportPage'
@@ -271,6 +272,7 @@ export const router = createBrowserRouter([
       { path: 'journal-article-editor/:articleId', element: <JournalArticleEditorPage /> },
       { path: 'bod/internal', element: <BodInternalPage /> },
       { path: 'bod/dispatched', element: <BodDispatchedPage /> },
+      { path: 'bod/suspended', element: <BodSuspendedPage /> },
       { path: 'bod/internal/:jobId', element: <BodInternalJobPage /> },
       { path: 'bod/report', element: <BodCustomerReportPage /> },
       { path: 'bod/ignore-analysis-report', element: <BodIgnoreAnalysisReportPage /> },
