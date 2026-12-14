@@ -705,13 +705,13 @@ export function BodInternalPage() {
   const completedDelay = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Delay').length
 
   // Add job stage (FTP fetched, awaiting CSV match)
-  const addJobStageJobs = activeJobs.filter(j => j.current_stage_name === 'Add job')
+  const addJobStageJobs = activeJobs.filter(j => j.current_stage_name === 'Add job' && j.status !== 'Hold')
   const addJobPdfOnlyCount = addJobStageJobs.length          // PDF received, no CSV row matched
   const addJobCsvOnlyCount = csvPendingItems.length          // CSV row received, no PDF yet
   const addJobTotal = addJobPdfOnlyCount + addJobCsvOnlyCount
 
   // Job Analysis stage (CSV matched or manually advanced, excluding Suspended)
-  const analysisAllJobs = activeJobs.filter(j => j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended')
+  const analysisAllJobs = activeJobs.filter(j => j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && j.status !== 'Hold')
   const suspendedJobsCount = activeJobs.filter(j => j.status === 'Suspended').length
   const analysisTotal = analysisAllJobs.length
   const analysisTodayJobs = analysisAllJobs.filter(j => isCreatedToday(j.created_at)).length
@@ -722,19 +722,19 @@ export function BodInternalPage() {
   const freshTotal = analysisTotal + addJobTotal
 
   // Production: sub divided into YTS (pending PDF download) and In Progress (PDF downloaded)
-  const prodJobs = activeJobs.filter(j => j.current_stage_name === 'Production')
+  const prodJobs = activeJobs.filter(j => j.current_stage_name === 'Production' && j.status !== 'Hold')
   const prodTotal = prodJobs.length
   const prodInProgressJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)).length
   const prodYtsJobs = prodJobs.filter(j => !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded).length
 
   // QC: sub divided into YTS (not started in validator) and In Progress (started in validator)
-  const qcJobs = activeJobs.filter(j => j.current_stage_name === 'QC')
+  const qcJobs = activeJobs.filter(j => j.current_stage_name === 'QC' && j.status !== 'Hold')
   const qcTotal = qcJobs.length
   const qcYtsJobs = qcJobs.filter(j => !j.stage_history?.QC?.qc_started).length
   const qcInProgressJobs = qcJobs.filter(j => Boolean(j.stage_history?.QC?.qc_started)).length
 
   // Ready to Dispatch: QC finished, awaiting FTP upload
-  const dispatchJobs = activeJobs.filter(j => j.current_stage_name === 'Ready to Dispatch')
+  const dispatchJobs = activeJobs.filter(j => j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold')
   const dispatchTotal = dispatchJobs.length
 
   // Determine the effective reference date for Overdue based on active date filter:
@@ -1050,6 +1050,7 @@ export function BodInternalPage() {
 
   const filteredJobs = baseJobs.filter(j => {
     const jobCompleted = isJobCompleted(j)
+    if (jobCompleted) return false
 
     let matchesFilter = true
     if (cardFilter === 'total_all' || cardFilter === 'all') {
@@ -1310,6 +1311,11 @@ export function BodInternalPage() {
     const bIsCompleted = isJobCompleted(b)
     if (aIsCompleted && !bIsCompleted) return 1
     if (!aIsCompleted && bIsCompleted) return -1
+
+    const aIsSuspended = a.status === 'Suspended'
+    const bIsSuspended = b.status === 'Suspended'
+    if (aIsSuspended && !bIsSuspended) return 1
+    if (!aIsSuspended && bIsSuspended) return -1
 
     // Both active
     if (!aIsCompleted && !bIsCompleted) {
@@ -2249,7 +2255,7 @@ export function BodInternalPage() {
             >
               <div className="flex items-center justify-between pb-1 border-b border-border/50">
                 <div
-                  onClick={() => setCardFilter(cardFilter === 'completed' || cardFilter === 'completed_all' ? 'all' : 'completed')}
+                  onClick={() => navigate('/bod/dispatched')}
                   className="flex items-center gap-1 cursor-pointer select-none group/title"
                   title="Show all Completed jobs"
                 >
@@ -2260,7 +2266,7 @@ export function BodInternalPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setCardFilter(cardFilter === 'completed' || cardFilter === 'completed_all' ? 'all' : 'completed')}
+                  onClick={() => navigate('/bod/dispatched')}
                   className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors ${(cardFilter === 'completed' || cardFilter === 'completed_all') ? 'bg-emerald-600 text-white' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'}`}
                   title="Show all Completed jobs"
                 >
@@ -2271,7 +2277,7 @@ export function BodInternalPage() {
               <div className="grid grid-cols-3 gap-1 pt-1">
                 <button
                   type="button"
-                  onClick={() => setCardFilter(cardFilter === 'completed_ahead' ? 'all' : 'completed_ahead')}
+                  onClick={() => navigate('/bod/dispatched?timing=ahead')}
                   className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'completed_ahead' ? 'bg-emerald-500/10 border-emerald-500/40 ring-1 ring-emerald-500/30' : 'bg-background/60 border-border/60 hover:border-emerald-500/30 hover:bg-accent/40'}`}
                   title="Completed ahead of schedule"
                 >
@@ -2286,7 +2292,7 @@ export function BodInternalPage() {
 
                 <button
                   type="button"
-                  onClick={() => setCardFilter(cardFilter === 'completed_ontime' ? 'all' : 'completed_ontime')}
+                  onClick={() => navigate('/bod/dispatched?timing=ontime')}
                   className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'completed_ontime' ? 'bg-blue-500/10 border-blue-500/40 ring-1 ring-blue-500/30' : 'bg-background/60 border-border/60 hover:border-blue-500/30 hover:bg-accent/40'}`}
                   title="Completed on time"
                 >
@@ -2301,7 +2307,7 @@ export function BodInternalPage() {
 
                 <button
                   type="button"
-                  onClick={() => setCardFilter(cardFilter === 'completed_delay' ? 'all' : 'completed_delay')}
+                  onClick={() => navigate('/bod/dispatched?timing=delay')}
                   className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'completed_delay' ? 'bg-rose-500/10 border-rose-500/40 ring-1 ring-rose-500/30' : 'bg-background/60 border-border/60 hover:border-rose-500/30 hover:bg-accent/40'}`}
                   title="Completed with delay"
                 >
