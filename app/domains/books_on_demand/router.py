@@ -2674,6 +2674,30 @@ def update_job_analysis(
     }
 
 
+def _sync_ev_project_assignee(job: BodJob, assignee: Optional[str]) -> None:
+    """Keep the linked EPUB validator project's assignee in sync with the BOD job."""
+    if not job.project_name:
+        return
+    try:
+        from app.domains.post_prod.epub_validator.services import ev_projects_db
+        from app.domains.post_prod.epub_validator.models import EvProject
+
+        ev_db = ev_projects_db.SessionLocal()
+        try:
+            ev_proj = (
+                ev_db.query(EvProject)
+                .filter(EvProject.folder_name == job.project_name, EvProject.is_deleted == False)
+                .first()
+            )
+            if ev_proj and ev_proj.assignee != assignee:
+                ev_proj.assignee = assignee
+                ev_db.commit()
+        finally:
+            ev_db.close()
+    except Exception:
+        pass
+
+
 @router.post("/jobs/{job_id}/assign")
 def assign_job(
     job_id: int, 
@@ -2714,6 +2738,7 @@ def assign_job(
         
         db.commit()
         db.refresh(job)
+        _sync_ev_project_assignee(job, None)
         return {"message": "User unassigned successfully", "job": job}
 
     job.current_assignee = user_id
@@ -2740,7 +2765,8 @@ def assign_job(
     
     db.commit()
     db.refresh(job)
-    
+    _sync_ev_project_assignee(job, user_id)
+
     return {"message": "User assigned successfully", "job": job}
 
 
