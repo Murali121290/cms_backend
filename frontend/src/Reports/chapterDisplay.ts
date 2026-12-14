@@ -13,6 +13,17 @@ export function formatReportChapter(raw: string | null | undefined): string {
 }
 
 /**
+ * Report label that spells out numbered chapters, leaving every other name alone:
+ *   - "01" -> "Chapter 01", "12a" -> "Chapter 12a"
+ *   - "00" -> "Book", "Ch 00 - Art" -> "Book-Art"
+ *   - "Design", "Ch 01 - Art", "Inputs", "Book-Art" -> unchanged
+ */
+export function formatReportChapterLabel(raw: string | null | undefined): string {
+  const base = formatReportChapter(raw);
+  return /^\d+[a-z]?$/i.test(base) ? `Chapter ${base}` : base;
+}
+
+/**
  * Formats chapter labels in report views that prefix standard chapters with "Chapter ":
  *   - "00" -> "Book"
  *   - "Ch 00 - Art" / "Book 00 - Art" -> "Book-Art"

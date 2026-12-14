@@ -276,6 +276,7 @@ describe("ScheduleReport", () => {
     expect(headers).not.toContain("Project Title");
     expect(rows).toHaveLength(3);
     expect(rows[0].tone).toBe("delay");
+    expect(rows[0].toneColumns).toEqual([headers.indexOf("Planned End Date")]); // only the date cell is coloured
     expect(rows[0].values[2]).toBe("Book");
     expect(rows[0].values[3]).toBe("03-09-2026");
     expect(rows[0].values[10]).toBe("05-01-2020");
@@ -292,7 +293,7 @@ describe("ScheduleReport", () => {
     expect(downloadStyledXlsx).toHaveBeenCalledTimes(2);
     const [, , completedRows] = downloadStyledXlsx.mock.calls[1];
     expect(completedRows).toHaveLength(1);
-    expect(completedRows[0].values[2]).toBe("03");
+    expect(completedRows[0].values[2]).toBe("Chapter 03");
     expect(completedRows[0].values[completedRows[0].values.length - 1]).toBe("Completed");
   });
 

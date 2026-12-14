@@ -73,6 +73,12 @@ describe("ProjectSchedule", () => {
     expect(within(table).queryByText(/project title/i)).not.toBeInTheDocument();
     expect(within(table).queryByText(/chapters status/i)).not.toBeInTheDocument();
     expect(within(table).queryByText("Hidden Title Active")).not.toBeInTheDocument();
+    // dates shown as DD-MM-YYYY
+    expect(within(table).getByText("01-11-2026")).toBeInTheDocument();
+    expect(within(table).getByText("20-12-2026")).toBeInTheDocument();
+    expect(within(table).queryByText("2026-12-20")).not.toBeInTheDocument();
+    // company-wide data for every user
+    expect(projectsApi.list).toHaveBeenCalledWith(0, 5000, { allData: true });
 
     const statusSelect = within(table)
       .getAllByRole("combobox")

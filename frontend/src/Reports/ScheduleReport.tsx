@@ -30,7 +30,7 @@ import { useRBAC } from "@/hooks/useRBAC";
 import { Spinner } from "@/components/ui/Spinner";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { downloadStyledXlsx, type ExcelRowTone, type StyledExcelRow } from "@/utils/styledExcelExport";
-import { formatReportChapter } from "@/Reports/chapterDisplay";
+import { formatReportChapterLabel } from "@/Reports/chapterDisplay";
 
 type CategoryTab = "all" | "delay" | "delayYts" | "hold" | "inProgress" | "yts" | "todayPlanned" | "upcomingPlanned";
 
@@ -148,6 +148,10 @@ const formatDateDDMMYYYY = (isoDate: string | null | undefined): string => {
 const PAGE_BATCH_SIZE = 25;
 /** All signed-in users see every project / client / stage on this report (admins can still pick a team scope). */
 const SHOW_ALL_DATA = true;
+/** Excel column (0-based) of "Planned End Date" — the only cell coloured for Delay / Hold rows. */
+const PLANNED_END_COL = 10;
+/** A filter value made safe for a file name: "Springer Publishing Company" -> "Springer-Publishing-Company". */
+const fileNamePart = (v: string) => v.replace(/[\\/:*?"<>|]+/g, " ").trim().replace(/\s+/g, "-").slice(0, 40);
 
 const ScheduleReport = () => {
   const navigate = useNavigate();
@@ -570,7 +574,7 @@ const ScheduleReport = () => {
         client: resolvedClient,
         projectCode: detail.project,
         projectTitle,
-        chapter: formatReportChapter(detail.chapters),
+        chapter: formatReportChapterLabel(detail.chapters),
         rawChapter: detail.chapters || "—",
         receivedDate,
         dueDate,
@@ -939,13 +943,15 @@ const ScheduleReport = () => {
   };
 
   // Excel Export:
-  // - Exclude completed files unless Status filter is explicitly set to "Completed"
-  // - Style Delay / Delay YTS rows in Red, Hold rows in Blue
+  // - Exclude Completed and Upcoming Planned rows unless that status (or tab) is explicitly chosen
+  // - Only the Planned End Date cell is coloured: red for Delay / Delay YTS, blue for Hold (as on screen)
+  // - File name carries the active filters (client, project, workflow, stage, team, status)
   const handleExportToExcel = () => {
+    const wantUpcoming = statusFilter === "Upcoming Planned" || activeTab === "upcomingPlanned";
     const exportSource =
       statusFilter === "Completed"
         ? filteredRows.filter((row) => row.isCompleted)
-        : filteredRows.filter((row) => !row.isCompleted);
+        : filteredRows.filter((row) => !row.isCompleted && (wantUpcoming || !row.isUpcomingPlanned));
 
     const headers = [
       "Client",
@@ -969,6 +975,7 @@ const ScheduleReport = () => {
         row.isDelay || row.isDelayYts ? "delay" : row.isHold ? "hold" : "default";
       return {
         tone,
+        toneColumns: [PLANNED_END_COL],
         values: [
           row.client,
           row.projectCode,
@@ -989,7 +996,12 @@ const ScheduleReport = () => {
     });
 
     const today = formatDateDDMMYYYY(getTodayDateString());
-    downloadStyledXlsx(`Schedules_Report_${today}.xlsx`, headers, styledRows, "Schedules Report");
+    const filterParts = [clientFilter, projectFilter, workflowFilter, stageFilter, teamFilter, statusFilter]
+      .filter((v) => v && v !== "--ALL--" && v !== "All Statuses")
+      .map(fileNamePart)
+      .filter(Boolean);
+    const name = ["Schedules_Report", ...filterParts, today].join("_").slice(0, 180);
+    downloadStyledXlsx(`${name}.xlsx`, headers, styledRows, "Schedules Report");
   };
 
   // PDF Export
@@ -1673,7 +1685,7 @@ const ScheduleReport = () => {
 
                       {/* 11. Planned End Date */}
                       <td
-                        className={`px-3.5 py-2.5 font-mono text-[11px] font-medium ${row.isDelay ? "text-red-600 font-bold" : row.isDelayYts ? "text-rose-600 font-bold" : "text-slate-600"
+                        className={`px-3.5 py-2.5 font-mono text-[11px] font-medium ${row.isDelay ? "text-red-600 font-bold" : row.isDelayYts ? "text-rose-600 font-bold" : row.isHold ? "text-blue-700 font-bold" : "text-slate-600"
                           }`}
                       >
                         {formatDateDDMMYYYY(row.plannedEndDate)}

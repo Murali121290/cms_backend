@@ -33,5 +33,17 @@ describe("buildStyledXlsxBytes", () => {
     expect(text).toContain('dimension ref="A1:C4"');
     expect(text).toContain("<sheetFormatPr");
     expect(text).toContain("<selection");
+    // .rels parts use the OPC package type; the spreadsheetml variant makes Excel "repair" the file
+    expect(text).toContain('Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"');
+    expect(text).not.toContain("spreadsheetml.relationships+xml");
+  });
+
+  it("colours only the toneColumns cells when given", () => {
+    const text = new TextDecoder().decode(
+      buildStyledXlsxBytes(["Client", "Planned End", "Status"], [{ tone: "delay", toneColumns: [1], values: ["A", "01-01-2026", "Delay (2d)"] }])
+    );
+    expect(text).toContain('<c r="A2" s="0"');
+    expect(text).toContain('<c r="B2" s="2"');
+    expect(text).toContain('<c r="C2" s="0"');
   });
 });

@@ -3,6 +3,8 @@ export type ExcelRowTone = "default" | "delay" | "hold";
 export interface StyledExcelRow {
   values: (string | number | null | undefined)[];
   tone?: ExcelRowTone;
+  /** Column indexes that get the tone colour; omit to colour the whole row. */
+  toneColumns?: number[];
 }
 
 const CRC_TABLE = (() => {
@@ -194,7 +196,8 @@ export function buildStyledXlsxBytes(
       const rowNum = rIdx + 2;
       const styleIdx = STYLE_INDEX[r.tone ?? "default"];
       const cells = headers
-        .map((_, cIdx) => buildCellXml(cIdx, rowNum, r.values[cIdx], styleIdx))
+        .map((_, cIdx) =>
+          buildCellXml(cIdx, rowNum, r.values[cIdx], !r.toneColumns || r.toneColumns.includes(cIdx) ? styleIdx : STYLE_INDEX.default))
         .join("");
       return `<row r="${rowNum}">${cells}</row>`;
     })
@@ -249,7 +252,8 @@ export function buildStyledXlsxBytes(
   const contentTypesXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>` +
+    // .rels parts must be the OPC package relationships type; the old spreadsheetml type made Excel repair the file
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
     `<Default Extension="xml" ContentType="application/xml"/>` +
     `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
     `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
