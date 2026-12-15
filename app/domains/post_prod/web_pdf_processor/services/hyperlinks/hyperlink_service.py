@@ -171,6 +171,31 @@ def apply_pdf_hyperlink_corrections(
 
     # 3. Post-correction re-analysis of the regenerated PDF to verify the state
     post_analysis = process_pdf_hyperlinks(pdf_path, skip_network_validation=True)
+
+    # The re-scan skips the network check, so every URL would show "Unknown".
+    # Carry over results we already have; check only URLs that are new (e.g. user edits).
+    known = {}
+    for it in items_to_correct:
+        st = it.validation_status
+        if st and st not in ('Unknown', 'Pending'):
+            for u in (it.annotation_dest, it.reconstructed_url):
+                if u:
+                    known[u] = (st, it.http_status, it.http_description, it.http_ok, it.final_url)
+    details = post_analysis.get('details', [])
+    missing = list({(d.get('annotation_dest') or d.get('reconstructed_url')) for d in details
+                    if (d.get('annotation_dest') or d.get('reconstructed_url'))
+                    and (d.get('annotation_dest') or d.get('reconstructed_url')) not in known})
+    if missing:
+        try:
+            for u, res in validate_urls_batch(missing).items():
+                known[u] = (res.status, res.http_status, res.http_description, res.is_ok, res.final_url)
+        except Exception:
+            pass
+    for d in details:
+        k = known.get(d.get('annotation_dest') or d.get('reconstructed_url'))
+        if k:
+            d['validation_status'], d['http_status'], d['http_description'], d['http_ok'], d['final_url'] = k
+
     post_analysis['summary']['automatically_corrected'] = verification.get('corrected_count', 0)
     post_analysis['verification'] = verification
 

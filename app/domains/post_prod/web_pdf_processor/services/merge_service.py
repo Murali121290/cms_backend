@@ -213,7 +213,8 @@ def merge_pdfs(input_files: List[dict], output_path: str) -> dict:
             return {'success': False, 'total_pages': 0, 'error': str(e)}
 
     # Apply combined TOC, Page Labels, and Metadata
-    final_doc.set_toc(global_toc)
+    from app.domains.post_prod.web_pdf_processor.services.toc_service import set_toc_fit_page
+    set_toc_fit_page(final_doc, global_toc)
     if page_labels:
         final_doc.set_page_labels(page_labels)
     if first_metadata:

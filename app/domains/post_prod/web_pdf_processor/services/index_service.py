@@ -3,6 +3,7 @@ import re
 import os
 import logging
 from .toc_service import build_page_map, get_toc_page_indices, roman_to_int
+from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 logger = logging.getLogger(__name__)
 
@@ -199,7 +200,7 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
             else:
                 not_linked_count += 1
                 if not analyze_only:
-                    page.insert_link({
+                    _insert_link_replacing(page, {
                         "kind": fitz.LINK_GOTO,
                         "from": word_rect,
                         "page": target_p_idx,
