@@ -548,6 +548,8 @@ def get_ignored_issues_report(
     format: str = "json",
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    received_start_date: Optional[str] = None,
+    received_end_date: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_from_cookie),
 ):
@@ -578,6 +580,17 @@ def get_ignored_issues_report(
             if start_date and disp_ymd < start_date:
                 continue
             if end_date and disp_ymd > end_date:
+                continue
+        if received_start_date or received_end_date:
+            if not job.created_at:
+                continue
+            rec_dt = job.created_at
+            if rec_dt.tzinfo is None:
+                rec_dt = rec_dt.replace(tzinfo=timezone.utc)
+            rec_ymd = rec_dt.astimezone(BOD_TIMEZONE).strftime("%Y-%m-%d")
+            if received_start_date and rec_ymd < received_start_date:
+                continue
+            if received_end_date and rec_ymd > received_end_date:
                 continue
 
         stage_sources: list[tuple[str, list]] = []
@@ -630,6 +643,13 @@ def get_ignored_issues_report(
                     "project_name": job.project_name,
                     "stage": stg,
                     "status": job.status or "Active",
+                    "received_date": (
+                        (job.created_at.replace(tzinfo=timezone.utc) if job.created_at.tzinfo is None else job.created_at)
+                        .astimezone(BOD_TIMEZONE)
+                        .strftime("%Y-%m-%d")
+                        if job.created_at
+                        else ""
+                    ),
                     "rule_id": entry.get("rule_id"),
                     "file_name": entry.get("file_name"),
                     "line_number": entry.get("line_number"),
@@ -646,7 +666,7 @@ def get_ignored_issues_report(
         wb = Workbook()
         ws = wb.active
         ws.title = "Ignore Analysis"
-        headers = ["ISBN", "Title", "Project Name", "Stage", "Status", "Rule ID", "File Name", "Line Number", "Snippet", "Reason"]
+        headers = ["ISBN", "Title", "Project Name", "Stage", "Status", "Received Date", "Rule ID", "File Name", "Line Number", "Snippet", "Reason"]
         ws.append(headers)
         for cell in ws[1]:
             cell.font = Font(bold=True)
@@ -657,6 +677,7 @@ def get_ignored_issues_report(
                 item.get("project_name"),
                 item.get("stage"),
                 item.get("status"),
+                item.get("received_date"),
                 item.get("rule_id"),
                 item.get("file_name"),
                 item.get("line_number"),
