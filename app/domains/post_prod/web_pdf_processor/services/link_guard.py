@@ -11,9 +11,9 @@ have stacked links.
 """
 from __future__ import annotations
 
+from typing import Optional
 import os
 import re
-from typing import Optional
 
 import fitz
 
@@ -71,9 +71,29 @@ def insert_link_replacing(page: fitz.Page, link: dict) -> bool:
     return True
 
 
-def _loser(a: dict, b: dict) -> dict:
+def _printed_target_match(page, link: dict) -> Optional[bool]:
+    """For a TOC-style line ('Module 2 ... 13'): does the link go to the printed page number?"""
+    if page is None or link.get("kind") != fitz.LINK_GOTO or link.get("page") is None or link["page"] < 0:
+        return None
+    m = re.search(r"([0-9]+|[ivxlcdm]+)\s*$", page.get_textbox(link["from"]).strip(), re.I)
+    if not m:
+        return None
+    try:
+        return (page.parent[link["page"]].get_label() or str(link["page"] + 1)).strip().lower() == m.group(1).lower()
+    except Exception:
+        return None
+
+
+def _loser(a: dict, b: dict, page=None) -> dict:
     """Of two links on the same text, the one to remove. `b` is the newer one (later on the page)."""
     ka, kb = a.get("kind"), b.get("kind")
+    # Two page links: keep the one that goes to the page number printed on the line.
+    if ka == kb == fitz.LINK_GOTO:
+        ma, mb = _printed_target_match(page, a), _printed_target_match(page, b)
+        if ma and not mb:
+            return b
+        if mb and not ma:
+            return a
     # A link into another PDF file (left over from the source files) loses to a real link.
     if ka == fitz.LINK_GOTOR and kb != fitz.LINK_GOTOR:
         return a
@@ -109,7 +129,7 @@ def dedupe_page(page: fitz.Page) -> list[dict]:
                 break
         if not pair:
             return removed
-        lose = _loser(*pair)
+        lose = _loser(*pair, page=page)
         keep = pair[1] if lose is pair[0] else pair[0]
         removed.append({
             "page": page.number + 1,

@@ -11,6 +11,19 @@ from app.domains.post_prod.web_pdf_processor.services.section_headings import (
 )
 from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
+def _delete_wrong_page_links(page, rect, target_idx) -> int:
+    """Remove page links on `rect` that go somewhere other than target_idx (re-reading links each time)."""
+    n = 0
+    while True:
+        bad = next((l for l in page.get_links()
+                    if l.get('kind') in (fitz.LINK_GOTO, fitz.LINK_GOTOR) and l.get('page') != target_idx
+                    and _rects_overlap(l.get('from'), rect, threshold=0.6)), None)
+        if bad is None or n > 20:
+            return n
+        page.delete_link(bad)
+        n += 1
+
+
 def _rects_overlap(rect1, rect2, threshold: float = 0.5) -> bool:
     """Check if two rectangles overlap significantly."""
     if rect1 is None or rect2 is None:
@@ -761,7 +774,9 @@ def find_toc_entries(doc):
                         if nxt_rect.y0 - comb_sec_rect.y1 > 25:
                             break
                         # Stop if next line is a new chapter/part/author heading
-                        if re.match(rf'^(chapter\s+(?:\d+|{WORD_NUMBERS_RE})|part\s+(?:[ivxlcdm\d]+|{WORD_NUMBERS_RE})|section\b|\d{{1,3}}[\.\s]|[ivxlcdm]+\.\s+[A-Z]|appendix\b|index\b)', nxt_line, re.IGNORECASE):
+                        if re.match(rf'^(chapter\s+(?:\d+|{WORD_NUMBERS_RE})|part\s+(?:[ivxlcdm\d]+|{WORD_NUMBERS_RE})|(?:unit|module|lesson)\s+(?:\d+|[ivxlcdm]+)\b|section\b|\d{{1,3}}[\.\s]|[ivxlcdm]+\.\s+[A-Z]|appendix\b|index\b)', nxt_line, re.IGNORECASE):
+                            break
+                        if _structure_rank(nxt_line):  # user-added words, e.g. 'Block 2', 'Topic 3'
                             break
                         m_nxt_pg = re.search(r'^(.*?)(?:\s*\.{2,}|\s{2,}|\s+)([ivxlcdm]+|\d+)$', nxt_line, re.IGNORECASE)
                         if m_nxt_pg:
@@ -2781,13 +2796,18 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
         
         # Check if one-way link already exists (same target page)
         existing_links = source_page.get_links()
-        old_one_way = [l for l in existing_links if l.get('kind') == fitz.LINK_GOTO and l.get('page') == target_page_idx]
+        # Only a link on THIS entry's text counts (another entry on the page may go to the same page,
+        # e.g. 'PART II' and 'Module 1' both start on page 11).
+        old_one_way = [l for l in existing_links if l.get('kind') == fitz.LINK_GOTO and l.get('page') == target_page_idx
+                       and _rects_overlap(l.get('from'), rect, threshold=0.4)]
         one_way_exists = len(old_one_way) > 0
         
         if not analyze_only:
             # If preserve_existing is requested and a link already exists, keep it as-is!
             if preserve_existing and one_way_exists:
                 existing_preserved_count += 1
+                # Keep the right link, but remove wrong page links stacked on the same text
+                _delete_wrong_page_links(source_page, rect, target_page_idx)
             else:
                 for old_link in old_one_way:
                     source_page.delete_link(old_link)
@@ -3067,6 +3087,9 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
                 )
                 if already_linked and preserve_existing:
                     existing_preserved_count += 1
+                    if not analyze_only:
+                        # remove wrong page links stacked on the same row
+                        _delete_wrong_page_links(part_page, row_rect, ch_target_idx)
                 else:
                     if not analyze_only:
                         for l in list(existing_part_links):
@@ -3242,6 +3265,16 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
             item["target_label"] = doc[tp - 1].get_label() or str(tp)
 
     if not analyze_only and (one_way_count > 0 or two_way_count > 0):
+        # Final clean-up on the TOC pages: two links on the same entry (e.g. an old wrong
+        # link and the right one) -> keep the one going to the printed page number.
+        # Done last, after every insert, so no older page object can write links back.
+        try:
+            from app.domains.post_prod.web_pdf_processor.services.link_guard import dedupe_page
+            for tp_idx in sorted({e['source_page'] for e in toc_entries if 'source_page' in e}):
+                if 0 <= tp_idx < len(doc):
+                    dedupe_page(doc[tp_idx])
+        except Exception as _dd_err:
+            print(f"Warning: TOC duplicate-link clean-up skipped: {_dd_err}")
         temp_path = pdf_path.replace('.pdf', '_temp.pdf')
         doc.save(temp_path, incremental=False, garbage=0, deflate=True)
         doc.close()
