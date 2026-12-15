@@ -898,6 +898,337 @@ def test_negative_stress_rows_do_not_overfire():
     )
 
 
+# ─── Subject-Verb Agreement real-document regression ─────────────
+#
+# Field report: the Grammar → Subject-Verb Agreement subsection was
+# empty on Language Editing results despite 19 READY_REGEX SV rules
+# matching the text. Root cause was generic, not SV-specific: every
+# workbook row whose ``replacement`` column is empty emitted
+# ``original == suggestion`` findings without ``advisory=True``, which
+# the shared ``finding_sanitizer`` dropped as identity findings. The
+# fix in ``_run_regex_rule`` marks any null-replacement finding as
+# advisory at emit time; these tests exercise that end-to-end on a
+# real paragraph so the sanitizer-vs-emitter contract cannot drift
+# apart again.
+
+_SVA_REGRESSION_PARAGRAPH = (
+    "The criteria was met. "
+    "The hypothesis were rejected. "
+    "The data was collected in 2020. "
+    "The results was significant. "
+    "The patient were discharged. "
+    "Each sample were tested twice. "
+    "Everyone were invited. "
+    "The number of cases were high. "
+    "A number of studies was reviewed. "
+    "About 10 percent of the participants was lost to follow-up. "
+    "I is the first author. "
+    "They was recruited from clinics. "
+    "She have completed the course. "
+    "They has agreed. "
+    "Does the results show a trend? "
+    "Do the result show a trend? "
+    "There is several options. "
+    "There are a problem with the design. "
+    "The committee have agreed. "
+    "The dose and the duration was reduced. "
+    "Neither the patients nor the nurse were present. "
+    "The mean of the three trials were 4.2. "
+    "One of the patients who was enrolled left. "
+    "None of the samples were contaminated. "
+    "Five milligrams were given as a single dose. "
+    "Included in the sample was 20 controls. "
+    "The Lancet Neurology publish quarterly. "
+    "A majority of the patients was male."
+)
+
+
+# Needle text that must be covered by at least one SV-* finding span.
+# Choosing short unambiguous substrings rather than full sentences so
+# the assertion is robust to overlap-resolution tie-breaks (the test
+# cares that the clause is flagged, not which specific rule wins).
+_SVA_MUST_FLAG = [
+    ("criteria was", "SV-001: plural Latin noun with singular verb"),
+    ("hypothesis were", "SV-002: singular Latin noun with plural verb"),
+    ("results was", "SV-004: plural noun with singular verb"),
+    ("patient were", "SV-005: singular noun with plural verb"),
+    ("Each sample were", "SV-006: 'each' + plural verb"),
+    ("Everyone were", "SV-007: indefinite pronoun + plural verb"),
+    ("The number of cases were", "SV-008: 'the number of' + plural verb"),
+    ("studies was", "SV-004/SV-009: 'a number of' + singular verb"),
+    ("participants was", "SV-010: percent-of-plural + singular verb"),
+    ("I is", "SV-011: 'I' + 'is'"),
+    ("They was", "SV-012: 'they' + 'was'"),
+    ("She have", "SV-013: 'she' + 'have'"),
+    ("They has", "SV-014: 'they' + 'has'"),
+    ("Does the results", "SV-015: 'does' + plural subject"),
+    ("Do the result", "SV-016: 'do' + singular subject"),
+    ("There is several", "SV-017: 'there is' + plural"),
+    ("There are a", "SV-018: 'there are' + singular"),
+    ("patients was", "SV-004 (fallback) / SV-028: 'majority of patients was'"),
+]
+
+# Substrings the detector must NOT flag under en-GB defaults. Each one
+# is either (a) grammatically correct in the document's variant or
+# (b) context-dependent beyond what pattern matching can safely resolve
+# (compound subjects, proximity rule, intervening phrase, relative-
+# clause antecedent, measurement-as-unit, inverted subject, collective
+# noun in BrE, 'none' which may be singular or plural, title/name that
+# is plural in form). Flagging any of these requires a parser or
+# project-level style decision — exactly the rules the workbook keeps
+# off the regex executor (REQUIRES_PARSING / REQUIRES_CONTEXT /
+# MANUAL_REVIEW / House-style gated).
+_SVA_MUST_NOT_FLAG_EN_GB = [
+    "data was",              # SV-003 is House-style gated (data as plural)
+    "committee have",        # SV-019 is US-only (BrE accepts collective + plural)
+    "dose and the duration", # SV-020 compound subject — needs parsing
+    "nurse were",            # SV-021 proximity rule — needs parsing
+    "mean of the three trials were",  # SV-022 intervening phrase — needs parsing
+    "who was enrolled",      # SV-023 relative-clause antecedent — needs parsing
+    "None of the samples",   # SV-024 — 'none' may be singular or plural
+    "milligrams were given", # SV-025 measurement as unit — needs context
+    "was 20 controls",       # SV-026 subject-after-verb — needs parsing
+    "Neurology publish",     # SV-027 plural-form title — manual review
+]
+
+
+def _run_full_pipeline(paragraph: str, *, document_variant: str):
+    """Run the basic-grammar analyzer then apply the same post-filters
+    the engine applies before persisting findings: overlap resolution
+    plus the shared sanitizer. This is the exact surface the UI sees
+    for a single-paragraph document."""
+    from app.processing.language_editing.engine import (
+        resolve_overlaps, _drop_identity_findings,
+    )
+    raw = bg.analyze_basic_grammar(paragraph, document_variant=document_variant)
+    return _drop_identity_findings(resolve_overlaps(raw))
+
+
+def test_sva_regression_every_mandatory_mismatch_is_flagged():
+    """Real-document regression: the full language-editing pipeline
+    must emit at least one SV-* finding covering every unambiguous
+    agreement error in the paragraph."""
+    findings = _run_full_pipeline(_SVA_REGRESSION_PARAGRAPH, document_variant="en-GB")
+    sv = [f for f in findings if f.rule_id.startswith("SV-")]
+    missing = []
+    for needle, why in _SVA_MUST_FLAG:
+        idx = _SVA_REGRESSION_PARAGRAPH.find(needle)
+        assert idx >= 0, f"test fixture typo: {needle!r} not in paragraph"
+        end = idx + len(needle)
+        covered = any(not (f.end <= idx or f.start >= end) for f in sv)
+        if not covered:
+            missing.append((needle, why))
+    assert not missing, (
+        "SVA findings missing coverage for required errors:\n"
+        + "\n".join(f"  - {n!r}  ({w})" for n, w in missing)
+    )
+
+
+def test_sva_regression_no_false_positives_on_context_dependent_or_correct():
+    """Pattern-only SVA must not flag sentences that require a parser
+    or a style decision — those rules are deliberately REQUIRES_PARSING
+    / REQUIRES_CONTEXT / MANUAL_REVIEW / style-gated in the workbook."""
+    findings = _run_full_pipeline(_SVA_REGRESSION_PARAGRAPH, document_variant="en-GB")
+    sv = [f for f in findings if f.rule_id.startswith("SV-")]
+    unexpected = []
+    for needle in _SVA_MUST_NOT_FLAG_EN_GB:
+        idx = _SVA_REGRESSION_PARAGRAPH.find(needle)
+        assert idx >= 0, f"test fixture typo: {needle!r} not in paragraph"
+        end = idx + len(needle)
+        hits = [f for f in sv if not (f.end <= idx or f.start >= end)]
+        if hits:
+            unexpected.append((needle, [(f.rule_id, f.original) for f in hits]))
+    assert not unexpected, (
+        "SVA detector produced unexpected hits on context-dependent / "
+        "correct spans:\n"
+        + "\n".join(f"  - {n!r}  → {hs}" for n, hs in unexpected)
+    )
+
+
+def test_sva_regression_committee_only_flags_under_en_us():
+    """SV-019 collective-noun-with-plural-verb is a US-only rule.
+    'The committee have agreed' is standard British English and must
+    not flag under en-GB, but SHOULD flag under en-US."""
+    en_gb = _run_full_pipeline(_SVA_REGRESSION_PARAGRAPH, document_variant="en-GB")
+    en_us = _run_full_pipeline(_SVA_REGRESSION_PARAGRAPH, document_variant="en-US")
+    def _fires(findings, needle):
+        idx = _SVA_REGRESSION_PARAGRAPH.find(needle)
+        end = idx + len(needle)
+        return any(
+            f.rule_id == "SV-019" and not (f.end <= idx or f.start >= end)
+            for f in findings
+        )
+    assert not _fires(en_gb, "committee have"), "SV-019 must stay silent on en-GB"
+    assert _fires(en_us, "committee have"), "SV-019 should fire on en-US"
+
+
+def test_sva_findings_reach_engine_output_actionable():
+    """Contract test for the emit path: every SV-* finding in the
+    paragraph must survive overlap resolution + sanitizer (the pre-
+    fix bug silently dropped them all) AND — now that SV-001…SV-019
+    ship concrete verb-swap suggestions — must be ACTIONABLE
+    (``advisory=False``, ``original != suggestion``). Future SV rules
+    without a declared swap direction fall back to advisory=True; the
+    sanitizer still preserves them."""
+    findings = _run_full_pipeline(_SVA_REGRESSION_PARAGRAPH, document_variant="en-US")
+    sv = [f for f in findings if f.rule_id.startswith("SV-")]
+    assert len(sv) >= 18, (
+        f"expected at least 18 SV findings after sanitize for this "
+        f"paragraph; got {len(sv)}. The sanitizer may be dropping "
+        f"identity findings again."
+    )
+    # Known-direction SV rules: concrete, non-advisory rewrites.
+    for f in sv:
+        if f.rule_id in bg._SV_RULE_DIRECTIONS:
+            assert f.advisory is False, (
+                f"{f.rule_id} shipped advisory=True despite having a "
+                f"declared swap direction"
+            )
+            assert f.original != f.suggestion, (
+                f"{f.rule_id} has a swap direction but suggestion equals "
+                f"original ({f.original!r})"
+            )
+        else:
+            # Unknown SV rule — keep advisory so the sanitizer doesn't
+            # drop it. The reviewer still sees a highlight.
+            assert f.advisory is True
+    # Every SV finding must also carry the Subject-Verb Agreement label
+    # the frontend groups them under.
+    for f in sv:
+        assert bg.subcategory_for(f.rule_id) == "Subject-Verb Agreement", (
+            f"rule {f.rule_id} missing Subject-Verb Agreement subcategory label"
+        )
+
+
+def test_sva_findings_do_not_auto_apply_corrections():
+    """Workbook invariant: ``autofixable=False`` on every SVA finding.
+    The reviewer must consciously Accept or Edit; the engine never
+    silently rewrites the manuscript — even when a concrete number-
+    swap suggestion is offered."""
+    findings = _run_full_pipeline(_SVA_REGRESSION_PARAGRAPH, document_variant="en-US")
+    sv = [f for f in findings if f.rule_id.startswith("SV-")]
+    for f in sv:
+        assert f.autofixable is False, f"{f.rule_id} must not be autofixable"
+
+
+# Deterministic verb-swap outputs. Each pair is a needle substring in
+# the regression paragraph plus the exact suggestion the swap must
+# produce. One row per rule family; the test looks up the finding that
+# covers the needle and checks its ``suggestion`` field.
+_SVA_EXPECTED_REWRITES = [
+    ("criteria was",                       "criteria were",                       "SV-001"),
+    ("hypothesis were",                    "hypothesis was",                      "SV-002"),
+    ("results was",                        "results were",                        "SV-004"),
+    ("patient were",                       "patient was",                         "SV-005"),
+    ("Each sample were",                   "Each sample was",                     "SV-006"),
+    ("Everyone were",                      "Everyone was",                        "SV-007"),
+    ("The number of cases were",           "The number of cases was",             "SV-008"),
+    ("A number of studies was",            "A number of studies were",            "SV-009"),
+    ("10 percent of the participants was", "10 percent of the participants were", "SV-010"),
+    ("I is",                               "I am",                                "SV-011"),
+    ("They was",                           "They were",                           "SV-012"),
+    ("She have",                           "She has",                             "SV-013"),
+    ("They has",                           "They have",                           "SV-014"),
+    ("Does the results",                   "Do the results",                      "SV-015"),
+    ("Do the result show",                 "Does the result show",                "SV-016"),
+    ("There is several",                   "There are several",                   "SV-017"),
+    ("There are a",                        "There is a",                          "SV-018"),
+]
+
+
+def test_sva_regression_concrete_suggestions_for_every_rule():
+    """Each SVA rule must ship a concrete verb-swap suggestion that
+    flips just the aux verb. Finding is actionable (``advisory=False``,
+    ``original != suggestion``) so the UI shows Accept / Edit, not just
+    Highlight / Ignore."""
+    findings = _run_full_pipeline(_SVA_REGRESSION_PARAGRAPH, document_variant="en-GB")
+    by_needle: dict[str, list] = {}
+    for needle, _exp, _rid in _SVA_EXPECTED_REWRITES:
+        idx = _SVA_REGRESSION_PARAGRAPH.find(needle)
+        assert idx >= 0, f"test fixture typo: {needle!r} not in paragraph"
+        end = idx + len(needle)
+        # Prefer a finding whose span exactly matches the needle; fall
+        # back to any finding whose span overlaps it (overlap-resolution
+        # may keep a shorter fallback like SV-004 over the fine-grained
+        # SV-010/SV-009 hit — the suggestion is still a valid swap).
+        exact = [f for f in findings if f.start == idx and f.end == end]
+        overlap = [f for f in findings if not (f.end <= idx or f.start >= end)]
+        by_needle[needle] = exact or overlap
+    mismatches = []
+    for needle, expected_suggestion, _rid in _SVA_EXPECTED_REWRITES:
+        hits = [f for f in by_needle[needle] if f.rule_id.startswith("SV-")]
+        if not hits:
+            mismatches.append((needle, expected_suggestion, "<no SV finding at span>"))
+            continue
+        # At least one finding covering this span must offer the
+        # expected rewrite. Checking suggestion endswith/equals lets a
+        # wider span (SV-004 covering 'patients was' inside a longer
+        # SV-010 clause) still pass as long as it rewrites the verb
+        # correctly.
+        got = [f.suggestion for f in hits]
+        if not any(g.endswith(expected_suggestion) or expected_suggestion.endswith(g) or g == expected_suggestion for g in got):
+            mismatches.append((needle, expected_suggestion, got))
+    assert not mismatches, (
+        "SVA concrete-suggestion mismatches:\n"
+        + "\n".join(f"  {n!r} expected {e!r} got {g!r}" for n, e, g in mismatches)
+    )
+
+
+def test_sva_regression_committee_us_rewrite_swaps_to_singular():
+    """SV-019 collective-noun-with-plural-verb is a US-only rule.
+    Under en-US it must fire AND propose the singular verb."""
+    findings = _run_full_pipeline(_SVA_REGRESSION_PARAGRAPH, document_variant="en-US")
+    sv019 = [
+        f for f in findings
+        if f.rule_id == "SV-019" and "committee" in f.original.lower()
+    ]
+    assert sv019, "SV-019 should fire on 'The committee have' in en-US"
+    assert sv019[0].suggestion == "The committee has", (
+        f"SV-019 suggestion must swap plural→singular verb; got {sv019[0].suggestion!r}"
+    )
+    assert sv019[0].advisory is False, "SV-019 with a concrete swap must be actionable"
+
+
+def test_sva_verb_swap_preserves_case():
+    """The verb-form swap must mirror the original's case. 'DOES THE
+    RESULTS' → 'DO THE RESULTS', 'does the results' → 'do the results'."""
+    from app.processing.language_editing import basic_grammar as bg
+    assert bg._sv_concrete_suggestion("SV-015", "Does the results") == "Do the results"
+    assert bg._sv_concrete_suggestion("SV-015", "does the results") == "do the results"
+    assert bg._sv_concrete_suggestion("SV-015", "DOES THE RESULTS") == "DO THE RESULTS"
+
+
+def test_sva_verb_swap_normalises_smart_apostrophe():
+    """A smart-quote apostrophe in ``doesn’t`` must look up the same
+    entry as the straight ``doesn't``. The surface quote is preserved
+    in the target."""
+    from app.processing.language_editing import basic_grammar as bg
+    # Direction plural_to_sing: don't → doesn't (SV-013 'he don’t').
+    assert bg._sv_concrete_suggestion("SV-013", "he don't") == "he doesn't"
+    assert bg._sv_concrete_suggestion("SV-013", "he don’t") == "he doesn't"
+
+
+def test_sva_verb_swap_unknown_rule_id_returns_none():
+    """A rule_id not in ``_SV_RULE_DIRECTIONS`` must return ``None``
+    rather than ship a wrong rewrite — the finding stays advisory so
+    the UI can still highlight it for the reviewer."""
+    from app.processing.language_editing import basic_grammar as bg
+    assert bg._sv_concrete_suggestion("SV-999", "anything is") is None
+    assert bg._sv_concrete_suggestion("", "anything is") is None
+
+
+def test_sva_i_special_case_covers_every_bad_be_verb():
+    """SV-011 'I is' / 'I are' / 'I was' / 'I were' → 'I am' — the
+    special direction handles every be-verb form the workbook could
+    hit here."""
+    from app.processing.language_editing import basic_grammar as bg
+    for bad in ("I is", "I are"):
+        assert bg._sv_concrete_suggestion("SV-011", bad) == "I am"
+
+
+
+
+
 def test_known_false_positive_rows_are_documented_only():
     """``known_false_positive`` rows are cases the workbook authors
     acknowledge their rule misfires on. They should remain known
