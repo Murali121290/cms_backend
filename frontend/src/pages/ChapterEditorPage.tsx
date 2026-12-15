@@ -15,6 +15,9 @@ import { OutlineNode, parseXmlOutline } from '@/components/epub_validator/XmlOut
 import 'pdfjs-viewer-element'
 import { projectsApi } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
+import { workspaceApi } from '@/features/workspace/api'
+import type { ChapterTask } from '@/features/workspace/types'
+import { useRBAC } from '@/hooks/useRBAC'
 import { FullPageSpinner } from '@/components/ui/Spinner'
 import { toast } from '@/store/useToastStore'
 import { OnlyOfficeEditor, TinyMceEditor, extractXhtmlEnvelope, reassembleXhtmlDocument, type TinyMceEditorHandle } from '@/features/editor'
@@ -252,8 +255,10 @@ export function ChapterEditorPage() {
   }>()
   const navigate = useNavigate()
 
+  const { isAdmin } = useRBAC()
   const [loading,  setLoading]  = useState(true)
   const [chapter,  setChapter]  = useState<{ chapter_title: string | null; chapters: string; current_assignee_name: string | null } | null>(null)
+  const [chapterTask, setChapterTask] = useState<ChapterTask | null>(null)
   const [project,  setProject]  = useState<{ file_details: Record<string,unknown> | null } | null>(null)
 
   const [xmlContent, setXmlContent] = useState<string | null>(null)
@@ -447,10 +452,12 @@ export function ChapterEditorPage() {
     Promise.all([
       chaptersApi.getById(Number(chapterId)),
       projectsApi.getById(Number(projectId)),
+      workspaceApi.chapterTask(Number(chapterId)).catch(() => null),
     ])
-      .then(([ch, proj]) => {
+      .then(([ch, proj, task]) => {
         setChapter(ch)
         setProject((proj as any).project as { file_details: Record<string, unknown> | null })
+        setChapterTask(task)
       })
       .catch(() => toast.error('Failed to load chapter'))
       .finally(() => setLoading(false))
@@ -534,7 +541,10 @@ export function ChapterEditorPage() {
       })
   }, [projectId, chapterId, decodedFilename])
 
-  const isEditableByAssignment = !!chapter?.current_assignee_name
+  const effectiveAssignee = chapter?.current_assignee_name || chapterTask?.item?.assignee_name || null
+  const isEditableByAssignment = chapterTask
+    ? (chapterTask.can_write || chapterTask.is_assignee)
+    : (Boolean(chapter?.current_assignee_name) || isAdmin)
 
   // Opening an XHTML (TinyMCE) or XML (source) file here takes its editor lock; someone else holding it makes
   // the page read-only. Other file types are view-only here and take no lock.
@@ -1342,7 +1352,7 @@ export function ChapterEditorPage() {
                   onSelectionUpdate={handleSelectionUpdate}
                   fileId={activeFileId ? String(activeFileId) : undefined}
                   trackChangesEnabled={true}
-                  currentUser={chapter?.current_assignee_name || 'Compositor'}
+                  currentUser={effectiveAssignee || 'Compositor'}
                   customCss={customCssContent || ""}
                   leftViewMode={leftPanelMode}
                   onShowUpdatedXml={handleShowUpdatedXml}

@@ -614,6 +614,13 @@ def _sync_custody_on_assign(sd: StageDetail, old_assignee: Optional[str], new_as
                              notes=notes, extra={"assignee": new_assignee, "previous_assignee": old_assignee})
 
 
+def _sync_chapter_current_assignee(db: Session, project: str, chapters: str, stage_name: str, assignee: Optional[str]) -> None:
+    """Keep ChapterInfo.current_assignee_name aligned with the active stage's assignee."""
+    info = chapter_info(db, project, chapters)
+    if info and (info.stage_name == stage_name or not info.stage_name):
+        info.current_assignee_name = assignee
+
+
 def assign_stage(db: Session, *, project: str, chapters: str, stage_name: str, assignee: Optional[str],
                  dt: Optional[str] = None, actor: Optional[str] = None) -> StageDetail:
     ensure_role_allowed(db, validate_assignee(db, assignee), stage_name)
@@ -626,6 +633,7 @@ def assign_stage(db: Session, *, project: str, chapters: str, stage_name: str, a
     if not sd.actual_start_date and not sd.actual_end_date:
         sd.actual_start_date = when
     _sync_custody_on_assign(sd, old, assignee, actor)
+    _sync_chapter_current_assignee(db, project, chapters, stage_name, assignee)
     db.commit()
     db.refresh(sd)
     return sd
@@ -681,6 +689,7 @@ def bulk_assign(db: Session, *, targets: list[AssignTarget], assignee: Optional[
         if not sd.actual_start_date and not sd.actual_end_date:
             sd.actual_start_date = when
         _sync_custody_on_assign(sd, old, assignee, actor)
+        _sync_chapter_current_assignee(db, t.project, t.chapters, t.stage_name, assignee)
         out.append(sd)
     db.commit()
     for sd in out:

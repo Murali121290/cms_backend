@@ -1587,7 +1587,7 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
             {/* Save Button */}
             <Button
               onClick={handleSaveClick}
-              disabled={isSaving}
+              disabled={isSaving || readOnly}
               size="sm"
               className="bg-blue-600 hover:bg-blue-500 text-white font-bold flex items-center gap-1.5 px-3"
             >
