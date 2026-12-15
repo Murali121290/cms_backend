@@ -328,6 +328,7 @@ export interface ArticleWorkspace {
   journal: { id: number; journal_code: string; journal_title: string } | null
   stages: ArticleStageStatus[]
   xhtml: { file: { id: number; filename: string; version: number }; content: string } | null
+  proof_css?: { file: JournalFileInfo | null; content: string } | null
   /** Latest JATS XML version (Stage 4 onwards); the editor shows the XML tab once it exists. */
   jats: JournalFileInfo | null
   proof_pdf?: JournalFileInfo | null

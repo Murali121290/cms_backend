@@ -2,8 +2,24 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { opsApi, type ScheduleFilters } from './api'
-import { DONE_COLOR, fmtDate, personName, pruneSchedule, scheduleCascade, stageColor } from './model'
+import { DONE_COLOR, SCHEDULE_TRACKS, fmtDate, isProductionView, personName, pruneSchedule, samplesOnly, scheduleCascade, stageColor, trackLabel } from './model'
 import { ExportButton, Panel, Pill, StatusPill, Swatch, inputCls, td, th } from './ui'
+import { workflowDisplayName } from '@/utils/chapterTrack'
+
+/** Track badge: Sample in violet, plus an amber "Trial" badge for trial projects. */
+function TrackBadges({ track, trial }: { track?: string; trial?: boolean }) {
+  const sample = track === 'sample'
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span className={`inline-block whitespace-nowrap rounded-full px-2 py-px text-[11px] font-semibold ${sample
+        ? 'bg-violet-100 text-violet-700 dark:bg-violet-950/40 dark:text-violet-300'
+        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>
+        {trackLabel(track)}
+      </span>
+      {trial && <span className="inline-block whitespace-nowrap rounded-full bg-amber-100 px-2 py-px text-[11px] font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">Trial</span>}
+    </span>
+  )
+}
 
 const DUE_STATUS = [['', '--ALL--'], ['overdue', 'Overdue'], ['today', 'Due today'], ['week', 'Due in 7 days'], ['future', 'Due later'], ['done', 'Completed']]
 const CHAPTER_STATUS = [['', '--ALL--'], ['In progress', 'In progress'], ['Delayed', 'Delayed'], ['Waiting', 'Waiting for assignee'], ['Hold', 'On hold / query'], ['Completed', 'Completed']]
@@ -82,6 +98,28 @@ export function SchedulesTab() {
             </button>
             {applied.not_allocated && <Pill tone="am">Showing: team not allocated</Pill>}
           </div>
+          <div className="md:col-span-4">
+            <label className={label}>Track</label>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm">
+              {SCHEDULE_TRACKS.map(([v, t]) => (
+                <label key={v} className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input type="checkbox" checked={(draft.tracks || []).includes(v)}
+                    onChange={(e) => set({ tracks: e.target.checked ? [...(draft.tracks || []), v] : (draft.tracks || []).filter((x) => x !== v) })} />
+                  {t}
+                </label>
+              ))}
+              <span className="text-border">|</span>
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input type="checkbox" checked={!!draft.include_trial} onChange={(e) => set({ include_trial: e.target.checked })} />
+                Include trial projects
+              </label>
+              <button type="button" className="rounded-lg border border-violet-300 bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700 hover:bg-violet-100"
+                onClick={() => { const f = samplesOnly({ ...draft, not_allocated: false }); setDraft(f); apply(f) }}>
+                Samples only
+              </button>
+              {isProductionView(draft) && <span className="text-xs text-muted">Production view — samples and trial projects hidden</span>}
+            </div>
+          </div>
         </div>
       </Panel>
 
@@ -131,7 +169,7 @@ export function SchedulesTab() {
         <div className="max-h-[540px] overflow-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr>{['Client', 'Project', 'Type / Group', 'Project status', 'Workflow', 'Department', 'Chapter', 'Stage', 'Assignee', 'Received', 'Planned start', 'Planned end', 'MSS pg', 'Status'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
+              <tr>{['Client', 'Project', 'Type / Group', 'Project status', 'Workflow', 'Department', 'Chapter', 'Stage', 'Assignee', 'Received', 'Planned start', 'Planned end', 'MSS pg', 'Status', 'Track'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
             </thead>
             <tbody>
               {(d?.rows || []).map((c) => {
@@ -142,7 +180,7 @@ export function SchedulesTab() {
                     <td className={td}><b>{c.project}</b></td>
                     <td className={td}>{c.project_type}<div className="text-xs text-muted">{c.project_group}</div></td>
                     <td className={td}>{c.project_status || '—'}</td>
-                    <td className={td}>{c.workflow || '—'}</td>
+                    <td className={td} title={c.workflow || undefined}>{workflowDisplayName(c.workflow) || '—'}</td>
                     <td className={td}>{c.department || <Pill tone="am">Not allocated</Pill>}</td>
                     <td className={td}>{c.chapter}</td>
                     <td className={td}>{s ? <><Swatch color={stageColor(c.stage_index, n)} />{s.name}</> : <Pill tone="ok">Done</Pill>}</td>
@@ -152,6 +190,7 @@ export function SchedulesTab() {
                     <td className={td}>{fmtDate(c.planned_end)}</td>
                     <td className={td}>{c.mss_pages || ''}</td>
                     <td className={td}><StatusPill status={c.status} />{c.delay_days ? <span className="ml-1 text-xs text-muted">{c.delay_days}d</span> : null}</td>
+                    <td className={td}><TrackBadges track={c.track} trial={c.trial} /></td>
                   </tr>
                 )
               })}

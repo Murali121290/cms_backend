@@ -5,7 +5,7 @@ import {
   AlertCircle, Search, GripVertical, Copy, X,
 } from 'lucide-react'
 import { workflowsApi } from '@/api/workflows'
-import type { WorkflowStage, StageEntry } from '@/api/workflows'
+import type { WorkflowStage, StageEntry, WorkflowTrack } from '@/api/workflows'
 import { stagesApi } from '@/api/stages'
 import type { Stage } from '@/api/stages'
 import { clientsApi } from '@/api/clients'
@@ -33,6 +33,24 @@ function orderStages(stages: WorkflowStage[]): WorkflowStage[] {
   }
   stages.forEach(s => { if (!visited.has(s.id)) result.push(s) })
   return result
+}
+
+const TRACK_OPTIONS: { value: WorkflowTrack; label: string }[] = [
+  { value: 'manuscript', label: 'Manuscript' },
+  { value: 'art', label: 'Art' },
+  { value: 'design', label: 'Design' },
+  { value: 'sample', label: 'Sample' },
+]
+
+const TRACK_BADGE_CLASS: Record<WorkflowTrack, string> = {
+  manuscript: 'bg-sky-50 text-sky-700 border-sky-200',
+  art: 'bg-amber-50 text-amber-700 border-amber-200',
+  design: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  sample: 'bg-violet-50 text-violet-700 border-violet-200',
+}
+
+function trackLabel(track: WorkflowTrack): string {
+  return TRACK_OPTIONS.find(o => o.value === track)?.label ?? track
 }
 
 function buildLinkedList(names: string[]): StageEntry[] {
@@ -66,6 +84,7 @@ function WorkflowModal({
   const [description, setDescription] = useState('')
   const [activeStatus, setActiveStatus] = useState(true)
   const [divisionCodes, setDivisionCodes] = useState<string[]>([])
+  const [track, setTrack] = useState<WorkflowTrack | ''>('')
   const [selectedStages, setSelectedStages] = useState<string[]>([])
   const [search, setSearch] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -85,6 +104,7 @@ function WorkflowModal({
     setDescription(src[0]?.description ?? '')
     setActiveStatus(src[0]?.active_status ?? true)
     setDivisionCodes(src[0]?.division_codes ?? [])
+    setTrack(src[0]?.track ?? '')
     setSelectedStages(ordered.map(s => s.stage_name))
     setSearch('')
     setErrors({})
@@ -191,6 +211,7 @@ function WorkflowModal({
           description: description || null,
           active_status: activeStatus,
           division_codes: divisionCodes,
+          track,   // '' = Any → server clears it
           stages,
         })
       } else {
@@ -199,6 +220,7 @@ function WorkflowModal({
           description: description || null,
           active_status: activeStatus,
           division_codes: divisionCodes,
+          track: track || null,
           stages,
         })
       }
@@ -283,6 +305,29 @@ function WorkflowModal({
             </button>
             <span className="text-xs font-medium text-text">{activeStatus ? 'Active' : 'Inactive'}</span>
           </label>
+        </div>
+
+        {/* Track */}
+        <div className="flex flex-col gap-1">
+          <label htmlFor="workflow-track" className="text-xs font-medium text-text">Track</label>
+          <select
+            id="workflow-track"
+            value={track}
+            onChange={e => setTrack(e.target.value as WorkflowTrack | '')}
+            className="w-full px-3 py-2 text-sm bg-card border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30"
+          >
+            <option value="">Any</option>
+            {TRACK_OPTIONS.map(o => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </select>
+          <p className="text-[11px] text-muted">
+            {track === 'sample'
+              ? "Listed in the project page's \"Add sample\" dialog for the selected clients."
+              : track
+                ? `Used for the ${trackLabel(track)} track.`
+                : 'Not tied to a specific track.'}
+          </p>
         </div>
 
         {/* Client Access by Division */}
@@ -497,6 +542,9 @@ export function WorkflowManagement() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [deleteLoading, setDeleteLoading] = useState(false)
 
+  // Track filter: 'all' | a track | 'any' (no track set)
+  const [trackFilter, setTrackFilter] = useState<'all' | 'any' | WorkflowTrack>('all')
+
   useEffect(() => {
     Promise.all([
       workflowsApi.getAllStages().catch(() => [] as WorkflowStage[]),
@@ -592,6 +640,14 @@ export function WorkflowManagement() {
 
   const workflows = useMemo(() => Array.from(workflowMap.entries()), [workflowMap])
 
+  const visibleWorkflows = useMemo(() => {
+    if (trackFilter === 'all') return workflows
+    return workflows.filter(([, stages]) => {
+      const t = stages[0]?.track ?? null
+      return trackFilter === 'any' ? !t : t === trackFilter
+    })
+  }, [workflows, trackFilter])
+
   const cloneStages = useMemo(() => {
     if (!cloneName) return []
     const original = cloneName.replace(/ \(copy\)$/, '')
@@ -627,6 +683,28 @@ export function WorkflowManagement() {
         <Button onClick={openCreate} leftIcon={<Plus size={15} />}> Create Workflow</Button>
       </div>
 
+      {/* Filters */}
+      <div className="flex items-center gap-2">
+        <label htmlFor="workflow-track-filter" className="text-xs font-medium text-muted">Track</label>
+        <select
+          id="workflow-track-filter"
+          value={trackFilter}
+          onChange={e => setTrackFilter(e.target.value as 'all' | 'any' | WorkflowTrack)}
+          className="px-3 py-1.5 text-xs bg-card border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30"
+        >
+          <option value="all">All</option>
+          {TRACK_OPTIONS.map(o => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+          <option value="any">Any</option>
+        </select>
+        {trackFilter !== 'all' && (
+          <span className="text-xs text-muted">
+            Showing {visibleWorkflows.length} of {workflows.length}
+          </span>
+        )}
+      </div>
+
       {/* Table */}
       <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
         <table className="w-full text-sm">
@@ -655,8 +733,15 @@ export function WorkflowManagement() {
                   </div>
                 </td>
               </tr>
-            ) : workflows.map(([name, stages]) => {
+            ) : visibleWorkflows.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="px-4 py-10 text-center text-sm text-muted">
+                  No workflows match the selected track.
+                </td>
+              </tr>
+            ) : visibleWorkflows.map(([name, stages]) => {
               const usage = projectUsage.get(name) ?? 0
+              const wfTrack = stages[0]?.track ?? null
               const desc = stages[0]?.description
               const active = stages[0]?.active_status ?? true
               const divs = stages[0]?.division_codes ?? []
@@ -669,6 +754,14 @@ export function WorkflowManagement() {
                         {!active && (
                           <span className="text-[10px] px-1.5 py-0.5 bg-border text-muted rounded font-medium">
                             Inactive
+                          </span>
+                        )}
+                        {wfTrack && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 border rounded font-medium ${TRACK_BADGE_CLASS[wfTrack] ?? 'bg-surface text-muted border-border'}`}
+                            title={`Track: ${trackLabel(wfTrack)}`}
+                          >
+                            {trackLabel(wfTrack)}
                           </span>
                         )}
                       </div>

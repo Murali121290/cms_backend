@@ -26,9 +26,22 @@ import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { useFirstName } from '@/stores/usersStore'
 import { MaArtPlanCard } from '@/components/intake/MaArtPlanCard'
+import { sampleLabel } from '@/utils/chapterTrack'
 
-const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Other']
+const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Sample', 'Other']
 const PART_OPTIONS = ['CH', 'FM', 'BM', 'Index', 'Reference', 'Appendix', 'TOC', 'Complete Book', 'PT', 'Spread sheet']
+// A client sample is a chapter (CH nn), front / back matter or the whole book: "Ch 03 - Sample", "FM - Sample", …
+const SAMPLE_PART_OPTIONS = ['CH', 'FM', 'BM', 'Book']
+const hasPartNo = (type: MaInputFileRow['type']) => type === 'Manuscript' || type === 'Art' || type === 'Sample'
+
+/** Chapter a Sample row becomes ("Ch 03 - Sample"), or '' while the number is missing. */
+function sampleRowLabel(row: Pick<MaInputFileRow, 'part' | 'nn'>): string {
+  const part = (row.part || 'CH').toUpperCase()
+  if (part === 'CH') return /^\d+$/.test((row.nn || '').trim()) && Number(row.nn) > 0 ? sampleLabel(row.nn) : ''
+  if (part === 'FM' || part === 'BM') return sampleLabel(part)
+  if (part === 'BOOK' || part === 'COMPLETE BOOK') return sampleLabel('Book')
+  return ''
+}
 
 export function MaInputsPage() {
   const { projectId, clientId } = useParams<{ projectId: string; clientId?: string }>()
@@ -127,7 +140,7 @@ export function MaInputsPage() {
     return sourceRows.map(r => ({
       file_id: r.file_id,
       type: r.type,
-      part: r.part || (r.type === 'Manuscript' || r.type === 'Art' ? 'CH' : ''),
+      part: r.part || (hasPartNo(r.type) ? 'CH' : ''),
       nn: r.nn || '',
       letter: r.letter || '',
       fig: r.fig || '',
@@ -755,21 +768,31 @@ export function MaInputsPage() {
                           <select
                             disabled={isDone || row.not_needed}
                             value={row.type}
-                            onChange={e => updateRow(row.file_id, { type: e.target.value as MaInputFileRow['type'] })}
+                            onChange={e => {
+                              const type = e.target.value as MaInputFileRow['type']
+                              const patch: Partial<MaInputFileRow> = { type }
+                              // Keep Part valid for the new type (a sample is CH nn / FM / BM / Book).
+                              if (type === 'Sample' && !SAMPLE_PART_OPTIONS.includes(row.part || 'CH')) {
+                                patch.part = row.part === 'Complete Book' ? 'Book' : 'CH'
+                              } else if (type !== 'Sample' && row.part === 'Book') {
+                                patch.part = 'Complete Book'
+                              }
+                              updateRow(row.file_id, patch)
+                            }}
                             className="rounded border border-border bg-card px-2 py-1 text-xs"
                           >
                             {TYPE_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
                           </select>
                         </td>
                         <td className="px-3 py-2.5">
-                          {row.type === 'Manuscript' || row.type === 'Art' ? (
+                          {hasPartNo(row.type) ? (
                             <select
                               disabled={isDone || row.not_needed}
                               value={row.part || 'CH'}
                               onChange={e => updateRow(row.file_id, { part: e.target.value })}
                               className="rounded border border-border bg-card px-2 py-1 text-xs"
                             >
-                              {partOptions.map(p => <option key={p} value={p}>{p}</option>)}
+                              {(row.type === 'Sample' ? SAMPLE_PART_OPTIONS : partOptions).map(p => <option key={p} value={p}>{p}</option>)}
                             </select>
                           ) : (
                             <span className="text-muted">—</span>
@@ -777,7 +800,7 @@ export function MaInputsPage() {
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex items-center gap-1.5">
-                            {(row.part === 'CH' || row.part === 'PT' || !row.part) && (row.type === 'Manuscript' || row.type === 'Art') && (
+                            {(row.part === 'CH' || row.part === 'PT' || !row.part) && hasPartNo(row.type) && (
                               <input
                                 type="text"
                                 disabled={isDone || row.not_needed}
@@ -844,6 +867,15 @@ export function MaInputsPage() {
                                 onChange={e => updateRow(row.file_id, { new_name: e.target.value, edited: e.target.value.trim() !== '' })}
                                 className={`flex-1 rounded border px-2 py-1 text-xs font-mono ${hasIssue ? 'border-red-400 bg-red-50' : 'border-border bg-card'}`}
                               />
+                              {row.type === 'Sample' && sampleRowLabel(row) && (
+                                <span
+                                  data-testid={`sample-chip-${row.file_id}`}
+                                  title="Sample chapter this file creates"
+                                  className="whitespace-nowrap rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700"
+                                >
+                                  {sampleRowLabel(row)}
+                                </span>
+                              )}
                               {row.suggested && row.new_name !== row.suggested && !isDone && (
                                 <button
                                   type="button"

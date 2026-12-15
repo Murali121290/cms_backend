@@ -31,6 +31,7 @@ import { Spinner } from "@/components/ui/Spinner";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { downloadStyledXlsx, type ExcelRowTone, type StyledExcelRow } from "@/utils/styledExcelExport";
 import { formatReportChapterLabel } from "@/Reports/chapterDisplay";
+import { chapterTrack, type ChapterTrack } from "@/utils/chapterTrack";
 
 type CategoryTab = "all" | "delay" | "delayYts" | "hold" | "inProgress" | "yts" | "todayPlanned" | "upcomingPlanned";
 
@@ -120,6 +121,10 @@ export interface OperationalRow {
   isCompleted: boolean;
   stageRoles: string[];
   sortPriority: number;
+  /** Chapter track from the chapter name (manuscript / art / design / sample / support / intake). */
+  track: ChapterTrack;
+  /** The project is a trial (sample job before the book is awarded). */
+  trial: boolean;
 }
 
 const getTodayDateString = () => {
@@ -152,6 +157,9 @@ const SHOW_ALL_DATA = true;
 const PLANNED_END_COL = 10;
 /** A filter value made safe for a file name: "Springer Publishing Company" -> "Springer-Publishing-Company". */
 const fileNamePart = (v: string) => v.replace(/[\\/:*?"<>|]+/g, " ").trim().replace(/\s+/g, "-").slice(0, 40);
+/** Track filter choices; none picked = production view (every track except Sample). */
+const TRACK_CHOICES: [ChapterTrack, string][] = [["manuscript", "Manuscript"], ["art", "Art"], ["design", "Design"], ["sample", "Sample"]];
+const trackLabel = (t: ChapterTrack) => t.charAt(0).toUpperCase() + t.slice(1);
 
 const ScheduleReport = () => {
   const navigate = useNavigate();
@@ -180,6 +188,9 @@ const ScheduleReport = () => {
   const [receivedFrom, setReceivedFrom] = useState("");
   const [receivedTo, setReceivedTo] = useState("");
   const [dueAsOn, setDueAsOn] = useState("");
+  // Track / trial: by default samples and trial projects are hidden (production view)
+  const [trackFilter, setTrackFilter] = useState<ChapterTrack[]>([]);
+  const [includeTrial, setIncludeTrial] = useState(false);
   const [showFilters, setShowFilters] = useState(true);
 
   // Lazy loading state: number of items currently rendered
@@ -339,6 +350,16 @@ const ScheduleReport = () => {
       if (code && p.id != null) map.set(code, { id: p.id, client_id: p.client_id ?? null });
     }
     return map;
+  }, [projectsList]);
+
+  // Codes of trial projects (project.kind === "trial")
+  const trialProjectCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of projectsList) {
+      const code = p.code || p.project_code || "";
+      if (code && p.kind === "trial") set.add(code);
+    }
+    return set;
   }, [projectsList]);
 
   // Chapter details mapping keyed by project:::chapters
@@ -616,14 +637,23 @@ const ScheduleReport = () => {
         isCompleted,
         stageRoles: roles,
         sortPriority,
+        track: chapterTrack(detail.chapters),
+        trial: trialProjectCodes.has(detail.project),
       };
     });
-  }, [stageDetails, chapterDetailsMap, projectTitleMap, projectMetaMap, clientCodeToNameMap, stageRolesMap, stageTeamsMap, getUserDisplayName]);
+  }, [stageDetails, chapterDetailsMap, projectTitleMap, projectMetaMap, clientCodeToNameMap, stageRolesMap, stageTeamsMap, getUserDisplayName, trialProjectCodes]);
 
-  // Filter rows by user's mapped roles (or admin team scope)
+  // Filter rows by user's mapped roles (or admin team scope), then by track / trial:
+  // no track picked = every track except Sample; trial projects only when "Include trial projects" is on.
+  // Applied here so KPI cards, cascading lists, table and Excel all follow it.
   const scopedRows = useMemo(() => {
-    return allRows.filter((row) => matchesUserTeamRole(row.stage, row.assignee));
-  }, [allRows, matchesUserTeamRole]);
+    return allRows.filter((row) => {
+      if (!matchesUserTeamRole(row.stage, row.assignee)) return false;
+      if (trackFilter.length ? !trackFilter.includes(row.track) : row.track === "sample") return false;
+      if (row.trial && !includeTrial) return false;
+      return true;
+    });
+  }, [allRows, matchesUserTeamRole, trackFilter, includeTrial]);
 
   // ── Cascading Filter Options: Client -> Project Code -> Workflow -> Stage -> Team ──
   const clientOptions = useMemo(() => {
@@ -854,7 +884,7 @@ const ScheduleReport = () => {
   // Reset visibleCount whenever the active tab, filters, or search term change
   useEffect(() => {
     setVisibleCount(PAGE_BATCH_SIZE);
-  }, [activeTab, clientFilter, projectFilter, workflowFilter, stageFilter, teamFilter, statusFilter, receivedFrom, receivedTo, dueAsOn, searchTerm]);
+  }, [activeTab, clientFilter, projectFilter, workflowFilter, stageFilter, teamFilter, statusFilter, receivedFrom, receivedTo, dueAsOn, searchTerm, trackFilter, includeTrial]);
 
   // Displayed rows per lazy-loaded window
   const displayedRows = useMemo(() => {
@@ -897,8 +927,19 @@ const ScheduleReport = () => {
     setReceivedTo("");
     setDueAsOn("");
     setSearchTerm("");
+    setTrackFilter([]);
+    setIncludeTrial(false);
     setVisibleCount(PAGE_BATCH_SIZE);
   };
+
+  // "Samples only": the Sample track, trial projects included
+  const showSamplesOnly = () => {
+    setTrackFilter(["sample"]);
+    setIncludeTrial(true);
+  };
+  const toggleTrack = (t: ChapterTrack, on: boolean) =>
+    setTrackFilter((cur) => (on ? (cur.includes(t) ? cur : [...cur, t]) : cur.filter((x) => x !== t)));
+  const trackCell = (row: OperationalRow) => `${trackLabel(row.track)}${row.trial ? " · Trial" : ""}`;
 
   // Status Badge styling
   const renderStatusBadge = (row: OperationalRow) => {
@@ -984,6 +1025,7 @@ const ScheduleReport = () => {
       "Actual Start Date",
       "Actual End Date",
       "Status",
+      "Track",
     ];
 
     const styledRows: StyledExcelRow[] = exportSource.map((row) => {
@@ -1007,12 +1049,14 @@ const ScheduleReport = () => {
           formatDateDDMMYYYY(row.actualStartDate),
           formatDateDDMMYYYY(row.actualEndDate),
           row.status,
+          trackCell(row),
         ],
       };
     });
 
     const today = formatDateDDMMYYYY(getTodayDateString());
-    const filterParts = [clientFilter, projectFilter, workflowFilter, stageFilter, teamFilter, statusFilter]
+    const trackPart = trackFilter.length ? TRACK_CHOICES.filter(([t]) => trackFilter.includes(t)).map(([, l]) => l).join("-") : "";
+    const filterParts = [clientFilter, projectFilter, workflowFilter, stageFilter, teamFilter, statusFilter, trackPart]
       .filter((v) => v && v !== "--ALL--" && v !== "All Statuses")
       .map(fileNamePart)
       .filter(Boolean);
@@ -1564,6 +1608,46 @@ const ScheduleReport = () => {
                 <RefreshCw size={14} />
               </button>
             </div>
+
+            {/* Track / Trial Filter (default: production view — samples and trial projects hidden) */}
+            <div className="sm:col-span-2 md:col-span-3 lg:col-span-5">
+              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Track
+              </label>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-700">
+                {TRACK_CHOICES.map(([t, l]) => (
+                  <label key={t} className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={trackFilter.includes(t)}
+                      onChange={(e) => toggleTrack(t, e.target.checked)}
+                      className="accent-indigo-600"
+                    />
+                    {l}
+                  </label>
+                ))}
+                <span className="text-slate-300">|</span>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={includeTrial}
+                    onChange={(e) => setIncludeTrial(e.target.checked)}
+                    className="accent-amber-600"
+                  />
+                  Include trial projects
+                </label>
+                <button
+                  type="button"
+                  onClick={showSamplesOnly}
+                  className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700 hover:bg-violet-100 transition-all"
+                >
+                  Samples only
+                </button>
+                {!trackFilter.length && !includeTrial && (
+                  <span className="text-[11px] text-slate-400">Production view — samples and trial projects hidden</span>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1615,6 +1699,7 @@ const ScheduleReport = () => {
                   <th className="px-3.5 py-3">Actual Start Date</th>
                   <th className="px-3.5 py-3">Actual End Date</th>
                   <th className="px-3.5 py-3 text-center">Status</th>
+                  <th className="px-3.5 py-3">Track</th>
                 </tr>
               </thead>
 
@@ -1724,11 +1809,30 @@ const ScheduleReport = () => {
                       <td className="px-3.5 py-2.5 text-center">
                         {renderStatusBadge(row)}
                       </td>
+
+                      {/* 15. Track (Sample in violet, amber Trial badge for trial projects) */}
+                      <td className="px-3.5 py-2.5">
+                        <span className="inline-flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${row.track === "sample"
+                              ? "bg-violet-100 text-violet-700 ring-1 ring-violet-200"
+                              : "bg-slate-100 text-slate-700"
+                              }`}
+                          >
+                            {trackLabel(row.track)}
+                          </span>
+                          {row.trial && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-700 ring-1 ring-amber-200">
+                              Trial
+                            </span>
+                          )}
+                        </span>
+                      </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={14} className="px-4 py-16 text-center">
+                    <td colSpan={15} className="px-4 py-16 text-center">
                       <div className="flex flex-col items-center justify-center gap-2 text-slate-400">
                         <Building2 size={32} className="text-slate-300" />
                         <p className="text-sm font-semibold text-slate-700">No matching schedules found</p>

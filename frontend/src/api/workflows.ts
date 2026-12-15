@@ -9,9 +9,16 @@ export interface WorkflowStage {
   description: string | null
   division_codes?: string[] | null
   active_status: boolean
+  /** manuscript | art | design | sample; null = any (older workflows) */
+  track?: WorkflowTrack | null
+  /** set on a project's private copy (stages added / removed after approval) */
+  project_code?: string | null
+  base_workflow?: string | null
   created_at: string
   updated_at: string
 }
+
+export type WorkflowTrack = 'manuscript' | 'art' | 'design' | 'sample'
 
 export interface StageEntry {
   stage_name: string
@@ -24,6 +31,7 @@ export interface WorkflowCreate {
   description?: string | null
   division_codes?: string[]
   active_status?: boolean
+  track?: WorkflowTrack | null
   stages: StageEntry[]
 }
 
@@ -32,6 +40,8 @@ export interface WorkflowUpdate {
   description?: string | null
   division_codes?: string[]
   active_status?: boolean
+  /** omitted keeps the current track; '' clears it */
+  track?: WorkflowTrack | '' | null
   stages: StageEntry[]
 }
 

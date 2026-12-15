@@ -313,6 +313,10 @@ def _serialize_project_summary(project: Project, extra: dict | None = None):
             # Exclude CE support from triggering delay
             if ch.chapters == "CE support":
                 continue
+            # Samples run their own sample workflow; a late sample doesn't make the book delayed
+            from app.domains.workflow.stage_service import is_sample_label as _is_sample
+            if _is_sample(ch.chapters):
+                continue
             if ch.status != "complete" and ch.due_date:
                 due_dt = ch.due_date
                 if due_dt.tzinfo is not None:
@@ -354,6 +358,9 @@ def _serialize_project_summary(project: Project, extra: dict | None = None):
         estimated_pages=getattr(project, "estimated_pages", None),
         actual_pages=getattr(project, "actual_pages", None),
         isbn_no=getattr(project, "isbn_no", None),
+        eisbn_no=getattr(project, "eisbn_no", None) or (
+            (project.file_details or {}).get("ebook_isbn") if isinstance(project.file_details, dict) else None),
+        kind=getattr(project, "kind", None) or "production",
         billing_location=getattr(project, "billing_location", None),
         billing_type=getattr(project, "billing_type", None),
         project_type=getattr(project, "project_type", None),
@@ -2143,8 +2150,11 @@ def resolve_track_workflow(
       - 'art': "Art" in chapter_number or chapter_number.endswith(" - Art")
       - 'manuscript': numeric chapters, FM, BM, etc.
     """
+    from app.domains.workflow import stage_service as _ss_track
     track = "manuscript"
-    if chapter_number == "Design":
+    if _ss_track.is_sample_label(chapter_number):
+        track = "sample"
+    elif chapter_number == "Design":
         track = "design"
     elif "Art" in chapter_number or chapter_number.endswith(" - Art"):
         track = "art"
@@ -2157,7 +2167,13 @@ def resolve_track_workflow(
         track_wfs = {}
 
     target_wf = None
-    if requested_wf and requested_wf.strip():
+    if track == "sample":
+        # Each sample runs its own workflow (stored on the sample chapter); never the project's track default,
+        # so a second sample can't overwrite the first one's workflow.
+        from app.domains.workflow.models import ChapterInfo as _CI
+        own = db.query(_CI.workflow).filter(_CI.project == project.project_code, _CI.chapters == chapter_number).first()
+        target_wf = ((requested_wf or "").strip() or (own[0] if own and own[0] else "") or track_wfs.get("sample") or "")
+    elif requested_wf and requested_wf.strip():
         target_wf = requested_wf.strip()
         track_wfs[track] = target_wf
         file_details["track_workflows"] = track_wfs
@@ -2173,7 +2189,9 @@ def resolve_track_workflow(
         for ci in all_cis:
             if ci.chapters:
                 ci_track = "manuscript"
-                if ci.chapters == "Design":
+                if _ss_track.is_sample_label(ci.chapters):
+                    ci_track = "sample"
+                elif ci.chapters == "Design":
                     ci_track = "design"
                 elif "Art" in ci.chapters or ci.chapters.endswith(" - Art"):
                     ci_track = "art"
@@ -2235,6 +2253,7 @@ def api_v2_project_bootstrap(
     estimated_pages: int | None = Form(None),
     actual_pages: int | None = Form(None),
     isbn_no: str | None = Form(None),
+    eisbn_no: str | None = Form(None),
     billing_location: str | None = Form(None),
     billing_type: str | None = Form(None),
     project_type: str | None = Form(None),
@@ -2359,7 +2378,7 @@ def api_v2_project_bootstrap(
     for _f in ("division_code", "customer_contact", "category", "composition", "copyediting_level",
                "project_manager", "hybrid_project_manager", "client_project_manager", "sales_person", "priority", "edition", "color",
                "trim_size", "copyright_year", "manuscript_pages", "estimated_pages",
-               "actual_pages", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
+               "actual_pages", "isbn_no", "eisbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = locals().get(_f)
         if _v is not None:
             setattr(project, _f, _v)
@@ -2408,6 +2427,10 @@ def api_v2_project_bootstrap(
     _author = str(parsed_po_data.get("author_name") or "").strip()
     if _author:
         project.author_name = _author[:500]
+    # E-ISBN: the form's value, else the PO's e-book ISBN.
+    _eisbn = str(parsed_po_data.get("ebook_isbn") or "").strip()
+    if _eisbn and not (project.eisbn_no or "").strip():
+        project.eisbn_no = _eisbn[:30]
 
     if po_file is not None and po_file.filename:
         try:
@@ -2728,7 +2751,7 @@ def api_v2_update_project(
 
     for _f in ("project_manager", "hybrid_project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
                "color", "trim_size", "copyright_year", "estimated_pages", "actual_pages", "manuscript_pages",
-               "division_code", "customer_contact", "sales_person", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
+               "division_code", "customer_contact", "sales_person", "isbn_no", "eisbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = getattr(payload, _f, None)
         if _v is not None:
             setattr(project, _f, _v)
@@ -2880,7 +2903,7 @@ def api_v2_update_project(
 _PROJECT_INFO_FIELDS = {
     "project_title", "author_name", "sample_chapter", "xml_standard", "manuscript_pages", "chapter_count",
     "client_project_manager", "copyediting_level", "category", "edition", "color", "trim_size", "copyright_year",
-    "estimated_pages", "actual_pages", "division_code", "customer_contact", "sales_person", "isbn_no",
+    "estimated_pages", "actual_pages", "division_code", "customer_contact", "sales_person", "isbn_no", "eisbn_no",
     "billing_location", "billing_type", "project_type", "alt_text", "accessibility",
 }
 
@@ -2959,7 +2982,7 @@ def api_v2_apply_workflows(
     has_batches = bool(fd.get("batches"))
     non_intake_sds = [
         sd for sd in db.query(StageDetail).filter(StageDetail.project == project.project_code).all()
-        if _ss.chapter_track(sd.chapters) != "intake"
+        if _ss.chapter_track(sd.chapters) not in ("intake", "sample")  # samples run on their own, before the plan
     ]
     if (project.status or "").strip().lower() not in ("planning", "") or has_batches or non_intake_sds:
         raise HTTPException(
@@ -2968,13 +2991,27 @@ def api_v2_apply_workflows(
         )
 
     clean_tracks: dict[str, str] = {}
-    for k in ("design", "manuscript", "art"):
+    for k in ("design", "manuscript", "art", "sample"):
         v = (payload.tracks.get(k) or "").strip()
         if v:
             clean_tracks[k] = v
 
+    # Samples come in through MA like chapters (Type = Sample); the PM must choose their workflow here.
+    from app.domains.workflow import samples as _samples
+    proj_labels = [c for (c,) in db.query(ChapterInfo.chapters).filter(ChapterInfo.project == project.project_code).all()]
+    has_samples = any(_ss.chapter_track(c) == "sample" for c in proj_labels)
+    has_ms = any(_ss.chapter_track(c) == "manuscript" for c in proj_labels)
+    sample_wf = clean_tracks.get("sample")
+    if sample_wf:
+        _samples.check_sample_workflow(db, project, sample_wf)
+    elif has_samples:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Choose the Sample workflow.",
+        )
+
     ms_wf = clean_tracks.get("manuscript")
-    if not ms_wf:
+    if not ms_wf and (has_ms or not has_samples):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Manuscript track workflow is required.",
@@ -3001,15 +3038,17 @@ def api_v2_apply_workflows(
             )
 
     clean_skipped: dict[str, list[str]] = {}
-    for k in ("design", "manuscript", "art"):
+    for k in ("design", "manuscript", "art", "sample"):
         items = [str(s).strip() for s in (payload.skipped_stages.get(k) or []) if s and str(s).strip()]
-        if k in ("manuscript", "art") and "Manuscript Analysis" not in items:
+        if k in ("manuscript", "art", "sample") and "Manuscript Analysis" not in items:
             items.append("Manuscript Analysis")
         if items:
             clean_skipped[k] = items
 
-    project.workflow_name = ms_wf
-    fd["track_workflows"] = clean_tracks
+    if ms_wf:
+        project.workflow_name = ms_wf
+    old_tw = fd.get("track_workflows") if isinstance(fd.get("track_workflows"), dict) else {}
+    fd["track_workflows"] = {**({"sample": old_tw["sample"]} if old_tw.get("sample") else {}), **clean_tracks}
     fd["skipped_stages"] = clean_skipped
 
     now_iso = _dt.now(_tz.utc).isoformat()
@@ -3178,8 +3217,18 @@ def api_v2_apply_workflows(
 
     # Re-resolve workflow & starting stage for every non-intake chapter
     db.flush()
+    planned_labels = {c for (c,) in db.query(StageDetail.chapters).filter(StageDetail.project == project_code).all()}
     for ch in db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all():
         trk = _ss.chapter_track(ch.chapters)
+        if trk == "sample":
+            # Unplanned samples take the chosen Sample workflow; a sample switched on its Planning row to another
+            # sample workflow (or already running) keeps its own.
+            if sample_wf and ch.chapters not in planned_labels and (
+                    not (ch.workflow or "").strip() or ch.workflow == old_tw.get("sample")):
+                first = _samples.chain(db, sample_wf)
+                ch.workflow = sample_wf
+                ch.stage_name = first[0] if first else ch.stage_name
+            continue
         if trk in ("intake", "support"):
             continue
         if trk == "art" and not art_wf:
@@ -12461,6 +12510,7 @@ def api_v2_update_track_workflow(
     flag_modified(project, "file_details")
 
     from app.domains.workflow.models import ChapterInfo as _ChapterInfo, WorkflowMaster as _WorkflowMaster
+    from app.domains.workflow import stage_service as _ss_samples
     from sqlalchemy import or_ as _or
 
     first_stage_row = db.query(_WorkflowMaster).filter(
@@ -12474,7 +12524,9 @@ def api_v2_update_track_workflow(
         if not ci.chapters:
             continue
         ci_track = "manuscript"
-        if ci.chapters == "Design":
+        if _ss_samples.is_sample_label(ci.chapters):
+            ci_track = "sample"  # samples keep their own workflow
+        elif ci.chapters == "Design":
             ci_track = "design"
         elif "Art" in ci.chapters or ci.chapters.endswith(" - Art"):
             ci_track = "art"
@@ -12489,7 +12541,9 @@ def api_v2_update_track_workflow(
         if not ch.chapters:
             continue
         ch_track = "manuscript"
-        if ch.chapters == "Design":
+        if _ss_samples.is_sample_label(ch.chapters):
+            ch_track = "sample"
+        elif ch.chapters == "Design":
             ch_track = "design"
         elif "Art" in ch.chapters or ch.chapters.endswith(" - Art"):
             ch_track = "art"

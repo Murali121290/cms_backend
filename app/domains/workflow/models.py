@@ -198,6 +198,12 @@ class WorkflowMaster(Base):
     description    = Column(String(500), nullable=True)
     division_codes = Column(JSON,        nullable=False, default=list)
     active_status  = Column(Boolean,  nullable=False, default=True)
+    # Track this workflow is for: manuscript | art | design | sample; None = any (older workflows). alembic 0095
+    track          = Column(String(20),  nullable=True)
+    # A private copy made for one project when its PM added / removed stages after the plan was approved
+    # (hidden from Workflow Management and the pickers). alembic 0096
+    project_code   = Column(String(100), nullable=True, index=True)
+    base_workflow  = Column(String(255), nullable=True)
     created_at     = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at     = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 

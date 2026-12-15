@@ -17,7 +17,7 @@ import { projectsApi } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
 import { FullPageSpinner } from '@/components/ui/Spinner'
 import { toast } from '@/store/useToastStore'
-import { OnlyOfficeEditor, TinyMceEditor, type TinyMceEditorHandle } from '@/features/editor'
+import { OnlyOfficeEditor, TinyMceEditor, extractXhtmlEnvelope, reassembleXhtmlDocument, type TinyMceEditorHandle } from '@/features/editor'
 import { LockBanner, useFileEditLock } from '@/features/fileLocks'
 import { useParagraphStyles } from '@/features/editor/useParagraphStyles'
 import { getPersistedCustomStyles, savePersistedCustomStyle } from '@/utils/customStylesStorage'
@@ -273,6 +273,9 @@ export function ChapterEditorPage() {
   const [leftPanelMode, setLeftPanelMode] = useState<'pdf' | 'xml'>('pdf')
   const [activeFileId, setActiveFileId] = useState<number | null>(null)
   const [customCssContent, setCustomCssContent] = useState<string | null>(null)
+  const [linkedCssHrefs, setLinkedCssHrefs] = useState<string[]>([])
+  const [hasEmbeddedCss, setHasEmbeddedCss] = useState(false)
+  const [chapterFilesCache, setChapterFilesCache] = useState<any[]>([])
 
   const [showOutline, setShowOutline] = useState(true)
   const [showLog, setShowLog] = useState(true)
@@ -619,10 +622,15 @@ export function ChapterEditorPage() {
         return res.text()
       })
       .then(text => {
+        // Extract <head> / <html> envelope so preprocessing only transforms <body> nodes
+        const { envelope, bodyHtml } = extractXhtmlEnvelope(text)
+        setLinkedCssHrefs(envelope.linkedCssHrefs)
+        setHasEmbeddedCss(Boolean(envelope.embeddedCss))
+
         // Preprocess inline XML citation tags from <div> to <span> so TinyMCE does not split paragraphs
         const inlineTags = "edition|publisher-name|publisher-loc|month|year|surname|given-names|collab|comment|volume|issue|fpage|lpage|ext-link|uri|xref|named-content|label|string-name|person-group|mixed-citation|bold|italic|sub|sup";
         const divInlineRegex = new RegExp(`<div(\\s+[^>]*)data-xml-tag="(${inlineTags})"([^>]*)>(.*?)<\\/div>`, "gi");
-        let cleaned = text.replace(divInlineRegex, '<span$1data-xml-tag="$2"$3>$4</span>');
+        let cleaned = (bodyHtml || text).replace(divInlineRegex, '<span$1data-xml-tag="$2"$3>$4</span>');
         
         // Merge adjacent consecutive track changes insertion spans into a single span
         let prevCleaned = "";
@@ -691,7 +699,7 @@ export function ChapterEditorPage() {
         };
 
         cleaned = transformInDesignTables(cleaned);
-        setXhtmlContent(cleaned)
+        setXhtmlContent(envelope.hasEnvelope ? reassembleXhtmlDocument(cleaned, envelope) : cleaned)
       })
       .catch(err => {
         console.error(err)
@@ -750,54 +758,115 @@ export function ChapterEditorPage() {
             .catch(err => console.error("Failed to load matching XML file:", err))
         }
 
-        // Resolve matching InDesign CSS from the exact same subfolder or category
-        const baseName = decodedFilename.replace(/\.[^/.]+$/, '')
-        
-        // Priority 1: .css file in the exact same subfolder / category
-        let cssFile = filesData.files?.find(f => 
-          f.filename.toLowerCase().endsWith('.css') && 
-          ((f as any).subfolder?.toLowerCase() === decodedSubfolder.toLowerCase() || f.category?.toLowerCase() === decodedSubfolder.toLowerCase())
-        )
+        // Store chapter files list for external CSS resolution
+        setChapterFilesCache(filesData.files || [])
 
-        // Priority 2: baseName.css, idGeneratedStyles.css, or layout_design.css
-        if (!cssFile) {
-          cssFile = filesData.files?.find(f => 
-            f.filename.toLowerCase() === `${baseName.toLowerCase()}.css` ||
-            f.filename.toLowerCase() === 'idgeneratedstyles.css' ||
-            f.filename.toLowerCase() === 'layout_design.css'
-          )
-        }
-
-        // Priority 3: Any .css file in chapter
-        if (!cssFile) {
-          cssFile = filesData.files?.find(f => f.filename.toLowerCase().endsWith('.css'))
-        }
-
-        if (cssFile) {
-          const downloadUrl = (cssFile as any).download_url || `/api/v2/files/${cssFile.id}/download`
-          fetch(downloadUrl, { credentials: 'include' })
-            .then(res => res.ok ? res.text() : null)
-            .then(text => {
-              if (text) setCustomCssContent(text)
-            })
-            .catch(err => console.error("Failed to load CSS file via download URL:", err))
-        } else {
-          // Fallback path-based fetch
-          const chFolder = chapter.chapters || `chapter-${chapterId}`
-          const url = `/api/uploads/${projectId}/chapter/${chFolder}/${encodeURIComponent(decodedSubfolder)}/idGeneratedStyles.css/download?chapter_id=${chapterId}`
-          fetch(url, { credentials: 'include' })
-            .then(res => res.ok ? res.text() : null)
-            .then(text => {
-              if (text) setCustomCssContent(text)
-            })
-            .catch(err => console.error("Failed to load fallback CSS file:", err))
-        }
+        // Resolve matching InDesign CSS from <link> hrefs first, then folder heuristics
       })
       .catch(err => {
         console.error("Failed to load chapter files:", err)
       })
       .finally(() => setPdfLoading(false))
   }, [ext, projectId, chapterId, chapter, project, decodedFilename])
+
+  // Resolve separate external CSS files (<link rel="stylesheet"> hrefs first, else folder heuristics)
+  useEffect(() => {
+    if (ext !== 'xhtml' || !projectId || !chapterId || !chapter || xhtmlLoading) return
+
+    let cancelled = false
+    const filesList = chapterFilesCache
+    const baseName = decodedFilename.replace(/\.[^/.]+$/, '')
+
+    const resolveChapterFolder = () => {
+      const chNo = chapter.chapters?.match(/\d+/)?.[0]
+      let chFolder = chapter.chapters || `chapter-${chapterId}`
+      if (project?.file_details && chNo) {
+        const cf = (project.file_details as any).chapter_folders
+        chFolder = cf?.chapters?.find((c: any) => c.chapter_name === `chapter-${chNo}`)?.chapter_name ?? chFolder
+      }
+      return chFolder
+    }
+
+    const fetchCssTextForName = async (cssHref: string): Promise<string | null> => {
+      const cssFileName = cssHref.split(/[/\\]/).pop()?.trim() || cssHref
+      const matched =
+        filesList.find(f =>
+          f.filename.toLowerCase() === cssFileName.toLowerCase() &&
+          ((f as any).subfolder?.toLowerCase() === decodedSubfolder.toLowerCase() ||
+            f.category?.toLowerCase() === decodedSubfolder.toLowerCase())
+        ) ||
+        filesList.find(f => f.filename.toLowerCase() === cssFileName.toLowerCase())
+
+      const url = matched
+        ? ((matched as any).download_url || `/api/v2/files/${matched.id}/download`)
+        : `/api/uploads/${projectId}/chapter/${resolveChapterFolder()}/${encodeURIComponent(decodedSubfolder)}/${encodeURIComponent(cssFileName)}/download?chapter_id=${chapterId}`
+
+      try {
+        const res = await fetch(url, { credentials: 'include' })
+        return res.ok ? await res.text() : null
+      } catch {
+        return null
+      }
+    }
+
+    const loadExternalCss = async () => {
+      // 1. Priority: explicit <link rel="stylesheet" href="..."> from XHTML <head>
+      if (linkedCssHrefs.length > 0) {
+        const chunks = await Promise.all(
+          linkedCssHrefs
+            .filter(href => !/^https?:\/\//i.test(href))
+            .map(href => fetchCssTextForName(href))
+        )
+        const combined = chunks.filter(Boolean).join('\n\n')
+        if (!cancelled) setCustomCssContent(combined || null)
+        return
+      }
+
+      // 2. Fallback: look for external .css files in the chapter folder
+      let cssFile = filesList.find(f =>
+        f.filename.toLowerCase().endsWith('.css') &&
+        ((f as any).subfolder?.toLowerCase() === decodedSubfolder.toLowerCase() || f.category?.toLowerCase() === decodedSubfolder.toLowerCase())
+      )
+      if (!cssFile) {
+        cssFile = filesList.find(f =>
+          f.filename.toLowerCase() === `${baseName.toLowerCase()}.css` ||
+          f.filename.toLowerCase() === 'idgeneratedstyles.css' ||
+          f.filename.toLowerCase() === 'style.css' ||
+          f.filename.toLowerCase() === 'layout_design.css'
+        )
+      }
+      if (!cssFile && !hasEmbeddedCss) {
+        cssFile = filesList.find(f => f.filename.toLowerCase().endsWith('.css'))
+      }
+
+      if (cssFile) {
+        const downloadUrl = (cssFile as any).download_url || `/api/v2/files/${cssFile.id}/download`
+        try {
+          const res = await fetch(downloadUrl, { credentials: 'include' })
+          const text = res.ok ? await res.text() : null
+          if (!cancelled && text) setCustomCssContent(text)
+        } catch (err) {
+          console.error("Failed to load CSS file via download URL:", err)
+        }
+      } else if (!hasEmbeddedCss) {
+        // Fallback path-based fetch only when XHTML has no embedded <style> and no <link>
+        const chFolder = chapter.chapters || `chapter-${chapterId}`
+        const url = `/api/uploads/${projectId}/chapter/${chFolder}/${encodeURIComponent(decodedSubfolder)}/idGeneratedStyles.css/download?chapter_id=${chapterId}`
+        try {
+          const res = await fetch(url, { credentials: 'include' })
+          const text = res.ok ? await res.text() : null
+          if (!cancelled && text) setCustomCssContent(text)
+        } catch (err) {
+          console.error("Failed to load fallback CSS file:", err)
+        }
+      } else if (!cancelled) {
+        setCustomCssContent(null)
+      }
+    }
+
+    void loadExternalCss()
+    return () => { cancelled = true }
+  }, [ext, projectId, chapterId, chapter, project, decodedFilename, decodedSubfolder, chapterFilesCache, linkedCssHrefs, hasEmbeddedCss, xhtmlLoading])
 
   // CSS rule prefixing helper to prevent styles from bleeding out of the editor wrapper
   // CSS rule prefixing helper to prevent styles from bleeding out of the editor wrapper

@@ -209,6 +209,14 @@ export const router = createBrowserRouter([
         element: <MaInputsPage />,
       },
       {
+        path: 'clients/:clientId/projects/:id/mapping',
+        element: <FileMappingPage />,
+      },
+      {
+        path: 'clients/:clientId/projects/:projectId/planning',
+        element: <ProjectPlanningPage />,
+      },
+      {
         path: 'clients/:clientId/projects/:projectId/chapters/:chapterId',
         element: <ChapterDetailPage />,
       },
