@@ -465,6 +465,13 @@ const ScheduleReport = () => {
   // Construct operational rows
   const allRows: OperationalRow[] = useMemo(() => {
     const todayStr = getTodayDateString();
+    const isDoneStatus = (s: string | null | undefined) => ["completed", "complete"].includes((s || "").toLowerCase().trim());
+    const stageKey = (project: string, chapter: string, stage: string | null | undefined) =>
+      `${project}:::${chapter}:::${(stage || "").toLowerCase().trim()}`;
+    // Stage rows that are finished, to tell when a chapter's *current* stage is done.
+    const completedStageKeys = new Set(
+      stageDetails.filter((d) => isDoneStatus(d.stage_status)).map((d) => stageKey(d.project, d.chapters, d.stage_name))
+    );
 
     return stageDetails.map((detail) => {
       const sStart = formatDateOnly(detail.planned_start_date);
@@ -473,12 +480,21 @@ const ScheduleReport = () => {
       const aEnd = formatDateOnly(detail.actual_end_date);
 
       const statusLow = (detail.stage_status || "").toLowerCase().trim();
-      const isCompleted = statusLow === "completed" || statusLow === "complete";
 
       // Match chapter info & project metadata
       const chKey = `${detail.project}:::${detail.chapters}`;
       const chInfo = chapterDetailsMap.get(chKey);
       const projMeta = projectMetaMap.get(detail.project);
+
+      // A track whose current stage is completed (and was never moved on) counts as completed: its later,
+      // never-started stages show "Completed" instead of Delay / Delay YTS.
+      const currentStage = chInfo?.stage_name || "";
+      const trackFinished =
+        !!currentStage &&
+        stageKey(detail.project, detail.chapters, currentStage) !== stageKey(detail.project, detail.chapters, detail.stage_name) &&
+        completedStageKeys.has(stageKey(detail.project, detail.chapters, currentStage)) &&
+        aStart === "—";
+      const isCompleted = isDoneStatus(detail.stage_status) || trackFinished;
 
       const receivedDate = chInfo ? formatDateOnly(chInfo.created_at) : "—";
       const dueDate = chInfo ? formatDateOnly(chInfo.due_date) : "—";
@@ -500,7 +516,7 @@ const ScheduleReport = () => {
       const isInProgress = !isHold && (sEnd === "—" || sEnd >= todayStr) && aStart !== "—" && !isCompleted;
 
       // 4. Today Planned: planned_start === today && !isHold
-      const isTodayPlanned = !isHold && sStart !== "—" && sStart === todayStr;
+      const isTodayPlanned = !isHold && !isCompleted && sStart !== "—" && sStart === todayStr;
 
       // 5. Upcoming Planned: planned_start > today && actual_start is NOT set && !isCompleted && !isHold
       const isUpcomingPlanned = !isHold && sStart !== "—" && sStart > todayStr && aStart === "—" && !isCompleted;

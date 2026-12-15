@@ -297,6 +297,47 @@ describe("ScheduleReport", () => {
     expect(completedRows[0].values[completedRows[0].values.length - 1]).toBe("Completed");
   });
 
+  it("shows never-started later stages as Completed once the chapter's current stage is completed", async () => {
+    const sd = (id: number, chapters: string, stage_name: string, stage_status: string, extra: Record<string, unknown> = {}) => ({
+      id, client: "SPRNY00", project: "Giardino_4e_189565", chapters, project_manager_name: "pm_user", assignee_name: null,
+      planned_start_date: "2020-01-10", planned_end_date: "2020-01-20", actual_start_date: null, actual_end_date: null,
+      stage_name, workflow: "WF", complexity_level: null, stage_level: 1, sla: 1, stage_status, delayed: false, delay_days: 0, remarks: null,
+      ...extra,
+    });
+    const ci = (id: number, chapters: string, stage_name: string) => ({
+      id, client: "SPRNY00", project: "Giardino_4e_189565", chapters, chapter_title: chapters, project_manager_name: "pm_user",
+      due_date: "2020-02-01", stage_name, current_assignee_name: null, status: "In-progress", manuscript_pages: 0, created_at: "2020-01-01T00:00:00Z",
+    });
+    const details = [
+      // Design: parked at a completed Job Initiation (finished late) -> later stages count as Completed
+      sd(21, "Design", "Job Initiation", "Completed", { actual_end_date: "2020-03-01", delayed: true, delay_days: 40 }),
+      sd(22, "Design", "Design clean-up", "In-progress"),
+      // Ch 07: current stage still running -> its later, unstarted stage stays Delay YTS
+      sd(23, "07", "Copyediting", "In-progress", { actual_start_date: "2020-01-11" }),
+      sd(24, "07", "Typesetting", "In-progress"),
+    ];
+    vi.mocked(api.get).mockImplementation((url: string) => {
+      if (url.startsWith("/api/v1/stage-details")) return Promise.resolve({ data: details } as any);
+      if (url.startsWith("/api/v1/stages")) return Promise.resolve({ data: stagesMasterData } as any);
+      if (url.startsWith("/api/v1/chapter-infos")) return Promise.resolve({ data: [ci(31, "Design", "Job Initiation"), ci(32, "07", "Copyediting")] } as any);
+      if (url.startsWith("/projects")) return Promise.resolve({ data: projectsData } as any);
+      if (url.startsWith("/clients")) return Promise.resolve({ data: clientsData } as any);
+      return Promise.resolve({ data: [] } as any);
+    });
+
+    renderRoute({ path: "/reports/schedule", initialEntry: "/reports/schedule", element: <ScheduleReport /> });
+    await screen.findByRole("table");
+
+    fireEvent.click(screen.getByRole("button", { name: /all statuses/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^completed$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^excel$/i }));
+    const [, headers, rows] = downloadStyledXlsx.mock.calls[0];
+    const stageCol = headers.indexOf("Stage");
+    const done = rows.map((r: any) => `${r.values[2]}|${r.values[stageCol]}`).sort();
+    expect(done).toEqual(["Design|Design clean-up", "Design|Job Initiation"]);
+    expect(rows.every((r: any) => r.values[r.values.length - 1] === "Completed")).toBe(true);
+  });
+
   it("cascades Client -> Project Code -> Workflow -> Stage -> Team filters accurately", async () => {
     renderRoute({
       path: "/reports/schedule",

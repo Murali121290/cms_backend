@@ -685,7 +685,7 @@ export function BodInternalPage() {
   }
 
   // Fastrack, Hold, Support, and Reopen counts derived from date/search-filtered baseJobs
-  const fastrackJobsCount = baseJobs.filter(j => !isJobCompleted(j) && Boolean(j.is_fastrack)).length
+  const fastrackJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Suspended' && Boolean(j.is_fastrack)).length
 
   // Hold & Support counts: active jobs on Hold or Support
   const holdJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
@@ -775,20 +775,27 @@ export function BodInternalPage() {
   // Overdue: crossed due date before selected date window (active jobs only); Today Due: all jobs due in selected date filter (active + completed); Tomorrow Due: due tomorrow
   let overdueJobs = 0
   let todayDueJobs = 0
+  let todayDueTotalJobs = 0
+  let todayDueCompletedJobs = 0
   let dueSoonJobs = 0
   const activePreset = datePreset === 'all' ? 'today' : datePreset
 
   activeJobs.forEach(job => {
     if (job.due_date) {
-      if (overdueRefDate && job.status !== 'Hold' && !isJobRevised(job) && isOverdue(job.due_date, overdueRefDate)) overdueJobs++
+      if (overdueRefDate && job.status !== 'Hold' && job.status !== 'Suspended' && !isJobRevised(job) && isOverdue(job.due_date, overdueRefDate)) overdueJobs++
       if (isDueTomorrow(job.due_date)) dueSoonJobs++
     }
   })
 
-  // Option A: Count ALL jobs due in the active preset/date range (including completed jobs)
+  // Count completed vs total (non-suspended) jobs due in the active preset/date range
   baseJobs.forEach(job => {
-    if (job.due_date && isDateInPreset(job.due_date, activePreset)) {
-      todayDueJobs++
+    if (job.status !== 'Suspended' && job.due_date && isDateInPreset(job.due_date, activePreset)) {
+      todayDueTotalJobs++
+      if (isJobCompleted(job)) {
+        todayDueCompletedJobs++
+      } else {
+        todayDueJobs++
+      }
     }
   })
 
@@ -1698,9 +1705,9 @@ export function BodInternalPage() {
                 </div>
               </div>
               <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-bold text-[#92400E] dark:text-[#FEF3C7] leading-none">{todayDueJobs}</span>
+                <span className="text-lg font-bold text-[#92400E] dark:text-[#FEF3C7] leading-none">{todayDueTotalJobs}</span>
                 <span className="text-[8px] text-[#B45309]/80 dark:text-[#FDE68A]/80 truncate">
-                  {datePreset === 'today' || datePreset === 'all'
+                  {/* {datePreset === 'today' || datePreset === 'all'
                     ? 'Due today'
                     : datePreset === 'tomorrow'
                       ? 'Due tomorrow'
@@ -1708,7 +1715,8 @@ export function BodInternalPage() {
                         ? 'Due yesterday'
                         : datePreset === 'month'
                           ? `1–${getMonthEndDay(selectedMonth, selectedYear, new Date())} ${MONTH_NAMES[selectedMonth]}`
-                          : 'Due in range'}
+                          : 'Due in range'} */}
+                  Dispatched {todayDueCompletedJobs}
                 </span>
               </div>
             </div>
