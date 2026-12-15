@@ -129,6 +129,7 @@ def extract_glossary_definitions(doc, start_p: int, end_p: int) -> dict:
                     # Check if bold headword ends with dash or colon on this span
                     matched_spans = [s]
                     accum_txt = txt
+                    wrapped_to_next_line = False
 
                     # If bold span doesn't end with dash/colon, check if next span or next line continues the bold headword
                     if not any(accum_txt.endswith(d) for d in ['—', '–', '-', ':']):
@@ -146,7 +147,6 @@ def extract_glossary_definitions(doc, start_p: int, end_p: int) -> dict:
                                 break
 
                         # If still not ending with dash/colon and at line end, check start of next line
-                        wrapped_to_next_line = False
                         if not any(accum_txt.endswith(d) for d in ['—', '–', '-', ':']) and s_idx == len(spans) - 1 and l_idx + 1 < len(lines):
                             next_l = lines[l_idx + 1]
                             next_spans = next_l.get('spans', [])

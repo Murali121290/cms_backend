@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import shutil
 import fitz
@@ -400,9 +401,39 @@ def trim_project_pdf(
     return {"message": "PDF trimmed successfully", "output_path": output_pdf}
 
 
+def _ensure_link_tags(pdf_path: str) -> None:
+    import json as _json
+    stamp = pdf_path + ".tags.json"
+    try:
+        st = os.stat(pdf_path)
+        if os.path.exists(stamp):
+            with open(stamp) as fh:
+                if _json.load(fh).get("mtime") == st.st_mtime:
+                    return
+        from app.domains.post_prod.web_pdf_processor.services.tag_preserve import fix_tags
+        doc = fitz.open(pdf_path)
+        res = fix_tags(doc)
+        if res.get("tagged") and not res.get("skipped"):
+            if doc.can_save_incrementally():
+                doc.saveIncr()
+                doc.close()
+            else:
+                tmp = pdf_path.replace(".pdf", "_temp_tags.pdf")
+                doc.save(tmp, garbage=0, deflate=True)
+                doc.close()
+                os.replace(tmp, pdf_path)
+        else:
+            doc.close()
+        with open(stamp, "w") as fh:
+            _json.dump({"mtime": os.stat(pdf_path).st_mtime}, fh)
+    except Exception as e:
+        print(f"Warning: link tagging skipped: {e}")
+
+
 @router.get("/projects/{project_id}/final-pdf")
 def get_merged_pdf(
     project_id: int,
+    t: Optional[str] = None,
     db: Session = Depends(get_db),
     user=Depends(check_post_prod_access),
 ):
@@ -441,6 +472,11 @@ def get_merged_pdf(
         source_base = project.get("project_name") or f"project_{project_id}"
 
     download_filename = f"{source_base}.WebPdf.pdf"
+
+    # Download (the preview adds ?t=...): make sure every link is tagged, so a
+    # tagged book stays fully tagged.  Skipped when nothing changed since last time.
+    if t is None:
+        _ensure_link_tags(pdf_path)
 
     return FileResponse(
         pdf_path,
@@ -501,9 +537,10 @@ def get_pdf_info(
     try:
         with fitz.open(pdf_path) as doc:
             total_pages = len(doc)
+            tagged = doc.xref_get_key(doc.pdf_catalog(), "StructTreeRoot")[0] == "xref"
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not read PDF: {e}")
-    return {"total_pages": total_pages, "size_bytes": os.path.getsize(pdf_path)}
+    return {"total_pages": total_pages, "size_bytes": os.path.getsize(pdf_path), "tagged": tagged}
 
 
 @router.get("/projects/{project_id}/page-dimensions")
@@ -635,56 +672,45 @@ def update_page_dimensions(
             if target_w_pt <= 0 or target_h_pt <= 0:
                 doc.close()
                 raise HTTPException(status_code=400, detail="Width and height must be positive")
-            toc = doc.get_toc(simple=False)
-            labels = doc.get_page_labels()
-            meta = doc.metadata
-            total_pages = len(doc)
-            target_set = set(pages_to_update)
-            out_doc = fitz.open()
-            scaled_links_per_page: list[tuple[int, list[dict]]] = []
-
-            for p_idx in range(total_pages):
-                if p_idx in target_set:
-                    orig_page = doc[p_idx]
-                    orig_rect = orig_page.rect
-                    orig_links = orig_page.get_links()
-                    s = min(target_w_pt / orig_rect.width, target_h_pt / orig_rect.height)
-                    dx = (target_w_pt - orig_rect.width * s) / 2.0
-                    dy = (target_h_pt - orig_rect.height * s) / 2.0
-                    dest_rect = fitz.Rect(dx, dy, dx + orig_rect.width * s, dy + orig_rect.height * s)
-
-                    new_p = out_doc.new_page(width=target_w_pt, height=target_h_pt)
-                    new_p.show_pdf_page(dest_rect, doc, p_idx, keep_proportion=True)
-                    transformed = []
-                    for l in orig_links:
-                        r = l.get("from")
-                        if not r:
-                            continue
-                        nl = {k: v for k, v in l.items() if k not in ("xref", "id")}
-                        nl["from"] = fitz.Rect(
-                            dx + (r.x0 - orig_rect.x0) * s,
-                            dy + (r.y0 - orig_rect.y0) * s,
-                            dx + (r.x1 - orig_rect.x0) * s,
-                            dy + (r.y1 - orig_rect.y0) * s,
-                        )
-                        transformed.append(nl)
-                    scaled_links_per_page.append((p_idx, transformed))
-                else:
-                    out_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
-
-            for p_idx, transformed in scaled_links_per_page:
-                for nl in transformed:
-                    _insert_link_replacing(out_doc[p_idx], nl)
-
-            if toc:
-                from app.domains.post_prod.web_pdf_processor.services.toc_service import set_toc_fit_page
-                set_toc_fit_page(out_doc, toc)
-            if labels:
-                out_doc.set_page_labels(labels)
-            if meta:
-                out_doc.set_metadata(meta)
-            doc.close()
-            doc = out_doc
+            # Scale pages in place (no rebuild): wrap the page content in a
+            # transform and resize the boxes.  Rebuilding with show_pdf_page()
+            # moved content into an XObject and lost accessibility tags.
+            for p_idx in pages_to_update:
+                page = doc[p_idx]
+                rot = page.rotation % 360
+                tw, th = (target_h_pt, target_w_pt) if rot in (90, 270) else (target_w_pt, target_h_pt)
+                cb = page.cropbox  # unrotated, top-left origin
+                mb = page.mediabox
+                # visible box in PDF (bottom-left) coordinates
+                vx0, vy0 = cb.x0, mb.y1 - cb.y1 + mb.y0
+                vw, vh = cb.width, cb.height
+                if vw <= 0 or vh <= 0:
+                    continue
+                sc = min(tw / vw, th / vh)
+                tx = (tw - vw * sc) / 2.0 - vx0 * sc
+                ty = (th - vh * sc) / 2.0 - vy0 * sc
+                pre = doc.get_new_xref()
+                doc.update_object(pre, "<<>>")
+                doc.update_stream(pre, f"q {sc:.6f} 0 0 {sc:.6f} {tx:.4f} {ty:.4f} cm\n".encode())
+                post = doc.get_new_xref()
+                doc.update_object(post, "<<>>")
+                doc.update_stream(post, b"\nQ\n")
+                conts = page.get_contents()
+                doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in [pre, *conts, post]) + "]")
+                for box in ("MediaBox", "CropBox", "TrimBox", "BleedBox", "ArtBox"):
+                    if box in ("MediaBox", "CropBox") or doc.xref_get_key(page.xref, box)[0] != "null":
+                        doc.xref_set_key(page.xref, box, f"[0 0 {tw:.4f} {th:.4f}]")
+                # move annotations (links) with the content
+                t_a, v_a = doc.xref_get_key(page.xref, "Annots")
+                ann = [int(x) for x in re.findall(r"(\d+) 0 R", v_a)] if t_a == "array" else []
+                for ax in ann:
+                    t_r, v_r = doc.xref_get_key(ax, "Rect")
+                    if t_r != "array":
+                        continue
+                    r = [float(x) for x in v_r.strip("[]").split()]
+                    nr = [r[0] * sc + tx, r[1] * sc + ty, r[2] * sc + tx, r[3] * sc + ty]
+                    doc.xref_set_key(ax, "Rect", "[" + " ".join(f"{x:.3f}" for x in nr) + "]")
+                    doc.xref_set_key(ax, "QuadPoints", "null")
 
         temp_path = pdf_path.replace(".pdf", "_temp_dim.pdf")
         doc.save(temp_path, incremental=False, deflate=True)

@@ -712,7 +712,7 @@ export function PostProdWebPdfProcessor() {
   };
   const stepTracking = (): boolean => !!selectedProject?.completed_steps;
   // Total pages + file size of the current output PDF (shown next to "PDF Preview")
-  const [pdfInfo, setPdfInfo] = useState<{ total_pages: number; size_bytes: number } | null>(null);
+  const [pdfInfo, setPdfInfo] = useState<{ total_pages: number; size_bytes: number; tagged?: boolean } | null>(null);
   const formatFileSize = (bytes: number): string => {
     if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
     if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
@@ -1229,6 +1229,16 @@ export function PostProdWebPdfProcessor() {
           cursor: move;
           border-radius: 2px;
         }
+        .cms-link-box.foreign {
+          border: 2px dashed #dc2626 !important;
+          background: rgba(220, 38, 38, 0.12) !important;
+        }
+        .cms-link-box.stacked::after {
+          content: attr(data-stack);
+          position: absolute; left: -2px; top: -16px;
+          font: 700 10px/14px sans-serif; color: #fff; background: #dc2626;
+          padding: 0 4px; border-radius: 3px; pointer-events: none;
+        }
         .cms-link-box:hover {
           background: rgba(59, 130, 246, 0.26);
           border-color: #1d4ed8;
@@ -1501,12 +1511,26 @@ export function PostProdWebPdfProcessor() {
         for (const link of sortedLinks) {
           const box = iframeDoc.createElement('div');
           box.className = 'cms-link-box';
+          if (link.kind !== 'goto' && link.kind !== 'uri') box.classList.add('foreign');
+          const same = info.links.filter((o) => {
+            const ix = Math.max(0, Math.min(o.rect[2], link.rect[2]) - Math.max(o.rect[0], link.rect[0]));
+            const iy = Math.max(0, Math.min(o.rect[3], link.rect[3]) - Math.max(o.rect[1], link.rect[1]));
+            const a1 = (o.rect[2] - o.rect[0]) * (o.rect[3] - o.rect[1]);
+            const a2 = (link.rect[2] - link.rect[0]) * (link.rect[3] - link.rect[1]);
+            return ix * iy / Math.max(1e-6, a1 + a2 - ix * iy) >= 0.6;
+          }).length;
+          if (same > 1) {
+            box.classList.add('stacked');
+            box.setAttribute('data-stack', `×${same}`);
+          }
           const pos = fitzToCss(link.rect);
           box.style.left = `${pos.left}px`;
           box.style.top = `${pos.top}px`;
           box.style.width = `${pos.width}px`;
           box.style.height = `${pos.height}px`;
-          box.title = link.kind === 'uri'
+          box.title = link.kind !== 'goto' && link.kind !== 'uri'
+            ? 'Link into another PDF file (left over from the source) – remove it'
+            : link.kind === 'uri'
             ? (link.uri || 'External URL')
             : `Go to page ${(link as any).target_label || link.target_page || '?'}`;
 
@@ -3325,6 +3349,14 @@ export function PostProdWebPdfProcessor() {
                     title="Current output PDF"
                   >
                     {pdfInfo.total_pages.toLocaleString()} pages · {formatFileSize(pdfInfo.size_bytes)}
+                  </span>
+                )}
+                {pdfInfo?.tagged !== undefined && (
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${pdfInfo.tagged ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20' : 'bg-muted/60 text-muted-foreground border-border'}`}
+                    title={pdfInfo.tagged ? 'Accessibility tags are present' : 'This PDF has no accessibility tags'}
+                  >
+                    {pdfInfo.tagged ? 'Tagged' : 'Untagged'}
                   </span>
                 )}
               </div>

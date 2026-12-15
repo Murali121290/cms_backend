@@ -673,7 +673,7 @@ export async function generateReferenceCitationLinks(
   }
 }
 
-export async function getPdfInfo(projectId: number): Promise<{ total_pages: number; size_bytes: number }> {
+export async function getPdfInfo(projectId: number): Promise<{ total_pages: number; size_bytes: number; tagged?: boolean }> {
   const { data } = await api.get(`/post-prod/web-pdf-processor/projects/${projectId}/pdf-info`);
   return data;
 }
