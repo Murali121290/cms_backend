@@ -69,6 +69,7 @@ interface EditForm {
   alt_text: string
   accessibility: string
   isbn_no: string
+  eisbn_no: string
   project_title: string
   author_name: string
   sample_chapter: string
@@ -84,7 +85,7 @@ interface EditForm {
 const EMPTY_FORM: EditForm = {
   project_manager: '', hybrid_project_manager: '', composition: '', edition: '', color: '', trim_size: '',
   copyright_year: '', estimated_pages: '', actual_pages: '', due_date: '', reason: '', billing_location: '',
-  billing_type: '', project_type: '', alt_text: '', accessibility: '', isbn_no: '',
+  billing_type: '', project_type: '', alt_text: '', accessibility: '', isbn_no: '', eisbn_no: '',
   project_title: '', author_name: '', sample_chapter: '', division_code: '', customer_contact: '',
   client_project_manager: '', category: '', sales_person: '', copyediting_level: '', manuscript_pages: '',
 }
@@ -98,13 +99,19 @@ export function projectAuthor(project: Project): string {
   return fd.author_names ? String(fd.author_names) : ''
 }
 
+/** E-ISBN: the projects.eisbn_no column, falling back to the PO's e-book ISBN kept in file_details. */
+export function projectEisbn(project: Project): string {
+  const fd = (project.file_details || {}) as Record<string, any>
+  return String(project.eisbn_no || fd.ebook_isbn || '')
+}
+
 const INFO_FIELD_LABELS: Record<string, string> = {
   project_title: 'Title', author_name: 'Author', sample_chapter: 'Sample Chapter', xml_standard: 'XML Standard',
   manuscript_pages: 'Manuscript Pages', chapter_count: 'Chapter Count', client_project_manager: 'Client PM',
   copyediting_level: 'Copyediting Level', category: 'Category', edition: 'Edition', color: 'Color',
   trim_size: 'Trim Size', copyright_year: 'Copyright Year', estimated_pages: 'Estimated Pages',
   actual_pages: 'Actual Pages', division_code: 'Division Code', customer_contact: 'Customer Contact',
-  sales_person: 'Sales Person', isbn_no: 'ISBN No', billing_location: 'Billing Location',
+  sales_person: 'Sales Person', isbn_no: 'ISBN No', eisbn_no: 'E-ISBN', billing_location: 'Billing Location',
   billing_type: 'Billing Type', project_type: 'Project Type', alt_text: 'Alt Text', accessibility: 'Accessibility',
 }
 
@@ -180,6 +187,7 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         alt_text: project.alt_text ?? '',
         accessibility: project.accessibility ?? '',
         isbn_no: project.isbn_no ?? '',
+        eisbn_no: projectEisbn(project),
         project_title: project.project_title ?? '',
         author_name: projectAuthor(project),
         sample_chapter: String(((project.file_details || {}) as Record<string, any>).sample_chapter ?? ''),
@@ -269,6 +277,7 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
         alt_text: form.alt_text || null,
         accessibility: form.accessibility || null,
         isbn_no: form.isbn_no || null,
+        eisbn_no: changedText('eisbn_no', projectEisbn(project)),
         reason: isDueDateChanged && form.reason.trim() ? form.reason.trim() : null,
         project_title: changedText('project_title', project.project_title ?? ''),
         author_name: changedText('author_name', projectAuthor(project)),
@@ -439,6 +448,7 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
             <InfoField label="Alt Text" value={project.alt_text ? project.alt_text.charAt(0).toUpperCase() + project.alt_text.slice(1) : '—'} />
             <InfoField label="Accessibility" value={project.accessibility ? project.accessibility.charAt(0).toUpperCase() + project.accessibility.slice(1) : '—'} />
             <InfoField label="ISBN No" value={project.isbn_no} />
+            <InfoField label="E-ISBN" value={projectEisbn(project) || '—'} />
           </>
         ) : (
           <>
@@ -494,6 +504,12 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
               />
               <p className="text-[10px] text-muted italic">Files already named keep their names; new files use the new value.</p>
             </div>
+            <Input
+              label="E-ISBN"
+              value={form.eisbn_no}
+              onChange={e => set('eisbn_no', e.target.value)}
+              placeholder="e.g. 978-3-16-148411-7"
+            />
             <Select
               label="Project Type"
               value={form.project_type}

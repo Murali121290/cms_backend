@@ -23,7 +23,7 @@ from app.domains.reports import ops_lens
 from app.domains.reports.ops_lens import Lens, _norm, full_name
 from app.domains.workflow import access
 from app.domains.workflow.models import ChapterInfo, StageDetail, StageMaster, WorkflowMaster
-from app.domains.workflow.stage_service import local_date, today_local
+from app.domains.workflow.stage_service import chapter_track, local_date, today_local
 
 COMPLETED, DELAYED, HOLD, WAITING, IN_PROGRESS = "Completed", "Delayed", "Hold", "Waiting", "In progress"
 
@@ -64,6 +64,13 @@ class Chap:
     pgroup: str
     pstatus: str
     workflow: str = ""
+    track: str = "manuscript"   # manuscript | art | design | sample | intake | support (stage_service.chapter_track)
+    trial: bool = False         # the project is a trial (sample job before the book is awarded)
+
+    @property
+    def production(self) -> bool:
+        """Counts in production views (KPIs, delays, workload): not a sample, not on a trial project."""
+        return not self.trial and self.track != "sample"
 
 
 @dataclass
@@ -218,7 +225,8 @@ def load_world(db: Session, allowed: Optional[set[str]]) -> World:
             si=si, status=status, assignee=assignee, qa=(sd.qa_assignee if sd else None), delay_days=dd or 0,
             planned_start=ps, planned_end=pe, received=received, mss=int((ci.manuscript_pages if ci else 0) or 0),
             priority=(ci.priority if ci else "") or "", department=dept(assignee), history=history, ends=ends,
-            ptype=p.project_type or "", pgroup=p.category or "", pstatus=p.status or "", workflow=workflow))
+            ptype=p.project_type or "", pgroup=p.category or "", pstatus=p.status or "", workflow=workflow,
+            track=chapter_track(chn), trial=(getattr(p, "kind", None) or "production") == "trial"))
     chapters.sort(key=lambda c: (c.project, _natural(c.chapter)))
     return World(today=today, stages=stages, projects=projects, chapters=chapters, users=users, roles_team=roles_team,
                  wf_stages=wf_stages)
@@ -236,6 +244,7 @@ def _chapter_out(c: Chap, history: Optional[list[Optional[str]]] = None) -> dict
             "delay_days": c.delay_days, "planned_start": _iso(c.planned_start), "planned_end": _iso(c.planned_end),
             "received": _iso(c.received), "mss_pages": c.mss, "priority": c.priority, "department": c.department,
             "project_type": c.ptype, "project_group": c.pgroup, "project_status": c.pstatus, "workflow": c.workflow,
+            "track": c.track, "trial": c.trial,
             "history": c.history if history is None else history,
             "ends": {str(i): d.isoformat() for i, d in c.ends.items() if d}}
 
@@ -280,6 +289,9 @@ def _lens_out(lens: Lens) -> dict:
 
 def overview(db: Session, lens: Lens, target: User) -> dict:
     w = load_world(db, ops_lens.allowed_project_codes(db, target))
+    # Production only: samples and trial projects don't count in KPIs, delays or workload.
+    w.chapters = [c for c in w.chapters if c.production]
+    w.projects = {k: p for k, p in w.projects.items() if (getattr(p, "kind", None) or "production") != "trial"}
     end, u = w.end, target.username
     by_code: dict[str, list[Chap]] = {}
     for c in w.chapters:
@@ -383,10 +395,20 @@ class ScheduleFilters:
     priority: Optional[str] = None
     departments: list[str] = field(default_factory=list)  # assignee's team, or the team of the chapter's current stage
     not_allocated: bool = False
+    # Track filter: empty = production tracks (everything except Sample). Trial projects only with include_trial.
+    tracks: list[str] = field(default_factory=list)
+    include_trial: bool = False
 
 
 def _match(w: World, c: Chap, f: ScheduleFilters) -> bool:
     end = w.end
+    if c.trial and not f.include_trial:
+        return False
+    if f.tracks:
+        if c.track not in f.tracks:
+            return False
+    elif c.track == "sample":
+        return False
     if f.not_allocated:
         return c.si < end and not c.department
     if f.client and c.client != f.client:
@@ -473,6 +495,8 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
                "priorities": uniq(c.priority for c in w.chapters),
                "departments": uniq([*(c.department for c in w.chapters), *(s.team for s in w.stages)]),
                "workflows": uniq(c.workflow for c in w.chapters),
+               "tracks": [t for t in ("manuscript", "art", "design", "sample") if any(c.track == t for c in w.chapters)],
+               "has_trial": any(c.trial for c in w.chapters),
                **_cascade(w)}
     page = max(1, page)
     page_size = max(1, min(page_size, 1000))
@@ -490,7 +514,7 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
 
 EXPORT_HEAD = ["Client", "Project", "Title", "Project type", "Project group", "Project status", "Workflow", "Chapter",
                "Chapter title", "Department", "Priority", "Stage", "Assignee", "Received", "Planned start",
-               "Planned end", "MSS pages", "Chapter status", "Delay days"]
+               "Planned end", "MSS pages", "Chapter status", "Delay days", "Track", "Trial"]
 
 
 def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
@@ -509,8 +533,9 @@ def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
         ws.append([c.client, c.project, w.projects[c.project].project_title or "", c.ptype, c.pgroup, c.pstatus,
                    c.workflow, c.chapter, c.title, c.department or "Not allocated", c.priority,
                    w.stages[c.si].name if c.si < w.end else COMPLETED, full_name(usr) or (c.assignee or ""),
-                   c.received, c.planned_start, c.planned_end, c.mss, c.status, c.delay_days or None])
-    for col, width in zip("ABCDEFGHIJKLMNOPQRS", (22, 14, 36, 12, 18, 14, 24, 12, 28, 22, 10, 20, 20, 12, 12, 12, 10, 14, 10)):
+                   c.received, c.planned_start, c.planned_end, c.mss, c.status, c.delay_days or None,
+                   c.track.title(), "Yes" if c.trial else ""])
+    for col, width in zip("ABCDEFGHIJKLMNOPQRSTU", (22, 14, 36, 12, 18, 14, 24, 12, 28, 22, 10, 20, 20, 12, 12, 12, 10, 14, 10, 12, 8)):
         ws.column_dimensions[col].width = width
     ws.freeze_panes = "A2"
     buf = io.BytesIO()

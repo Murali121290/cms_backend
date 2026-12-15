@@ -1614,15 +1614,13 @@ export function BodInternalPage() {
             </button>
           </div>
 
-          {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
-            <Button
-              variant="outline"
-              onClick={() => navigate('/bod/ignore-analysis-report')}
-              leftIcon={<AlertCircle size={15} />}
-            >
-              Ignored Errors Report
-            </Button>
-          )}
+          <Button
+            variant="outline"
+            onClick={() => navigate('/bod/ignore-analysis-report')}
+            leftIcon={<AlertCircle size={15} />}
+          >
+            Ignored Errors Report
+          </Button>
 
           {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
             <Button onClick={() => setShowAddJobModal(true)} leftIcon={<Plus size={15} />}>

@@ -614,6 +614,13 @@ def _sync_custody_on_assign(sd: StageDetail, old_assignee: Optional[str], new_as
                              notes=notes, extra={"assignee": new_assignee, "previous_assignee": old_assignee})
 
 
+def _sync_chapter_current_assignee(db: Session, project: str, chapters: str, stage_name: str, assignee: Optional[str]) -> None:
+    """Keep ChapterInfo.current_assignee_name aligned with the active stage's assignee."""
+    info = chapter_info(db, project, chapters)
+    if info and (info.stage_name == stage_name or not info.stage_name):
+        info.current_assignee_name = assignee
+
+
 def assign_stage(db: Session, *, project: str, chapters: str, stage_name: str, assignee: Optional[str],
                  dt: Optional[str] = None, actor: Optional[str] = None) -> StageDetail:
     ensure_role_allowed(db, validate_assignee(db, assignee), stage_name)
@@ -626,6 +633,7 @@ def assign_stage(db: Session, *, project: str, chapters: str, stage_name: str, a
     if not sd.actual_start_date and not sd.actual_end_date:
         sd.actual_start_date = when
     _sync_custody_on_assign(sd, old, assignee, actor)
+    _sync_chapter_current_assignee(db, project, chapters, stage_name, assignee)
     db.commit()
     db.refresh(sd)
     return sd
@@ -681,6 +689,7 @@ def bulk_assign(db: Session, *, targets: list[AssignTarget], assignee: Optional[
         if not sd.actual_start_date and not sd.actual_end_date:
             sd.actual_start_date = when
         _sync_custody_on_assign(sd, old, assignee, actor)
+        _sync_chapter_current_assignee(db, t.project, t.chapters, t.stage_name, assignee)
         out.append(sd)
     db.commit()
     for sd in out:
@@ -821,12 +830,56 @@ BATCH_KINDS = ("chapter", "art")
 _BATCH_TRACK = {"chapter": "manuscript", "art": "art"}
 
 
+_SAMPLE_RE = None
+
+
+def is_sample_label(label: Optional[str]) -> bool:
+    """A sample chapter: "Ch 01 - Sample", "Book - Sample", "Sample 01" (linked to a chapter, like the Art track)."""
+    import re
+    global _SAMPLE_RE
+    if _SAMPLE_RE is None:
+        _SAMPLE_RE = re.compile(r"(^sample\b|-\s*sample$)")
+    return bool(_SAMPLE_RE.search((label or "").strip().lower()))
+
+
+def sample_label(chapter: Optional[str]) -> str:
+    """Name of the sample for a chapter: "1" / "01" -> "Ch 01 - Sample"; "FM" / "BM" -> "FM - Sample" / "BM - Sample";
+    "Book" (or empty) -> "Book - Sample"."""
+    import re
+    s = (chapter or "").strip()
+    if not s or s.lower() == "book":
+        return "Book - Sample"
+    if s.upper() in ("FM", "BM"):
+        return f"{s.upper()} - Sample"
+    digits = re.sub(r"\D", "", s)
+    if not digits:
+        raise ValueError("Give a chapter number (e.g. 01), FM, BM or Book.")
+    return f"Ch {digits.zfill(2)} - Sample"
+
+
+def linked_chapter(label: Optional[str]) -> Optional[str]:
+    """Manuscript chapter an Art / Sample item belongs to: "Ch 1 - Sample" -> "01", "FM - Sample" -> "FM",
+    "BM - Sample" -> "BM", "Book - Sample" -> "Book"."""
+    import re
+    s = (label or "").strip()
+    m = re.match(r"^ch\s*0*(\d+)\b", s, re.I)
+    if m:
+        return m.group(1).zfill(2)
+    m = re.match(r"^(fm|bm)\b", s, re.I)
+    if m:
+        return m.group(1).upper()
+    return "Book" if re.match(r"^book\b", s, re.I) else None
+
+
 def chapter_track(label: Optional[str]) -> str:
-    """Track of a chapter label: "intake" (Inputs / Inputs B2) | "design" | "art" | "support" (CE support) | "manuscript"."""
+    """Track of a chapter label: "intake" (Inputs / Inputs B2) | "sample" | "design" | "art" | "support" (CE support)
+    | "manuscript"."""
     import re
     low = (label or "").strip().lower()
     if low == "inputs" or re.match(r"^inputs(?:\s+b\d+|\s*·\s*batch\s*\d+)$", low):
         return "intake"
+    if is_sample_label(low):
+        return "sample"
     if low == "design":
         return "design"
     if low == "ce support":

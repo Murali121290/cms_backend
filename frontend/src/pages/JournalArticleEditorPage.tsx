@@ -1372,6 +1372,7 @@ export function JournalArticleEditorPage() {
                       saveLabel="Save Proof XHTML"
                       documentTitle={ws?.article.article_title}
                       height="100%"
+                      customCss={ws?.proof_css?.content ?? ''}
                       leftViewMode={leftViewMode}
                       onShowUpdatedXml={handleShowUpdatedXml}
                       onShowPdfProof={() => setLeftViewMode('pdf')}

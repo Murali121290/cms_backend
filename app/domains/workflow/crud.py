@@ -155,7 +155,8 @@ def create_workflow(db: Session, data: WorkflowCreate) -> List[WorkflowMaster]:
             next_stage=stage.next_stage,
             description=data.description,
             division_codes=division_codes,
-            active_status=data.active_status
+            active_status=data.active_status,
+            track=getattr(data, "track", None) or None,
         )
         db.add(db_workflow)
         workflow_records.append(db_workflow)
@@ -169,8 +170,12 @@ def get_workflow_by_name(db: Session, workflow_name: str) -> List[WorkflowMaster
     return list(db.execute(select(WorkflowMaster).where(WorkflowMaster.workflow_name == workflow_name)).scalars().all())
 
 
-def get_all_workflows(db: Session) -> List[WorkflowMaster]:
-    return list(db.execute(select(WorkflowMaster)).scalars().all())
+def get_all_workflows(db: Session, include_project_copies: bool = False) -> List[WorkflowMaster]:
+    """Every workflow stage row. A project's private copy (stage edits after approval) is left out unless asked."""
+    q = select(WorkflowMaster)
+    if not include_project_copies:
+        q = q.where(WorkflowMaster.project_code.is_(None))
+    return list(db.execute(q).scalars().all())
 
 
 def delete_workflow(db: Session, workflow_name: str) -> int:

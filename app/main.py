@@ -51,6 +51,8 @@ from app.routers import stage_import as stage_import_router
 app.include_router(stage_import_router.router, prefix="/api/v2", tags=["Stage Import"])
 from app.routers import reports_ops
 app.include_router(reports_ops.router, prefix="/api/v2")  # /api/v2/reports/ops — role-scoped Operations report
+from app.routers import project_tracks
+app.include_router(project_tracks.router, prefix="/api/v2")  # samples, trial projects, stage edits after approval
 
 
 @app.on_event("startup")

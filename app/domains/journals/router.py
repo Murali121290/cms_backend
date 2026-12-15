@@ -1148,6 +1148,11 @@ def article_workspace(article_id: int, db: Session = Depends(get_db)):
     proof_row = latest_file(db, article_id, "Proof_PDF")
     if proof_row and not os.path.exists(proof_row.path):
         proof_row = None
+    css_row = latest_file(db, article_id, "Proof_CSS")
+    proof_css_content = None
+    if css_row and css_row.path and os.path.exists(css_row.path):
+        with open(css_row.path, encoding="utf-8", errors="ignore") as cfh:
+            proof_css_content = cfh.read()
     last_runs = {}
     for run in db.query(JournalCheckRun).filter(JournalCheckRun.article_id == article_id).order_by(JournalCheckRun.id).all():
         last_runs[run.module] = JournalCheckRunResponse.model_validate(run).model_dump(mode="json")
@@ -1165,6 +1170,7 @@ def article_workspace(article_id: int, db: Session = Depends(get_db)):
         "stages": [ArticleStageStatus(stage_number=s.stage_number, stage_name=s.stage_name, stage_status=s.stage_status,
                                       assignee_id=s.assignee_id, planned_end_date=s.planned_end_date).model_dump(mode="json") for s in stages],
         "xhtml": {"file": _file_info(xhtml_row), "content": xhtml} if xhtml is not None else None,
+        "proof_css": {"file": _file_info(css_row), "content": proof_css_content} if proof_css_content is not None else None,
         "jats": _file_info(jats_row) if jats_row else None,  # the editor shows the XML tab once this exists
         "proof_pdf": _file_info(proof_row) if proof_row else None,
         "ms_analysis": _ms_analysis_status(db, article),
@@ -1337,14 +1343,12 @@ def convert_journal_xhtml_to_xml(article_id: int, body: Optional[XmlContentBody]
     if not xhtml_content:
         raise HTTPException(status_code=400, detail="No XHTML content provided or found for this article.")
 
-    if "<html" not in xhtml_content.lower():
-        xhtml_content = (
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink">\n'
-            '  <head><link rel="stylesheet" type="text/css" href="style.css"/></head>\n'
-            f'  <body>\n{xhtml_content}\n  </body>\n'
-            '</html>'
-        )
+    from app.utils.xhtml_utils import merge_xhtml_body_preserving_head
+    xhtml_content = merge_xhtml_body_preserving_head(
+        xhtml_content,
+        existing_path=article.xhtml_path,
+        default_css_href="style.css",
+    )
 
     scripts_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "services", "scripts"))
     perl_script = os.path.join(scripts_dir, "Journal_universal_converter.pl")
@@ -1449,7 +1453,13 @@ def save_proof_xhtml(article_id: int, body: ProofContentBody, db: Session = Depe
     if not body.content:
         raise HTTPException(status_code=400, detail="XHTML content is required")
     base = re.sub(r"[^\w.-]+", "_", article.article_doi or f"article_{article.id}")
-    row = save_version(db, article, "Proof_XHTML", f"{base}_proof.xhtml", body.content.encode("utf-8"), "proof")
+    from app.utils.xhtml_utils import merge_xhtml_body_preserving_head
+    merged_xhtml = merge_xhtml_body_preserving_head(
+        body.content,
+        existing_path=article.xhtml_path,
+        default_css_href="style.css",
+    )
+    row = save_version(db, article, "Proof_XHTML", f"{base}_proof.xhtml", merged_xhtml.encode("utf-8"), "proof")
     article.xhtml_path = row.path
     db.commit()
     return {"status": "saved", "file": _file_info(row)}

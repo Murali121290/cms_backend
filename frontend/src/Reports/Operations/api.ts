@@ -71,6 +71,10 @@ export interface OpsChapter {
   project_group: string
   project_status: string
   workflow?: string
+  /** Current Schedules rows: manuscript | art | design | sample | support | intake */
+  track?: string
+  /** Current Schedules rows: the project is a trial (sample job before the book is awarded) */
+  trial?: boolean
   history: (string | null)[]
   ends: Record<string, string>
 }
@@ -101,6 +105,10 @@ export interface ScheduleFilters {
   priority?: string
   department?: string[]
   not_allocated?: boolean
+  /** manuscript | art | design | sample — sent as repeated `track`; none = every track except Sample */
+  tracks?: string[]
+  /** trial projects are hidden unless this is true */
+  include_trial?: boolean
 }
 
 export interface ScheduleProject {
@@ -130,6 +138,10 @@ export interface SchedulesResponse {
     projects: ScheduleProject[]
     workflow_stages: Record<string, string[]>
     stage_teams: Record<string, string[]>
+    /** tracks present in the data (manuscript / art / design / sample …) */
+    tracks?: string[]
+    /** any trial project exists */
+    has_trial?: boolean
   }
   stages: OpsStage[]
   rows: OpsChapter[]
@@ -157,6 +169,12 @@ export function lensParams(l: LensRef | null): Record<string, string> {
   return out
 }
 
+/** Current Schedules params: `tracks` goes out as repeated `track=` (like `department`), plus `include_trial`. */
+export function scheduleParams(f: ScheduleFilters, extra: Record<string, unknown> = {}): URLSearchParams {
+  const { tracks, ...rest } = f
+  return toParams({ ...rest, track: tracks, ...extra })
+}
+
 export const opsApi = {
   lenses: () => api.get<LensesResponse>(`${BASE}/lenses`).then((r) => r.data),
   summary: () =>
@@ -167,7 +185,7 @@ export const opsApi = {
     api.get<OverviewResponse>(`${BASE}/overview`, { params: toParams(lensParams(l)) }).then((r) => r.data),
   schedules: (f: ScheduleFilters, page = 1, pageSize = 100) =>
     api
-      .get<SchedulesResponse>(`${BASE}/schedules`, { params: toParams({ ...f, page, page_size: pageSize }) })
+      .get<SchedulesResponse>(`${BASE}/schedules`, { params: scheduleParams(f, { page, page_size: pageSize }) })
       .then((r) => r.data),
-  schedulesExportUrl: (f: ScheduleFilters) => `/api/v2${BASE}/schedules/export.xlsx?${toParams({ ...f }).toString()}`,
+  schedulesExportUrl: (f: ScheduleFilters) => `/api/v2${BASE}/schedules/export.xlsx?${scheduleParams(f).toString()}`,
 }

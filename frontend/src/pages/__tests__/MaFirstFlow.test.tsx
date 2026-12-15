@@ -53,6 +53,7 @@ vi.mock('@/api/inputs', () => ({
     patchFile: vi.fn(),
     setStep: vi.fn(),
     saveDraft: vi.fn(),
+    preview: vi.fn(),
     createChapters: vi.fn(),
     complete: vi.fn(),
     listAssignable: vi.fn(),
@@ -283,6 +284,65 @@ describe('MA-First workflow pages', () => {
     const completeBtn = await screen.findByRole('button', { name: /Complete & Notify PM/i })
     fireEvent.click(completeBtn)
     await waitFor(() => expect(inputsApi.complete).toHaveBeenCalledWith(99, undefined))
+  })
+
+  it('MaInputsPage maps a client sample: Type Sample gives "Ch 03 - Sample", Part FM gives "FM - Sample"', async () => {
+    const samplePayload = {
+      project_id: 99,
+      project_code: 'LWW_124590',
+      batch: 1,
+      chapter_label: 'Inputs',
+      step: 'prepare' as const,
+      due: '2026-12-10',
+      ma_first: { enabled: true, step: 'prepare' },
+      format: { id: 5, name: 'LWW', kind: 'book' },
+      rule: LWW_FORMAT.rule,
+      files: [
+        {
+          file_id: 201,
+          chapter_id: 500,
+          filename: 'Blakey_Ch3_sample.docx',
+          original_filename: 'Blakey_Ch3_sample.docx',
+          version: 1,
+          versions: [],
+          status: 'original',
+          not_needed: false,
+          type: 'Sample' as const,
+          part: 'CH',
+          nn: '03',
+          suggested: 'Ch 03 - Sample.docx',
+          new_name: 'Ch 03 - Sample.docx',
+          warnings: [],
+        },
+      ],
+      errors: [],
+      warnings: [],
+      created_chapters: [],
+    }
+    vi.mocked(inputsApi.get).mockResolvedValue(samplePayload)
+    vi.mocked(inputsApi.preview).mockResolvedValue(samplePayload)
+    vi.mocked(projectsApi.getById).mockResolvedValue({ project: { id: 99, code: 'LWW_124590' } } as any)
+    vi.mocked(chaptersApi.getByProject).mockResolvedValue([
+      { id: 500, chapters: 'Inputs', project: 'LWW_124590', status: 'In-progress', workflow: '' } as any,
+    ])
+
+    render(
+      <MemoryRouter initialEntries={['/projects/99/inputs']}>
+        <Routes>
+          <Route path="/projects/:projectId/inputs" element={<MaInputsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect((await screen.findByTestId('sample-chip-201')).textContent).toBe('Ch 03 - Sample')
+    const typeSelect = screen.getByDisplayValue('Sample') as HTMLSelectElement
+    expect(Array.from(typeSelect.options).map(o => o.value)).toContain('Sample')
+    const partSelect = screen.getByDisplayValue('CH') as HTMLSelectElement
+    expect(Array.from(partSelect.options).map(o => o.value)).toEqual(['CH', 'FM', 'BM', 'Book'])
+    expect(screen.getByDisplayValue('03')).toBeTruthy()            // chapter number input, like Manuscript
+
+    fireEvent.change(partSelect, { target: { value: 'FM' } })
+    expect(screen.getByTestId('sample-chip-201').textContent).toBe('FM - Sample')
   })
 
   it('ProjectWorkflow renders single Project Input card inside chapter grid without counting Inputs as a chapter, and offers batch MA-first', async () => {

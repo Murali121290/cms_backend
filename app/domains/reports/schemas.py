@@ -83,6 +83,8 @@ class ChapterOut(BaseModel):
     project_group: str = ""
     project_status: str = ""
     workflow: str = ""
+    track: str = "manuscript"   # manuscript | art | design | sample | …
+    trial: bool = False         # on a trial project (sample job before award)
     history: list[Optional[str]] = Field(default_factory=list)   # per stage: username, "" (done, name hidden), None (not done)
     ends: dict[str, str] = Field(default_factory=dict)            # stage index -> actual end date
 
@@ -123,6 +125,8 @@ class ScheduleOptionsOut(BaseModel):
     priorities: list[str]
     departments: list[str]
     workflows: list[str] = Field(default_factory=list)
+    tracks: list[str] = Field(default_factory=list)   # tracks present (manuscript, art, design, sample)
+    has_trial: bool = False                            # any trial project
     # for the cascading form: client / project -> workflow -> stage -> team
     projects: list[ScheduleProjectOut] = Field(default_factory=list)
     workflow_stages: dict[str, list[str]] = Field(default_factory=dict)

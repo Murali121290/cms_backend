@@ -68,12 +68,14 @@ def _filters(client: Optional[str] = None, project_type: Optional[str] = None, p
              project_status: list[str] = Query(default=[]), workflow: Optional[str] = None,
              stage: Optional[str] = None, due_status: Optional[str] = None, q: Optional[str] = None,
              chapter_status: Optional[str] = None, priority: Optional[str] = None,
-             department: list[str] = Query(default=[]), not_allocated: bool = False) -> ScheduleFilters:
+             department: list[str] = Query(default=[]), not_allocated: bool = False,
+             track: list[str] = Query(default=[]), include_trial: bool = False) -> ScheduleFilters:
     return ScheduleFilters(client=client or None, project_type=project_type or None, project_group=project_group or None,
                            project_status=[s for s in project_status if s], workflow=workflow or None,
                            stage=stage or None, due_status=due_status or None, q=(q or "").strip() or None,
                            chapter_status=chapter_status or None, priority=priority or None,
-                           departments=[d for d in department if d], not_allocated=not_allocated)
+                           departments=[d for d in department if d], not_allocated=not_allocated,
+                           tracks=[t.strip().lower() for t in track if t and t.strip()], include_trial=include_trial)
 
 
 @router.get("/schedules", response_model=SchedulesOut)
