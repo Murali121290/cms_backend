@@ -311,13 +311,13 @@ export function LanguageReviewPage() {
   // Punctuation and Capitalization tab. ``hyphenation`` is labelled
   // "Hyphenated Words" in the UI. Backend finding categories stay the
   // same — this change is presentation + grouping only.
-  const [activeRightTab, setActiveRightTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'comments' | 'rules' | 'ignored'>('all')
+  const [activeRightTab, setActiveRightTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules' | 'ignored'>('all')
   // Remembers which tab the reviewer was on when they clicked the
   // ``Ignored Items`` button, so the panel's Back affordance returns
   // them exactly where they came from. Falls back to 'all' when the
   // user opens the Ignored view some other way (e.g. a direct deep
   // link, or a browser back-navigation that skipped the entry point).
-  const [preIgnoredTab, setPreIgnoredTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'comments' | 'rules'>('all')
+  const [preIgnoredTab, setPreIgnoredTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules'>('all')
   const openIgnoredPanel = useCallback(() => {
     setActiveRightTab(prev => {
       if (prev !== 'ignored') {
@@ -975,8 +975,8 @@ export function LanguageReviewPage() {
     if (!tab) return
     const ALLOWED = new Set([
       'all', 'grammar', 'spelling', 'sentence', 'bias', 'typo',
-      'hyphenation', 'abbreviations', 'medical_terms', 'comments',
-      'rules', 'ignored',
+      'hyphenation', 'abbreviations', 'medical_terms', 'genus_species',
+      'comments', 'rules', 'ignored',
     ])
     if (ALLOWED.has(tab)) {
       setActiveRightTab(tab as any)
@@ -1702,6 +1702,8 @@ export function LanguageReviewPage() {
         return ['abbreviations']
       case 'medical_terms':
         return ['medical_terms']
+      case 'genus_species':
+        return ['genus_species']
       case 'bias':
         return ['bias', 'article', 'term']
       case 'comments':
@@ -1930,7 +1932,7 @@ export function LanguageReviewPage() {
     } else if (resolvedCat === 'term' || resolvedCat === 'article') {
       resolvedCat = 'bias'
     }
-    if (activeRightTab !== 'all' && ['grammar', 'spelling', 'sentence', 'bias', 'typo', 'hyphenation', 'abbreviations', 'medical_terms'].includes(resolvedCat)) {
+    if (activeRightTab !== 'all' && ['grammar', 'spelling', 'sentence', 'bias', 'typo', 'hyphenation', 'abbreviations', 'medical_terms', 'genus_species'].includes(resolvedCat)) {
       setActiveRightTab(resolvedCat as any)
     }
 
@@ -2047,6 +2049,15 @@ export function LanguageReviewPage() {
     () => pendingFindings.filter(f => f.category === 'medical_terms'),
     [pendingFindings],
   )
+  // Genus-Species workbook findings (genus_species.py). Separate chip
+  // so reviewers can triage binomial-name issues (first-use expansion,
+  // capitalisation, italic reminder, ambiguous abbreviation, Salmonella
+  // serovar nomenclature) independently of the generic Medical
+  // Terminology list.
+  const genusSpeciesFindings = useMemo(
+    () => pendingFindings.filter(f => f.category === 'genus_species'),
+    [pendingFindings],
+  )
 
   // Ignored Terms list — every finding the reviewer has ignored
   // (status === 'rejected'). Sourced from the full ``findings`` array,
@@ -2094,6 +2105,7 @@ export function LanguageReviewPage() {
     else if (activeRightTab === 'hyphenation') list = hyphenationFindings
     else if (activeRightTab === 'abbreviations') list = abbreviationFindings
     else if (activeRightTab === 'medical_terms') list = medicalTermsFindings
+    else if (activeRightTab === 'genus_species') list = genusSpeciesFindings
 
     if (!searchQuery.trim()) return list
     const q = searchQuery.toLowerCase()
@@ -2103,7 +2115,7 @@ export function LanguageReviewPage() {
         f.message.toLowerCase().includes(q) ||
         f.rule_id.toLowerCase().includes(q),
     )
-  }, [activeRightTab, pendingFindings, grammarFindings, spellingFindings, sentenceFindings, inclusiveFindings, typoFindings, hyphenationFindings, abbreviationFindings, medicalTermsFindings, searchQuery])
+  }, [activeRightTab, pendingFindings, grammarFindings, spellingFindings, sentenceFindings, inclusiveFindings, typoFindings, hyphenationFindings, abbreviationFindings, medicalTermsFindings, genusSpeciesFindings, searchQuery])
 
   // Abbreviation grouping — AB-tab only. Coalesces occurrences that
   // share (rule_id, abbreviation, canonical expansion) into a single
@@ -3898,6 +3910,21 @@ export function LanguageReviewPage() {
                 </button>
                 )}
 
+                {isChipVisible('genus_species') && (
+                <button
+                  onClick={() => setActiveRightTab('genus_species')}
+                  className={`chip px-3 py-1.5 rounded-full text-xs font-medium ${
+                    activeRightTab === 'genus_species'
+                      ? 'bg-lime-600 text-white shadow-sm'
+                      : 'bg-lime-50 text-lime-700 hover:bg-lime-100'
+                  }`}
+                  title="Genus-Species binomial name validation (first-use, capitalisation, italic reminder, ambiguous abbreviations, Salmonella serovar)"
+                  data-testid="chip-genus_species"
+                >
+                  Genus-Species {genusSpeciesFindings.length}
+                </button>
+                )}
+
                 {isChipVisible('hyphenation') && (
                 <button
                   onClick={() => setActiveRightTab('hyphenation')}
@@ -4170,8 +4197,8 @@ export function LanguageReviewPage() {
                       // Selected / Ignore Selected when the user has
                       // ticked individual checkboxes.
                       const ACTIONABLE_TABS = new Set([
-                        'abbreviations', 'medical_terms', 'hyphenation',
-                        'grammar', 'spelling', 'sentence', 'typo',
+                        'abbreviations', 'medical_terms', 'genus_species',
+                        'hyphenation', 'grammar', 'spelling', 'sentence', 'typo',
                       ])
                       if (!ACTIONABLE_TABS.has(activeRightTab)) return null
                       const pendingIds = activeCategoryFindings
