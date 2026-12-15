@@ -509,6 +509,7 @@ async def save_folder_file(
         
     os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
+    backup_path = None
     if file_record and os.path.exists(file_path):
         try:
             import shutil
@@ -539,17 +540,12 @@ async def save_folder_file(
             pass
 
     content_to_write = body.content
-    if file_name.lower().endswith((".xhtml", ".html")) and "<body" not in content_to_write.lower():
-        content_to_write = (
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink">\n'
-            '  <head>\n'
-            '    <link rel="stylesheet" type="text/css" href="idGeneratedStyles.css"/>\n'
-            '  </head>\n'
-            '  <body>\n'
-            f'{content_to_write}\n'
-            '  </body>\n'
-            '</html>'
+    if file_name.lower().endswith((".xhtml", ".html")):
+        from app.utils.xhtml_utils import merge_xhtml_body_preserving_head
+        content_to_write = merge_xhtml_body_preserving_head(
+            content_to_write,
+            existing_path=file_path,
+            backup_path=backup_path,
         )
 
     with open(file_path, "w", encoding="utf-8") as f:
@@ -736,17 +732,11 @@ async def convert_xhtml_to_xml_endpoint(
     # Save body content if provided
     if body and body.content:
         content_to_write = body.content
-        if file_name.lower().endswith((".xhtml", ".html")) and "<body" not in content_to_write.lower():
-            content_to_write = (
-                '<?xml version="1.0" encoding="UTF-8"?>\n'
-                '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink">\n'
-                '  <head>\n'
-                '    <link rel="stylesheet" type="text/css" href="idGeneratedStyles.css"/>\n'
-                '  </head>\n'
-                '  <body>\n'
-                f'{content_to_write}\n'
-                '  </body>\n'
-                '</html>'
+        if file_name.lower().endswith((".xhtml", ".html")):
+            from app.utils.xhtml_utils import merge_xhtml_body_preserving_head
+            content_to_write = merge_xhtml_body_preserving_head(
+                content_to_write,
+                existing_path=file_path,
             )
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
         with open(file_path, "w", encoding="utf-8") as f:

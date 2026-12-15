@@ -24,6 +24,11 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useFirstName, useUsersStore } from '@/stores/usersStore'
 import { formatDateTime } from '@/utils/dateUtils'
 import { projectIntake } from '@/utils/intake'
+import { isSampleChapter, workflowDisplayName } from '@/utils/chapterTrack'
+import { mainWorkflow, mergeStageOrders } from '@/utils/stageOrder'
+import { projectTracksApi, type SampleWorkflow } from '@/api/projectTracks'
+import { SampleWorkflowBar } from '@/features/projects/tracks/SampleWorkflowBar'
+import { uiPaths } from '@/utils/appPaths'
 import { ART_PART_OPTIONS, artLabel, artPartInput, cleanArtNo, compareArtRows, parseArtLabel } from '@/utils/artLabels'
 import { ART_PLANNED_KEY, WEEK_DAYS, dailyPageNorm, effectiveRule, levelIndex, stageDays, tatSummary, weekCount, weekTolerance, type TatChapter, type TatKind, type TatRule } from '@/utils/tat'
 
@@ -601,7 +606,7 @@ function PlanningTableHeader({
   onToggleAll,
 }: {
   stages: StageSchedule[]
-  activeTab?: 'manuscript' | 'art' | 'design'
+  activeTab?: 'manuscript' | 'art' | 'design' | 'sample'
   allSelected?: boolean
   someSelected?: boolean
   onToggleAll?: () => void
@@ -776,7 +781,7 @@ export function ProjectPlanningPage() {
   const [viewingHistory, setViewingHistory] = useState<{ chapter: string; stageName: string; history: StageHistoryEntry[] } | null>(null)
   const [selectedChapterIds, setSelectedChapterIds] = useState<Set<number>>(new Set())
   // ?track=art|design opens that track (after adding Art / Design chapters from the project page)
-  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design'>(() => {
+  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design' | 'sample'>(() => {
     const t = new URLSearchParams(location.search).get('track')
     return t === 'art' || t === 'design' ? t : 'manuscript'
   })
@@ -796,11 +801,17 @@ export function ProjectPlanningPage() {
   const [stepAMsWf, setStepAMsWf] = useState('')
   const [stepAArtEnabled, setStepAArtEnabled] = useState(false)
   const [stepAArtWf, setStepAArtWf] = useState('')
-  const [stepASkipped, setStepASkipped] = useState<Record<TrackKey, string[]>>({
+  const [stepASkipped, setStepASkipped] = useState<Record<TrackKey | 'sample', string[]>>({
     design: ['Manuscript Analysis'],
     manuscript: ['Manuscript Analysis'],
     art: ['Manuscript Analysis'],
+    sample: ['Manuscript Analysis'],
   })
+  // Sample track: the PM chooses the workflow (client's Track = Sample workflows); nothing is pre-selected
+  const [stepASampleWf, setStepASampleWf] = useState('')
+  const [sampleWfOptions, setSampleWfOptions] = useState<SampleWorkflow[] | null>(null)
+  const [selectedSampleWf, setSelectedSampleWf] = useState('')
+  const [savingSampleWf, setSavingSampleWf] = useState(false)
   const [stepAExpanded, setStepAExpanded] = useState(true)
   const [applyingWorkflows, setApplyingWorkflows] = useState(false)
   // Art track rows the PM plans (chapter no + art count → "Ch NN - Art", days from the art count) and the Design title
@@ -901,7 +912,9 @@ export function ProjectPlanningPage() {
           design: ensureMaSkipped(initialSkipped.design),
           manuscript: ensureMaSkipped(initialSkipped.manuscript),
           art: ensureMaSkipped(initialSkipped.art),
+          sample: ensureMaSkipped((initialSkipped as Record<string, string[] | undefined>).sample),
         })
+        setStepASampleWf(tw.sample || '')
         const needsStepA = !proj.workflow_name && chsRaw.some(c => !c.workflow?.trim())
         setStepAExpanded(needsStepA)
       } else {
@@ -916,7 +929,11 @@ export function ProjectPlanningPage() {
         return
       }
 
+      // Samples come in through MA like chapters and are planned here on their own Sample workflow.
       setChapters(chsRaw)
+      if (chsRaw.some(c => isSampleChapter(c.chapters))) {
+        projectTracksApi.sampleWorkflows(proj.id).then(r => setSampleWfOptions(r.workflows)).catch(() => setSampleWfOptions([]))
+      }
       setStageMasters(masters)
 
       // Find unique workflows across all chapters, including default project workflow
@@ -1084,30 +1101,55 @@ export function ProjectPlanningPage() {
 
   // Partition chapters into Design, Manuscripts, and Art tracks
   const designChapters = useMemo(() => chapters.filter(c => c.chapters === 'Design'), [chapters])
-  const manuscriptChapters = useMemo(() => chapters.filter(c => c.chapters !== 'Design' && !c.chapters.toLowerCase().includes('art')), [chapters])
-  const artChapters = useMemo(() => chapters.filter(c => c.chapters.toLowerCase().includes('art')), [chapters])
+  const manuscriptChapters = useMemo(() => chapters.filter(c => c.chapters !== 'Design' && !isSampleChapter(c.chapters) && !c.chapters.toLowerCase().includes('art')), [chapters])
+  const artChapters = useMemo(() => chapters.filter(c => !isSampleChapter(c.chapters) && c.chapters.toLowerCase().includes('art')), [chapters])
+  // Samples (Type = Sample at chapter mapping): each runs its own Sample workflow; one table per workflow
+  const sampleChapters = useMemo(() => chapters.filter(c => isSampleChapter(c.chapters)), [chapters])
+  const sampleWorkflowGroups = useMemo(
+    () => Array.from(new Set(sampleChapters.map(c => (c.workflow || '').trim()))).sort((a, b) => (a ? 1 : 0) - (b ? 1 : 0) || a.localeCompare(b)),
+    [sampleChapters])
+  const activeSampleWf = sampleWorkflowGroups.includes(selectedSampleWf) ? selectedSampleWf : (sampleWorkflowGroups.find(Boolean) ?? sampleWorkflowGroups[0] ?? '')
+  const samplesWithoutWorkflow = useMemo(() => sampleChapters.filter(c => !(c.workflow || '').trim()), [sampleChapters])
 
   // Select active track chapters
   const activeChapters = useMemo(() => {
     if (activeTab === 'design') return designChapters
     if (activeTab === 'art') return artChapters
+    if (activeTab === 'sample') return sampleChapters.filter(c => (c.workflow || '').trim() === activeSampleWf)
     return manuscriptChapters
-  }, [activeTab, designChapters, artChapters, manuscriptChapters])
+  }, [activeTab, designChapters, artChapters, manuscriptChapters, sampleChapters, activeSampleWf])
 
   // Get active workflow and stages based on the selected tab
   const activeWorkflowName = useMemo(() => {
-    if (activeTab === 'design') return designChapters[0]?.workflow || project?.workflow_name || ''
-    if (activeTab === 'art') return artChapters[0]?.workflow || project?.workflow_name || ''
-    return manuscriptChapters[0]?.workflow || project?.workflow_name || ''
-  }, [activeTab, designChapters, artChapters, manuscriptChapters, project])
+    if (activeTab === 'design') return mainWorkflow(designChapters.map(c => c.workflow)) || project?.workflow_name || ''
+    if (activeTab === 'art') return mainWorkflow(artChapters.map(c => c.workflow)) || project?.workflow_name || ''
+    if (activeTab === 'sample') return activeSampleWf
+    return mainWorkflow(manuscriptChapters.map(c => c.workflow)) || project?.workflow_name || ''
+  }, [activeTab, designChapters, artChapters, manuscriptChapters, project, activeSampleWf])
+
+  // Chapters of this tab on another workflow (a project copy made by Edit stages) → "Chapter 19: … · v1"
+  const otherWorkflowChapters = useMemo(() => {
+    if (activeTab === 'sample') return [] as { wf: string; chapters: string[] }[]
+    const m = new Map<string, string[]>()
+    for (const c of activeChapters) {
+      const wf = (c.workflow || '').trim()
+      if (wf && wf !== activeWorkflowName) m.set(wf, [...(m.get(wf) ?? []), c.chapters])
+    }
+    return Array.from(m, ([wf, chapters]) => ({ wf, chapters }))
+  }, [activeTab, activeChapters, activeWorkflowName])
 
   const currentOrderedStages = useMemo(() => {
-    const raw = wfStagesMap[activeWorkflowName] ?? []
+    const main = wfStagesMap[activeWorkflowName] ?? []
+    const others = otherWorkflowChapters.map(o => wfStagesMap[o.wf] ?? [])
+    const byName = new Map<string, WorkflowStage>()
+    for (const list of [main, ...others]) for (const st of list) if (!byName.has(st.stage_name)) byName.set(st.stage_name, st)
+    const raw = others.length === 0 ? main
+      : mergeStageOrders([main, ...others].map(l => l.map(st => st.stage_name))).map(n => byName.get(n)!)
     const skippedList = localSkippedStages[activeTab] || []
     if (skippedList.length === 0) return raw
     const skippedSet = new Set(skippedList)
     return raw.filter(s => !skippedSet.has(s.stage_name))
-  }, [activeWorkflowName, wfStagesMap, localSkippedStages, activeTab])
+  }, [activeWorkflowName, otherWorkflowChapters, wfStagesMap, localSkippedStages, activeTab])
 
   const sampleChapterName = useMemo(() => {
     const fd = project?.file_details as Record<string, unknown> | null
@@ -1233,89 +1275,75 @@ export function ProjectPlanningPage() {
       })),
     })
 
-    // Manuscript track
-    const rawMsStages = wfStagesMap[manuscriptChapters[0]?.workflow || project.workflow_name || ''] ?? []
-    const msSkipped = new Set(localSkippedStages['manuscript'] || [])
-    const msStages = rawMsStages.filter(s => !msSkipped.has(s.stage_name))
-    const msBase = buildBaseSchedule(msStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
-    const msBaseSla = new Map<string, number | null>()
-    const msPageNorm = new Map<string, number | null>()
-    msBase.forEach(s => {
-      msBaseSla.set(s.stageName, s.slaDays)
-      msPageNorm.set(s.stageName, s.pageNorm ?? null)
-    })
-    const msScheds = buildTrackSchedules(
-      manuscriptChapters,
-      msStages,
-      msBaseSla,
-      cellSlas,
-      anchor,
-      msPageNorm,
-      planningStartDate || project.created_at,
-      dbDates,
-      isStageCompleted,
-      alreadyApproved,
-      isAdjusting,
-      plannedChapterNumbers,
-      cellStarts,
-      calendarData,
-      planTat(msStages),
-      actualStarts,
-    )
-    msScheds.forEach((v, k) => resultMap.set(k, v))
-
-    // Art track
-    if (artChapters.length > 0) {
-      const rawArtStages = wfStagesMap[artChapters[0]?.workflow || ''] ?? []
-      const artSkipped = new Set(localSkippedStages['art'] || [])
-      const artStages = rawArtStages.filter(s => !artSkipped.has(s.stage_name))
-      const artBase = buildBaseSchedule(artStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
-      const artBaseSla = new Map<string, number | null>()
-      const artPageNorm = new Map<string, number | null>()
-      artBase.forEach(s => {
-        artBaseSla.set(s.stageName, s.slaDays)
-        artPageNorm.set(s.stageName, s.pageNorm ?? null)
-      })
-      const artScheds = buildTrackSchedules(
-        artChapters,
-        artStages,
-        artBaseSla,
-        cellSlas,
-        anchor,
-        artPageNorm,
-        planningStartDate || project.created_at,
-        dbDates,
-        isStageCompleted,
-        alreadyApproved,
-        isAdjusting,
-        plannedChapterNumbers,
-        cellStarts,
-        calendarData,
-        planTat(artStages),
-        actualStarts,
-      )
-      artScheds.forEach((v, k) => resultMap.set(k, v))
+    // Manuscript / Art / Design: chapters are planned on their OWN workflow. After "Edit stages" only some
+    // chapters move to a project copy (e.g. Art Corrections for Chapter 19), so each workflow group gets its own
+    // stage list — a chapter never shows a stage its workflow doesn't have.
+    const trackGroups: { key: 'manuscript' | 'art' | 'design'; chs: Chapter[]; fallback: string }[] = [
+      { key: 'manuscript', chs: manuscriptChapters, fallback: project.workflow_name || '' },
+      { key: 'art', chs: artChapters, fallback: '' },
+      { key: 'design', chs: designChapters, fallback: '' },
+    ]
+    for (const { key, chs, fallback } of trackGroups) {
+      if (chs.length === 0) continue
+      const trackDefault = mainWorkflow(chs.map(c => c.workflow)) || fallback
+      const skipped = new Set(localSkippedStages[key] || [])
+      const byWf = new Map<string, Chapter[]>()
+      for (const c of chs) {
+        const wf = (c.workflow || '').trim() || trackDefault
+        if (!byWf.has(wf)) byWf.set(wf, [])
+        byWf.get(wf)!.push(c)
+      }
+      for (const [wf, group] of byWf) {
+        const stages = (wfStagesMap[wf] ?? []).filter(st => !skipped.has(st.stage_name))
+        const base = buildBaseSchedule(stages, masterMap, previewComposition, anchor, calendarData, project.division_code)
+        const baseSla = new Map<string, number | null>()
+        const pageNorm = new Map<string, number | null>()
+        base.forEach(st => {
+          baseSla.set(st.stageName, st.slaDays)
+          pageNorm.set(st.stageName, st.pageNorm ?? null)
+        })
+        const scheds = buildTrackSchedules(
+          group,
+          stages,
+          baseSla,
+          cellSlas,
+          anchor,
+          pageNorm,
+          planningStartDate || project.created_at,
+          dbDates,
+          isStageCompleted,
+          alreadyApproved,
+          isAdjusting,
+          plannedChapterNumbers,
+          cellStarts,
+          calendarData,
+          planTat(stages),
+          actualStarts,
+        )
+        scheds.forEach((v, k) => resultMap.set(k, v))
+      }
     }
 
-    // Design track
-    if (designChapters.length > 0) {
-      const rawDesignStages = wfStagesMap[designChapters[0]?.workflow || ''] ?? []
-      const designSkipped = new Set(localSkippedStages['design'] || [])
-      const designStages = rawDesignStages.filter(s => !designSkipped.has(s.stage_name))
-      const designBase = buildBaseSchedule(designStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
-      const designBaseSla = new Map<string, number | null>()
-      const designPageNorm = new Map<string, number | null>()
-      designBase.forEach(s => {
-        designBaseSla.set(s.stageName, s.slaDays)
-        designPageNorm.set(s.stageName, s.pageNorm ?? null)
+    // Sample track: one schedule per Sample workflow (a sample without a workflow has none until the PM chooses)
+    const sampleSkipped = new Set(localSkippedStages['sample'] || [])
+    for (const wf of new Set(sampleChapters.map(c => (c.workflow || '').trim()))) {
+      if (!wf) continue
+      const smpStages = (wfStagesMap[wf] ?? []).filter(s => !sampleSkipped.has(s.stage_name))
+      if (smpStages.length === 0) continue
+      const smpBase = buildBaseSchedule(smpStages, masterMap, previewComposition, anchor, calendarData, project.division_code)
+      const smpBaseSla = new Map<string, number | null>()
+      const smpPageNorm = new Map<string, number | null>()
+      smpBase.forEach(s => {
+        smpBaseSla.set(s.stageName, s.slaDays)
+        smpPageNorm.set(s.stageName, s.pageNorm ?? null)
       })
-      const designScheds = buildTrackSchedules(
-        designChapters,
-        designStages,
-        designBaseSla,
+      const smpScheds = buildTrackSchedules(
+        sampleChapters.filter(c => (c.workflow || '').trim() === wf),
+        smpStages,
+        smpBaseSla,
         cellSlas,
         anchor,
-        designPageNorm,
+        smpPageNorm,
         planningStartDate || project.created_at,
         dbDates,
         isStageCompleted,
@@ -1324,14 +1352,14 @@ export function ProjectPlanningPage() {
         plannedChapterNumbers,
         cellStarts,
         calendarData,
-        planTat(designStages),
+        planTat(smpStages),
         actualStarts,
       )
-      designScheds.forEach((v, k) => resultMap.set(k, v))
+      smpScheds.forEach((v, k) => resultMap.set(k, v))
     }
 
     return resultMap
-  }, [project, chapters, manuscriptChapters, artChapters, designChapters, wfStagesMap, masterMap, previewComposition, planningStartDate, cellSlas, cellStarts, dbDates, actualStarts, isStageCompleted, alreadyApproved, isAdjusting, plannedChapterNumbers, calendarData])
+  }, [project, chapters, manuscriptChapters, artChapters, designChapters, sampleChapters, localSkippedStages, wfStagesMap, masterMap, previewComposition, planningStartDate, cellSlas, cellStarts, dbDates, actualStarts, isStageCompleted, alreadyApproved, isAdjusting, plannedChapterNumbers, calendarData])
 
   const chapterSchedules = allTrackSchedules
 
@@ -1429,8 +1457,11 @@ export function ProjectPlanningPage() {
     const ms: string[] = []
     const art: string[] = []
     const other: string[] = []
+    const sample: string[] = []
     for (const c of unplannedChapters) {
-      if (parseArtLabel(c.chapters) || /\bart\b/i.test(c.chapters)) {
+      if (isSampleChapter(c.chapters)) {
+        sample.push(c.chapters)
+      } else if (parseArtLabel(c.chapters) || /\bart\b/i.test(c.chapters)) {
         const n = c.tat_counts?.counts?.[ART_PLANNED_KEY]
         art.push(n != null ? `${c.chapters} (${n} art)` : c.chapters)
       } else if (c.chapters === 'Design') {
@@ -1439,7 +1470,7 @@ export function ProjectPlanningPage() {
         ms.push(c.chapters)
       }
     }
-    return { title, ms, art, other }
+    return { title, ms, art, other, sample }
   }, [project?.file_details, unplannedChapters])
 
   const plannedChapters = useMemo(
@@ -1481,11 +1512,24 @@ export function ProjectPlanningPage() {
     return max
   }, [designChapters, allTrackSchedules])
 
+  // Samples: their own last due (never the book's final due)
+  const sampleFinalDue = useMemo(() => {
+    let max: Date | null = null
+    for (const ch of sampleChapters) {
+      const sched = allTrackSchedules.get(ch.id)
+      const last = sched && sched.length > 0 ? sched[sched.length - 1].due : null
+      if (last && (!max || last > max)) max = last
+    }
+    return max
+  }, [sampleChapters, allTrackSchedules])
+
   // Combined final due used for Approve (latest across all tracks)
-  const finalDue = useMemo(() => {
+  const bookFinalDue = useMemo(() => {
     const candidates = [manuscriptFinalDue, artFinalDue, designFinalDue].filter(Boolean) as Date[]
     return candidates.length > 0 ? candidates.reduce((a, b) => (b > a ? b : a)) : null
   }, [manuscriptFinalDue, artFinalDue, designFinalDue])
+  // A batch with samples only (live chapters come later) is approved on the samples' last due
+  const finalDue = bookFinalDue ?? sampleFinalDue
 
   // Check if final deliverable date exceeds the project due date
   const isExceedingDueDate = useMemo(() => {
@@ -1498,8 +1542,9 @@ export function ProjectPlanningPage() {
   const activeTabFinalDue = useMemo(() => {
     if (activeTab === 'art') return artFinalDue
     if (activeTab === 'design') return designFinalDue
+    if (activeTab === 'sample') return sampleFinalDue
     return manuscriptFinalDue
-  }, [activeTab, manuscriptFinalDue, artFinalDue, designFinalDue])
+  }, [activeTab, manuscriptFinalDue, artFinalDue, designFinalDue, sampleFinalDue])
 
   function toLocalDateStr(d: Date): string {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -1507,6 +1552,7 @@ export function ProjectPlanningPage() {
 
   async function handleApprove(targetChaptersParam?: Chapter[]) {
     if (!project || !finalDue) return
+    if (blockForSampleWorkflow(targetChaptersParam || chapters)) return
 
     // Guard: Final due cannot exceed project due date
     if (projectDueDateStr && toLocalDateStr(finalDue) > projectDueDateStr) {
@@ -1545,7 +1591,7 @@ export function ProjectPlanningPage() {
     try {
       await projectsApi.update(project.id, {
         status: 'Active',
-        due_date: project.due_date || toLocalDateStr(finalDue),
+        due_date: project.due_date || (bookFinalDue ? toLocalDateStr(bookFinalDue) : undefined),
         composition: previewComposition ?? undefined,
         skipped_stages: localSkippedStages,
         reason: reason || undefined,
@@ -1631,6 +1677,7 @@ export function ProjectPlanningPage() {
 
   async function handleApproveNewChapters() {
     if (!project || unplannedChapters.length === 0) return
+    if (blockForSampleWorkflow(unplannedChapters)) return
     setApprovingNew(true)
     const prjCode = project.code || project.project_code
     const wfName = project.workflow_name
@@ -1785,7 +1832,16 @@ export function ProjectPlanningPage() {
                 : 'no arts'}
           </td>
         )}
-        {chSched.map(s => {
+        {(chapterSchedules.has(ch.id) ? baseSchedule : chSched).map(col => {
+          const s = chSched.find(x => x.stageName === col.stageName)
+          if (!s) {
+            return (
+              <td key={col.stageName} className="px-4 py-3 text-xs text-muted text-center border-l border-border"
+                title={`${col.stageName} is not in this chapter's workflow (${ch.workflow || '—'})`}>
+                —
+              </td>
+            )
+          }
           const isCellEdited = s.slaDays !== (baseSlaMap.get(s.stageName) ?? null)
           const delayInfo = delayMap.get(`${ch.chapters}||${s.stageName}`)
           const delayDays = delayInfo ? delayInfo.days : (ch.delayed_stages?.[s.stageName] ?? 0)
@@ -2002,13 +2058,45 @@ export function ProjectPlanningPage() {
       .sort((a, b) => a.localeCompare(b))
   }, [stepAWorkflowMap, project?.division_code])
 
+  /** Approve is blocked while a sample in the batch has no workflow — the PM must choose it. */
+  function blockForSampleWorkflow(targets: Chapter[]): boolean {
+    const missing = targets.filter(c => isSampleChapter(c.chapters) && !(c.workflow || '').trim())
+    if (missing.length === 0) return false
+    toast.error(`Choose the Sample workflow for ${missing.map(c => c.chapters).join(', ')} (Step A or the Samples tab).`)
+    setActiveTab('sample')
+    return true
+  }
+
+  /** Set the Sample workflow: all unplanned samples (chapters undefined) or just these. */
+  async function saveSampleWorkflow(workflow: string, chs?: string[]) {
+    if (!project || !workflow) return
+    setSavingSampleWf(true)
+    try {
+      await projectTracksApi.setSampleWorkflow(project.id, { workflow, chapters: chs ?? null })
+      toast.success(chs ? `${chs.join(', ')} → ${workflow}` : `Sample workflow: ${workflow}`)
+      setSelectedSampleWf(workflow)
+      await loadPlanningData({ silent: true })
+    } catch (err: unknown) {
+      toast.error(String((err as any)?.response?.data?.detail || 'Could not set the Sample workflow'))
+    } finally {
+      setSavingSampleWf(false)
+    }
+  }
+
   async function handleApplyWorkflows() {
     if (!project) return
-    const tracks: { design?: string | null; manuscript?: string | null; art?: string | null } = {}
+    const tracks: { design?: string | null; manuscript?: string | null; art?: string | null; sample?: string | null } = {}
     if (stepADesignEnabled && stepADesignWf) tracks.design = stepADesignWf
     if (stepAMsEnabled && stepAMsWf) tracks.manuscript = stepAMsWf
     if (stepAArtEnabled && stepAArtWf) tracks.art = stepAArtWf
-    if (!tracks.design && !tracks.manuscript && !tracks.art) {
+    if (sampleChapters.length > 0) {
+      if (!stepASampleWf) {
+        toast.error('Choose the Sample workflow.')
+        return
+      }
+      tracks.sample = stepASampleWf
+    }
+    if (!tracks.design && !tracks.manuscript && !tracks.art && !tracks.sample) {
       toast.error('Choose at least one track workflow before applying.')
       return
     }
@@ -2157,6 +2245,18 @@ export function ProjectPlanningPage() {
               >
                 Adjust Planning
               </Button>
+              {project && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => navigate(`${uiPaths.clientProject(project.client_id, project.id)}?editStages=${activeTab}`)}
+                  leftIcon={<Layers size={13} />}
+                  title="Add or remove a stage after the plan is approved (project copy of the workflow, with a preview)"
+                  className="text-xs whitespace-nowrap flex-shrink-0 h-8 px-3 font-medium"
+                >
+                  Edit stages
+                </Button>
+              )}
             </div>
           ) : alreadyApproved && isAdjusting ? (
             <div className="flex items-center gap-2 flex-shrink-0">
@@ -2362,6 +2462,23 @@ export function ProjectPlanningPage() {
                     onArtEnabledChange={setStepAArtEnabled}
                     artWfName={stepAArtWf}
                     onArtWfNameChange={setStepAArtWf}
+                    sampleWorkflowNames={sampleChapters.length > 0 ? (sampleWfOptions ?? []).map(w => w.name) : undefined}
+                    sampleWfName={stepASampleWf}
+                    onSampleWfNameChange={wf => {
+                      setStepASampleWf(wf)
+                      // After approval Step A can't be re-applied: set the Sample workflow on the unplanned samples now
+                      if (alreadyApproved && wf) void saveSampleWorkflow(wf)
+                    }}
+                    renderSampleExtras={wf => {
+                      const steps = sampleWfOptions?.find(w => w.name === wf)?.stages ?? []
+                      return steps.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5" data-testid="sample-steps">
+                          {steps.map(st => (
+                            <span key={st} className="px-2 py-0.5 rounded-lg border border-violet-200 bg-card text-[11px]">{st}</span>
+                          ))}
+                        </div>
+                      ) : null
+                    }}
                     renderTrackExtras={(track, wfName) => {
                       const stages = orderStages(stepAWorkflowMap.get(wfName) ?? [])
                       if (!stages.length) return null
@@ -2636,12 +2753,42 @@ export function ProjectPlanningPage() {
         >
           🎨 Design ({designChapters.length})
         </button>
+        {sampleChapters.length > 0 && (
+          <button
+            onClick={() => setActiveTab('sample')}
+            title="Samples run their own Sample workflow"
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all ${activeTab === 'sample'
+              ? 'text-violet-700 bg-violet-50 border-violet-200 shadow-sm font-bold'
+              : 'text-muted border-transparent hover:bg-accent/40'
+              }`}
+          >
+            🧪 Samples ({sampleChapters.length})
+          </button>
+        )}
       </div>
 
+      {activeTab === 'sample' && (
+        <SampleWorkflowBar
+          groups={sampleWorkflowGroups}
+          active={activeSampleWf}
+          onSelect={setSelectedSampleWf}
+          samples={sampleChapters}
+          planned={plannedChapterNumbers}
+          options={sampleWfOptions}
+          saving={savingSampleWf}
+          onChangeWorkflow={(wf, chs) => { void saveSampleWorkflow(wf, chs) }}
+        />
+      )}
       {!(activeTab === 'design' && designChapters.length === 0) && (
         <div className="px-6 py-2 bg-surface border-b border-border text-xs text-muted flex items-center justify-between flex-shrink-0 gap-4 flex-wrap">
           <div className="flex items-center gap-3 flex-wrap">
             <span>Active Workflow: <strong>{activeWorkflowName || 'None'}</strong></span>
+            {otherWorkflowChapters.map(o => (
+              <span key={o.wf} className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200" title={o.wf}
+                data-testid="edited-workflow-note">
+                {o.chapters.map(c => /^\d+$/.test(c) ? `Chapter ${c}` : c).join(', ')}: {workflowDisplayName(o.wf)}
+              </span>
+            ))}
             {isEditable && (
               <button
                 type="button"
@@ -2733,6 +2880,7 @@ export function ProjectPlanningPage() {
                     {newBatchSummary.ms.length > 0 && <> · 📄 Manuscript: {newBatchSummary.ms.join(', ')}</>}
                     {newBatchSummary.art.length > 0 && <> · 🎨 Art: {newBatchSummary.art.join(', ')}</>}
                     {newBatchSummary.other.length > 0 && <> · {newBatchSummary.other.join(', ')}</>}
+                    {newBatchSummary.sample.length > 0 && <> · 🧪 Sample: {newBatchSummary.sample.join(', ')}</>}
                     {' '}— approve below to launch and send the Batch email draft.
                   </span>
                 </p>
@@ -2790,7 +2938,7 @@ export function ProjectPlanningPage() {
             {alreadyApproved && activeChapters.filter(ch => !plannedChapterNumbers.has(ch.chapters)).length > 0 && (
               <>
                 <div className="sticky left-0 z-30 w-fit min-w-full mt-6 px-4 py-2 text-left text-xs font-semibold text-amber-800 bg-amber-50 border-y border-amber-200">
-                  New Chapters in {activeTab === 'manuscript' ? 'Manuscript' : activeTab === 'art' ? 'Art' : 'Design'} Track — Pending Planning
+                  New Chapters in {activeTab === 'manuscript' ? 'Manuscript' : activeTab === 'art' ? 'Art' : activeTab === 'sample' ? 'Sample' : 'Design'} Track — Pending Planning
                 </div>
                 <table className="w-full border-collapse text-sm min-w-max">
                   <PlanningTableHeader stages={baseSchedule} activeTab={activeTab} />

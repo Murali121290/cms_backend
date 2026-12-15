@@ -213,7 +213,7 @@ def _build_rows_payload(
         if not f:
             continue
         row_type = entry.get("type") or "Manuscript"
-        part = entry.get("part") or ("CH" if row_type in {"Manuscript", "Art"} else "")
+        part = entry.get("part") or ("CH" if row_type in {"Manuscript", "Art", "Sample"} else "")
         nn = str(entry.get("nn") or "").strip()
         if batch and int(batch) > 1 and row_type == "Manuscript" and part == "CH" and not nn:
             nn = f"{auto_seq:02d}"
@@ -285,16 +285,24 @@ def _build_rows_payload(
     # Chapters this batch created itself are not "already existing" (Sync / Re-check after Create Chapters).
     own = {str(c).strip() for c in (state.get("created_chapters") or []) if c}
     existing_chs = {c for c in existing_chs if c.strip() not in own}
-    validation = file_naming.validate(out_rows, existing_chapters=existing_chs)
+    all_chs = db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all()
+    # Samples already on the project (any batch, or added by hand) can't be mapped again.
+    existing_samples = {
+        c.chapters for c in all_chs
+        if c.chapters and stage_service.chapter_track(c.chapters) == "sample" and c.chapters.strip() not in own
+    }
+    validation = file_naming.validate(out_rows, existing_chapters=existing_chs, existing_samples=existing_samples)
     for r in out_rows:
         r["warnings"] = validation["row_issues"].get(r["file_id"], [])
 
     # Count created chapters
-    all_chs = db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all()
     if batch and int(batch) > 1:
         created_chs = list(state.get("created_chapters") or [])
     else:
         created_chs = [c.chapters for c in all_chs if stage_service.chapter_track(c.chapters) == "manuscript"]
+        # Samples this batch mapped (not ones added by hand) count too, so a samples-only batch can complete.
+        created_chs += [c for c in (state.get("created_chapters") or [])
+                        if stage_service.chapter_track(c) == "sample" and c not in created_chs]
 
     batches_summary = ma_intake.list_ma_batches(project)
     cur_batch_summary = next((b for b in batches_summary if b["batch_no"] == effective_batch), None)

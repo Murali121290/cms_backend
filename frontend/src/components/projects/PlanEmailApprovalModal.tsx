@@ -74,6 +74,7 @@ export function PlanEmailApprovalModal({ drafts, onFinished }: PlanEmailApproval
         kind: draft.kind,
         chapters: draft.chapters ?? [],
         reason: draft.reason ?? null,
+        ...(draft.stage_edit ? { stage_edit: true } : {}),
       })
       toast.success('Email sent')
       next()

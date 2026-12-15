@@ -367,6 +367,21 @@ class XHTMLToInDesignEngine:
                         file_type="application/xhtml+xml", user_id=user_id
                     )
 
+                # Promote any separate .css files to Proof/
+                for css_file in [f for f in file_list if f.lower().endswith(".css")]:
+                    css_name = os.path.basename(css_file)
+                    dest_css_path = os.path.join(proof_dir, css_name)
+                    with open(dest_css_path, "wb") as out_f:
+                        out_f.write(z.read(css_file))
+                    logger.info(f"Updated Proof CSS in Proof folder: {dest_css_path}")
+                    output_files.append(dest_css_path)
+
+                    self._register_file(
+                        db, project_id=project.id, chapter_id=chapter.id,
+                        category="Proof", filename=css_name, file_path=dest_css_path,
+                        file_type="text/css", user_id=user_id
+                    )
+
             db.commit()
             return output_files
 

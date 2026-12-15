@@ -145,6 +145,8 @@ class ProjectSummary(BaseModel):
     estimated_pages: int | None = None
     actual_pages: int | None = None
     isbn_no: str | None = None
+    eisbn_no: str | None = None
+    kind: str | None = "production"   # production | trial (sample job before award)
     billing_location: str | None = None
     billing_type: str | None = None
     project_type: str | None = None
@@ -1351,6 +1353,7 @@ class ProjectUpdateRequest(BaseModel):
     customer_contact: str | None = None
     sales_person: str | None = None
     isbn_no: str | None = None
+    eisbn_no: str | None = None
     billing_location: str | None = None
     billing_type: str | None = None
     project_type: str | None = None

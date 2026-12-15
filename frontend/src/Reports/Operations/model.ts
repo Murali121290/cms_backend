@@ -170,6 +170,26 @@ export function loadStatus(open: number): 'Free' | 'Working' | 'Overloaded' {
   return open >= 4 ? 'Overloaded' : 'Working'
 }
 
+// ── Current Schedules: track / trial filter ──────────────────────────────────
+
+/** Tracks the Current Schedules form offers (support / intake rows ride along with the production view). */
+export const SCHEDULE_TRACKS: [string, string][] = [['manuscript', 'Manuscript'], ['art', 'Art'], ['design', 'Design'], ['sample', 'Sample']]
+
+export function trackLabel(t: string | null | undefined): string {
+  const s = (t || '').trim()
+  return s ? s[0].toUpperCase() + s.slice(1) : '—'
+}
+
+/** True when the form shows the production view: no track picked and trial projects hidden. */
+export function isProductionView(f: ScheduleFilters): boolean {
+  return !f.tracks?.length && !f.include_trial
+}
+
+/** "Samples only" quick filter: the Sample track, trial projects included. */
+export function samplesOnly(f: ScheduleFilters): ScheduleFilters {
+  return { ...f, tracks: ['sample'], include_trial: true }
+}
+
 // ── Current Schedules: cascading filter lists ────────────────────────────────
 
 type ScheduleOptions = SchedulesResponse['options']

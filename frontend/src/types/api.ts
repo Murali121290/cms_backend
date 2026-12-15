@@ -110,6 +110,8 @@ export interface ProjectSummary {
   estimated_pages?: number | null;
   actual_pages?: number | null;
   isbn_no?: string | null;
+  eisbn_no?: string | null;
+  kind?: string | null;
   copyediting_level?: string | null;
   billing_location?: string | null;
   billing_type?: string | null;

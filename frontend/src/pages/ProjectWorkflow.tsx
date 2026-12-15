@@ -56,6 +56,10 @@ import { CUSTODY } from '@/features/workspace/constants'
 import type { CustodyStatus, ProjectTaskRow, WorkspaceItem } from '@/features/workspace/types'
 import { toDayKey } from '@/features/workspace/utils/dates'
 import { bulkActionsFor } from '@/features/workspace/utils/moves'
+import { isSampleChapter, linkedChapter, chapterTrack, isProjectCopyWorkflow, workflowDisplayName } from '@/utils/chapterTrack'
+import { EditStagesDialog } from '@/features/projects/tracks/EditStagesDialog'
+import { mainWorkflow, mergeStageOrders } from '@/utils/stageOrder'
+import { ConvertTrialDialog } from '@/features/projects/tracks/ConvertTrialDialog'
 
 interface FinalDeliveryFile {
   id: number
@@ -667,9 +671,40 @@ interface ChapterCardProps {
   onResume?: (chapter: Chapter) => void
   /** On hold and the viewer isn't the PM / Admin: the card can't be opened or changed. */
   frozen?: boolean
+  /** Manuscript chapter: its linked Art / Sample items ("Ch 01 - Art", "Ch 01 - Sample"). */
+  linkedItems?: { label: string; track: string; stage: string | null; done: boolean }[]
+  /** Art / Sample item: the chapter it belongs to ("01" / "Book") and its workflow; click opens that chapter. */
+  linkedTo?: { chapter: string; workflow: string | null; onOpen?: () => void }
 }
 
-function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove, stageOwnerName, isWeeklyProject, weeklyCounts, onUploadEdited, onDispatch, hold, onHold, onResume, frozen }: ChapterCardProps) {
+function LinkedLines({ linkedItems, linkedTo }: Pick<ChapterCardProps, 'linkedItems' | 'linkedTo'>) {
+  if (!linkedTo && !(linkedItems && linkedItems.length)) return null
+  return (
+    <div className="mt-1 space-y-0.5" data-testid="chapter-links">
+      {linkedTo && (
+        <button
+          type="button"
+          onClick={e => { e.stopPropagation(); linkedTo.onOpen?.() }}
+          className="text-[11px] text-violet-700 hover:underline text-left"
+        >
+          ↳ linked to {linkedTo.chapter === 'Book' ? 'the whole book' : `Chapter ${linkedTo.chapter}`}
+          {linkedTo.workflow ? <span className="text-muted"> · {workflowDisplayName(linkedTo.workflow)}</span> : null}
+        </button>
+      )}
+      {(linkedItems || []).map(it => (
+        <div key={it.label} className="text-[11px] text-muted flex items-center gap-1">
+          <span className={`px-1 rounded border text-[10px] font-semibold ${it.track === 'sample' ? 'bg-violet-50 text-violet-700 border-violet-200' : 'bg-orange-50 text-orange-700 border-orange-200'}`}>
+            {it.track === 'sample' ? 'Sample' : 'Art'}
+          </span>
+          <span className="truncate">{it.label}</span>
+          <span>· {it.done ? 'Completed' : (it.stage || 'Not started')}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDetails, onAssigneeChange, onViewDetails, onOpenDelaySummary, onDelete, canDelete, task, selected, onToggleSelect, onMove, stageOwnerName, isWeeklyProject, weeklyCounts, onUploadEdited, onDispatch, hold, onHold, onResume, frozen, linkedItems, linkedTo }: ChapterCardProps) {
   const [updating, setUpdating] = useState(false)
 
   const status = statusMeta(chapter.status, chapter.workflow)
@@ -765,6 +800,7 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
             <p className="text-sm font-medium text-text mt-0.5 line-clamp-2 leading-snug hover:text-primary transition-colors">
               {chapter.chapter_title || chapter.chapters}
             </p>
+            <LinkedLines linkedItems={linkedItems} linkedTo={linkedTo} />
           </div>
           <div className="flex flex-col items-end gap-1 flex-shrink-0">
             <div className="flex items-center gap-1.5">
@@ -1335,7 +1371,12 @@ export function ProjectWorkflow() {
   // Maps WMS chapter number (e.g. "01") → CMS chapter DB id for correct navigation
   const [cmsChapterIdMap, setCmsChapterIdMap] = useState<Map<string, number>>(new Map())
   const [loading, setLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design'>('manuscript')
+  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design' | 'sample'>('manuscript')
+  // Samples · trial projects · stage edits after approval
+  const [convertOpen, setConvertOpen] = useState(false)
+  const [editStages, setEditStages] = useState<{ workflow: string; chapters?: string[] } | null>(null)
+  const [allStageNames, setAllStageNames] = useState<string[]>([])
+  const [clientStageNames, setClientStageNames] = useState<string[]>([])
 
   const [isInfoOpen, setIsInfoOpen] = useState(false)
   const [isEditOpen, setIsEditOpen] = useState(false)
@@ -1409,6 +1450,8 @@ export function ProjectWorkflow() {
   const [addChapterError, setAddChapterError] = useState<string | null>(null)
   const [selectedTrackWf, setSelectedTrackWf] = useState('')
   const [allWorkflowNames, setAllWorkflowNames] = useState<string[]>([])
+  // Workflows mapped to this project's client (Workflow Management › division), with their track
+  const [clientWorkflows, setClientWorkflows] = useState<{ name: string; track: string | null }[]>([])
   const [newChapterCategory, setNewChapterCategory] = useState('indesign')
   const [allowRevision, setAllowRevision] = useState(true)
   const [chapterAddMode, setChapterAddMode] = useState<'weekly' | 'zip'>('zip')
@@ -1474,6 +1517,7 @@ export function ProjectWorkflow() {
         setChapters(chs)
         setAllStageDetails(details || [])
         setStageRolesMap(new Map((allStages || []).map(s => [s.stage_name, s.roles])))
+        setAllStageNames((allStages || []).filter(s => s.active_status !== false).map(s => s.stage_name))
         const foundMa = (allStages || []).find(s => s.stage_name.toLowerCase() === 'manuscript analysis' && s.active_status !== false) ?? null
         setMaStage(foundMa)
 
@@ -1481,6 +1525,22 @@ export function ProjectWorkflow() {
         const allSystemWfs = await workflowsApi.getAllStages().catch(() => [] as WorkflowStage[])
         const allWfNames = Array.from(new Set((allSystemWfs || []).map(s => s?.workflow_name).filter(Boolean)))
         setAllWorkflowNames(allWfNames)
+        // Edit stages › Add: only stages used in workflows mapped to this client (not project copies)
+        const div = (p.division_code || '').trim().toLowerCase()
+        const mappedWfs = new Map<string, string | null>()
+        for (const r of allSystemWfs || []) {
+          if (!r?.workflow_name || r.project_code || !div) continue
+          if ((r.division_codes ?? []).some(d => d.trim().toLowerCase() === div)) {
+            mappedWfs.set(r.workflow_name, r.track ?? mappedWfs.get(r.workflow_name) ?? null)
+          }
+        }
+        setClientWorkflows(Array.from(mappedWfs, ([name, track]) => ({ name, track }))
+          .sort((a, b) => a.name.localeCompare(b.name)))
+        const activeNames = new Set((allStages || []).filter(s => s.active_status !== false).map(s => s.stage_name))
+        setClientStageNames(Array.from(new Set((allSystemWfs || [])
+          .filter(r => !r.project_code && !!div && (r.division_codes ?? []).some(d => d.trim().toLowerCase() === div))
+          .map(r => r.stage_name)
+          .filter(n => n && activeNames.has(n)))))
 
         // Find unique workflows across all chapters, default project workflow, and all system workflows
         const uniqueWfs = Array.from(new Set([
@@ -1519,6 +1579,20 @@ export function ProjectWorkflow() {
       .finally(() => setLoading(false))
   }, [id])
 
+  // A sample's own workflow or a project copy (stages edited after approval) that isn't loaded yet
+  useEffect(() => {
+    const trackWfs = ((project?.file_details as Record<string, unknown> | null)?.track_workflows as Record<string, string> | undefined) || {}
+    const missing = [...new Set([...chapters.map(c => c.workflow), ...Object.values(trackWfs)]
+      .filter((w): w is string => typeof w === 'string' && w !== '' && !Object.prototype.hasOwnProperty.call(wfStagesMap, w)))]
+    if (missing.length === 0) return
+    let cancelled = false
+    Promise.all(missing.map(wf => workflowsApi.getWorkflow(wf)
+      .then(stages => [wf, orderStages(stages)] as const)
+      .catch(() => [wf, [] as WorkflowStage[]] as const)))
+      .then(list => { if (!cancelled) setWfStagesMap(prev => ({ ...prev, ...Object.fromEntries(list) })) })
+    return () => { cancelled = true }
+  }, [chapters, project, wfStagesMap])
+
   // Partition chapters into Design, Manuscripts, Art tracks, and Inputs intake folders
   const inputsChapters = useMemo(() => chapters
     .filter(c => isInputsChapterName(c.chapters))
@@ -1527,11 +1601,26 @@ export function ProjectWorkflow() {
     .filter(c => c.chapters === 'Design')
     .sort(sortChapters), [chapters])
   const manuscriptChapters = useMemo(() => chapters
-    .filter(c => c.chapters !== 'Design' && c.chapters.trim().toLowerCase() !== 'ce support' && !c.chapters.toLowerCase().includes('art') && !isInputsChapterName(c.chapters))
+    .filter(c => c.chapters !== 'Design' && c.chapters.trim().toLowerCase() !== 'ce support' && !c.chapters.toLowerCase().includes('art') && !isInputsChapterName(c.chapters) && !isSampleChapter(c.chapters))
     .sort(sortChapters), [chapters])
   const artChapters = useMemo(() => chapters
-    .filter(c => c.chapters.toLowerCase().includes('art') && !isInputsChapterName(c.chapters))
+    .filter(c => c.chapters.toLowerCase().includes('art') && !isInputsChapterName(c.chapters) && !isSampleChapter(c.chapters))
     .sort(sortChapters), [chapters])
+  // Samples: "Ch 01 - Sample" / "Book - Sample", each on its own client sample workflow
+  const sampleChapters = useMemo(() => chapters.filter(c => isSampleChapter(c.chapters)).sort(sortChapters), [chapters])
+  const isTrialProject = project?.kind === 'trial'
+  // Art / Sample items per manuscript chapter ("01" → [Ch 01 - Art, Ch 01 - Sample])
+  const linkedByChapter = useMemo(() => {
+    const m = new Map<string, { label: string; track: string; stage: string | null; done: boolean }[]>()
+    for (const c of [...artChapters, ...sampleChapters]) {
+      const n = linkedChapter(c.chapters)
+      if (!n) continue
+      const list = m.get(n) ?? []
+      list.push({ label: c.chapters, track: chapterTrack(c.chapters), stage: c.stage_name ?? null, done: c.status === 'complete' })
+      m.set(n, list)
+    }
+    return m
+  }, [artChapters, sampleChapters])
 
   const maMeta = useMemo(() => {
     const fd = project?.file_details as Record<string, any> | null | undefined
@@ -1626,29 +1715,59 @@ export function ProjectWorkflow() {
   const activeChapters = useMemo(() => {
     if (activeTab === 'design') return designChapters
     if (activeTab === 'art') return artChapters
+    if (activeTab === 'sample') return sampleChapters
     return manuscriptChapters
-  }, [activeTab, designChapters, artChapters, manuscriptChapters])
+  }, [activeTab, designChapters, artChapters, manuscriptChapters, sampleChapters])
 
   // Get active workflow and stages based on the selected tab
   const activeWorkflowName = useMemo(() => {
     const trackWorkflows = ((project?.file_details as Record<string, unknown> | null)?.track_workflows as Record<string, string> | undefined) || {}
+    if (activeTab === 'sample') {
+      return sampleChapters[0]?.workflow || ''
+    }
+    // Stages added / removed after approval: the track now runs the project's own copy of its workflow.
+    if (isProjectCopyWorkflow(trackWorkflows[activeTab])) {
+      return trackWorkflows[activeTab]
+    }
     if (activeTab === 'design') {
-      return designChapters[0]?.workflow || trackWorkflows.design || ''
+      return mainWorkflow(designChapters.map(c => c.workflow)) || trackWorkflows.design || ''
     }
     if (activeTab === 'art') {
-      return artChapters[0]?.workflow || trackWorkflows.art || ''
+      return mainWorkflow(artChapters.map(c => c.workflow)) || trackWorkflows.art || ''
     }
-    return manuscriptChapters[0]?.workflow || trackWorkflows.manuscript || project?.workflow_name || ''
-  }, [activeTab, designChapters, artChapters, manuscriptChapters, project])
+    return mainWorkflow(manuscriptChapters.map(c => c.workflow)) || trackWorkflows.manuscript || project?.workflow_name || ''
+  }, [activeTab, designChapters, artChapters, manuscriptChapters, sampleChapters, project])
 
   const orderedStages = useMemo(() => {
-    const rawStages = wfStagesMap[activeWorkflowName] ?? []
+    // Chapters of one track can run different workflows (Edit stages for chosen chapters makes a project copy):
+    // the rail shows every stage of them, in workflow order.
+    const main = wfStagesMap[activeWorkflowName] ?? []
+    const otherWfs = activeTab === 'sample' ? [] : Array.from(new Set(activeChapters
+      .map(c => (c.workflow || '').trim()).filter(w => w && w !== activeWorkflowName)))
+    const byName = new Map<string, WorkflowStage>()
+    for (const list of [main, ...otherWfs.map(w => wfStagesMap[w] ?? [])]) {
+      for (const st of list) if (!byName.has(st.stage_name)) byName.set(st.stage_name, st)
+    }
+    const rawStages = otherWfs.length === 0 ? main
+      : mergeStageOrders([main, ...otherWfs.map(w => wfStagesMap[w] ?? [])].map(l => l.map(st => st.stage_name)))
+        .map(n => byName.get(n)!)
     const skippedMap = ((project?.file_details as Record<string, unknown> | null)?.skipped_stages as Record<string, string[]> | undefined) || {}
-    const skippedList = skippedMap[activeTab] || skippedMap['manuscript'] || []
+    // Samples run their own workflow as is (the manuscript skip list doesn't apply to them)
+    const skippedList = activeTab === 'sample' ? [] : (skippedMap[activeTab] || skippedMap['manuscript'] || [])
     if (!skippedList || skippedList.length === 0) return rawStages
     const skippedSet = new Set(skippedList)
     return rawStages.filter(s => !skippedSet.has(s.stage_name))
-  }, [activeWorkflowName, wfStagesMap, project, activeTab])
+  }, [activeWorkflowName, activeChapters, wfStagesMap, project, activeTab])
+
+  // Samples tab: one stage rail per sample workflow in use
+  const sampleRails = useMemo(() => {
+    const byWf = new Map<string, Chapter[]>()
+    for (const c of sampleChapters) {
+      const wf = c.workflow || ''
+      byWf.set(wf, [...(byWf.get(wf) ?? []), c])
+    }
+    return [...byWf.entries()].map(([wf, chs]) => ({ workflow: wf, stages: wfStagesMap[wf] ?? [], chapters: chs }))
+  }, [sampleChapters, wfStagesMap])
 
   const summary = useMemo(() => {
     const actual = activeChapters.filter(c => c.chapters !== 'CE support')
@@ -1724,6 +1843,31 @@ export function ProjectWorkflow() {
     (project.project_manager === viewer.username || project.hybrid_project_manager === viewer.username)
   // Only the project's PM and Admin put chapters / the project on hold, resume, and keep file access while held.
   const canManageHolds = isProjectPm || canAccess(['admin'])
+  // Add sample / edit stages / convert: the project's PM (or Hybrid PM), an Admin or a PM-level manager — never Estimation
+  const canPlanTracks = !isEstimation && (isProjectPm
+    || canAccess(['admin', 'Project Manager', 'Senior Project Manager', 'Asst General Manager', 'Editorial Manager']))
+  const planApproved = !!project && (project.status || '').toLowerCase() !== 'planning'
+  // New Chapters › workflow: only this client's mapped workflows — sample workflows on the Samples tab,
+  // the others elsewhere. A client with nothing mapped falls back to every (non-sample) workflow.
+  const newChapterWorkflowOptions = useMemo(() => {
+    if (activeTab === 'sample') return clientWorkflows.filter(w => w.track === 'sample').map(w => w.name)
+    const mapped = clientWorkflows.filter(w => w.track !== 'sample').map(w => w.name)
+    return mapped.length > 0 ? mapped : allWorkflowNames.filter(n => !clientWorkflows.some(w => w.name === n && w.track === 'sample'))
+  }, [activeTab, clientWorkflows, allWorkflowNames])
+  // Planning page › "Edit stages" opens this page with ?editStages=<track>: switch to that track and open the dialog.
+  const pendingEditStages = useRef<string | null>(new URLSearchParams(location.search).get('editStages'))
+  useEffect(() => {
+    const want = pendingEditStages.current
+    if (!want) return
+    if (want !== activeTab && (want === 'manuscript' || want === 'art' || want === 'design' || want === 'sample')) {
+      setActiveTab(want)
+      return
+    }
+    if (!planApproved || !canPlanTracks || !activeWorkflowName || orderedStages.length === 0) return
+    pendingEditStages.current = null
+    setEditStages({ workflow: activeWorkflowName })
+    navigate({ pathname: location.pathname, search: '' }, { replace: true })
+  }, [activeTab, planApproved, canPlanTracks, activeWorkflowName, orderedStages.length]) // eslint-disable-line react-hooks/exhaustive-deps
   // Edit project information: the project's PM / Hybrid PM, an Estimation Manager or an Admin.
   const canEditInfo = canEditProjectInfo(project, { username: viewer?.username, isAdmin: canAccess(['admin']), roles })
   const projectFrozenForMe = !!projectHold && !canManageHolds
@@ -2421,6 +2565,12 @@ export function ProjectWorkflow() {
                   <Zap size={10} /> Fast Track
                 </span>
               )}
+              {isTrialProject && (
+                <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 shrink-0"
+                  title="Trial project: a sample job before the book is awarded">
+                  Trial
+                </span>
+              )}
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   onClick={() => setIsInfoOpen(true)}
@@ -2512,6 +2662,16 @@ export function ProjectWorkflow() {
               </span>
             )}
           </div>
+          {isTrialProject && canPlanTracks && (
+            <button
+              type="button"
+              onClick={() => setConvertOpen(true)}
+              title="The client awarded the book: make this a production project"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 transition-colors shrink-0"
+            >
+              <CheckCircle2 size={12} /> Convert to production
+            </button>
+          )}
           <button
             onClick={() => openAddChapter()}
             className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-primary text-white font-medium hover:bg-primary/90 transition-colors shrink-0"
@@ -2634,18 +2794,85 @@ export function ProjectWorkflow() {
         >
           🎨 Design ({designChapters.length})
         </button>
-
+        <button
+          onClick={() => {
+            setActiveTab('sample')
+            setFilterStage('')
+            setFilterStatus('')
+          }}
+          title="Client samples: each linked to a chapter, on its own sample workflow"
+          className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all ${activeTab === 'sample'
+            ? 'text-primary bg-accent border-primary/20 shadow-sm font-bold'
+            : 'text-muted border-transparent hover:bg-accent/40'
+            }`}
+        >
+          🧪 Samples ({sampleChapters.length})
+        </button>
 
       </div>
 
-      {/* ── Sticky Workflow Rail ── */}
-      <WorkflowRail
-        stages={orderedStages}
-        chapters={activeChapters}
-        filterStage={filterStage}
-        onStageClick={s => setFilterStage(prev => prev === s ? '' : s)}
-        stageRolesMap={stageRolesMap}
-      />
+      {/* ── Sticky Workflow Rail ── (Samples: one rail per sample workflow in use) */}
+      {activeTab === 'sample' ? (
+        sampleRails.length === 0 ? (
+          <div className="border-b border-border bg-card px-6 py-3 text-xs text-muted">
+            No samples yet. A sample belongs to a chapter (like an Art track) and runs this client's sample workflow.
+          </div>
+        ) : sampleRails.map(r => (
+          <div key={r.workflow} data-testid="sample-rail">
+            <div className="px-6 pt-2 text-[11px] font-semibold text-violet-700 bg-card">
+              {workflowDisplayName(r.workflow) || 'No workflow'} · {r.chapters.length} sample{r.chapters.length === 1 ? '' : 's'}
+            </div>
+            <WorkflowRail
+              stages={r.stages}
+              chapters={r.chapters}
+              filterStage={filterStage}
+              onStageClick={s => setFilterStage(prev => prev === s ? '' : s)}
+              stageRolesMap={stageRolesMap}
+            />
+          </div>
+        ))
+      ) : (
+        <WorkflowRail
+          stages={orderedStages}
+          chapters={activeChapters}
+          filterStage={filterStage}
+          onStageClick={s => setFilterStage(prev => prev === s ? '' : s)}
+          stageRolesMap={stageRolesMap}
+        />
+      )}
+      {canPlanTracks && (activeTab === 'sample' || (planApproved && activeChapters.length > 0)) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-6 py-1.5 text-xs">
+          {activeTab === 'sample' && (
+            <span className="text-muted">
+              Samples come in like chapters: Inputs → MA team → chapter mapping (Type = Sample) → Planning.
+            </span>
+          )}
+          {activeTab !== 'sample' && planApproved && orderedStages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setEditStages({ workflow: activeWorkflowName })}
+              title="Add or remove a stage after the plan is approved"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border hover:bg-surface text-text font-medium"
+            >
+              <Layers size={12} /> Edit stages
+            </button>
+          )}
+          {activeTab === 'sample' && sampleRails.map(r => (
+            <button
+              key={r.workflow}
+              type="button"
+              onClick={() => setEditStages({ workflow: r.workflow, chapters: r.chapters.map(c => c.chapters) })}
+              title={`Add or remove a stage for the samples on ${r.workflow}`}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border hover:bg-surface text-text font-medium"
+            >
+              <Layers size={12} /> Edit stages · {workflowDisplayName(r.workflow)}
+            </button>
+          ))}
+          {isProjectCopyWorkflow(activeWorkflowName) && activeTab !== 'sample' && (
+            <span className="text-muted">Stages edited for this project ({workflowDisplayName(activeWorkflowName)})</span>
+          )}
+        </div>
+      )}
 
       <div className="flex-1 px-6 py-5 space-y-5">
 
@@ -3066,6 +3293,20 @@ export function ProjectWorkflow() {
                     onHold={canHoldChapter(ch) ? c => setHoldDialog({ kind: 'chapters', chapters: [{ id: c.id, label: c.chapters, stage: c.stage_name }] }) : undefined}
                     onResume={canManageHolds && !projectHold ? c => resumeOnPlanning(`resume=chapter&chapter=${c.id}`) : undefined}
                     frozen={chapterFrozenForMe(ch)}
+                    linkedItems={activeTab === 'manuscript' && /^\d+$/.test(ch.chapters)
+                      ? linkedByChapter.get(ch.chapters.padStart(2, '0')) : undefined}
+                    linkedTo={(activeTab === 'sample' || activeTab === 'art') && linkedChapter(ch.chapters)
+                      ? {
+                          chapter: linkedChapter(ch.chapters)!,
+                          workflow: activeTab === 'sample' ? (ch.workflow || null) : null,
+                          onOpen: () => {
+                            const n = linkedChapter(ch.chapters)
+                            const target = manuscriptChapters.find(m => /^\d+$/.test(m.chapters) && m.chapters.padStart(2, '0') === n)
+                            if (target) openChapter(target)
+                            else setActiveTab('manuscript')
+                          },
+                        }
+                      : undefined}
                     canDelete={canAccess(['admin'])}
                     onDelete={setChapterToDelete} />
                 ))}
@@ -3335,6 +3576,32 @@ export function ProjectWorkflow() {
       </div>
       </div>
       </div>
+
+      {/* Samples · trial convert · stage edits after approval */}
+      <ConvertTrialDialog
+        open={convertOpen}
+        onClose={() => setConvertOpen(false)}
+        projectId={project.id}
+        projectCode={project.code || project.project_code || ''}
+        sampleLabels={sampleChapters.map(c => c.chapters)}
+        onConverted={() => { void reloadProjectSnapshot(); setActiveTab('manuscript') }}
+      />
+      {editStages && (
+        <EditStagesDialog
+          open
+          onClose={() => setEditStages(null)}
+          projectId={project.id}
+          track={activeTab}
+          stages={editStages.chapters
+            ? (wfStagesMap[editStages.workflow] ?? []).map(s => s.stage_name)
+            : orderedStages.map(s => s.stage_name)}
+          allStageNames={clientStageNames.length > 0 ? clientStageNames : allStageNames}
+          stageScopeLabel={clientStageNames.length > 0 ? `${project.client_name || project.division_code || 'This client'}'s workflows` : undefined}
+          chapters={activeChapters.filter(c => !editStages.chapters || editStages.chapters.includes(c.chapters)).map(c => c.chapters)}
+          initialChapters={editStages.chapters}
+          onDone={() => { void reloadProjectSnapshot(); void refreshAfterGroupMove() }}
+        />
+      )}
 
       {/* View Info Modal */}
       <ProjectInfoModal
@@ -3737,7 +4004,7 @@ export function ProjectWorkflow() {
 
           <div>
             <label className="block text-xs font-semibold text-text mb-1">
-              {activeTab === 'manuscript' ? 'Manuscript Track Workflow' : activeTab === 'art' ? 'Art Track Workflow' : 'Design Track Workflow'}
+              {activeTab === 'manuscript' ? 'Manuscript Track Workflow' : activeTab === 'art' ? 'Art Track Workflow' : activeTab === 'sample' ? 'Sample Track Workflow' : 'Design Track Workflow'}
             </label>
             {activeWorkflowName ? (
               <div className="w-full text-sm bg-surface border border-border rounded-lg px-3 py-2 text-text font-semibold flex items-center justify-between">
@@ -3754,13 +4021,18 @@ export function ProjectWorkflow() {
                 className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 disabled:opacity-60 font-medium"
               >
                 <option value="">-- Select Workflow --</option>
-                {(allWorkflowNames || []).map(name => (
+                {newChapterWorkflowOptions.map(name => (
                   <option key={name} value={name}>{name}</option>
                 ))}
               </select>
             )}
+            {!activeWorkflowName && activeTab === 'sample' && newChapterWorkflowOptions.length === 0 && (
+              <p className="text-[11px] text-amber-700 mt-1">
+                This client has no sample workflow yet. Create one in Settings › Workflow Management with Track = Sample.
+              </p>
+            )}
             <p className="text-[11px] text-muted mt-1">
-              This workflow is locked and assigned to all newly uploaded {activeTab === 'manuscript' ? 'manuscript' : activeTab === 'art' ? 'art' : 'design'} chapters.
+              This workflow is locked and assigned to all newly uploaded {activeTab === 'manuscript' ? 'manuscript' : activeTab === 'art' ? 'art' : activeTab === 'sample' ? 'sample' : 'design'} chapters.
             </p>
           </div>
 

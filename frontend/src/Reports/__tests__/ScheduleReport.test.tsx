@@ -283,7 +283,11 @@ describe("ScheduleReport", () => {
     expect(rows[1].tone).toBe("hold");
     expect(rows[2].tone).toBe("default");
     expect(rows[2].values[2]).toBe("Book-Art");
-    expect(rows.some((r: any) => String(r.values[r.values.length - 1]) === "Completed")).toBe(false);
+    const statusCol = headers.indexOf("Status");
+    expect(headers[headers.length - 1]).toBe("Track"); // Track appended at the end: earlier columns keep their indexes
+    expect(rows.some((r: any) => String(r.values[statusCol]) === "Completed")).toBe(false);
+    expect(rows[0].values[headers.indexOf("Track")]).toBe("Manuscript");
+    expect(rows[2].values[headers.indexOf("Track")]).toBe("Art");
 
     // Filter Status to Completed -> Excel exports ONLY Completed rows
     fireEvent.click(screen.getByRole("button", { name: /all statuses/i }));
@@ -294,7 +298,7 @@ describe("ScheduleReport", () => {
     const [, , completedRows] = downloadStyledXlsx.mock.calls[1];
     expect(completedRows).toHaveLength(1);
     expect(completedRows[0].values[2]).toBe("Chapter 03");
-    expect(completedRows[0].values[completedRows[0].values.length - 1]).toBe("Completed");
+    expect(completedRows[0].values[statusCol]).toBe("Completed");
   });
 
   it("shows never-started later stages as Completed once the chapter's current stage is completed", async () => {
@@ -335,7 +339,65 @@ describe("ScheduleReport", () => {
     const stageCol = headers.indexOf("Stage");
     const done = rows.map((r: any) => `${r.values[2]}|${r.values[stageCol]}`).sort();
     expect(done).toEqual(["Design|Design clean-up", "Design|Job Initiation"]);
-    expect(rows.every((r: any) => r.values[r.values.length - 1] === "Completed")).toBe(true);
+    expect(rows.every((r: any) => r.values[headers.indexOf("Status")] === "Completed")).toBe(true);
+  });
+
+  it("hides Sample chapters and trial projects by default; Samples only shows them (table + Excel)", async () => {
+    const extraDetails = [
+      { ...stageDetailsData[1], id: 51, chapters: "Ch 01 - Sample", planned_start_date: "2026-12-01", planned_end_date: "2026-12-30" },
+      { ...stageDetailsData[1], id: 52, client: "WKH001", project: "Trial_Job_77", chapters: "01" },
+    ];
+    const trialProjects = {
+      projects: [
+        ...projectsData.projects,
+        { id: 102, code: "Trial_Job_77", title: "Trial", client_id: 6, client_name: "Wolters Kluwer Health", division_code: "WKH001", status: "Active", kind: "trial" },
+      ],
+    };
+    vi.mocked(api.get).mockImplementation((url: string) => {
+      if (url.startsWith("/api/v1/stage-details")) return Promise.resolve({ data: [...stageDetailsData, ...extraDetails] } as any);
+      if (url.startsWith("/api/v1/stages")) return Promise.resolve({ data: stagesMasterData } as any);
+      if (url.startsWith("/api/v1/chapter-infos")) return Promise.resolve({ data: chapterInfosData } as any);
+      if (url.startsWith("/projects")) return Promise.resolve({ data: trialProjects } as any);
+      if (url.startsWith("/clients")) return Promise.resolve({ data: clientsData } as any);
+      return Promise.resolve({ data: [] } as any);
+    });
+
+    renderRoute({ path: "/reports/schedule", initialEntry: "/reports/schedule", element: <ScheduleReport /> });
+    const table = await screen.findByRole("table");
+
+    // Default: production view — the sample chapter and the trial project are hidden, also from the Excel export
+    expect(screen.getByText("Production view — samples and trial projects hidden")).toBeInTheDocument();
+    expect(within(table).getAllByText("Giardino_4e_189565").length).toBeGreaterThan(0);
+    expect(within(table).queryByText("Ch 01 - Sample")).not.toBeInTheDocument();
+    expect(within(table).queryByText("Trial_Job_77")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^excel$/i }));
+    const [defName, defHeaders, defRows] = downloadStyledXlsx.mock.calls[0];
+    expect(defName).toMatch(/^Schedules_Report_\d{2}-\d{2}-\d{4}\.xlsx$/);
+    expect(defRows).toHaveLength(3);
+    expect(defRows.some((r: any) => r.values[defHeaders.indexOf("Track")].startsWith("Sample"))).toBe(false);
+
+    // Samples only: the Sample track with trial projects included
+    fireEvent.click(screen.getByRole("button", { name: "Samples only" }));
+    expect(within(table).getByText("Ch 01 - Sample")).toBeInTheDocument();
+    expect(within(table).queryByText("Chapter 02")).not.toBeInTheDocument();
+    expect(within(table).queryByText("Trial_Job_77")).not.toBeInTheDocument(); // a manuscript chapter, not a sample
+    expect(screen.queryByText("Production view — samples and trial projects hidden")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^excel$/i }));
+    const [sName, sHeaders, sRows] = downloadStyledXlsx.mock.calls[1];
+    expect(sName).toMatch(/^Schedules_Report_Sample_\d{2}-\d{2}-\d{4}\.xlsx$/);
+    expect(sRows.map((r: any) => r.values[sHeaders.indexOf("Track")])).toEqual(["Sample"]);
+
+    // Manuscript + trial projects: the trial project's chapter shows with its Trial badge
+    fireEvent.click(screen.getByRole("checkbox", { name: "Sample" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Manuscript" }));
+    expect(within(table).getByText("Trial_Job_77")).toBeInTheDocument();
+    expect(within(table).getByText("Trial")).toBeInTheDocument();
+    expect(within(table).queryByText("Ch 01 - Sample")).not.toBeInTheDocument();
+
+    // Reset returns to the production view
+    fireEvent.click(screen.getByTitle("Reset Filters"));
+    expect(within(table).queryByText("Trial_Job_77")).not.toBeInTheDocument();
+    expect(screen.getByText("Production view — samples and trial projects hidden")).toBeInTheDocument();
   });
 
   it("cascades Client -> Project Code -> Workflow -> Stage -> Team filters accurately", async () => {

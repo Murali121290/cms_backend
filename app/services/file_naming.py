@@ -776,6 +776,27 @@ def _base_stem(rule: dict[str, Any], project: Any, row: dict[str, Any]) -> str:
     return _apply_case(stem, rule.get("case", "keep"))
 
 
+_SAMPLE_WORD_RE = re.compile(r"(?:^|[^a-z])sample(?:[^a-z]|$)")
+
+
+def sample_chapter_label(row: dict[str, Any]) -> str:
+    """Chapter name of a Sample row: CH nn -> "Ch NN - Sample", FM / BM -> "FM - Sample" / "BM - Sample",
+    Book / Complete Book -> "Book - Sample". Raises ValueError for anything else."""
+    from app.domains.workflow import stage_service
+
+    part = str(row.get("part") or "CH").strip()
+    nn = str(row.get("nn") or "").strip()
+    if part.upper() == "CH":
+        if not nn.isdigit() or int(nn) <= 0:
+            raise ValueError("Sample: give the chapter number (CH nn), or choose FM, BM or Book.")
+        return stage_service.sample_label(nn)
+    if part.upper() in {"FM", "BM"}:
+        return stage_service.sample_label(part.upper())
+    if part.lower() in {"book", "complete book"}:
+        return stage_service.sample_label("Book")
+    raise ValueError(f"Sample: {part} can't be a sample — choose CH nn, FM, BM or Book.")
+
+
 def suggest_name(
     rule: Optional[dict[str, Any]],
     project: Any,
@@ -787,6 +808,12 @@ def suggest_name(
     orig_name = str(row.get("filename") or row.get("original_filename") or "").strip()
     ext = os.path.splitext(orig_name)[1]
     row_type = str(row.get("type") or "Manuscript").strip()
+    if row_type == "Sample":
+        # A sample is named after the sample chapter ("Ch 03 - Sample.docx"), whatever the client's format.
+        try:
+            return f"{sample_chapter_label(row)}{ext}"
+        except ValueError:
+            return ""
     if row_type in {"Design", "Other"}:
         return os.path.basename(orig_name)
     if not rule:
@@ -968,18 +995,36 @@ def classify_input(filename: str, rel_path: str = "") -> dict[str, Any]:
         if nn and nn.isdigit():
             nn = f"{int(nn):02d}"
 
+    # A manuscript file named "…sample…" (e.g. Blakey_Ch3_sample.docx) defaults to a Sample: CH nn / FM / BM / Book.
+    if ftype == "Manuscript" and _SAMPLE_WORD_RE.search(stem):
+        ftype = "Sample"
+        letter = ""
+        if part == "Complete Book":
+            part, nn = "Book", ""
+        elif part not in {"CH", "FM", "BM"}:
+            part = "CH"
+
     return {"type": ftype, "part": part, "nn": nn, "letter": letter, "fig": fig}
 
 
-def validate(rows: Iterable[dict[str, Any]], existing_chapters: Optional[set[str]] = None) -> dict[str, Any]:
-    """Validate naming rows: returns {errors: [...], warnings: [...], row_issues: {key: [...]}}."""
+def validate(
+    rows: Iterable[dict[str, Any]],
+    existing_chapters: Optional[set[str]] = None,
+    existing_samples: Optional[set[str]] = None,
+) -> dict[str, Any]:
+    """Validate naming rows: returns {errors: [...], warnings: [...], row_issues: {key: [...]}}.
+
+    ``existing_samples``: sample chapters already on the project (not made by this batch) — a Sample row with the
+    same name is an error."""
     errors: list[str] = []
     warnings: list[str] = []
     row_issues: dict[Any, list[str]] = {}
     seen_names: dict[str, list[Any]] = {}
     seen_ms_chapters: dict[str, list[Any]] = {}
+    seen_samples: dict[str, list[Any]] = {}
     numbered: list[int] = []
     existing_norm = {(c or "").strip().lower() for c in (existing_chapters or set()) if c}
+    existing_samples_norm = {(c or "").strip().lower() for c in (existing_samples or set()) if c}
 
     for idx, row in enumerate(rows):
         if row.get("not_needed"):
@@ -1016,6 +1061,19 @@ def validate(rows: Iterable[dict[str, Any]], existing_chapters: Optional[set[str
                     errors.append(msg)
                     row_issues.setdefault(key, []).append(msg)
                 seen_ms_chapters.setdefault(ch_label.lower(), []).append((key, ch_label))
+        elif row_type == "Sample":
+            try:
+                s_label = sample_chapter_label(row)
+            except ValueError as exc:
+                msg = str(exc)
+                errors.append(msg)
+                row_issues.setdefault(key, []).append(msg)
+            else:
+                if s_label.lower() in existing_samples_norm:
+                    msg = f"⚠ sample {s_label} already exists"
+                    errors.append(msg)
+                    row_issues.setdefault(key, []).append(msg)
+                seen_samples.setdefault(s_label.lower(), []).append((key, s_label))
 
     for low_name, keys in seen_names.items():
         if len(keys) > 1:
@@ -1027,6 +1085,13 @@ def validate(rows: Iterable[dict[str, Any]], existing_chapters: Optional[set[str
     for _low_ch, items in seen_ms_chapters.items():
         if len(items) > 1:
             msg = f"Duplicate chapter number: {items[0][1]}"
+            errors.append(msg)
+            for k, _ in items:
+                row_issues.setdefault(k, []).append(msg)
+
+    for _low_s, items in seen_samples.items():
+        if len(items) > 1:
+            msg = f"Duplicate sample: {items[0][1]}"
             errors.append(msg)
             for k, _ in items:
                 row_issues.setdefault(k, []).append(msg)

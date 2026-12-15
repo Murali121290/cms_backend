@@ -570,6 +570,10 @@ export function CreateProjectPage() {
         result.fields['author_names'] = result.extras['author_names']
         delete result.extras['author_names']
       }
+      // The PO's e-book ISBN fills the E-ISBN field (the server also keeps it as ebook_isbn)
+      if (result.extras['ebook_isbn'] && !result.fields.eisbn_no) {
+        result.fields.eisbn_no = String(result.extras['ebook_isbn'])
+      }
     }
 
     setPoResult(result)
@@ -896,6 +900,7 @@ export function CreateProjectPage() {
       if (form.estimated_pages != null) formData.append('estimated_pages', String(form.estimated_pages))
       if (form.actual_pages != null) formData.append('actual_pages', String(form.actual_pages))
       if (form.isbn_no) formData.append('isbn_no', form.isbn_no)
+      if (form.eisbn_no) formData.append('eisbn_no', form.eisbn_no)
       if (form.billing_location) formData.append('billing_location', form.billing_location)
       if (form.billing_type) formData.append('billing_type', form.billing_type)
       if (form.project_type) formData.append('project_type', form.project_type)
@@ -1313,6 +1318,13 @@ export function CreateProjectPage() {
                     : `${matchedNamingFormat.name} pattern: ${matchedNamingFormat.rule?.chapter || '—'}`
                   : undefined
               }
+            />
+            <Input
+              id="eisbn_no"
+              label="E-ISBN"
+              value={form.eisbn_no ?? ''}
+              onChange={e => set('eisbn_no', e.target.value)}
+              placeholder="e.g. 978-3-16-148411-7"
             />
             <Select
               label="Billing Location"

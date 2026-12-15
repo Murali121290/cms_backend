@@ -63,6 +63,9 @@ export interface Project extends ProjectSummary {
   estimated_pages?: number | null
   actual_pages?: number
   isbn_no?: string | null
+  eisbn_no?: string | null
+  /** production (a real book) | trial (a sample job before the book is awarded) */
+  kind?: 'production' | 'trial' | string | null
   billing_location?: string | null
   billing_type?: string | null
   project_type?: string | null
@@ -112,6 +115,7 @@ export interface ProjectCreate {
   actual_pages?: number
   chapter_count?: number | null
   isbn_no?: string | null
+  eisbn_no?: string | null
   billing_location?: string | null
   billing_type?: string | null
   project_type?: string | null
@@ -148,6 +152,7 @@ export interface ProjectUpdate {
   actual_pages?: number
   manuscript_pages?: number | null
   isbn_no?: string | null
+  eisbn_no?: string | null
   billing_location?: string | null
   billing_type?: string | null
   project_type?: string | null

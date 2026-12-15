@@ -315,12 +315,30 @@ class StageEntry(BaseModel):
     next_stage: Optional[str] = None
 
 
+WORKFLOW_TRACKS = ("manuscript", "art", "design", "sample")
+
+
+def _clean_track(v: Optional[str]) -> Optional[str]:
+    s = (v or "").strip().lower()
+    if not s:
+        return None
+    if s not in WORKFLOW_TRACKS:
+        raise ValueError(f"Track must be one of {', '.join(WORKFLOW_TRACKS)}.")
+    return s
+
+
 class WorkflowCreate(BaseModel):
     workflow_name: str
     description: Optional[str] = None
     division_codes: List[str] = []
     active_status: bool = True
+    track: Optional[str] = None  # manuscript | art | design | sample; None = any
     stages: List[StageEntry]
+
+    @field_validator("track")
+    @classmethod
+    def _track(cls, v):
+        return _clean_track(v)
 
 
 class WorkflowUpdate(BaseModel):
@@ -328,7 +346,13 @@ class WorkflowUpdate(BaseModel):
     description: Optional[str] = None
     division_codes: Optional[List[str]] = None
     active_status: Optional[bool] = None
+    track: Optional[str] = None  # omitted keeps the current track; "" clears it
     stages: List[StageEntry]
+
+    @field_validator("track")
+    @classmethod
+    def _track(cls, v):
+        return v if v is None else (_clean_track(v) or "")
 
 
 class WorkflowStageUpdate(BaseModel):
@@ -348,6 +372,9 @@ class WorkflowStageResponse(BaseModel):
     description: Optional[str]
     division_codes: Optional[List[str]] = []
     active_status: bool
+    track: Optional[str] = None
+    project_code: Optional[str] = None   # set on a project's private copy (stage edits after approval)
+    base_workflow: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

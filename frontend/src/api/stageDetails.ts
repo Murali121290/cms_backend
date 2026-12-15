@@ -77,6 +77,8 @@ export interface PlanEmailDraft {
   to: string[]
   cc: string[]
   html: string
+  /** "Schedule revised" mail of a stage added / removed after approval (Edit stages) */
+  stage_edit?: boolean
 }
 
 export interface SendPlanEmailPayload {
@@ -87,6 +89,7 @@ export interface SendPlanEmailPayload {
   subject?: string
   to?: string[]
   cc?: string[]
+  stage_edit?: boolean
 }
 
 export interface SendPlanEmailResponse {
