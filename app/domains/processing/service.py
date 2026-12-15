@@ -1409,7 +1409,6 @@ def start_process(
             shutil.copy2(file_path, backup_path)
 
             from app.domains.files.version_service import archived_by
-            from app.utils.timezone import now_ist_naive
             new_version = models.FileVersion(
                 file_id=file_record.id,
                 version_num=(file_record.version or 1),
