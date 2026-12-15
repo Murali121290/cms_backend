@@ -48,6 +48,9 @@ export function BodCustomerReportPage() {
   const [search, setSearch] = useState('')
   type QuickFilter = 'all' | 'total_all' | 'total_intake' | 'total_backlog' | 'yts' | 'yts_fresh' | 'yts_other' | 'in_progress' | 'in_progress_wip' | 'hold' | 'reopen' | 'suspended' | 'completed' | 'completed_ahead' | 'completed_ontime' | 'completed_delay' | 'overdue'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
+  useEffect(() => {
+    if (cardFilter !== 'all') setActiveTab('table')
+  }, [cardFilter])
 
   // Date Filter states (identical to internal page)
   const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'month' | 'custom'>('month')
@@ -712,6 +715,96 @@ export function BodCustomerReportPage() {
 
   const chartData = Array.from(chartDataMap.values()).sort((a, b) => a.date.localeCompare(b.date))
 
+  const currentMonthStr = (() => {
+    const t = new Date()
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`
+  })()
+  const [inflowGranularity, setInflowGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
+  const [deliveriesGranularity, setDeliveriesGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
+  const [inflowMonth, setInflowMonth] = useState<string>(currentMonthStr)
+  const [deliveriesMonth, setDeliveriesMonth] = useState<string>(currentMonthStr)
+
+  const aggregateChartData = (granularity: 'daily' | 'weekly' | 'monthly', selectedMonth: string) => {
+    const byDate = new Map(chartData.map((r) => [r.date, r]))
+    const [yStr, mStr] = (selectedMonth || currentMonthStr).split('-')
+    const year = Number(yStr)
+    const monthIdx = Number(mStr) - 1
+    const daysInMonth = new Date(year, monthIdx + 1, 0).getDate()
+
+    if (granularity === 'daily') {
+      const today = new Date()
+      const isCurrentMonth = year === today.getFullYear() && monthIdx === today.getMonth()
+      const maxDay = isCurrentMonth ? today.getDate() : daysInMonth
+      const days: { date: string, inflow: number, due: number, completed: number, delay: number }[] = []
+      for (let day = 1; day <= maxDay; day++) {
+        const key = `${yStr}-${mStr}-${String(day).padStart(2, '0')}`
+        days.push(byDate.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+      }
+      return days
+    }
+    if (granularity === 'weekly') {
+      const getIsoWeek = (d: Date) => {
+        const tmp = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
+        const dayNum = tmp.getUTCDay() || 7
+        tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum)
+        const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1))
+        return Math.ceil((((tmp.getTime() - yearStart.getTime()) / 86400000) + 1) / 7)
+      }
+      const today = new Date()
+      const isCurrentMonth = year === today.getFullYear() && monthIdx === today.getMonth()
+      const maxDay = isCurrentMonth ? today.getDate() : daysInMonth
+      const weeks = new Map<number, { date: string, inflow: number, due: number, completed: number, delay: number }>()
+      for (let day = 1; day <= maxDay; day++) {
+        const wkNum = getIsoWeek(new Date(year, monthIdx, day))
+        if (!weeks.has(wkNum)) weeks.set(wkNum, { date: `Wk ${wkNum}`, inflow: 0, due: 0, completed: 0, delay: 0 })
+        const dateKey = `${yStr}-${mStr}-${String(day).padStart(2, '0')}`
+        const row = byDate.get(dateKey)
+        if (row) {
+          const acc = weeks.get(wkNum)!
+          acc.inflow += row.inflow
+          acc.due += row.due
+          acc.completed += row.completed
+          acc.delay += row.delay
+        }
+      }
+      return Array.from(weeks.values())
+    }
+    const grouped = new Map<string, { date: string, inflow: number, due: number, completed: number, delay: number }>()
+    for (const row of chartData) {
+      const key = row.date.slice(0, 7)
+      if (!grouped.has(key)) grouped.set(key, { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+      const acc = grouped.get(key)!
+      acc.inflow += row.inflow
+      acc.due += row.due
+      acc.completed += row.completed
+      acc.delay += row.delay
+    }
+    const months: { date: string, inflow: number, due: number, completed: number, delay: number }[] = []
+    const now = new Date()
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+      months.push(grouped.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+    }
+    return months
+  }
+
+  const formatChartDateLabel = (raw: string, granularity: 'daily' | 'weekly' | 'monthly') => {
+    if (granularity === 'monthly') {
+      const [y, m] = raw.split('-')
+      const d = new Date(Number(y), Number(m) - 1, 1)
+      return Number.isNaN(d.getTime()) ? raw : d.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
+    }
+    if (granularity === 'weekly') {
+      return raw
+    }
+    const d = new Date(`${raw}T00:00:00`)
+    return Number.isNaN(d.getTime()) ? raw : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
+  }
+
+  const inflowChartData = aggregateChartData(inflowGranularity, inflowMonth)
+  const deliveriesChartData = aggregateChartData(deliveriesGranularity, deliveriesMonth)
+
   // Status Distribution for Donut Chart (Easy Customer Understanding)
   const statusPieData = [
     { name: 'Completed', value: completedJobs, color: '#10b981' },
@@ -1041,219 +1134,257 @@ export function BodCustomerReportPage() {
           </div>
         </div>
 
-        {/* Action Bar (Search + Date Presets like internal page) */}
-        <div className="relative z-30 flex flex-col lg:flex-row items-stretch lg:items-center justify-start gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
-          {/* Date Presets Toolbar */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1 bg-background/80 border border-border/80 rounded-lg p-1">
-              <div className="flex items-center gap-1 px-1.5 text-muted">
-                <Calendar size={13} className="text-primary" />
-                <span className="text-[10px] font-bold uppercase tracking-wider text-primary hidden sm:inline">Date:</span>
-              </div>
-              {[
-                { id: 'all', label: 'All' },
-                { id: 'yesterday', label: 'Yesterday' },
-                { id: 'today', label: 'Today' },
-                { id: 'tomorrow', label: 'Tomorrow' },
-              ].map((p) => (
+        {/* Action Bar: Chart Period on Analytics tab, Date Presets on Records tab */}
+        {activeTab === 'chart' ? (
+          <div className="relative z-30 flex flex-wrap items-center justify-between gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
+            <div className="flex items-center gap-2">
+              <Calendar size={14} className="text-primary" />
+              <span className="text-xs font-semibold text-muted">Analytics Period:</span>
+              {inflowGranularity !== 'monthly' && (
+                <input
+                  type="month"
+                  value={inflowMonth}
+                  onChange={(e) => {
+                    const val = e.target.value || currentMonthStr
+                    setInflowMonth(val)
+                    setDeliveriesMonth(val)
+                  }}
+                  className="h-8 px-2.5 text-xs font-semibold rounded-lg border border-border/80 bg-background/80 text-text focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              )}
+            </div>
+            <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-xs font-semibold">
+              {(['daily', 'weekly', 'monthly'] as const).map((g) => (
                 <button
-                  key={p.id}
+                  key={g}
                   type="button"
-                  onClick={() => { setDatePreset(p.id as any); setMonthMenuOpen(false) }}
-                  className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === p.id
-                    ? 'bg-primary text-white border-primary shadow-xs'
-                    : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
-                    }`}
+                  onClick={() => {
+                    setInflowGranularity(g)
+                    setDeliveriesGranularity(g)
+                  }}
+                  className={`px-3 py-1 rounded-md capitalize transition-colors ${
+                    inflowGranularity === g ? 'bg-primary text-white' : 'text-muted hover:text-text'
+                  }`}
                 >
-                  {p.label}
+                  {g}
                 </button>
               ))}
+            </div>
+          </div>
+        ) : (
+          <div className="relative z-30 flex flex-col lg:flex-row items-stretch lg:items-center justify-start gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
+            {/* Date Presets Toolbar */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1 bg-background/80 border border-border/80 rounded-lg p-1">
+                <div className="flex items-center gap-1 px-1.5 text-muted">
+                  <Calendar size={13} className="text-primary" />
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-primary hidden sm:inline">Date:</span>
+                </div>
+                {[
+                  { id: 'all', label: 'All' },
+                  { id: 'yesterday', label: 'Yesterday' },
+                  { id: 'today', label: 'Today' },
+                  { id: 'tomorrow', label: 'Tomorrow' },
+                ].map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => { setDatePreset(p.id as any); setMonthMenuOpen(false) }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === p.id
+                      ? 'bg-primary text-white border-primary shadow-xs'
+                      : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
+                      }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
 
-              <div className="relative" ref={monthMenuRef}>
-                {(() => {
-                  const now = new Date()
-                  const activeEndDay = getMonthEndDay(selectedMonth, selectedYear, now)
-                  const isMonthActive = datePreset === 'month'
-                  return (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setMonthMenuOpen((o) => !o)}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all border cursor-pointer ${isMonthActive
-                          ? 'bg-primary text-white border-primary shadow-xs'
-                          : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
-                          }`}
-                        title="Filter by month & year (current month counts from day 1 up to today)"
-                      >
-                        <span>
-                          {isMonthActive
-                            ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} (1–${activeEndDay})`
-                            : 'Month'}
-                        </span>
-                        <ChevronDown
-                          size={10}
-                          className={`transition-transform duration-150 ${monthMenuOpen ? 'rotate-180' : ''}`}
-                        />
-                      </button>
+                <div className="relative" ref={monthMenuRef}>
+                  {(() => {
+                    const now = new Date()
+                    const activeEndDay = getMonthEndDay(selectedMonth, selectedYear, now)
+                    const isMonthActive = datePreset === 'month'
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setMonthMenuOpen((o) => !o)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all border cursor-pointer ${isMonthActive
+                            ? 'bg-primary text-white border-primary shadow-xs'
+                            : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
+                            }`}
+                          title="Filter by month & year (current month counts from day 1 up to today)"
+                        >
+                          <span>
+                            {isMonthActive
+                              ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} (1–${activeEndDay})`
+                              : 'Month'}
+                          </span>
+                          <ChevronDown
+                            size={10}
+                            className={`transition-transform duration-150 ${monthMenuOpen ? 'rotate-180' : ''}`}
+                          />
+                        </button>
 
-                      {monthMenuOpen && (
-                        <div className="absolute left-0 top-[calc(100%+6px)] w-[238px] bg-card border border-border/90 rounded-xl shadow-[0_12px_36px_-8px_rgba(0,0,0,0.22)] p-2 z-50 backdrop-blur-xl ring-1 ring-black/5">
-                          <div className="flex items-center justify-between gap-1 px-0.5 pb-1.5 mb-1.5 border-b border-border/60">
-                            <div className="inline-flex items-center bg-background/80 border border-border/70 rounded-lg px-0.5 py-0.5">
-                              <button
-                                type="button"
-                                onClick={() => updateYear(selectedYear - 1)}
-                                className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
-                                title="Previous year"
-                              >
-                                <ChevronLeft size={12} />
-                              </button>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                maxLength={4}
-                                value={yearInput}
-                                onChange={(e) => {
-                                  const digits = e.target.value.replace(/\D/g, '').slice(0, 4)
-                                  setYearInput(digits)
-                                  if (digits.length === 4) {
-                                    const parsed = Number(digits)
-                                    if (parsed >= 2000 && parsed <= 2100) {
-                                      setSelectedYear(parsed)
+                        {monthMenuOpen && (
+                          <div className="absolute left-0 top-[calc(100%+6px)] w-[238px] bg-card border border-border/90 rounded-xl shadow-[0_12px_36px_-8px_rgba(0,0,0,0.22)] p-2 z-50 backdrop-blur-xl ring-1 ring-black/5">
+                            <div className="flex items-center justify-between gap-1 px-0.5 pb-1.5 mb-1.5 border-b border-border/60">
+                              <div className="inline-flex items-center bg-background/80 border border-border/70 rounded-lg px-0.5 py-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => updateYear(selectedYear - 1)}
+                                  className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                                  title="Previous year"
+                                >
+                                  <ChevronLeft size={12} />
+                                </button>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  maxLength={4}
+                                  value={yearInput}
+                                  onChange={(e) => {
+                                    const digits = e.target.value.replace(/\D/g, '').slice(0, 4)
+                                    setYearInput(digits)
+                                    if (digits.length === 4) {
+                                      const parsed = Number(digits)
+                                      if (parsed >= 2000 && parsed <= 2100) {
+                                        setSelectedYear(parsed)
+                                      }
                                     }
-                                  }
-                                }}
-                                onBlur={() => {
-                                  const parsed = Number(yearInput)
-                                  if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
-                                    setSelectedYear(parsed)
-                                  } else {
-                                    setYearInput(String(selectedYear))
-                                  }
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
+                                  }}
+                                  onBlur={() => {
                                     const parsed = Number(yearInput)
                                     if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
                                       setSelectedYear(parsed)
                                     } else {
                                       setYearInput(String(selectedYear))
                                     }
-                                    e.currentTarget.blur()
-                                  } else if (e.key === 'ArrowUp') {
-                                    e.preventDefault()
-                                    updateYear(selectedYear + 1)
-                                  } else if (e.key === 'ArrowDown') {
-                                    e.preventDefault()
-                                    updateYear(selectedYear - 1)
-                                  }
-                                }}
-                                aria-label="Year"
-                                className="w-11 text-center text-[11px] font-bold text-text bg-transparent focus:outline-none focus:bg-accent/50 rounded px-0.5"
-                              />
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      const parsed = Number(yearInput)
+                                      if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
+                                        setSelectedYear(parsed)
+                                      } else {
+                                        setYearInput(String(selectedYear))
+                                      }
+                                      e.currentTarget.blur()
+                                    } else if (e.key === 'ArrowUp') {
+                                      e.preventDefault()
+                                      updateYear(selectedYear + 1)
+                                    } else if (e.key === 'ArrowDown') {
+                                      e.preventDefault()
+                                      updateYear(selectedYear - 1)
+                                    }
+                                  }}
+                                  aria-label="Year"
+                                  className="w-11 text-center text-[11px] font-bold text-text bg-transparent focus:outline-none focus:bg-accent/50 rounded px-0.5"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => updateYear(selectedYear + 1)}
+                                  className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                                  title="Next year"
+                                >
+                                  <ChevronRight size={12} />
+                                </button>
+                              </div>
                               <button
                                 type="button"
-                                onClick={() => updateYear(selectedYear + 1)}
-                                className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
-                                title="Next year"
+                                onClick={() => {
+                                  const n = new Date()
+                                  updateYear(n.getFullYear())
+                                  setSelectedMonth(n.getMonth())
+                                  setDatePreset('month')
+                                  setMonthMenuOpen(false)
+                                }}
+                                className="px-2 py-1 rounded-md text-[10px] font-semibold text-primary bg-primary/10 hover:bg-primary/20 transition-colors cursor-pointer"
                               >
-                                <ChevronRight size={12} />
+                                This Month
                               </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const n = new Date()
-                                updateYear(n.getFullYear())
-                                setSelectedMonth(n.getMonth())
-                                setDatePreset('month')
-                                setMonthMenuOpen(false)
-                              }}
-                              className="px-2 py-1 rounded-md text-[10px] font-semibold text-primary bg-primary/10 hover:bg-primary/20 transition-colors cursor-pointer"
-                            >
-                              This Month
-                            </button>
-                          </div>
 
-                          <div className="grid grid-cols-3 gap-1">
-                            {MONTH_NAMES.map((mName, idx) => {
-                              const isSelected = isMonthActive && selectedMonth === idx
-                              const isCurrent = idx === now.getMonth() && selectedYear === now.getFullYear()
-                              return (
-                                <button
-                                  key={mName}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedMonth(idx)
-                                    setDatePreset('month')
-                                    setMonthMenuOpen(false)
-                                  }}
-                                  className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${isSelected
-                                    ? 'bg-primary text-white shadow-xs'
-                                    : isCurrent
-                                      ? 'bg-primary/10 text-primary hover:bg-primary/20'
-                                      : 'text-text hover:bg-accent/70'
-                                    }`}
-                                >
-                                  {mName}
-                                </button>
-                              )
-                            })}
+                            <div className="grid grid-cols-3 gap-1">
+                              {MONTH_NAMES.map((mName, idx) => {
+                                const isSelected = isMonthActive && selectedMonth === idx
+                                const isCurrent = idx === now.getMonth() && selectedYear === now.getFullYear()
+                                return (
+                                  <button
+                                    key={mName}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedMonth(idx)
+                                      setDatePreset('month')
+                                      setMonthMenuOpen(false)
+                                    }}
+                                    className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${isSelected
+                                      ? 'bg-primary text-white shadow-xs'
+                                      : isCurrent
+                                        ? 'bg-primary/10 text-primary hover:bg-primary/20'
+                                        : 'text-text hover:bg-accent/70'
+                                      }`}
+                                  >
+                                    {mName}
+                                  </button>
+                                )
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </>
-                  )
-                })()}
+                        )}
+                      </>
+                    )
+                  })()}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => { setDatePreset('custom'); setMonthMenuOpen(false) }}
+                  className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === 'custom'
+                    ? 'bg-primary text-white border-primary shadow-xs'
+                    : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
+                    }`}
+                >
+                  Custom
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => { setDatePreset('custom'); setMonthMenuOpen(false) }}
-                className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === 'custom'
-                  ? 'bg-primary text-white border-primary shadow-xs'
-                  : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
-                  }`}
-              >
-                Custom
-              </button>
+              {datePreset === 'custom' && (
+                <div className="flex items-center gap-1.5 bg-background/80 border border-border/80 rounded-lg px-2 py-1 text-[10px]">
+                  <span className="text-[9px] text-muted uppercase font-bold">From</span>
+                  <input
+                    type="date"
+                    value={customFromDate}
+                    onChange={(e) => setCustomFromDate(e.target.value)}
+                    className="bg-transparent border-0 text-[10px] text-text p-0 focus:outline-none focus:ring-0 cursor-pointer"
+                  />
+                  <span className="text-[9px] text-muted uppercase font-bold ml-1">To</span>
+                  <input
+                    type="date"
+                    value={customToDate}
+                    onChange={(e) => setCustomToDate(e.target.value)}
+                    className="bg-transparent border-0 text-[10px] text-text p-0 focus:outline-none focus:ring-0 cursor-pointer"
+                  />
+                </div>
+              )}
+
+              {isDateFilterActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDatePreset('all')
+                    setCustomFromDate('')
+                    setCustomToDate('')
+                  }}
+                  className="text-[10px] text-muted hover:text-red-500 font-semibold px-2 py-1 rounded hover:bg-red-500/10 transition-colors border border-border/60"
+                  title="Reset to All"
+                >
+                  Reset
+                </button>
+              )}
             </div>
-
-            {datePreset === 'custom' && (
-              <div className="flex items-center gap-1.5 bg-background/80 border border-border/80 rounded-lg px-2 py-1 text-[10px]">
-                <span className="text-[9px] text-muted uppercase font-bold">From</span>
-                <input
-                  type="date"
-                  value={customFromDate}
-                  onChange={(e) => setCustomFromDate(e.target.value)}
-                  className="bg-transparent border-0 text-[10px] text-text p-0 focus:outline-none focus:ring-0 cursor-pointer"
-                />
-                <span className="text-[9px] text-muted uppercase font-bold ml-1">To</span>
-                <input
-                  type="date"
-                  value={customToDate}
-                  onChange={(e) => setCustomToDate(e.target.value)}
-                  className="bg-transparent border-0 text-[10px] text-text p-0 focus:outline-none focus:ring-0 cursor-pointer"
-                />
-              </div>
-            )}
-
-            {isDateFilterActive && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDatePreset('all')
-                  setCustomFromDate('')
-                  setCustomToDate('')
-                }}
-                className="text-[10px] text-muted hover:text-red-500 font-semibold px-2 py-1 rounded hover:bg-red-500/10 transition-colors border border-border/60"
-                title="Reset to All"
-              >
-                Reset
-              </button>
-            )}
           </div>
-        </div>
+        )}
 
         {/* Metrics Row: Total Books, YTS, Production, Completed, Overdue, Hold, Revise */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 xl:grid-cols-[3.5fr_6.5fr_5fr_3.5fr_3.5fr_3.5fr_3.5fr] gap-2.5">
@@ -1422,7 +1553,7 @@ export function BodCustomerReportPage() {
             </div>
             <div className="flex items-baseline justify-between mt-2">
               <span className="text-xl font-bold text-amber-600 dark:text-amber-400 leading-none">{ytsJobs}</span>
-              <span className="text-[9px] text-amber-600/80 dark:text-amber-400/80 truncate">Awaiting</span>
+              <span className="text-[9px] text-amber-600/80 dark:text-amber-400/80 truncate">Source files pending</span>
             </div>
           </div>
 
@@ -1540,37 +1671,113 @@ export function BodCustomerReportPage() {
             {/* Row 1: Time Series Charts */}
             {chartData.length > 0 ? (
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-                {/* Chart 1: Inflow vs Completed (Area) */}
+                {/* Chart 1A: Production Inflow */}
                 <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
                   <div className="mb-4">
-                    <h3 className="text-base font-bold font-serif text-text">Production Inflow vs Deliveries</h3>
-                    <p className="text-xs text-muted mt-0.5">Timeline of incoming customer jobs compared to delivered books.</p>
+                    <h3 className="text-base font-bold font-serif text-text">Production Inflow</h3>
+                    <p className="text-xs text-muted mt-0.5">Incoming customer jobs over time.</p>
                   </div>
-                  <div className="h-[280px] w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <defs>
-                          <linearGradient id="colorInflow" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                            <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                          </linearGradient>
-                          <linearGradient id="colorCompleted" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-                            <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
-                        <XAxis dataKey="date" stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} dy={10} />
-                        <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
-                        <Tooltip
-                          contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                          itemStyle={{ fontWeight: 600 }}
-                        />
-                        <Legend wrapperStyle={{ paddingTop: '15px', fontSize: '11px' }} iconType="circle" />
-                        <Area type="monotone" dataKey="inflow" name="Incoming Books" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorInflow)" />
-                        <Area type="monotone" dataKey="completed" name="Delivered Books" stroke="#10b981" strokeWidth={3} fillOpacity={1} fill="url(#colorCompleted)" />
-                      </AreaChart>
-                    </ResponsiveContainer>
+                  <div className="flex w-full">
+                    {inflowGranularity === 'daily' && (
+                      <div className="w-[38px] shrink-0 h-[260px]">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={inflowChartData} margin={{ top: 10, right: 0, left: -20, bottom: 26 }}>
+                            <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                            <Area type="monotone" dataKey="inflow" stroke="none" fill="none" />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-0 overflow-x-auto">
+                      <div
+                        className="h-[260px]"
+                        style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
+                      >
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={inflowChartData} margin={{ top: 10, right: 10, left: inflowGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                            <defs>
+                              <linearGradient id="colorInflow" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
+                                <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                            <XAxis
+                              dataKey="date"
+                              interval={0}
+                              tick={{ fontSize: 10 }}
+                              tickFormatter={(v) => formatChartDateLabel(String(v), inflowGranularity)}
+                              stroke="currentColor"
+                              className="text-muted text-xs"
+                              tickLine={false}
+                              axisLine={false}
+                              dy={10}
+                            />
+                            <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                            <Tooltip
+                              contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                              itemStyle={{ fontWeight: 600 }}
+                            />
+                            <Area type="monotone" dataKey="inflow" name="Incoming Books" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorInflow)" />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Chart 1B: Deliveries */}
+                <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
+                  <div className="mb-4">
+                    <h3 className="text-base font-bold font-serif text-text">Deliveries</h3>
+                    <p className="text-xs text-muted mt-0.5">Completed &amp; delivered books over time.</p>
+                  </div>
+                  <div className="flex w-full">
+                    {deliveriesGranularity === 'daily' && (
+                      <div className="w-[38px] shrink-0 h-[260px]">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={deliveriesChartData} margin={{ top: 10, right: 0, left: -20, bottom: 26 }}>
+                            <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                            <Area type="monotone" dataKey="completed" stroke="none" fill="none" />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-0 overflow-x-auto">
+                      <div
+                        className="h-[260px]"
+                        style={{ minWidth: deliveriesGranularity === 'daily' ? `${Math.max(deliveriesChartData.length * 46, 520)}px` : '100%' }}
+                      >
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={deliveriesChartData} margin={{ top: 10, right: 10, left: deliveriesGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                            <defs>
+                              <linearGradient id="colorCompleted" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
+                                <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                            <XAxis
+                              dataKey="date"
+                              interval={0}
+                              tick={{ fontSize: 10 }}
+                              tickFormatter={(v) => formatChartDateLabel(String(v), deliveriesGranularity)}
+                              stroke="currentColor"
+                              className="text-muted text-xs"
+                              tickLine={false}
+                              axisLine={false}
+                              dy={10}
+                            />
+                            <YAxis hide={deliveriesGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                            <Tooltip
+                              contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                              itemStyle={{ fontWeight: 600 }}
+                            />
+                            <Area type="monotone" dataKey="completed" name="Delivered Books" stroke="#10b981" strokeWidth={3} fillOpacity={1} fill="url(#colorCompleted)" />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
