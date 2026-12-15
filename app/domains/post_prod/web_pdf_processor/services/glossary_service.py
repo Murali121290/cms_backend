@@ -10,7 +10,9 @@ import fitz
 import re
 import os
 import logging
+from app.domains.post_prod.web_pdf_processor.services.section_headings import match_section_heading
 from collections import defaultdict
+from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +48,7 @@ def find_glossary_pages(doc) -> tuple[int, int]:
         toc = doc.get_toc(False)
         for idx, item in enumerate(toc):
             title = item[1].strip()
-            if re.match(r'^(glossary|glossary\s+of\s+terms)$', title, re.IGNORECASE):
+            if match_section_heading(title, bookmark=True) == "glossary":
                 start_p = max(0, item[2] - 1)
                 # Next section determines end
                 for next_idx in range(idx + 1, len(toc)):
@@ -65,7 +67,7 @@ def find_glossary_pages(doc) -> tuple[int, int]:
     for p_idx in range(scan_start, len(doc)):
         text = doc[p_idx].get_text()
         first_lines = [l.strip().lower() for l in text.split('\n')[:5] if l.strip()]
-        if any(re.match(r'^(glossary|glossary\s+of\s+terms)$', l) for l in first_lines):
+        if any(match_section_heading(l) == "glossary" for l in first_lines):
             start_p = p_idx
             break
 
@@ -74,7 +76,8 @@ def find_glossary_pages(doc) -> tuple[int, int]:
         for p_idx in range(start_p + 1, len(doc)):
             p_text = doc[p_idx].get_text()
             first_lines = [l.strip().lower() for l in p_text.split('\n')[:5] if l.strip()]
-            if any(re.match(r'^(references|bibliography|index|about\s+the\s+author|appendix)', l) for l in first_lines):
+            if any(re.match(r'^(references|bibliography|index|about\s+the\s+author|appendix)', l)
+                   or match_section_heading(l) in ("references", "endnotes", "index") for l in first_lines):
                 end_p = p_idx
                 break
             if len(p_text.strip()) < 20:
@@ -305,7 +308,7 @@ def find_glossary_terms_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict
                                 if not analyze_only:
                                     for r_click in rect_list:
                                         r_expanded = fitz.Rect(r_click.x0 - 1.5, r_click.y0 - 1.5, r_click.x1 + 1.5, r_click.y1 + 1.5)
-                                        page.insert_link({
+                                        _insert_link_replacing(page, {
                                             "kind": fitz.LINK_GOTO,
                                             "from": r_expanded,
                                             "page": defn['page_idx'],

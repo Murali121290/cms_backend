@@ -16,6 +16,7 @@ import {
   XCircle,
   ChevronUp,
   ChevronDown,
+  Settings,
   Play,
   Bookmark,
   FileText,
@@ -76,6 +77,8 @@ import {
   convertRangeLinkMode,
   validateStageLinks,
   scopedSectionLink,
+  getDetectedSections,
+  type DetectedSectionsResult,
   type ScopedSectionLinkResult,
   type StageValidationResult,
   type PdfLinkItem,
@@ -87,6 +90,15 @@ import {
   generateEndnoteLinks,
   generateReferenceCitationLinks,
   generateCrossrefLinks,
+  getSectionHeadings,
+  addSectionHeading,
+  deleteSectionHeading,
+  type SectionHeadingsResult,
+  getStructureWords,
+  addStructureWord,
+  deleteStructureWord,
+  type StructureWordsResult,
+  type StructureRank,
   getCustomCrossrefLabels,
   addCustomCrossrefLabel,
   deleteCustomCrossrefLabel,
@@ -94,6 +106,8 @@ import {
   generateGlossaryLinks,
   runValidationDiff,
   getPageDimensions,
+  getPdfInfo,
+  dedupeLinks,
   updatePageDimensions,
   updatePageLabels,
   getPageLinks,
@@ -130,6 +144,12 @@ interface ClientCompany {
 }
 
 // ── Validation Badge ──────────────────────────────────────────────────────────
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 function ValidationBadge({ status }: { status: string | null }) {
   if (!status || status === 'Yet to start') {
@@ -526,9 +546,15 @@ function ProjectCard({ project, users, onDelete, onEdit, onRefresh, onSelect }: 
         <span>
           Created: {formatDateTime(project.uploaded_at)}
         </span>
-        <span className={project.status === 'Merged' ? 'text-emerald-600' : ''}>
-          {project.status === 'Merged' ? '✓ Merged' : 'Ready'}
-        </span>
+        {project.total_pages ? (
+          <span className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground font-semibold" title="Output PDF">
+            {project.total_pages.toLocaleString()} pages · {formatBytes(project.size_bytes ?? 0)}
+          </span>
+        ) : (
+          <span className={project.status === 'Merged' ? 'text-emerald-600' : ''}>
+            {project.status === 'Merged' ? '✓ Merged' : 'Ready'}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -605,6 +631,7 @@ export function PostProdWebPdfProcessor() {
   const [savingLinkEdit, setSavingLinkEdit] = useState(false);
   const pageLinksCacheRef = useRef<Map<string, { width_pt: number; height_pt: number; links: PageLinkItem[] }>>(new Map());
   const linksDirtyRef = useRef(false);
+  const lastLinkToastRef = useRef(0);
   const [linkOverlayNonce, setLinkOverlayNonce] = useState(0);
   const [overlapLinksMenu, setOverlapLinksMenu] = useState<{
     x: number;
@@ -654,6 +681,8 @@ export function PostProdWebPdfProcessor() {
   const [validatingToc, setValidatingToc] = useState(false);
   const [tocValidationOnlyIssues, setTocValidationOnlyIssues] = useState(false);
   const [linkExplorerOpen, setLinkExplorerOpen] = useState(false);
+  const [dupResult, setDupResult] = useState<{ count: number; fixed: boolean } | null>(null);
+  const [dupBusy, setDupBusy] = useState<'analyze' | 'fix' | null>(null);
   const [allPdfLinks, setAllPdfLinks] = useState<PdfLinkItem[]>([]);
   const [loadingAllLinks, setLoadingAllLinks] = useState(false);
   const [linkSearch, setLinkSearch] = useState('');
@@ -665,6 +694,132 @@ export function PostProdWebPdfProcessor() {
   const [creatingCustomLink, setCreatingCustomLink] = useState(false);
   const [scopedSection, setScopedSection] = useState<'toc' | 'endnotes' | 'crossref' | 'index' | 'glossary'>('toc');
   const [scopedResult, setScopedResult] = useState<ScopedSectionLinkResult | null>(null);
+  const [detectedSections, setDetectedSections] = useState<DetectedSectionsResult | null>(null);
+  const [detectingSections, setDetectingSections] = useState(false);
+  const [detectedPick, setDetectedPick] = useState(0);
+  // ── Step ticks ─────────────────────────────────────────────────────────
+  // `statuses` = the step's own status first, then the statuses of later steps.
+  // Projects with per-step tracking (completed_steps) tick only steps that were really applied;
+  // older projects fall back to the old rule (any later status ticks it).
+  const STEP_ORDER = ['Merged', 'Trimmed', 'Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked',
+    'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked', 'Validated'];
+  const stepDone = (statuses: string[]): boolean => {
+    if (!selectedProject) return false;
+    const done = selectedProject.completed_steps;
+    if (!done) return statuses.includes(selectedProject.status);
+    // statuses[0] === current status: applied just now in this session (completed_steps refreshes on reload)
+    return done.includes(statuses[0]) || selectedProject.status === statuses[0];
+  };
+  const stepTracking = (): boolean => !!selectedProject?.completed_steps;
+  // Total pages + file size of the current output PDF (shown next to "PDF Preview")
+  const [pdfInfo, setPdfInfo] = useState<{ total_pages: number; size_bytes: number } | null>(null);
+  const formatFileSize = (bytes: number): string => {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  };
+  // After a step finishes the screen only updates `status`; fetch the saved completed steps again
+  // so the ticks / Skipped labels are right without reloading the page.
+  useEffect(() => {
+    const pid = selectedProject?.id;
+    if (!pid) return;
+    let cancelled = false;
+    listProjects()
+      .then((all) => {
+        const fresh = all.find((p) => p.id === pid);
+        if (!cancelled && fresh) {
+          setSelectedProject((prev) =>
+            prev && prev.id === pid ? { ...prev, completed_steps: fresh.completed_steps ?? null } : prev
+          );
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProject?.id, selectedProject?.status]);
+  // Not applied, but a later step was: the user skipped it.
+  const stepSkipped = (status: string): boolean => {
+    const done = selectedProject?.completed_steps;
+    if (!done || done.includes(status)) return false;
+    const idx = STEP_ORDER.indexOf(status);
+    return done.some((s) => STEP_ORDER.indexOf(s) > idx);
+  };
+  // User-added section heading names (e.g. "Citations" for References)
+  const [sectionHeadings, setSectionHeadings] = useState<SectionHeadingsResult | null>(null);
+  const [headingInput, setHeadingInput] = useState('');
+  const [scopedSettingsOpen, setScopedSettingsOpen] = useState(false);
+  const [savingHeading, setSavingHeading] = useState(false);
+  useEffect(() => {
+    getSectionHeadings().then(setSectionHeadings).catch(() => {});
+    getStructureWords().then(setStructureWords).catch(() => {});
+  }, []);
+  // TOC structure words: which label words mean which bookmark level
+  const [structureWords, setStructureWords] = useState<StructureWordsResult | null>(null);
+  const [structureInput, setStructureInput] = useState('');
+  const [structureRank, setStructureRank] = useState<StructureRank>('group');
+  const [savingStructure, setSavingStructure] = useState(false);
+  const handleAddStructureWord = async () => {
+    const word = structureInput.trim();
+    if (!word) return;
+    setSavingStructure(true);
+    try {
+      const custom = await addStructureWord(structureRank, word);
+      setStructureWords((prev) => (prev ? { ...prev, custom } : prev));
+      setStructureInput('');
+      toast.success(`Saved — regenerate bookmarks to apply "${word}"`);
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to save structure word');
+    } finally {
+      setSavingStructure(false);
+    }
+  };
+  const handleDeleteStructureWord = async (rank: StructureRank, word: string) => {
+    try {
+      const custom = await deleteStructureWord(rank, word);
+      setStructureWords((prev) => (prev ? { ...prev, custom } : prev));
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to remove structure word');
+    }
+  };
+  const handleAddHeading = async () => {
+    const name = headingInput.trim();
+    if (!name || scopedSection === 'crossref') return;
+    setSavingHeading(true);
+    try {
+      const custom = await addSectionHeading(scopedSection, name);
+      setSectionHeadings((prev) => (prev ? { ...prev, custom } : prev));
+      setHeadingInput('');
+      toast.success(`Saved — click Detect to find "${name}" sections`);
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to save heading name');
+    } finally {
+      setSavingHeading(false);
+    }
+  };
+  const handleDeleteHeading = async (section: 'toc' | 'endnotes' | 'references' | 'index' | 'glossary', name: string) => {
+    try {
+      const custom = await deleteSectionHeading(section, name);
+      setSectionHeadings((prev) => (prev ? { ...prev, custom } : prev));
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to remove heading name');
+    }
+  };
+  useEffect(() => {
+    setDetectedSections(null);
+    setDetectedPick(0);
+  }, [selectedProject?.id]);
+  const applyDetected = (
+    det: DetectedSectionsResult | null,
+    section: 'toc' | 'endnotes' | 'crossref' | 'index' | 'glossary',
+    idx: number,
+  ) => {
+    const item = det?.sections?.[section]?.[idx];
+    if (!item) return;
+    setCustomFromPage(item.field_range);
+    setCustomToPage(item.target_range);
+    setDetectedPick(idx);
+    setScopedResult(null);
+  };
   const [stageValidations, setStageValidations] = useState<Record<string, StageValidationResult | null>>({});
   const [validatingStage, setValidatingStage] = useState<string | null>(null);
   const [stageValidationOnlyMissing, setStageValidationOnlyMissing] = useState<Record<string, boolean>>({});
@@ -825,6 +980,19 @@ export function PostProdWebPdfProcessor() {
   const [runningValidationDiff, setRunningValidationDiff] = useState(false);
 
   const [pdfRefreshKey, setPdfRefreshKey] = useState(Date.now());
+  useEffect(() => {
+    const pid = selectedProject?.id;
+    if (!pid || !PDF_AVAILABLE_STATUSES.includes(selectedProject.status)) {
+      setPdfInfo(null);
+      return;
+    }
+    let cancelled = false;
+    getPdfInfo(pid)
+      .then((info) => { if (!cancelled) setPdfInfo(info); })
+      .catch(() => { if (!cancelled) setPdfInfo(null); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProject?.id, selectedProject?.status, pdfRefreshKey]);
   const [previewPage, setPreviewPage] = useState<number | null>(null);
   const [highlightSearch, setHighlightSearch] = useState<string | null>(null);
   const [navNonce, setNavNonce] = useState(0);
@@ -1277,7 +1445,9 @@ export function PostProdWebPdfProcessor() {
         if (!info) {
           try {
             const fetched = await getPageLinks(projectId, pageNum);
-            info = { width_pt: fetched.width_pt, height_pt: fetched.height_pt, links: fetched.links };
+            // An edit may have filled the cache while we waited: never overwrite newer data with this older fetch.
+            info = pageLinksCacheRef.current.get(cacheKey)
+              || { width_pt: fetched.width_pt, height_pt: fetched.height_pt, links: fetched.links };
             pageLinksCacheRef.current.set(cacheKey, info);
           } catch {
             return;
@@ -1289,10 +1459,15 @@ export function PostProdWebPdfProcessor() {
         const layer = iframeDoc.createElement('div');
         layer.className = 'cms-link-edit-layer';
         const viewport = pageView.viewport;
-        const pageH = info.height_pt;
+        // PyMuPDF rects are relative to the CropBox top-left; pdf.js works in PDF
+        // user space (viewBox = CropBox). Shift by the CropBox origin, else pages
+        // whose CropBox doesn't start at (0,0) show boxes offset.
+        const vb: number[] = viewport.viewBox || [0, 0, info.width_pt, info.height_pt];
+        const offX = vb[0];
+        const topY = vb[3];
 
         const fitzToCss = (r: [number, number, number, number]) => {
-          const pdfRect = [r[0], pageH - r[3], r[2], pageH - r[1]];
+          const pdfRect = [offX + r[0], topY - r[3], offX + r[2], topY - r[1]];
           const vr = viewport.convertToViewportRectangle(pdfRect);
           const left = Math.min(vr[0], vr[2]);
           const top = Math.min(vr[1], vr[3]);
@@ -1304,10 +1479,10 @@ export function PostProdWebPdfProcessor() {
         const cssToFitz = (left: number, top: number, width: number, height: number): [number, number, number, number] => {
           const p1 = viewport.convertToPdfPoint(left, top);
           const p2 = viewport.convertToPdfPoint(left + width, top + height);
-          const x0 = Math.min(p1[0], p2[0]);
-          const x1 = Math.max(p1[0], p2[0]);
-          const y0 = pageH - Math.max(p1[1], p2[1]);
-          const y1 = pageH - Math.min(p1[1], p2[1]);
+          const x0 = Math.min(p1[0], p2[0]) - offX;
+          const x1 = Math.max(p1[0], p2[0]) - offX;
+          const y0 = topY - Math.max(p1[1], p2[1]);
+          const y1 = topY - Math.min(p1[1], p2[1]);
           return [
             Number(x0.toFixed(2)),
             Number(y0.toFixed(2)),
@@ -1452,6 +1627,13 @@ export function PostProdWebPdfProcessor() {
               iframeDoc.removeEventListener('mouseup', onUp, true);
               if (curLeft === origLeft && curTop === origTop && curW === origW && curH === origH) return;
               const newRect = cssToFitz(curLeft, curTop, curW, curH);
+              // Show the new size at once: any redraw while saving uses the new rect, not the old one.
+              const cur = pageLinksCacheRef.current.get(cacheKey) || info!;
+              pageLinksCacheRef.current.set(cacheKey, {
+                ...cur,
+                links: cur.links.map((l) =>
+                  (link.xref != null ? l.xref === link.xref : l.link_index === link.link_index) ? { ...l, rect: newRect } : l),
+              });
               try {
                 const updated = await updatePageLink(projectId, {
                   action: 'update',
@@ -1462,9 +1644,13 @@ export function PostProdWebPdfProcessor() {
                 });
                 pageLinksCacheRef.current.set(cacheKey, { ...info!, links: updated.links });
                 linksDirtyRef.current = true;
-                toast.success('Link area updated');
+                if (Date.now() - lastLinkToastRef.current > 3000) {
+                  lastLinkToastRef.current = Date.now();
+                  toast.success('Link area updated');
+                }
                 renderPageOverlay(pageNum);
               } catch (err: any) {
+                pageLinksCacheRef.current.set(cacheKey, cur);
                 box.style.left = `${origLeft}px`;
                 box.style.top = `${origTop}px`;
                 box.style.width = `${origW}px`;
@@ -3133,6 +3319,14 @@ export function PostProdWebPdfProcessor() {
                     ✓ {selectedProject.status}
                   </span>
                 )}
+                {pdfInfo && (
+                  <span
+                    className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-muted/60 text-muted-foreground border border-border whitespace-nowrap"
+                    title="Current output PDF"
+                  >
+                    {pdfInfo.total_pages.toLocaleString()} pages · {formatFileSize(pdfInfo.size_bytes)}
+                  </span>
+                )}
               </div>
 
               {PDF_AVAILABLE_STATUSES.includes(selectedProject.status) && (
@@ -3833,13 +4027,14 @@ export function PostProdWebPdfProcessor() {
                   className="w-full flex items-center justify-between p-4 bg-muted/5 hover:bg-muted/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${['Trimmed', 'Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status)
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${stepDone(['Trimmed', 'Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'])
                       ? 'bg-emerald-500/20 text-emerald-600'
                       : activeStep === 2 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}>
-                      {['Trimmed', 'Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? <CheckCircle2 size={14} /> : '2'}
+                      {stepDone(['Trimmed', 'Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? <CheckCircle2 size={14} /> : '2'}
                     </div>
                     <h2 className="text-sm font-bold text-text m-0">Trim PDF</h2>
+                    {stepSkipped('Trimmed') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                   </div>
                   {activeStep === 2 ? <ChevronUp size={18} className="text-muted" /> : <ChevronDown size={18} className="text-muted" />}
                 </button>
@@ -3985,7 +4180,7 @@ export function PostProdWebPdfProcessor() {
                   className="w-full flex items-center justify-between p-4 bg-muted/5 hover:bg-muted/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${(fontsStatus && fontsStatus.all_embedded) || ['Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status)
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${(fontsStatus && fontsStatus.all_embedded) || stepDone(['Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'])
                       ? 'bg-emerald-500/20 text-emerald-600'
                       : fontsStatus && !fontsStatus.all_embedded
                         ? 'bg-amber-500/20 text-amber-600'
@@ -3993,11 +4188,12 @@ export function PostProdWebPdfProcessor() {
                       }`}>
                       {fontsStatus ? (
                         fontsStatus.all_embedded ? <CheckCircle2 size={14} /> : <XCircle size={14} />
-                      ) : ['Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? (
+                      ) : stepDone(['Fonts Checked', 'Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? (
                         <CheckCircle2 size={14} />
                       ) : '3'}
                     </div>
                     <h2 className="text-sm font-bold text-text m-0">Check Fonts</h2>
+                    {stepSkipped('Fonts Checked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                   </div>
                   {activeStep === 3 ? <ChevronUp size={18} className="text-muted" /> : <ChevronDown size={18} className="text-muted" />}
                 </button>
@@ -4068,7 +4264,7 @@ export function PostProdWebPdfProcessor() {
                   className="w-full flex items-center justify-between p-4 bg-muted/5 hover:bg-muted/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${(securityStatus && securityStatus.is_free_of_protection) || ['Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status)
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${(securityStatus && securityStatus.is_free_of_protection) || stepDone(['Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'])
                       ? 'bg-emerald-500/20 text-emerald-600'
                       : securityStatus && !securityStatus.is_free_of_protection
                         ? 'bg-amber-500/20 text-amber-600'
@@ -4076,11 +4272,12 @@ export function PostProdWebPdfProcessor() {
                       }`}>
                       {securityStatus ? (
                         securityStatus.is_free_of_protection ? <CheckCircle2 size={14} /> : <XCircle size={14} />
-                      ) : ['Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? (
+                      ) : stepDone(['Security Checked', 'Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? (
                         <CheckCircle2 size={14} />
                       ) : '4'}
                     </div>
                     <h2 className="text-sm font-bold text-text m-0">Check Security</h2>
+                    {stepSkipped('Security Checked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                   </div>
                   {activeStep === 4 ? <ChevronUp size={18} className="text-muted" /> : <ChevronDown size={18} className="text-muted" />}
                 </button>
@@ -4137,17 +4334,18 @@ export function PostProdWebPdfProcessor() {
                   className="w-full flex items-center justify-between p-4 bg-muted/5 hover:bg-muted/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${bookmarksStatus && bookmarksStatus.success || ['Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status)
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${(!stepTracking() && bookmarksStatus && bookmarksStatus.success) || stepDone(['Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'])
                       ? 'bg-emerald-500/20 text-emerald-600'
                       : activeStep === 5 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}>
-                      {bookmarksStatus ? (
+                      {bookmarksStatus && !stepTracking() ? (
                         bookmarksStatus.success ? <CheckCircle2 size={14} /> : <XCircle size={14} />
-                      ) : ['Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? (
+                      ) : stepDone(['Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? (
                         <CheckCircle2 size={14} />
                       ) : '5'}
                     </div>
                     <h2 className="text-sm font-bold text-text m-0">Generate Bookmarks</h2>
+                    {stepSkipped('Bookmarked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                   </div>
                   {activeStep === 5 ? <ChevronUp size={18} className="text-muted" /> : <ChevronDown size={18} className="text-muted" />}
                 </button>
@@ -4285,13 +4483,13 @@ export function PostProdWebPdfProcessor() {
                   className="w-full flex items-center justify-between p-4 bg-muted/5 hover:bg-muted/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${linksStatus && linksStatus.success || ['TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status)
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${linksStatus && linksStatus.success || stepDone(['TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'])
                       ? 'bg-emerald-500/20 text-emerald-600'
                       : activeStep === 6 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}>
                       {linksStatus ? (
                         <CheckCircle2 size={14} className="text-emerald-500" />
-                      ) : ['TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? (
+                      ) : stepDone(['TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? (
                         <CheckCircle2 size={14} className="text-emerald-500" />
                       ) : (
                         "6"
@@ -4300,6 +4498,7 @@ export function PostProdWebPdfProcessor() {
                     <h3 className={`font-bold m-0 text-left ${activeStep === 6 ? 'text-primary' : 'text-text'}`}>
                       Generate TOC Links
                     </h3>
+                    {stepSkipped('TOC Linked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                   </div>
                   {activeStep === 6 ? <ChevronUp size={20} className="text-muted" /> : <ChevronDown size={20} className="text-muted" />}
                 </button>
@@ -4571,10 +4770,11 @@ export function PostProdWebPdfProcessor() {
                   onClick={() => setActiveStep(activeStep === 7 ? 0 : 7)}
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${['URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
-                      {['URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? <CheckCircle2 size={14} /> : '7'}
+                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${stepDone(['URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
+                      {stepDone(['URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? <CheckCircle2 size={14} /> : '7'}
                     </div>
                     <span className="font-medium text-sm">URL Hyperlinking</span>
+                    {stepSkipped('URL Linked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                     {urlLinksAnalysis && (
                       <span className="text-xs bg-amber-500/10 text-amber-600 px-2 py-0.5 rounded-full">
                         {urlLinksAnalysis.total_urls} URLs · {urlLinksAnalysis.not_linked} unlinked
@@ -4768,7 +4968,7 @@ export function PostProdWebPdfProcessor() {
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            triggerTemporaryHighlight(item.page, item.display_text || item.original_text || item.url);
+                                            triggerTemporaryHighlight(item.page, item.annotation_dest || item.reconstructed_url || item.display_text || item.original_text || item.url);
                                           }}
                                           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary/10 text-primary hover:bg-primary/20 transition-colors shrink-0"
                                           title="Click to jump to page in preview"
@@ -4855,7 +5055,7 @@ export function PostProdWebPdfProcessor() {
                                         <div
                                           className="cursor-pointer space-y-1.5"
                                           onClick={() => {
-                                            triggerTemporaryHighlight(item.page, item.display_text || item.original_text || item.url);
+                                            triggerTemporaryHighlight(item.page, item.annotation_dest || item.reconstructed_url || item.display_text || item.original_text || item.url);
                                           }}
                                         >
                                           {/* URL Target Link */}
@@ -5040,10 +5240,11 @@ export function PostProdWebPdfProcessor() {
                   onClick={() => setActiveStep(activeStep === 8 ? 0 : 8)}
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${['Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
-                      {['Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? <CheckCircle2 size={14} /> : '8'}
+                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${stepDone(['Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
+                      {stepDone(['Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? <CheckCircle2 size={14} /> : '8'}
                     </div>
                     <span className="font-medium text-sm">Email Hyperlinking</span>
+                    {stepSkipped('Email Linked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                     {emailLinksAnalysis && (
                       <span className="text-xs bg-purple-500/10 text-purple-600 px-2 py-0.5 rounded-full">
                         {emailLinksAnalysis.total_emails} Emails · {emailLinksAnalysis.not_linked} unlinked
@@ -5198,10 +5399,11 @@ export function PostProdWebPdfProcessor() {
                   onClick={() => setActiveStep(activeStep === 9 ? 0 : 9)}
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${['Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
-                      {['Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? <CheckCircle2 size={14} /> : '9'}
+                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${stepDone(['Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
+                      {stepDone(['Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked']) ? <CheckCircle2 size={14} /> : '9'}
                     </div>
                     <span className="font-medium text-sm">References & Endnotes</span>
+                    {stepSkipped('Endnote Linked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                     {endnoteLinksAnalysis && (
                       <span className="text-xs bg-blue-500/10 text-blue-600 px-2 py-0.5 rounded-full">
                         {endnoteLinksAnalysis.total_notes} {endnoteLinksAnalysis.ref_type === 'author_year' ? 'Citations' : 'Notes'} · {endnoteLinksAnalysis.not_linked} unlinked
@@ -5370,10 +5572,11 @@ export function PostProdWebPdfProcessor() {
                   onClick={() => setActiveStep(activeStep === 10 ? 0 : 10)}
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${['Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
-                      {['Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? <CheckCircle2 size={14} /> : '10'}
+                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${stepDone(['Crossref Linked', 'Index Linked', 'Glossary Linked']) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
+                      {stepDone(['Crossref Linked', 'Index Linked', 'Glossary Linked']) ? <CheckCircle2 size={14} /> : '10'}
                     </div>
                     <span className="font-medium text-sm">Cross-Reference Links</span>
+                    {stepSkipped('Crossref Linked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                     {crossrefLinksAnalysis && (
                       <span className="text-xs bg-indigo-500/10 text-indigo-600 px-2 py-0.5 rounded-full">
                         {crossrefLinksAnalysis.total_references} Refs · {crossrefLinksAnalysis.not_linked} unlinked
@@ -5575,10 +5778,11 @@ export function PostProdWebPdfProcessor() {
                   onClick={() => setActiveStep(activeStep === 11 ? 0 : 11)}
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${['Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
-                      {['Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? <CheckCircle2 size={14} /> : '11'}
+                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${stepDone(['Index Linked', 'Glossary Linked']) ? 'bg-emerald-500/20 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
+                      {stepDone(['Index Linked', 'Glossary Linked']) ? <CheckCircle2 size={14} /> : '11'}
                     </div>
                     <span className="font-medium text-sm">Index Hyperlinking</span>
+                    {stepSkipped('Index Linked') && <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground" title="This step was not applied">Skipped</span>}
                     {indexLinksAnalysis && (
                       <span className="text-xs bg-amber-500/10 text-amber-600 px-2 py-0.5 rounded-full">
                         {indexLinksAnalysis.total_references} Refs · {indexLinksAnalysis.not_linked} unlinked
@@ -5867,18 +6071,70 @@ export function PostProdWebPdfProcessor() {
 
                 {linkExplorerOpen && (
                   <div className="p-4 pt-2 border-t border-border space-y-3 text-xs">
+                    {/* Duplicate (stacked) links cleanup */}
+                    <div className="p-3 rounded-lg border border-border bg-surface-2 flex items-center gap-2 flex-wrap">
+                      <div className="font-semibold text-foreground mr-auto" title="Two links on the same text">Duplicate links</div>
+                      {dupResult && (
+                        <span className={`px-2 py-0.5 rounded-full font-medium ${dupResult.count ? 'bg-amber-500/10 text-amber-600' : 'bg-emerald-500/10 text-emerald-600'}`}>
+                          {dupResult.count ? `${dupResult.count} ${dupResult.fixed ? 'removed' : 'found'}` : 'None'}
+                        </span>
+                      )}
+                      {(['analyze', 'fix'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          disabled={!!dupBusy || !selectedProject}
+                          onClick={async () => {
+                            if (!selectedProject) return;
+                            setDupBusy(mode);
+                            try {
+                              const r = await dedupeLinks(selectedProject.id, mode === 'analyze');
+                              setDupResult({ count: r.count, fixed: mode === 'fix' });
+                              if (mode === 'fix' && r.count) {
+                                setPdfRefreshKey((k) => k + 1);
+                                const all = await getAllPdfLinks(selectedProject.id);
+                                setAllPdfLinks(all.links || []);
+                                toast.success(`Removed ${r.count} duplicate links`);
+                              }
+                            } catch {
+                              toast.error('Duplicate link check failed');
+                            } finally {
+                              setDupBusy(null);
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-md font-medium disabled:opacity-50 cursor-pointer ${mode === 'fix' ? 'bg-primary text-primary-foreground' : 'border border-border hover:bg-muted/40'}`}
+                        >
+                          {dupBusy === mode ? '…' : mode === 'analyze' ? 'Analyze' : 'Fix'}
+                        </button>
+                      ))}
+                    </div>
                     {/* Scoped Section Linker */}
                     <div className="p-3 rounded-lg border border-border bg-surface-2 space-y-2.5">
-                      <div className="font-semibold text-foreground">Scoped Section Linker</div>
+                      <div className="flex items-center justify-between">
+                        <div className="font-semibold text-foreground">Scoped Section Linker</div>
+                        {scopedSection !== 'crossref' && (
+                          <button
+                            type="button"
+                            onClick={() => setScopedSettingsOpen((o) => !o)}
+                            title={scopedSection === 'toc' ? 'Heading names & bookmark levels' : 'Heading names'}
+                            className={`p-1 rounded transition-colors cursor-pointer ${scopedSettingsOpen ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'}`}
+                          >
+                            <Settings size={14} />
+                          </button>
+                        )}
+                      </div>
                       <div>
-                        <label className="block text-[11px] text-muted-foreground mb-1">Section</label>
+                        <div className="flex gap-2">
                         <select
                           value={scopedSection}
                           onChange={(e) => {
-                            setScopedSection(e.target.value as any);
+                            const sec = e.target.value as typeof scopedSection;
+                            setScopedSection(sec);
                             setScopedResult(null);
+                            setDetectedPick(0);
+                            applyDetected(detectedSections, sec, 0);
                           }}
-                          className="w-full px-2.5 py-1.5 rounded border border-border bg-background text-foreground text-xs"
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded border border-border bg-background text-foreground text-xs"
                         >
                           <option value="toc">TOC</option>
                           <option value="endnotes">Endnotes / References</option>
@@ -5886,56 +6142,104 @@ export function PostProdWebPdfProcessor() {
                           <option value="index">Index</option>
                           <option value="glossary">Glossary</option>
                         </select>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={detectingSections || !selectedProject}
+                          title="Find Contents / Notes / References / Index / Glossary headings and fill the page ranges"
+                          onClick={async () => {
+                            if (!selectedProject) return;
+                            setDetectingSections(true);
+                            try {
+                              const det = await getDetectedSections(selectedProject.id);
+                              setDetectedSections(det);
+                              const items = det.sections?.[scopedSection] || [];
+                              if (items.length) {
+                                applyDetected(det, scopedSection, 0);
+                                toast.success(`Detected ${items.length} ${scopedSection.toUpperCase()} range(s)`);
+                              } else {
+                                toast.error(`No ${scopedSection.toUpperCase()} heading found — enter ranges manually`);
+                              }
+                            } catch (err: any) {
+                              toast.error(err?.response?.data?.detail || 'Section detection failed');
+                            } finally {
+                              setDetectingSections(false);
+                            }
+                          }}
+                        >
+                          {detectingSections ? 'Detecting...' : 'Detect'}
+                        </Button>
+                        </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[11px] text-muted-foreground mb-1">Field Area (e.g. 5-6)</label>
+                      {detectedSections && (() => {
+                        const items = detectedSections.sections?.[scopedSection] || [];
+                        if (!items.length) {
+                          return (
+                            <div className="text-[11px] px-2.5 py-1.5 rounded border border-amber-300/60 bg-amber-50 text-amber-800">
+                              No heading found — enter pages below, or add the name in ⚙
+                            </div>
+                          );
+                        }
+                        return (
+                          <div>
+                            <select
+                              title={`${items.length} detected — pick one to fill the pages`}
+                              value={detectedPick}
+                              onChange={(e) => applyDetected(detectedSections, scopedSection, Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 rounded border border-border bg-background text-foreground text-xs"
+                            >
+                              {items.map((it, i) => (
+                                <option key={i} value={i}>
+                                  {it.label} ({it.field_range} → {it.target_range})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })()}
+                      <div className="flex items-center gap-1.5" title="Printed page numbers (e.g. vii, 1-169)">
+                        <div className="flex-1 min-w-0 flex items-center rounded border border-border bg-background focus-within:border-primary">
+                          <span className="pl-2 pr-1 text-[10px] font-semibold uppercase text-muted-foreground" title="Pages that hold the links">From</span>
                           <input
                             type="text"
                             value={customFromPage}
                             onChange={(e) => setCustomFromPage(e.target.value)}
-                            placeholder="e.g. 5-6"
-                            className="w-full px-2.5 py-1.5 rounded border border-border bg-background text-foreground text-xs"
+                            placeholder="5-6"
+                            className="w-full min-w-0 px-1.5 py-1.5 bg-transparent text-foreground text-xs focus:outline-none"
                           />
                         </div>
-                        <div>
-                          <label className="block text-[11px] text-muted-foreground mb-1">Target Range (e.g. 10-50)</label>
+                        <span className="text-muted-foreground">→</span>
+                        <div className="flex-1 min-w-0 flex items-center rounded border border-border bg-background focus-within:border-primary">
+                          <span className="pl-2 pr-1 text-[10px] font-semibold uppercase text-muted-foreground" title="Pages the links go to">To</span>
                           <input
                             type="text"
                             value={customToPage}
                             onChange={(e) => setCustomToPage(e.target.value)}
-                            placeholder="e.g. 10-50"
-                            className="w-full px-2.5 py-1.5 rounded border border-border bg-background text-foreground text-xs"
+                            placeholder="10-50"
+                            className="w-full min-w-0 px-1.5 py-1.5 bg-transparent text-foreground text-xs focus:outline-none"
                           />
                         </div>
                       </div>
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-3">
-                          <label className="flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="radio"
-                              name="custom_link_mode"
-                              checked={customLinkMode === 'one_way'}
-                              onChange={() => setCustomLinkMode('one_way')}
-                              className="accent-primary"
-                            />
-                            <span>One-Way</span>
-                          </label>
-                          <label className="flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="radio"
-                              name="custom_link_mode"
-                              checked={customLinkMode === 'two_way'}
-                              onChange={() => setCustomLinkMode('two_way')}
-                              className="accent-primary"
-                            />
-                            <span>Two-Way</span>
-                          </label>
+                      <div className="flex items-center gap-2">
+                        <div className="flex shrink-0 p-0.5 rounded-md bg-muted/40 border border-border">
+                          {([['one_way', '1-way', 'Links only from the field area'], ['two_way', '2-way', 'Also adds a back link from the target']] as const).map(([val, lbl, tip]) => (
+                            <button
+                              key={val}
+                              type="button"
+                              title={tip}
+                              onClick={() => setCustomLinkMode(val)}
+                              className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${customLinkMode === val ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex-1 grid grid-cols-2 gap-2">
                           <Button
                             size="sm"
                             variant="outline"
+                            className="w-full"
+                            title="Check what would be linked, without changing the PDF"
                             disabled={creatingCustomLink || !customFromPage.trim()}
                             onClick={async () => {
                               if (!selectedProject) return;
@@ -5960,6 +6264,8 @@ export function PostProdWebPdfProcessor() {
                           </Button>
                           <Button
                             size="sm"
+                            className="w-full"
+                            title="Create the links in the PDF"
                             disabled={creatingCustomLink || !customFromPage.trim()}
                             onClick={async () => {
                               if (!selectedProject) return;
@@ -5990,8 +6296,9 @@ export function PostProdWebPdfProcessor() {
                       </div>
                       {scopedResult && (
                         <div className="pt-2 border-t border-border/60 space-y-1.5 text-[11px]">
-                          <div className="font-medium text-foreground">
-                            {scopedResult.section.toUpperCase()} ({scopedResult.field_range} → {scopedResult.target_range}): {scopedResult.linked}/{scopedResult.total} Linked
+                          <div className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border font-medium ${scopedResult.total > 0 && scopedResult.linked === scopedResult.total ? 'border-emerald-300/60 bg-emerald-50 text-emerald-800' : 'border-amber-300/60 bg-amber-50 text-amber-800'}`}>
+                            <span>{scopedResult.section.toUpperCase()} · {scopedResult.field_range} → {scopedResult.target_range}</span>
+                            <span>{scopedResult.linked}/{scopedResult.total} linked</span>
                           </div>
                           {scopedResult.details.length > 0 && (
                             <div className="max-h-32 overflow-y-auto border border-border rounded bg-background">
@@ -6019,6 +6326,136 @@ export function PostProdWebPdfProcessor() {
                               </table>
                             </div>
                           )}
+                        </div>
+                      )}
+                      {scopedSection !== 'crossref' && scopedSettingsOpen && (
+                        <div className="rounded-md border border-border bg-background/60">
+                          <div className="px-2.5 pb-2.5 pt-1 space-y-2.5">
+                      {sectionHeadings && (() => {
+                        const keys: Array<'toc' | 'endnotes' | 'references' | 'index' | 'glossary'> =
+                          scopedSection === 'endnotes' ? ['endnotes', 'references'] : [scopedSection];
+                        const builtin = keys.flatMap((k) => sectionHeadings.builtin?.[k] || []);
+                        const custom = keys.flatMap((k) => (sectionHeadings.custom?.[k] || []).map((n) => ({ k, n })));
+                        return (
+                          <div className="space-y-1.5">
+                            <label className="block text-[11px] text-muted-foreground">
+                              Heading names Detect looks for
+                            </label>
+                            <div className="flex flex-wrap gap-1">
+                              {builtin.map((n) => (
+                                <span key={`b-${n}`} className="px-1.5 py-0.5 rounded-full text-[10px] border border-border text-muted-foreground bg-background">
+                                  {n}
+                                </span>
+                              ))}
+                              {custom.map(({ k, n }) => (
+                                <span key={`c-${k}-${n}`} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-600 text-white">
+                                  {n}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteHeading(k, n)}
+                                    className="text-indigo-200 hover:text-red-300 cursor-pointer"
+                                    title={`Remove "${n}"`}
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                            <div className="flex gap-1.5">
+                              <input
+                                type="text"
+                                value={headingInput}
+                                onChange={(e) => setHeadingInput(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddHeading(); } }}
+                                placeholder={scopedSection === 'endnotes' ? 'Add heading (e.g. Citations)' : 'Add heading name'}
+                                className="flex-1 px-2.5 py-1 text-xs rounded border border-border bg-background text-foreground"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddHeading}
+                                disabled={savingHeading || !headingInput.trim()}
+                                className="px-2.5 py-1 text-xs font-medium rounded bg-primary text-white hover:bg-primary/90 disabled:opacity-40 cursor-pointer"
+                              >
+                                {savingHeading ? '...' : '+ Add'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                      {scopedSection === 'toc' && structureWords && (() => {
+                        const ranks: Array<{ key: StructureRank; label: string; hint: string }> = [
+                          { key: 'group', label: 'Top group', hint: 'holds chapters (like Unit, Part)' },
+                          { key: 'chapter', label: 'Chapter', hint: 'like Chapter' },
+                          { key: 'sub', label: 'Inside chapter', hint: 'one level under chapter (like Lesson)' },
+                        ];
+                        return (
+                          <div className="space-y-1.5 pt-1 border-t border-border">
+                            <label className="block text-[11px] text-muted-foreground pt-1.5">
+                              Structure words — set bookmark levels
+                            </label>
+                            {ranks.map(({ key, label, hint }) => {
+                              const builtin = structureWords.builtin?.[key] || [];
+                              const custom = structureWords.custom?.[key] || [];
+                              return (
+                                <div key={key} className="flex flex-wrap items-center gap-1">
+                                  <span className="text-[10px] font-semibold text-foreground w-full" title={hint}>
+                                    {label} <span className="font-normal text-muted-foreground">— {hint}</span>
+                                  </span>
+                                  {builtin.map((w) => (
+                                    <span key={`b-${w}`} className="px-1.5 py-0.5 rounded-full text-[10px] border border-border text-muted-foreground bg-background">
+                                      {w}
+                                    </span>
+                                  ))}
+                                  {custom.map((w) => (
+                                    <span key={`c-${w}`} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-600 text-white">
+                                      {w}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteStructureWord(key, w)}
+                                        className="text-indigo-200 hover:text-red-300 cursor-pointer"
+                                        title={`Remove "${w}"`}
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  ))}
+                                  {!builtin.length && !custom.length && (
+                                    <span className="text-[10px] text-muted-foreground italic">none — uses indentation</span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                            <div className="flex gap-1.5">
+                              <select
+                                value={structureRank}
+                                onChange={(e) => setStructureRank(e.target.value as StructureRank)}
+                                className="px-1.5 py-1 text-xs rounded border border-border bg-background text-foreground"
+                              >
+                                {ranks.map((r) => (
+                                  <option key={r.key} value={r.key}>{r.label}</option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                value={structureInput}
+                                onChange={(e) => setStructureInput(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddStructureWord(); } }}
+                                placeholder="e.g. Block, Topic"
+                                className="flex-1 min-w-0 px-2.5 py-1 text-xs rounded border border-border bg-background text-foreground"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddStructureWord}
+                                disabled={savingStructure || !structureInput.trim()}
+                                className="px-2.5 py-1 text-xs font-medium rounded bg-primary text-white hover:bg-primary/90 disabled:opacity-40 cursor-pointer"
+                              >
+                                {savingStructure ? '...' : '+ Add'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                          </div>
                         </div>
                       )}
                     </div>
