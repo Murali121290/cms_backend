@@ -212,7 +212,7 @@ Project Details:
 Please log in to Inkflow to assign this project to a team member to begin the Production stage.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -233,7 +233,7 @@ S4Carlisle Inkflow Automated System
         <p>Please log in to Inkflow to assign this project to a team member so they can begin the Production stage.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -254,7 +254,7 @@ Project Details:
 Please log in to Inkflow to assign this project to a QC specialist.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -272,7 +272,7 @@ S4Carlisle Inkflow Automated System
         <p>Please log in to Inkflow to assign this project to a QC specialist.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -311,7 +311,7 @@ def send_bod_bulk_dispatch_summary_email(
         f"The following {title_phrase} been dispatched via {dispatch_mode}:\n"
         f"{path_line_text}\n"
         + "\n".join(lines)
-        + "\n\nBest regards,\nS4Carlisle Ninja Inkflow Automated System\n"
+        + "\n\nBest regards,\nS4Carlisle Automated System\n"
     )
 
     rows_html = "".join(
@@ -353,7 +353,7 @@ def send_bod_bulk_dispatch_summary_email(
                 {rows_html}
               </tbody>
             </table>
-            <p style="color: #64748b; font-size: 13px; margin-bottom: 0;">Best regards,<br/>S4Carlisle Ninja Inkflow Automated System</p>
+            <p style="color: #64748b; font-size: 13px; margin-bottom: 0;">Best regards,<br/>S4Carlisle Automated System</p>
           </div>
         </div>
       </body>
@@ -377,7 +377,7 @@ Project Details:
 No further action is required for this project in Inkflow.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -395,7 +395,7 @@ S4Carlisle Inkflow Automated System
         <p>No further action is required for this project in Inkflow.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -416,7 +416,7 @@ Project Details:
 This job has been automatically assigned to you for final package inspection and FTP dispatch.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -434,7 +434,7 @@ S4Carlisle Inkflow Automated System
         <p>This job has been automatically assigned to you for final package inspection and FTP dispatch.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -464,7 +464,7 @@ Project Details:
 Please prioritize production and QC to meet the customer's expected date.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -484,7 +484,7 @@ S4Carlisle Inkflow Automated System
         <p>Please review the job on the Inkflow BOD dashboard and coordinate with the team to meet the requested timeline.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -617,7 +617,7 @@ def _send_bod_receipt_table_email(
         </tr>
         """
 
-    text_body = "\n".join(text_rows) + "\n\nBest regards,\nS4Carlisle Inkflow Automated System"
+    text_body = "\n".join(text_rows) + "\n\nBest regards,\nS4Carlisle Automated System"
 
     html_body = f"""
     <!DOCTYPE html>
@@ -681,7 +681,7 @@ def _send_bod_receipt_table_email(
           </tr>
           <tr>
             <td class="footer-pad" bgcolor="#f8fafc" style="padding: 16px 28px; background-color: #f8fafc; border-top: 1px solid #e5e7eb; font-size: 12px; color: #64748b; text-align: right;">
-              Generated automatically by <strong>S4Carlisle Inkflow Automated System</strong>
+              Generated automatically by <strong>S4Carlisle Automated System</strong>
             </td>
           </tr>
         </table>
@@ -889,7 +889,7 @@ def send_bod_customer_queries_email(customer_email: str, project_name: str, quer
         "Please review the following queries for your Books on Demand project and reply to each one in Inkflow.\n\n"
         f"Project: {project_name}\n\n"
         + "\n\n".join(blocks)
-        + "\n\nBest regards,\nS4Carlisle Ninja Inkflow Automated System\n"
+        + "\n\nBest regards,\nS4Carlisle Automated System\n"
     )
 
     def _esc(value: str) -> str:
@@ -913,7 +913,7 @@ def send_bod_customer_queries_email(customer_email: str, project_name: str, quer
             <ol style="margin: 0; padding-left: 20px;">{items_html}</ol>
         </div>
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
