@@ -18,6 +18,11 @@ export interface WebPdfProject {
   assigned_at?: string | null;
   started_at?: string | null;
   completed_at?: string | null;
+  /** Steps really applied (their status names); null for projects from before per-step tracking. */
+  completed_steps?: string[] | null;
+  /** Output PDF page count and file size (null before merge). */
+  total_pages?: number | null;
+  size_bytes?: number | null;
 }
 
 export async function listProjects(): Promise<WebPdfProject[]> {
@@ -296,6 +301,26 @@ export async function scopedSectionLink(
   const { data } = await api.post<ScopedSectionLinkResult>(
     `/post-prod/web-pdf-processor/projects/${projectId}/scoped-section-link`,
     payload
+  );
+  return data;
+}
+
+export interface DetectedSectionItem {
+  label: string;
+  heading: string;
+  source: 'bookmark' | 'heading' | 'computed';
+  field_range: string;
+  target_range: string;
+}
+
+export interface DetectedSectionsResult {
+  total_pages: number;
+  sections: Record<'toc' | 'endnotes' | 'crossref' | 'index' | 'glossary', DetectedSectionItem[]>;
+}
+
+export async function getDetectedSections(projectId: number): Promise<DetectedSectionsResult> {
+  const { data } = await api.get<DetectedSectionsResult>(
+    `/post-prod/web-pdf-processor/projects/${projectId}/detected-sections`
   );
   return data;
 }
@@ -648,6 +673,78 @@ export async function generateReferenceCitationLinks(
   }
 }
 
+export async function getPdfInfo(projectId: number): Promise<{ total_pages: number; size_bytes: number; tagged?: boolean }> {
+  const { data } = await api.get(`/post-prod/web-pdf-processor/projects/${projectId}/pdf-info`);
+  return data;
+}
+
+export async function dedupeLinks(projectId: number, analyzeOnly: boolean): Promise<{ count: number; details: Array<{ page: number; label?: string; text?: string; removed?: string; kept?: string }> }> {
+  const { data } = await api.post(`/post-prod/web-pdf-processor/projects/${projectId}/dedupe-links`, null, { params: { analyze_only: analyzeOnly } });
+  return data;
+}
+
+export type SectionHeadingKey = 'toc' | 'endnotes' | 'references' | 'index' | 'glossary';
+export interface SectionHeadingsResult {
+  custom: Record<SectionHeadingKey, string[]>;
+  builtin: Record<SectionHeadingKey, string[]>;
+}
+
+export async function getSectionHeadings(): Promise<SectionHeadingsResult> {
+  const { data } = await api.get<SectionHeadingsResult>('/post-prod/web-pdf-processor/section-headings');
+  return data;
+}
+
+export async function addSectionHeading(section: SectionHeadingKey, name: string): Promise<Record<SectionHeadingKey, string[]>> {
+  try {
+    const { data } = await api.post('/post-prod/web-pdf-processor/section-headings', { section, name });
+    return data.custom;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to save heading name'));
+  }
+}
+
+export async function deleteSectionHeading(section: SectionHeadingKey, name: string): Promise<Record<SectionHeadingKey, string[]>> {
+  try {
+    const { data } = await api.delete(
+      `/post-prod/web-pdf-processor/section-headings/${section}/${encodeURIComponent(name)}`
+    );
+    return data.custom;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to remove heading name'));
+  }
+}
+
+export type StructureRank = 'group' | 'chapter' | 'sub';
+export interface StructureWordsResult {
+  custom: Record<StructureRank, string[]>;
+  builtin: Record<StructureRank, string[]>;
+}
+
+export async function getStructureWords(): Promise<StructureWordsResult> {
+  const { data } = await api.get<StructureWordsResult>('/post-prod/web-pdf-processor/structure-words');
+  return data;
+}
+
+export async function addStructureWord(rank: StructureRank, word: string): Promise<Record<StructureRank, string[]>> {
+  try {
+    const { data } = await api.post('/post-prod/web-pdf-processor/structure-words', { rank, word });
+    return data.custom;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to save structure word'));
+  }
+}
+
+export async function deleteStructureWord(rank: StructureRank, word: string): Promise<Record<StructureRank, string[]>> {
+  try {
+    const { data } = await api.delete(
+      `/post-prod/web-pdf-processor/structure-words/${rank}/${encodeURIComponent(word)}`
+    );
+    return data.custom;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to remove structure word'));
+  }
+}
+
 export async function getCustomCrossrefLabels(): Promise<string[]> {
   try {
     const { data } = await api.get('/post-prod/web-pdf-processor/crossref-labels');
@@ -874,6 +971,7 @@ export async function updatePageLink(
     rect?: [number, number, number, number];
     kind?: 'goto' | 'uri';
     target_page?: number | null;
+    target_label?: string | null;
     uri?: string | null;
   }
 ): Promise<{ success: boolean; message: string; links: PageLinkItem[] }> {

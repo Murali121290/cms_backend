@@ -22,6 +22,7 @@ import logging
 from typing import Any, Dict, List, Optional, Set, Tuple
 from collections import defaultdict
 import pymupdf
+from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 logger = logging.getLogger(__name__)
 
@@ -491,7 +492,7 @@ def find_reference_citations_in_pdf(pdf_path: str, analyze_only: bool = True) ->
                         "page": target_page_idx,
                         "to": pymupdf.Point(target_rect.x0, target_rect.y0)
                     }
-                    src_page.insert_link(link_annot)
+                    _insert_link_replacing(src_page, link_annot)
                 c["is_linked"] = True
                 linked_count += 1
 

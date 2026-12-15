@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import shutil
 import fitz
@@ -31,6 +32,7 @@ from .services import crossref_service
 from .services import index_service
 from .services import glossary_service
 from .services import validation_diff_service
+from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 
 def check_post_prod_access(user=Depends(get_current_user_from_cookie)):
@@ -291,6 +293,9 @@ def merge_project_files(
         )
         if trim_success:
             project_obj.status = "Trimmed"
+            web_pdf_projects_db.reset_steps_done(db, project_obj.id)  # fresh merge: start the steps again
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "Merged", carry_over_history=False)
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "Trimmed")
             web_pdf_projects_db.record_step_completion(
                 db, project_id=project_id, step_name="trim",
                 user_id=user.id if user else None,
@@ -299,6 +304,8 @@ def merge_project_files(
             )
         else:
             project_obj.status = "Merged"
+            web_pdf_projects_db.reset_steps_done(db, project_obj.id)  # fresh merge: start the steps again
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "Merged", carry_over_history=False)
 
         # Preserve baseline copy for final comparison validation (AFTER TRIM so margins & coordinates match)
         baseline_path = os.path.join(project_obj.folder_name, "output_baseline.pdf")
@@ -381,6 +388,7 @@ def trim_project_pdf(
     project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
     if project_obj:
         project_obj.status = "Trimmed"
+        web_pdf_projects_db.mark_step_done(db, project_obj.id, "Trimmed")
         update_validation_status(project_obj)
         db.commit()
         web_pdf_projects_db.record_step_completion(
@@ -393,9 +401,39 @@ def trim_project_pdf(
     return {"message": "PDF trimmed successfully", "output_path": output_pdf}
 
 
+def _ensure_link_tags(pdf_path: str) -> None:
+    import json as _json
+    stamp = pdf_path + ".tags.json"
+    try:
+        st = os.stat(pdf_path)
+        if os.path.exists(stamp):
+            with open(stamp) as fh:
+                if _json.load(fh).get("mtime") == st.st_mtime:
+                    return
+        from app.domains.post_prod.web_pdf_processor.services.tag_preserve import fix_tags
+        doc = fitz.open(pdf_path)
+        res = fix_tags(doc)
+        if res.get("tagged") and not res.get("skipped"):
+            if doc.can_save_incrementally():
+                doc.saveIncr()
+                doc.close()
+            else:
+                tmp = pdf_path.replace(".pdf", "_temp_tags.pdf")
+                doc.save(tmp, garbage=0, deflate=True)
+                doc.close()
+                os.replace(tmp, pdf_path)
+        else:
+            doc.close()
+        with open(stamp, "w") as fh:
+            _json.dump({"mtime": os.stat(pdf_path).st_mtime}, fh)
+    except Exception as e:
+        print(f"Warning: link tagging skipped: {e}")
+
+
 @router.get("/projects/{project_id}/final-pdf")
 def get_merged_pdf(
     project_id: int,
+    t: Optional[str] = None,
     db: Session = Depends(get_db),
     user=Depends(check_post_prod_access),
 ):
@@ -435,6 +473,11 @@ def get_merged_pdf(
 
     download_filename = f"{source_base}.WebPdf.pdf"
 
+    # Download (the preview adds ?t=...): make sure every link is tagged, so a
+    # tagged book stays fully tagged.  Skipped when nothing changed since last time.
+    if t is None:
+        _ensure_link_tags(pdf_path)
+
     return FileResponse(
         pdf_path,
         media_type="application/pdf",
@@ -458,6 +501,46 @@ class PageLabelUpdate(BaseModel):
     style: str = "D"  # 'D' | 'r' | 'R' | 'a' | 'A' | '' (None)
     prefix: str = ""
     start: int = 1
+
+
+@router.post("/projects/{project_id}/dedupe-links")
+def dedupe_links(
+    project_id: int,
+    analyze_only: bool = True,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Find (analyze) or remove (fix) links stacked twice on the same text."""
+    from app.domains.post_prod.web_pdf_processor.services.link_guard import dedupe_pdf
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    pdf_path = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(pdf_path):
+        raise HTTPException(status_code=404, detail="PDF not found. Please merge files first.")
+    return dedupe_pdf(pdf_path, analyze_only=analyze_only)
+
+
+@router.get("/projects/{project_id}/pdf-info")
+def get_pdf_info(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Total pages and file size of the project's current output PDF."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    pdf_path = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(pdf_path):
+        raise HTTPException(status_code=404, detail="PDF not found. Please merge files first.")
+    try:
+        with fitz.open(pdf_path) as doc:
+            total_pages = len(doc)
+            tagged = doc.xref_get_key(doc.pdf_catalog(), "StructTreeRoot")[0] == "xref"
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Could not read PDF: {e}")
+    return {"total_pages": total_pages, "size_bytes": os.path.getsize(pdf_path), "tagged": tagged}
 
 
 @router.get("/projects/{project_id}/page-dimensions")
@@ -589,55 +672,45 @@ def update_page_dimensions(
             if target_w_pt <= 0 or target_h_pt <= 0:
                 doc.close()
                 raise HTTPException(status_code=400, detail="Width and height must be positive")
-            toc = doc.get_toc(simple=False)
-            labels = doc.get_page_labels()
-            meta = doc.metadata
-            total_pages = len(doc)
-            target_set = set(pages_to_update)
-            out_doc = fitz.open()
-            scaled_links_per_page: list[tuple[int, list[dict]]] = []
-
-            for p_idx in range(total_pages):
-                if p_idx in target_set:
-                    orig_page = doc[p_idx]
-                    orig_rect = orig_page.rect
-                    orig_links = orig_page.get_links()
-                    s = min(target_w_pt / orig_rect.width, target_h_pt / orig_rect.height)
-                    dx = (target_w_pt - orig_rect.width * s) / 2.0
-                    dy = (target_h_pt - orig_rect.height * s) / 2.0
-                    dest_rect = fitz.Rect(dx, dy, dx + orig_rect.width * s, dy + orig_rect.height * s)
-
-                    new_p = out_doc.new_page(width=target_w_pt, height=target_h_pt)
-                    new_p.show_pdf_page(dest_rect, doc, p_idx, keep_proportion=True)
-                    transformed = []
-                    for l in orig_links:
-                        r = l.get("from")
-                        if not r:
-                            continue
-                        nl = {k: v for k, v in l.items() if k not in ("xref", "id")}
-                        nl["from"] = fitz.Rect(
-                            dx + (r.x0 - orig_rect.x0) * s,
-                            dy + (r.y0 - orig_rect.y0) * s,
-                            dx + (r.x1 - orig_rect.x0) * s,
-                            dy + (r.y1 - orig_rect.y0) * s,
-                        )
-                        transformed.append(nl)
-                    scaled_links_per_page.append((p_idx, transformed))
-                else:
-                    out_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
-
-            for p_idx, transformed in scaled_links_per_page:
-                for nl in transformed:
-                    out_doc[p_idx].insert_link(nl)
-
-            if toc:
-                out_doc.set_toc(toc)
-            if labels:
-                out_doc.set_page_labels(labels)
-            if meta:
-                out_doc.set_metadata(meta)
-            doc.close()
-            doc = out_doc
+            # Scale pages in place (no rebuild): wrap the page content in a
+            # transform and resize the boxes.  Rebuilding with show_pdf_page()
+            # moved content into an XObject and lost accessibility tags.
+            for p_idx in pages_to_update:
+                page = doc[p_idx]
+                rot = page.rotation % 360
+                tw, th = (target_h_pt, target_w_pt) if rot in (90, 270) else (target_w_pt, target_h_pt)
+                cb = page.cropbox  # unrotated, top-left origin
+                mb = page.mediabox
+                # visible box in PDF (bottom-left) coordinates
+                vx0, vy0 = cb.x0, mb.y1 - cb.y1 + mb.y0
+                vw, vh = cb.width, cb.height
+                if vw <= 0 or vh <= 0:
+                    continue
+                sc = min(tw / vw, th / vh)
+                tx = (tw - vw * sc) / 2.0 - vx0 * sc
+                ty = (th - vh * sc) / 2.0 - vy0 * sc
+                pre = doc.get_new_xref()
+                doc.update_object(pre, "<<>>")
+                doc.update_stream(pre, f"q {sc:.6f} 0 0 {sc:.6f} {tx:.4f} {ty:.4f} cm\n".encode())
+                post = doc.get_new_xref()
+                doc.update_object(post, "<<>>")
+                doc.update_stream(post, b"\nQ\n")
+                conts = page.get_contents()
+                doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in [pre, *conts, post]) + "]")
+                for box in ("MediaBox", "CropBox", "TrimBox", "BleedBox", "ArtBox"):
+                    if box in ("MediaBox", "CropBox") or doc.xref_get_key(page.xref, box)[0] != "null":
+                        doc.xref_set_key(page.xref, box, f"[0 0 {tw:.4f} {th:.4f}]")
+                # move annotations (links) with the content
+                t_a, v_a = doc.xref_get_key(page.xref, "Annots")
+                ann = [int(x) for x in re.findall(r"(\d+) 0 R", v_a)] if t_a == "array" else []
+                for ax in ann:
+                    t_r, v_r = doc.xref_get_key(ax, "Rect")
+                    if t_r != "array":
+                        continue
+                    r = [float(x) for x in v_r.strip("[]").split()]
+                    nr = [r[0] * sc + tx, r[1] * sc + ty, r[2] * sc + tx, r[3] * sc + ty]
+                    doc.xref_set_key(ax, "Rect", "[" + " ".join(f"{x:.3f}" for x in nr) + "]")
+                    doc.xref_set_key(ax, "QuadPoints", "null")
 
         temp_path = pdf_path.replace(".pdf", "_temp_dim.pdf")
         doc.save(temp_path, incremental=False, deflate=True)
@@ -929,7 +1002,7 @@ def update_page_link(
                 new_link["page"] = tp - 1
                 new_link.pop("uri", None)
             p.delete_link(target)
-            p.insert_link(new_link)
+            _insert_link_replacing(p, new_link)
         elif payload.action == "create":
             if not payload.rect or len(payload.rect) != 4:
                 doc.close()
@@ -951,7 +1024,7 @@ def update_page_link(
                     raise HTTPException(status_code=400, detail=f"Target page {tp} out of range")
                 new_link["kind"] = fitz.LINK_GOTO
                 new_link["page"] = tp - 1
-            p.insert_link(new_link)
+            _insert_link_replacing(p, new_link)
         else:
             doc.close()
             raise HTTPException(status_code=400, detail=f"Unsupported action: {payload.action}")
@@ -1084,6 +1157,7 @@ _MAX_PDF_UNDO = 10
 
 def _history_paths(folder_name: str):
     import json as _json
+    _wait_pending_snapshots()  # a snapshot still being written must not drop out of the undo list
     hist_dir = os.path.join(folder_name, ".pdf_history")
     os.makedirs(hist_dir, exist_ok=True)
     idx_file = os.path.join(hist_dir, "stack.json")
@@ -1106,6 +1180,29 @@ def _save_history_index(idx_file: str, data: dict):
         _json.dump(data, f)
 
 
+_pending_snapshots: list = []
+
+
+def _write_snapshot_bg(snap_path: str, pdf_bytes: bytes):
+    import threading
+
+    def _w():
+        tmp = snap_path + ".part"
+        with open(tmp, "wb") as fh:
+            fh.write(pdf_bytes)
+        os.replace(tmp, snap_path)
+
+    t = threading.Thread(target=_w, daemon=True)
+    t.start()
+    _pending_snapshots.append(t)
+
+
+def _wait_pending_snapshots():
+    """Undo/redo must not read a snapshot that is still being written."""
+    while _pending_snapshots:
+        _pending_snapshots.pop().join()
+
+
 def _push_undo_snapshot(folder_name: str):
     import time as _time
     pdf_path = os.path.join(folder_name, "output.pdf")
@@ -1113,7 +1210,11 @@ def _push_undo_snapshot(folder_name: str):
         return
     hist_dir, idx_file, data = _history_paths(folder_name)
     snap_path = os.path.join(hist_dir, f"snap_{int(_time.time() * 1000)}_{len(data['undo'])}.pdf")
-    shutil.copy2(pdf_path, snap_path)
+    # Read the PDF into memory now (fast); write the snapshot file in the background.
+    # Writing ~20 MB to the mounted data folder takes ~2 s and made every link edit slow.
+    with open(pdf_path, "rb") as fh:
+        pdf_bytes = fh.read()
+    _write_snapshot_bg(snap_path, pdf_bytes)
     data["undo"].append(snap_path)
     while len(data["undo"]) > _MAX_PDF_UNDO:
         old = data["undo"].pop(0)
@@ -1160,6 +1261,7 @@ def undo_pdf_edit(
     project = web_pdf_projects_db.get_project_by_id(db, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    _wait_pending_snapshots()
     folder = project["folder_name"]
     pdf_path = os.path.join(folder, "output.pdf")
     hist_dir, idx_file, data = _history_paths(folder)
@@ -1195,6 +1297,7 @@ def redo_pdf_edit(
     project = web_pdf_projects_db.get_project_by_id(db, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    _wait_pending_snapshots()
     folder = project["folder_name"]
     pdf_path = os.path.join(folder, "output.pdf")
     hist_dir, idx_file, data = _history_paths(folder)
@@ -1317,6 +1420,7 @@ def check_fonts_status(
         project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
         if project_obj:
             project_obj.status = "Fonts Checked"
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "Fonts Checked")
             update_validation_status(project_obj)
             db.commit()
             web_pdf_projects_db.record_step_completion(
@@ -1355,6 +1459,7 @@ def fix_fonts_endpoint(
         project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
         if project_obj:
             project_obj.status = "Fonts Checked"
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "Fonts Checked")
             update_validation_status(project_obj)
             db.commit()
             web_pdf_projects_db.record_step_completion(
@@ -1400,6 +1505,7 @@ def check_security_status(
         project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
         if project_obj:
             project_obj.status = "Security Checked"
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "Security Checked")
             update_validation_status(project_obj)
             db.commit()
             web_pdf_projects_db.record_step_completion(
@@ -1490,6 +1596,7 @@ def accept_existing_bookmarks(
         project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
         if project_obj:
             project_obj.status = "Bookmarked"
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "Bookmarked")
             update_validation_status(project_obj)
             db.commit()
             web_pdf_projects_db.record_step_completion(
@@ -1532,6 +1639,7 @@ def generate_bookmarks(
         project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
         if project_obj:
             project_obj.status = "Bookmarked"
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "Bookmarked")
             update_validation_status(project_obj)
             db.commit()
             web_pdf_projects_db.record_step_completion(
@@ -1734,6 +1842,28 @@ def scoped_project_section_link(
     )
 
 
+@router.get("/projects/{project_id}/detected-sections")
+def detected_project_sections(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Detect TOC / endnotes-references / index / glossary page ranges (1-based) for the Scoped Section Linker."""
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    output_pdf = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(output_pdf):
+        raise HTTPException(status_code=404, detail="Processed PDF not found")
+
+    from app.domains.post_prod.web_pdf_processor.services.section_headings import detect_sections
+    try:
+        return detect_sections(output_pdf)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Section detection failed: {e}")
+
+
 @router.post("/projects/{project_id}/convert-range-link-mode")
 def convert_project_range_link_mode(
     project_id: int,
@@ -1757,53 +1887,6 @@ def convert_project_range_link_mode(
     if not res.get("success"):
         raise HTTPException(status_code=400, detail="Invalid page range")
     return res
-
-
-@router.post("/projects/{project_id}/validate-stage-links")
-def validate_project_stage_links(
-    project_id: int,
-    payload: dict,
-    db: Session = Depends(get_db),
-    user=Depends(check_post_prod_access),
-):
-    """Validate actual link annotations in the saved PDF for a given stage."""
-    project = web_pdf_projects_db.get_project_by_id(db, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    output_pdf = os.path.join(project["folder_name"], "output.pdf")
-    if not os.path.exists(output_pdf):
-        raise HTTPException(status_code=404, detail="Processed PDF not found")
-
-    stage = str(payload.get("stage", "url"))
-    custom_labels = payload.get("custom_labels")
-    return toc_service.validate_stage_links(output_pdf, stage, custom_labels=custom_labels)
-
-
-@router.post("/projects/{project_id}/scoped-section-link")
-def scoped_project_section_link(
-    project_id: int,
-    payload: dict,
-    db: Session = Depends(get_db),
-    user=Depends(check_post_prod_access),
-):
-    """Analyze or fix links for a section scoped to field_range and target_range."""
-    project = web_pdf_projects_db.get_project_by_id(db, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    output_pdf = os.path.join(project["folder_name"], "output.pdf")
-    if not os.path.exists(output_pdf):
-        raise HTTPException(status_code=404, detail="Processed PDF not found")
-
-    return toc_service.scoped_section_link(
-        pdf_path=output_pdf,
-        section=str(payload.get("section", "toc")),
-        field_range=str(payload.get("field_range", "")),
-        target_range=str(payload.get("target_range", "")),
-        link_mode=str(payload.get("link_mode", "two_way")),
-        analyze_only=bool(payload.get("analyze_only", True)),
-    )
 
 
 @router.post("/projects/{project_id}/accept-existing-toc-links")
@@ -1834,6 +1917,7 @@ def accept_existing_toc_links(
         project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
         if project_obj:
             project_obj.status = "TOC Linked"
+            web_pdf_projects_db.mark_step_done(db, project_obj.id, "TOC Linked")
             update_validation_status(project_obj)
             db.commit()
             web_pdf_projects_db.record_step_completion(
@@ -1877,6 +1961,7 @@ def generate_links(
             project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
             if project_obj:
                 project_obj.status = "TOC Linked"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "TOC Linked")
                 update_validation_status(project_obj)
                 db.commit()
                 web_pdf_projects_db.record_step_completion(
@@ -1988,6 +2073,7 @@ def generate_url_links(
             project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
             if project_obj:
                 project_obj.status = "URL Linked"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "URL Linked")
                 update_validation_status(project_obj)
                 db.commit()
 
@@ -2047,6 +2133,7 @@ def generate_email_links(
             project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
             if project_obj:
                 project_obj.status = "Email Linked"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "Email Linked")
                 update_validation_status(project_obj)
                 db.commit()
 
@@ -2115,6 +2202,91 @@ def add_custom_crossref_label(
     return {"labels": updated}
 
 
+class CustomSectionHeadingRequest(BaseModel):
+    section: str
+    name: str
+
+
+@router.get("/section-headings")
+def list_section_headings(user=Depends(check_post_prod_access)):
+    """Built-in and user-added heading names per section (TOC, endnotes, references, index, glossary)."""
+    from app.domains.post_prod.web_pdf_processor.services.section_headings import (
+        load_custom_headings, builtin_heading_names,
+    )
+    return {"custom": load_custom_headings(), "builtin": builtin_heading_names()}
+
+
+@router.post("/section-headings")
+def add_section_heading(request: CustomSectionHeadingRequest, user=Depends(check_post_prod_access)):
+    """Save one or more comma-separated heading names for a section."""
+    from app.domains.post_prod.web_pdf_processor.services.section_headings import (
+        load_custom_headings, save_custom_headings, CUSTOM_SECTION_KEYS,
+    )
+    if request.section not in CUSTOM_SECTION_KEYS:
+        raise HTTPException(status_code=400, detail=f"Unknown section '{request.section}'")
+    names = [p.strip() for p in request.name.split(",") if p.strip()]
+    if not names:
+        raise HTTPException(status_code=400, detail="Heading name is empty")
+    data = load_custom_headings()
+    data[request.section] = data.get(request.section, []) + names
+    return {"custom": save_custom_headings(data)}
+
+
+@router.delete("/section-headings/{section}/{name}")
+def delete_section_heading(section: str, name: str, user=Depends(check_post_prod_access)):
+    """Remove a user-added heading name."""
+    from app.domains.post_prod.web_pdf_processor.services.section_headings import (
+        load_custom_headings, save_custom_headings,
+    )
+    data = load_custom_headings()
+    data[section] = [n for n in data.get(section, []) if n.lower() != name.strip().lower()]
+    return {"custom": save_custom_headings(data)}
+
+
+class StructureWordRequest(BaseModel):
+    rank: str  # group | chapter | sub
+    word: str
+
+
+@router.get("/structure-words")
+def list_structure_words(user=Depends(check_post_prod_access)):
+    """TOC label words per level rank: group (like Unit/Part), chapter, sub (like Lesson)."""
+    from app.domains.post_prod.web_pdf_processor.services.section_headings import (
+        load_structure_words, BUILTIN_STRUCTURE_WORDS,
+    )
+    return {"custom": load_structure_words(), "builtin": BUILTIN_STRUCTURE_WORDS}
+
+
+@router.post("/structure-words")
+def add_structure_word(request: StructureWordRequest, user=Depends(check_post_prod_access)):
+    """Save one or more comma-separated structure words for a rank."""
+    from app.domains.post_prod.web_pdf_processor.services.section_headings import (
+        load_structure_words, save_structure_words, STRUCTURE_RANKS,
+    )
+    if request.rank not in STRUCTURE_RANKS:
+        raise HTTPException(status_code=400, detail=f"Unknown rank '{request.rank}'")
+    words = [w.strip() for w in request.word.split(",") if w.strip()]
+    if not words:
+        raise HTTPException(status_code=400, detail="Word is empty")
+    data = load_structure_words()
+    lw = {w.lower() for w in words}
+    for k in STRUCTURE_RANKS:  # move a word if it was saved under another rank
+        data[k] = [w for w in data.get(k, []) if w.lower() not in lw]
+    data[request.rank] = data.get(request.rank, []) + words
+    return {"custom": save_structure_words(data)}
+
+
+@router.delete("/structure-words/{rank}/{word}")
+def delete_structure_word(rank: str, word: str, user=Depends(check_post_prod_access)):
+    """Remove a user-added structure word."""
+    from app.domains.post_prod.web_pdf_processor.services.section_headings import (
+        load_structure_words, save_structure_words,
+    )
+    data = load_structure_words()
+    data[rank] = [w for w in data.get(rank, []) if w.lower() != word.strip().lower()]
+    return {"custom": save_structure_words(data)}
+
+
 @router.delete("/crossref-labels/{label}")
 def delete_custom_crossref_label(
     label: str,
@@ -2177,6 +2349,7 @@ def generate_endnote_links(
             project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
             if project_obj:
                 project_obj.status = "Endnote Linked"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "Endnote Linked")
                 update_validation_status(project_obj)
                 db.commit()
 
@@ -2225,6 +2398,7 @@ def generate_reference_citation_links(
             project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
             if project_obj:
                 project_obj.status = "Endnote Linked"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "Endnote Linked")
                 update_validation_status(project_obj)
                 db.commit()
 
@@ -2279,6 +2453,7 @@ def generate_crossref_links(
             project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
             if project_obj:
                 project_obj.status = "Crossref Linked"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "Crossref Linked")
                 update_validation_status(project_obj)
                 db.commit()
 
@@ -2322,6 +2497,7 @@ def generate_index_links(
             project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
             if project_obj:
                 project_obj.status = "Index Linked"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "Index Linked")
                 update_validation_status(project_obj)
                 db.commit()
 
@@ -2365,6 +2541,7 @@ def generate_glossary_links(
             project_obj = db.query(WebPdfProject).filter(WebPdfProject.id == project_id).first()
             if project_obj:
                 project_obj.status = "Glossary Linked"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "Glossary Linked")
                 update_validation_status(project_obj)
                 db.commit()
 
@@ -2410,9 +2587,11 @@ def get_validation_diff(
             if report.get("status") == "passed":
                 project_obj.validation_status = "Passed"
                 project_obj.status = "Validated"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "Validated")
             elif report.get("status") == "warnings":
                 project_obj.validation_status = "Passed"
                 project_obj.status = "Validated"
+                web_pdf_projects_db.mark_step_done(db, project_obj.id, "Validated")
             else:
                 project_obj.validation_status = "Failed"
             db.commit()

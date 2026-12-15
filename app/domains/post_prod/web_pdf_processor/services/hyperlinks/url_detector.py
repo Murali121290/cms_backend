@@ -183,7 +183,8 @@ def is_valid_url_continuation(
                 if (tld_or_sub in COMMON_TLDS or '/' in after_dot) and is_path_like:
                     return True, clean_next
             elif not clean_accum.endswith(('.', ',', ';', '!', ')', ']')) and is_path_like:
-                if '/' in after_dot or re.match(r'^[a-zA-Z0-9_\-]{1,20}$', after_dot.rstrip(TRAILING_PUNCT)):
+                # also dotted ids like DOI '.../EMBC' + '.2017.8036748'
+                if '/' in after_dot or re.match(r'^[a-zA-Z0-9_\-]{1,20}(?:\.[a-zA-Z0-9_\-]{1,20}){0,4}$', after_dot.rstrip(TRAILING_PUNCT)):
                     return True, clean_next
 
         # 2b. Line 1 ended with domain dot (e.g. line 1: 'https://doi.', line 2: 'org/10.1353/book.87484')
