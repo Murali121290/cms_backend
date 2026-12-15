@@ -125,5 +125,10 @@
         "category": "Back Matter"
       }
     ]
+  },
+  "summary_keywords": {
+    "chapters": ["_chapter", "_ch", "_kapitel", "_unit"],
+    "parts": ["_part", "_teil"],
+    "sections": ["_section", "_abschnitt"]
   }
 }
