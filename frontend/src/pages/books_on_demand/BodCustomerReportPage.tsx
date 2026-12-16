@@ -715,9 +715,9 @@ export function BodCustomerReportPage() {
       chartDataMap.get(dueDate)!.due += 1
 
       let delayed = false
-      if (job.status !== 'Completed' && job.current_stage !== 'Archive') {
+      if (job.status !== 'Completed' && job.current_stage !== 'Archive' && job.status !== 'Suspended' && job.status !== 'Hold') {
         if (new Date(job.due_date) < new Date()) delayed = true
-      } else {
+      } else if (job.status === 'Completed' || job.current_stage === 'Archive') {
         const comp = getCompletedDate(job)
         if (comp && getDateKey(comp)! > getDateKey(job.due_date)!) delayed = true
       }
