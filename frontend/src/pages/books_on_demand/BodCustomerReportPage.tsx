@@ -828,7 +828,7 @@ export function BodCustomerReportPage() {
   const deliveryTimingData = [
     { name: 'Delivered (Ahead)', count: completedAhead, fill: '#10b981' },
     { name: 'Delivered (On-time)', count: completedOnTime, fill: '#3b82f6' },
-    { name: 'Delivered (Delay)', count: completedDelay, fill: '#f59e0b' },
+    { name: 'Delivered (Delay)', count: completedDelay, fill: '#ef4444' },
   ]
 
   const uniqueTypes = Array.from(
@@ -998,53 +998,38 @@ export function BodCustomerReportPage() {
 
   const downloadReport = () => {
     const headers = [
-      'Client',
-      'Source PDF',
+      'ISBN',
+      'eISBN',
+      'Revised',
       'Fastrack',
       'Fastrack Expected Date',
       'PDF Type',
       'PDF Language',
-      'PDF Page Count',
-      'Target EPUB',
-      'Job Created Date',
+      'PDF Page',
+      'Receipt Date',
       'Due Date',
-      'Production Status',
-      'Production Start Time',
-      'Production End Time',
-      'QC Status',
-      'QC Start Time',
-      'QC End Time',
+      'Delivered Date',
       'Status'
     ]
     const data = [headers]
     const dataToExport = tableJobs.length > 0 ? tableJobs : filteredReport
 
     dataToExport.forEach(job => {
-      const { finalStatus, prodStatus, qcStatus, prodData, qcData } = getJobStatuses(job)
-
-      const prodStart = prodData.start_time ? formatDateTime(prodData.start_time) : '-'
-      const prodEnd = prodData.end_time ? formatDateTime(prodData.end_time) : '-'
-
-      const qcStart = qcData.start_time ? formatDateTime(qcData.start_time) : '-'
-      const qcEnd = qcData.end_time ? formatDateTime(qcData.end_time) : '-'
+      const { finalStatus } = getJobStatuses(job)
+      const deliveredDateStr = getCompletedDate(job)
 
       data.push([
-        job.client_name || '',
-        job.pdf_filename || '',
+        job.isbn || job.project_name || '-',
+        job.eisbn || '-',
+        job.revision || (job.reopen_history?.length ? `R${job.reopen_history.length}` : '-'),
         job.is_fastrack ? 'Yes' : 'No',
         job.is_fastrack && job.fastrack_requested_date ? formatDateTime(job.fastrack_requested_date) : '-',
         job.pdf_type || '-',
         job.pdf_language || '-',
         job.pdf_page_count || '-',
-        job.epub_filename || '',
         formatDateTime(job.created_at),
         job.due_date ? formatDate(job.due_date) : '-',
-        prodStatus,
-        prodStart,
-        prodEnd,
-        qcStatus,
-        qcStart,
-        qcEnd,
+        deliveredDateStr ? formatDateTime(deliveredDateStr) : '-',
         finalStatus
       ])
     })
@@ -1746,7 +1731,7 @@ export function BodCustomerReportPage() {
                                 />
                                 <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
                                 <Tooltip
-                                  contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
                                   itemStyle={{ fontWeight: 600 }}
                                 />
                                 <Area type="monotone" dataKey="inflow" name="Incoming Books" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorInflow)" />
@@ -1801,7 +1786,7 @@ export function BodCustomerReportPage() {
                                 />
                                 <YAxis hide={deliveriesGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
                                 <Tooltip
-                                  contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
                                   itemStyle={{ fontWeight: 600 }}
                                 />
                                 <Area type="monotone" dataKey="completed" name="Delivered Books" stroke="#10b981" strokeWidth={3} fillOpacity={1} fill="url(#colorCompleted)" />
@@ -1820,7 +1805,7 @@ export function BodCustomerReportPage() {
                     <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
                       <div className="mb-2">
                         <h3 className="text-base font-bold font-serif text-text">Deadlines & Schedule Adherence</h3>
-                        <p className="text-xs text-muted mt-0.5">Scheduled due dates versus jobs pending delivery past due.</p>
+                        <p className="text-xs text-muted mt-0.5">Books due in each {inflowGranularity === 'daily' ? 'day' : inflowGranularity === 'weekly' ? 'week' : 'month'} vs. those that missed their deadline (late or overdue).</p>
                       </div>
                       <div className="flex w-full">
                         {inflowGranularity === 'daily' && (
@@ -1854,13 +1839,13 @@ export function BodCustomerReportPage() {
                                 />
                                 <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
                                 <Tooltip
-                                  cursor={{ fill: 'hsl(var(--accent))', opacity: 0.4 }}
-                                  contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                                  cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }}
+                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
                                   itemStyle={{ fontWeight: 600 }}
                                 />
                                 <Legend wrapperStyle={{ paddingTop: '15px', fontSize: '11px' }} iconType="circle" />
-                                <Bar dataKey="due" name="Total Due" fill="#f59e0b" radius={[6, 6, 6, 6]} barSize={24} />
-                                <Bar dataKey="delay" name="Past Due / Delayed" fill="#ef4444" radius={[6, 6, 6, 6]} barSize={24} />
+                                <Bar dataKey="due" name="Scheduled Due" fill="#6366f1" radius={[4, 4, 0, 0]} barSize={14} />
+                                <Bar dataKey="delay" name="Missed Deadline" fill="#ef4444" radius={[4, 4, 0, 0]} barSize={14} />
                               </BarChart>
                             </ResponsiveContainer>
                           </div>
@@ -1885,7 +1870,7 @@ export function BodCustomerReportPage() {
                             <XAxis type="number" stroke="currentColor" className="text-muted text-xs" allowDecimals={false} />
                             <YAxis type="category" dataKey="name" stroke="currentColor" className="text-muted text-[11px]" tickLine={false} axisLine={false} width={130} />
                             <Tooltip
-                              contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                              contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
                             />
                             <Bar dataKey="count" name="Jobs" radius={[0, 6, 6, 0]} barSize={22}>
                               {deliveryTimingData.map((entry, index) => (
@@ -1930,7 +1915,7 @@ export function BodCustomerReportPage() {
                               ))}
                             </Pie>
                             <Tooltip
-                              contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                              contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
                             />
                           </PieChart>
                         </ResponsiveContainer>
