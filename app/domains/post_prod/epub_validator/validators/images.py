@@ -273,6 +273,7 @@ def validate_image_dimensions(file_details, rule_config=None):
     min_dimension = cfg.get("min_dimension") or cfg.get("min_width_or_height")
     min_width = cfg.get("min_width")
     min_height = cfg.get("min_height")
+    ignore_below_dimension = cfg.get("ignore_below_dimension")
     exclude_files = [f.lower() for f in cfg.get("exclude_files", ["cover.jpg"])]
 
     # Skip excluded files
@@ -286,6 +287,16 @@ def validate_image_dimensions(file_details, rule_config=None):
     try:
         with Image.open(full_path) as img:
             w, h = img.size
+
+            # Ignore small icons/spacers below configured dimension (e.g. 50x50 px)
+            if ignore_below_dimension is not None and w < ignore_below_dimension and h < ignore_below_dimension:
+                issues.append({
+                    "type": "image_excluded_icon",
+                    "message": f"Image ({w}x{h} px) excluded in validation due to icons.",
+                    "category": "Info",
+                    "file_path": file_path,
+                })
+                return {"issues_count": len(issues), "issues": issues}
 
             # 1. Check max total pixels budget
             if max_pixels is not None and (w * h > max_pixels):
