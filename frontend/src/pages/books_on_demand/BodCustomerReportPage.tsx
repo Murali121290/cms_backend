@@ -706,14 +706,17 @@ export function BodCustomerReportPage() {
     const completedDate = (job.status === 'Completed' || job.current_stage === 'Archive') ? getDateKey(getCompletedDate(job)) : null
 
     if (createdDate) {
-      if (!chartDataMap.has(createdDate)) chartDataMap.set(createdDate, { date: createdDate, inflow: 0, due: 0, completed: 0, delay: 0 })
+      if (!chartDataMap.has(createdDate)) chartDataMap.set(createdDate, { date: createdDate, inflow: 0, due: 0, completed: 0, delay: 0, hold: 0 })
       chartDataMap.get(createdDate)!.inflow += 1
     }
 
     if (dueDate) {
-      if (!chartDataMap.has(dueDate)) chartDataMap.set(dueDate, { date: dueDate, inflow: 0, due: 0, completed: 0, delay: 0 })
+      if (!chartDataMap.has(dueDate)) chartDataMap.set(dueDate, { date: dueDate, inflow: 0, due: 0, completed: 0, delay: 0, hold: 0 })
       if (job.status !== 'Suspended') {
         chartDataMap.get(dueDate)!.due += 1
+      }
+      if (job.status === 'Hold') {
+        chartDataMap.get(dueDate)!.hold += 1
       }
 
       let delayed = false
@@ -729,7 +732,7 @@ export function BodCustomerReportPage() {
     }
 
     if (completedDate) {
-      if (!chartDataMap.has(completedDate)) chartDataMap.set(completedDate, { date: completedDate, inflow: 0, due: 0, completed: 0, delay: 0 })
+      if (!chartDataMap.has(completedDate)) chartDataMap.set(completedDate, { date: completedDate, inflow: 0, due: 0, completed: 0, delay: 0, hold: 0 })
       chartDataMap.get(completedDate)!.completed += 1
     }
   })
@@ -757,10 +760,10 @@ export function BodCustomerReportPage() {
         }
       }
       const maxDay = isCurrentMonth ? Math.min(daysInMonth, Math.max(today.getDate(), maxDataDay)) : daysInMonth
-      const days: { date: string, inflow: number, due: number, completed: number, delay: number }[] = []
+      const days: { date: string, inflow: number, due: number, completed: number, delay: number, hold: number }[] = []
       for (let day = 1; day <= maxDay; day++) {
         const key = `${yStr}-${mStr}-${String(day).padStart(2, '0')}`
-        days.push(byDate.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+        days.push(byDate.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0, hold: 0 })
       }
       return days
     }
@@ -791,21 +794,22 @@ export function BodCustomerReportPage() {
       }
       return Array.from(weeks.values())
     }
-    const grouped = new Map<string, { date: string, inflow: number, due: number, completed: number, delay: number }>()
+    const grouped = new Map<string, { date: string, inflow: number, due: number, completed: number, delay: number, hold: number }>()
     for (const row of chartData) {
       const key = row.date.slice(0, 7)
-      if (!grouped.has(key)) grouped.set(key, { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+      if (!grouped.has(key)) grouped.set(key, { date: key, inflow: 0, due: 0, completed: 0, delay: 0, hold: 0 })
       const acc = grouped.get(key)!
       acc.inflow += row.inflow
       acc.due += row.due
       acc.completed += row.completed
       acc.delay += row.delay
+      acc.hold += row.hold
     }
-    const months: { date: string, inflow: number, due: number, completed: number, delay: number }[] = []
+    const months: { date: string, inflow: number, due: number, completed: number, delay: number, hold: number }[] = []
     for (let i = 5; i >= 0; i--) {
       const d = new Date(year, monthIdx - i, 1)
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-      months.push(grouped.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+      months.push(grouped.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0, hold: 0 })
     }
     return months
   }
@@ -1938,10 +1942,27 @@ export function BodCustomerReportPage() {
                                 />
                                 <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
                                 <Tooltip
-                                  labelFormatter={(v) => inflowGranularity === 'daily' ? formatDate(String(v)) : formatChartDateLabel(String(v), inflowGranularity)}
                                   cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }}
-                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
-                                  itemStyle={{ fontWeight: 600 }}
+                                  content={({ active, payload, label }) => {
+                                    if (!active || !payload?.length) return null
+                                    const row = payload[0]?.payload
+                                    const formattedLabel = inflowGranularity === 'daily' ? formatDate(String(label)) : formatChartDateLabel(String(label), inflowGranularity)
+                                    return (
+                                      <div className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 shadow-lg space-y-1">
+                                        <div className="font-semibold text-slate-700">{formattedLabel}</div>
+                                        {payload.map((entry: any) => (
+                                          <div key={entry.dataKey} className="font-semibold" style={{ color: entry.color }}>
+                                            {entry.name} : {entry.value}
+                                          </div>
+                                        ))}
+                                        {row?.hold > 0 && (
+                                          <div className="font-semibold" style={{ color: '#0284c7' }}>
+                                            Hold : {row.hold}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )
+                                  }}
                                 />
                                 <Legend wrapperStyle={{ paddingTop: '15px', fontSize: '11px' }} iconType="circle" />
                                 <Bar dataKey="due" name="Scheduled Due" fill="#6366f1" radius={[4, 4, 0, 0]} barSize={14} />
@@ -2699,7 +2720,7 @@ export function BodCustomerReportPage() {
                     <div key={ticket.id} className="border border-sky-200 rounded-lg p-4 space-y-3 bg-background">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-sky-900 uppercase tracking-wider">
-                          Query {idx + 1} of {total}
+                          {total === 1 ? 'Query' : `Query ${idx + 1} of ${total}`}
                         </span>
                         <span className="text-[10px] text-muted">
                           {ticket.created_at ? formatDateTime(ticket.created_at) : ''}
@@ -2707,11 +2728,10 @@ export function BodCustomerReportPage() {
                       </div>
 
                       <div className="text-xs text-text whitespace-pre-wrap bg-card p-3 rounded border border-border/60 leading-relaxed">
-                        <div>{ticket.query_reason || 'Waiting for customer clarification.'}</div>
-                        {ticket.customer_question && (
-                          <div className="mt-2 pt-2 border-t border-sky-200">
-                            <strong className="text-sky-800">Query:</strong> {ticket.customer_question}
-                          </div>
+                        {ticket.customer_question ? (
+                          <div>{ticket.customer_question}</div>
+                        ) : (
+                          <div>{ticket.query_reason || 'Waiting for customer clarification.'}</div>
                         )}
                       </div>
 
@@ -2734,7 +2754,7 @@ export function BodCustomerReportPage() {
 
                       <div className="flex flex-col gap-1.5">
                         <label className="text-xs font-bold text-text">
-                          Your response for Query {idx + 1} <span className="text-rose-500">*</span>
+                          {total === 1 ? 'Your response for Query' : `Your response for Query ${idx + 1}`} <span className="text-rose-500">*</span>
                         </label>
                         <textarea
                           rows={3}
@@ -2800,7 +2820,7 @@ export function BodCustomerReportPage() {
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                         >
                           {isSubmitting ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle size={13} />}
-                          Submit response for Query {idx + 1}
+                          {total === 1 ? 'Submit response for Query' : `Submit response for Query ${idx + 1}`}
                         </button>
                       </div>
                     </div>
