@@ -550,7 +550,7 @@ export function BodCustomerReportPage() {
 
     if (isJobCompleted(job)) {
       completionTiming = getCompletionTiming(getCompletedDate(job), job.due_date)
-      finalStatus = completionTiming ? `Completed (${completionTiming})` : 'Completed'
+      finalStatus = completionTiming ? `Delivered (${completionTiming})` : 'Delivered'
     } else if (job.status === 'Hold') {
       finalStatus = 'Hold'
     } else if (job.status === 'Suspended') {
@@ -626,13 +626,13 @@ export function BodCustomerReportPage() {
       return completed
     }
     if (cardFilter === 'completed_ahead') {
-      return completed && (finalStatus === 'Ahead' || finalStatus === 'Completed (Ahead)')
+      return completed && (finalStatus === 'Ahead' || finalStatus === 'Delivered (Ahead)')
     }
     if (cardFilter === 'completed_ontime') {
-      return completed && (finalStatus === 'On-time' || finalStatus === 'Completed (On-time)')
+      return completed && (finalStatus === 'On-time' || finalStatus === 'Delivered (On-time)')
     }
     if (cardFilter === 'completed_delay') {
-      return completed && (finalStatus === 'Delay' || finalStatus === 'Completed (Delay)')
+      return completed && (finalStatus === 'Delay' || finalStatus === 'Delivered (Delay)')
     }
     return true
   })
@@ -816,9 +816,9 @@ export function BodCustomerReportPage() {
 
   // Delivery Timeliness (Ahead, On-time, Delay)
   const deliveryTimingData = [
-    { name: 'Completed (Ahead)', count: completedAhead, fill: '#10b981' },
-    { name: 'Completed (On-time)', count: completedOnTime, fill: '#3b82f6' },
-    { name: 'Completed (Delay)', count: completedDelay, fill: '#f59e0b' },
+    { name: 'Delivered (Ahead)', count: completedAhead, fill: '#10b981' },
+    { name: 'Delivered (On-time)', count: completedOnTime, fill: '#3b82f6' },
+    { name: 'Delivered (Delay)', count: completedDelay, fill: '#f59e0b' },
   ]
 
   const uniqueTypes = Array.from(
@@ -917,11 +917,11 @@ export function BodCustomerReportPage() {
       if (colFilters.finalStatus === 'Completed') {
         if (!finalStatus.startsWith('Completed')) return false
       } else if (colFilters.finalStatus === 'Ahead') {
-        if (finalStatus !== 'Completed (Ahead)') return false
+        if (finalStatus !== 'Delivered (Ahead)') return false
       } else if (colFilters.finalStatus === 'On-time') {
-        if (finalStatus !== 'Completed (On-time)') return false
+        if (finalStatus !== 'Delivered (On-time)') return false
       } else if (colFilters.finalStatus === 'Delay') {
-        if (finalStatus !== 'Completed (Delay)') return false
+        if (finalStatus !== 'Delivered (Delay)') return false
       } else if (finalStatus !== colFilters.finalStatus) {
         return false
       }
@@ -2215,7 +2215,7 @@ export function BodCustomerReportPage() {
                           { value: 'Ahead', label: 'Delivered (Ahead)' },
                           { value: 'On-time', label: 'Delivered (On-time)' },
                           { value: 'Delay', label: 'Delivered (Delay)' },
-                          { value: 'In-progress', label: 'In-progress' },
+                          { value: 'In-progress', label: 'WIP' },
                           { value: 'Hold', label: 'Hold' },
                           { value: 'Suspended', label: 'Suspended' },
                           { value: 'Revise', label: 'Revise' },
@@ -2247,9 +2247,9 @@ export function BodCustomerReportPage() {
                       const { finalStatus } = getJobStatuses(job)
 
                       const getStatusColor = (s: string) => {
-                        if (s === 'Completed (Ahead)' || s === 'Ahead') return 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30 font-bold'
-                        if (s === 'Completed (On-time)' || s === 'On-time') return 'bg-blue-500/10 text-blue-600 border-blue-500/30 font-bold'
-                        if (s === 'Completed (Delay)' || s === 'Delay') return 'bg-rose-500/10 text-rose-600 border-rose-500/30 font-bold'
+                        if (s === 'Delivered (Ahead)' || s === 'Ahead') return 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30 font-bold'
+                        if (s === 'Delivered (On-time)' || s === 'On-time') return 'bg-blue-500/10 text-blue-600 border-blue-500/30 font-bold'
+                        if (s === 'Delivered (Delay)' || s === 'Delay') return 'bg-rose-500/10 text-rose-600 border-rose-500/30 font-bold'
                         if (s === 'Completed') return 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-bold'
                         if (s === 'In-progress') return 'bg-amber-500/10 text-amber-600 border-amber-500/20'
                         if (s === 'Hold') return 'bg-[#E0F2FE] text-sky-900 border-sky-300 font-bold'
@@ -2365,9 +2365,9 @@ export function BodCustomerReportPage() {
                           <td className="px-2 py-3 whitespace-nowrap">
                             <div className="flex items-center gap-2">
                               <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border shadow-sm ${getStatusColor(finalStatus)}`}>
-                                {(finalStatus === 'Completed (Ahead)' || finalStatus === 'Ahead') && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
-                                {(finalStatus === 'Completed (On-time)' || finalStatus === 'On-time') && <CheckCircle2 size={10} className="mr-1 text-blue-500" />}
-                                {(finalStatus === 'Completed (Delay)' || finalStatus === 'Delay') && <AlertCircle size={10} className="mr-1 text-rose-500" />}
+                                {(finalStatus === 'Delivered (Ahead)' || finalStatus === 'Ahead') && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
+                                {(finalStatus === 'Delivered (On-time)' || finalStatus === 'On-time') && <CheckCircle2 size={10} className="mr-1 text-blue-500" />}
+                                {(finalStatus === 'Delivered (Delay)' || finalStatus === 'Delay') && <AlertCircle size={10} className="mr-1 text-rose-500" />}
                                 {finalStatus === 'Completed' && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
                                 {finalStatus === 'In-progress' && <RefreshCw size={10} className="mr-1 animate-spin-slow" />}
                                 {finalStatus === 'Revise' && <RotateCcw size={10} className="mr-1 text-[#EA580C]" />}
