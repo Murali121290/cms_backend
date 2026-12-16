@@ -1764,7 +1764,7 @@ export function BodCustomerReportPage() {
                     <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
                       <div className="mb-4">
                         <h3 className="text-base font-bold font-serif text-text">Production Inflow</h3>
-                        <p className="text-xs text-muted mt-0.5">Incoming customer jobs over time.</p>
+                        <p className="text-xs text-muted mt-0.5">Incoming books over time.</p>
                       </div>
                       <div className="flex w-full">
                         {inflowGranularity === 'daily' && (
@@ -1794,6 +1794,7 @@ export function BodCustomerReportPage() {
                                 <XAxis
                                   dataKey="date"
                                   interval={0}
+                                  padding={{ left: 14, right: 14 }}
                                   tick={{ fontSize: 10 }}
                                   tickFormatter={(v) => formatChartDateLabel(String(v), inflowGranularity)}
                                   stroke="currentColor"
@@ -1804,6 +1805,7 @@ export function BodCustomerReportPage() {
                                 />
                                 <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
                                 <Tooltip
+                                  labelFormatter={(v) => inflowGranularity === 'daily' ? formatDate(String(v)) : formatChartDateLabel(String(v), inflowGranularity)}
                                   contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
                                   itemStyle={{ fontWeight: 600 }}
                                 />
@@ -1849,6 +1851,7 @@ export function BodCustomerReportPage() {
                                 <XAxis
                                   dataKey="date"
                                   interval={0}
+                                  padding={{ left: 14, right: 14 }}
                                   tick={{ fontSize: 10 }}
                                   tickFormatter={(v) => formatChartDateLabel(String(v), deliveriesGranularity)}
                                   stroke="currentColor"
@@ -1859,6 +1862,7 @@ export function BodCustomerReportPage() {
                                 />
                                 <YAxis hide={deliveriesGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
                                 <Tooltip
+                                  labelFormatter={(v) => deliveriesGranularity === 'daily' ? formatDate(String(v)) : formatChartDateLabel(String(v), deliveriesGranularity)}
                                   contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
                                   itemStyle={{ fontWeight: 600 }}
                                 />
