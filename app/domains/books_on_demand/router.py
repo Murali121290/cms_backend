@@ -1453,6 +1453,8 @@ def edit_open_hold_support_query(
         rec["notes"] = val
         if "query_reason" in rec:
             rec["query_reason"] = val
+        if "customer_question" in rec:
+            rec["customer_question"] = val
     if query_reason is not None:
         rec["query_reason"] = query_reason.strip()
 
