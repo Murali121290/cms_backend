@@ -712,7 +712,9 @@ export function BodCustomerReportPage() {
 
     if (dueDate) {
       if (!chartDataMap.has(dueDate)) chartDataMap.set(dueDate, { date: dueDate, inflow: 0, due: 0, completed: 0, delay: 0 })
-      chartDataMap.get(dueDate)!.due += 1
+      if (job.status !== 'Suspended') {
+        chartDataMap.get(dueDate)!.due += 1
+      }
 
       let delayed = false
       if (job.status !== 'Completed' && job.current_stage !== 'Archive' && job.status !== 'Suspended' && job.status !== 'Hold') {
@@ -746,7 +748,15 @@ export function BodCustomerReportPage() {
     if (granularity === 'daily') {
       const today = new Date()
       const isCurrentMonth = year === today.getFullYear() && monthIdx === today.getMonth()
-      const maxDay = isCurrentMonth ? today.getDate() : daysInMonth
+      const ymPrefix = `${yStr}-${mStr}-`
+      let maxDataDay = 0
+      for (const r of chartData) {
+        if (r.date.startsWith(ymPrefix) && (r.due > 0 || r.inflow > 0 || r.completed > 0 || r.delay > 0)) {
+          const dNum = Number(r.date.slice(8, 10))
+          if (dNum > maxDataDay) maxDataDay = dNum
+        }
+      }
+      const maxDay = isCurrentMonth ? Math.min(daysInMonth, Math.max(today.getDate(), maxDataDay)) : daysInMonth
       const days: { date: string, inflow: number, due: number, completed: number, delay: number }[] = []
       for (let day = 1; day <= maxDay; day++) {
         const key = `${yStr}-${mStr}-${String(day).padStart(2, '0')}`
@@ -1777,7 +1787,10 @@ export function BodCustomerReportPage() {
                             </ResponsiveContainer>
                           </div>
                         )}
-                        <div className="flex-1 min-w-0 overflow-x-auto">
+                        <div
+                          className="flex-1 min-w-0 overflow-x-auto"
+                          ref={(el) => { if (el && inflowGranularity === 'daily') el.scrollLeft = el.scrollWidth }}
+                        >
                           <div
                             className="h-[205px]"
                             style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
@@ -1834,7 +1847,10 @@ export function BodCustomerReportPage() {
                             </ResponsiveContainer>
                           </div>
                         )}
-                        <div className="flex-1 min-w-0 overflow-x-auto">
+                        <div
+                          className="flex-1 min-w-0 overflow-x-auto"
+                          ref={(el) => { if (el && inflowGranularity === 'daily') el.scrollLeft = el.scrollWidth }}
+                        >
                           <div
                             className="h-[205px]"
                             style={{ minWidth: deliveriesGranularity === 'daily' ? `${Math.max(deliveriesChartData.length * 46, 520)}px` : '100%' }}
@@ -1895,7 +1911,10 @@ export function BodCustomerReportPage() {
                             </ResponsiveContainer>
                           </div>
                         )}
-                        <div className="flex-1 min-w-0 overflow-x-auto">
+                        <div
+                          className="flex-1 min-w-0 overflow-x-auto"
+                          ref={(el) => { if (el && inflowGranularity === 'daily') el.scrollLeft = el.scrollWidth }}
+                        >
                           <div
                             className="h-[205px]"
                             style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
