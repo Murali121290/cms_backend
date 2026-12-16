@@ -55,6 +55,7 @@
 export const CATEGORY_UNLOCK_ORDER = [
   'abbreviations',
   'medical_terms',
+  'genus_species',
   'hyphenation',
   'grammar',
   'spelling',

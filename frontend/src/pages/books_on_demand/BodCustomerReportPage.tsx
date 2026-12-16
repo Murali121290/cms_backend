@@ -48,13 +48,25 @@ export function BodCustomerReportPage() {
   const [search, setSearch] = useState('')
   type QuickFilter = 'all' | 'total_all' | 'total_intake' | 'total_backlog' | 'yts' | 'yts_fresh' | 'yts_other' | 'in_progress' | 'in_progress_wip' | 'hold' | 'reopen' | 'suspended' | 'completed' | 'completed_ahead' | 'completed_ontime' | 'completed_delay' | 'overdue'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
+  useEffect(() => {
+    if (cardFilter !== 'all') setActiveTab('table')
+  }, [cardFilter])
 
   // Date Filter states (identical to internal page)
   const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'month' | 'custom'>('month')
+  const currentMonthStr = (() => {
+    const t = new Date()
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`
+  })()
+  const [inflowGranularity, setInflowGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
+  const [deliveriesGranularity, setDeliveriesGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
+  const [inflowMonth, setInflowMonth] = useState<string>(currentMonthStr)
+  const [deliveriesMonth, setDeliveriesMonth] = useState<string>(currentMonthStr)
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
   const [yearInput, setYearInput] = useState<string>(() => String(new Date().getFullYear()))
   const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth())
   const [monthMenuOpen, setMonthMenuOpen] = useState(false)
+  const [analyticsMonthMenuOpen, setAnalyticsMonthMenuOpen] = useState(false)
   const monthMenuRef = useRef<HTMLDivElement>(null)
   const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   const updateYear = (y: number) => {
@@ -212,7 +224,7 @@ export function BodCustomerReportPage() {
         stage_history: data.job?.stage_history || j.stage_history
       } : j))
 
-      toast.success(data.message || `Job reopened for revision ${data.revision || 'R1'}! Moved to QC.`)
+      toast.success(data.message || `Job reopened for revision ${data.revision || 'R1'}!`)
       setReopenModalJob(null)
     } catch (err: any) {
       console.error(err)
@@ -265,14 +277,14 @@ export function BodCustomerReportPage() {
       const remaining = openHoldTickets(updatedJob).length
       if (remaining > 0) {
         setHoldAnswerJob(updatedJob)
-        toast.success(`Answer saved. ${remaining} query(ies) still open.`)
+        toast.success(`Response submitted. ${remaining} ${remaining === 1 ? 'query remains' : 'queries remain'} open.`)
       } else {
         setHoldAnswerJob(null)
-        toast.success("All queries answered. Work has been resumed.")
+        toast.success("Response submitted. Production has resumed.")
       }
     } catch (err: any) {
       console.error(err)
-      toast.error(err.response?.data?.detail || "Failed to submit answer")
+      toast.error(err.response?.data?.detail || "Failed to submit response")
     } finally {
       setSubmittingTicketId(null)
     }
@@ -430,7 +442,7 @@ export function BodCustomerReportPage() {
     const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
     const startOfAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0)
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 0, 0, 0, 0)
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
 
     if (preset === 'today') return d >= startOfToday && d < startOfTomorrow
     if (preset === 'yesterday') return d >= startOfYesterday && d < startOfToday
@@ -458,7 +470,7 @@ export function BodCustomerReportPage() {
     const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
     const startOfAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0)
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 0, 0, 0, 0)
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
 
     const dateMatchesPreset = (dateStr: string | null | undefined): boolean => {
       if (!dateStr) return false
@@ -500,7 +512,7 @@ export function BodCustomerReportPage() {
       const compDateStr = getCompletedDate(job)
       // If user selected Today but 0 completed today, allow completed jobs to show under Completed filter
       if (datePreset === 'today') return true
-      return dateMatchesPreset(compDateStr) || dateMatchesPreset(job.created_at)
+      return dateMatchesPreset(job.created_at)
     }
 
     // For tomorrow and future days, no jobs completed in the future
@@ -508,9 +520,8 @@ export function BodCustomerReportPage() {
       return false
     }
 
-    // Completed jobs are included only if completed or created within the selected date window
-    const compDateStr = getCompletedDate(job)
-    return dateMatchesPreset(compDateStr) || dateMatchesPreset(job.created_at)
+    // Completed jobs are included only if created within the selected date window
+    return dateMatchesPreset(job.created_at)
   }
 
   const isDateFilterActive = datePreset !== 'all' || Boolean(customFromDate || customToDate)
@@ -534,9 +545,7 @@ export function BodCustomerReportPage() {
       if (!isNaN(from.getTime())) return from
     }
     if (datePreset === 'month') {
-      const m = new Date(now)
-      m.setDate(m.getDate() - 30)
-      return m
+      return now
     }
     return now
   }
@@ -549,7 +558,7 @@ export function BodCustomerReportPage() {
 
     if (isJobCompleted(job)) {
       completionTiming = getCompletionTiming(getCompletedDate(job), job.due_date)
-      finalStatus = completionTiming ? `Completed (${completionTiming})` : 'Completed'
+      finalStatus = completionTiming ? `Delivered (${completionTiming})` : 'Delivered'
     } else if (job.status === 'Hold') {
       finalStatus = 'Hold'
     } else if (job.status === 'Suspended') {
@@ -584,6 +593,19 @@ export function BodCustomerReportPage() {
       job.pdf_filename.toLowerCase().includes(search.toLowerCase().trim()) ||
       (job.client_name && job.client_name.toLowerCase().includes(search.toLowerCase().trim()))
 
+    if (activeTab === 'chart') {
+      const ym = (job.created_at || '').slice(0, 7)
+      if (!ym) return false
+      if (inflowGranularity === 'monthly') {
+        const [yStr, mStr] = (inflowMonth || currentMonthStr).split('-')
+        const endDate = new Date(Number(yStr), Number(mStr) - 1, 1)
+        const sixMonthsAgo = new Date(endDate.getFullYear(), endDate.getMonth() - 5, 1)
+        const minYm = `${sixMonthsAgo.getFullYear()}-${String(sixMonthsAgo.getMonth() + 1).padStart(2, '0')}`
+        const maxYm = inflowMonth || currentMonthStr
+        return textMatch && ym >= minYm && ym <= maxYm
+      }
+      return textMatch && ym === inflowMonth
+    }
     return textMatch && matchesDateFilter(job)
   })
 
@@ -625,13 +647,13 @@ export function BodCustomerReportPage() {
       return completed
     }
     if (cardFilter === 'completed_ahead') {
-      return completed && (finalStatus === 'Ahead' || finalStatus === 'Completed (Ahead)')
+      return completed && (finalStatus === 'Ahead' || finalStatus === 'Delivered (Ahead)')
     }
     if (cardFilter === 'completed_ontime') {
-      return completed && (finalStatus === 'On-time' || finalStatus === 'Completed (On-time)')
+      return completed && (finalStatus === 'On-time' || finalStatus === 'Delivered (On-time)')
     }
     if (cardFilter === 'completed_delay') {
-      return completed && (finalStatus === 'Delay' || finalStatus === 'Completed (Delay)')
+      return completed && (finalStatus === 'Delay' || finalStatus === 'Delivered (Delay)')
     }
     return true
   })
@@ -656,8 +678,8 @@ export function BodCustomerReportPage() {
   // Reopen / Revise: Active jobs with revision or reopen history
   const reopenJobs = baseJobs.filter(j => !isJobCompleted(j) && (Boolean(j.revision) || (j.reopen_history && j.reopen_history.length > 0))).length
 
-  // Overdue (excludes revised jobs and hold jobs)
-  const overdueJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && !isJobRevised(j) && Boolean(overdueRefDate && isOverdue(j.due_date, overdueRefDate))).length
+  // Overdue (excludes revised, hold, and suspended jobs)
+  const overdueJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && j.status !== 'Suspended' && !isJobRevised(j) && Boolean(overdueRefDate && isOverdue(j.due_date, overdueRefDate))).length
 
   // Completed metrics
   const completedJobs = baseJobs.filter(isJobCompleted).length
@@ -712,20 +734,103 @@ export function BodCustomerReportPage() {
 
   const chartData = Array.from(chartDataMap.values()).sort((a, b) => a.date.localeCompare(b.date))
 
+  const [chartPage, setChartPage] = useState<0 | 1 | 2>(0)
+
+  const aggregateChartData = (granularity: 'daily' | 'weekly' | 'monthly', selectedMonth: string) => {
+    const byDate = new Map(chartData.map((r) => [r.date, r]))
+    const [yStr, mStr] = (selectedMonth || currentMonthStr).split('-')
+    const year = Number(yStr)
+    const monthIdx = Number(mStr) - 1
+    const daysInMonth = new Date(year, monthIdx + 1, 0).getDate()
+
+    if (granularity === 'daily') {
+      const today = new Date()
+      const isCurrentMonth = year === today.getFullYear() && monthIdx === today.getMonth()
+      const maxDay = isCurrentMonth ? today.getDate() : daysInMonth
+      const days: { date: string, inflow: number, due: number, completed: number, delay: number }[] = []
+      for (let day = 1; day <= maxDay; day++) {
+        const key = `${yStr}-${mStr}-${String(day).padStart(2, '0')}`
+        days.push(byDate.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+      }
+      return days
+    }
+    if (granularity === 'weekly') {
+      const getIsoWeek = (d: Date) => {
+        const tmp = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
+        const dayNum = tmp.getUTCDay() || 7
+        tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum)
+        const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1))
+        return Math.ceil((((tmp.getTime() - yearStart.getTime()) / 86400000) + 1) / 7)
+      }
+      const today = new Date()
+      const isCurrentMonth = year === today.getFullYear() && monthIdx === today.getMonth()
+      const maxDay = isCurrentMonth ? today.getDate() : daysInMonth
+      const weeks = new Map<number, { date: string, inflow: number, due: number, completed: number, delay: number }>()
+      for (let day = 1; day <= maxDay; day++) {
+        const wkNum = getIsoWeek(new Date(year, monthIdx, day))
+        if (!weeks.has(wkNum)) weeks.set(wkNum, { date: `Wk ${wkNum}`, inflow: 0, due: 0, completed: 0, delay: 0 })
+        const dateKey = `${yStr}-${mStr}-${String(day).padStart(2, '0')}`
+        const row = byDate.get(dateKey)
+        if (row) {
+          const acc = weeks.get(wkNum)!
+          acc.inflow += row.inflow
+          acc.due += row.due
+          acc.completed += row.completed
+          acc.delay += row.delay
+        }
+      }
+      return Array.from(weeks.values())
+    }
+    const grouped = new Map<string, { date: string, inflow: number, due: number, completed: number, delay: number }>()
+    for (const row of chartData) {
+      const key = row.date.slice(0, 7)
+      if (!grouped.has(key)) grouped.set(key, { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+      const acc = grouped.get(key)!
+      acc.inflow += row.inflow
+      acc.due += row.due
+      acc.completed += row.completed
+      acc.delay += row.delay
+    }
+    const months: { date: string, inflow: number, due: number, completed: number, delay: number }[] = []
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(year, monthIdx - i, 1)
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+      months.push(grouped.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
+    }
+    return months
+  }
+
+  const formatChartDateLabel = (raw: string, granularity: 'daily' | 'weekly' | 'monthly') => {
+    if (granularity === 'monthly') {
+      const [y, m] = raw.split('-')
+      const d = new Date(Number(y), Number(m) - 1, 1)
+      return Number.isNaN(d.getTime()) ? raw : d.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
+    }
+    if (granularity === 'weekly') {
+      return raw
+    }
+    const d = new Date(`${raw}T00:00:00`)
+    return Number.isNaN(d.getTime()) ? raw : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
+  }
+
+  const inflowChartData = aggregateChartData(inflowGranularity, inflowMonth)
+  const deliveriesChartData = aggregateChartData(deliveriesGranularity, deliveriesMonth)
+
   // Status Distribution for Donut Chart (Easy Customer Understanding)
   const statusPieData = [
-    { name: 'Completed', value: completedJobs, color: '#10b981' },
-    { name: 'Production', value: inProgressJobs, color: '#a855f7' },
-    { name: 'Hold (Query)', value: holdJobs, color: '#38bdf8' },
-    { name: 'Revise', value: reopenJobs, color: '#fb923c' },
+    { name: 'Delivered', value: completedJobs, color: '#10b981' },
+    { name: 'Hold (Query)', value: holdJobs, color: '#89c0e4ff' },
+    { name: 'WIP', value: Math.max(0, inProgressJobs - overdueJobs), color: '#a855f7' },
     { name: 'Overdue', value: overdueJobs, color: '#ef4444' },
+    { name: 'Revise', value: reopenJobs, color: '#C2410C' },
+    { name: 'Suspended', value: suspendedJobs, color: '#64748b' },
   ].filter(d => d.value > 0)
 
   // Delivery Timeliness (Ahead, On-time, Delay)
   const deliveryTimingData = [
-    { name: 'Completed (Ahead)', count: completedAhead, fill: '#10b981' },
-    { name: 'Completed (On-time)', count: completedOnTime, fill: '#3b82f6' },
-    { name: 'Completed (Delay)', count: completedDelay, fill: '#f59e0b' },
+    { name: 'Delivered (Ahead)', count: completedAhead, fill: '#10b981' },
+    { name: 'Delivered (On-time)', count: completedOnTime, fill: '#3b82f6' },
+    { name: 'Delivered (Delay)', count: completedDelay, fill: '#ef4444' },
   ]
 
   const uniqueTypes = Array.from(
@@ -824,11 +929,11 @@ export function BodCustomerReportPage() {
       if (colFilters.finalStatus === 'Completed') {
         if (!finalStatus.startsWith('Completed')) return false
       } else if (colFilters.finalStatus === 'Ahead') {
-        if (finalStatus !== 'Completed (Ahead)') return false
+        if (finalStatus !== 'Delivered (Ahead)') return false
       } else if (colFilters.finalStatus === 'On-time') {
-        if (finalStatus !== 'Completed (On-time)') return false
+        if (finalStatus !== 'Delivered (On-time)') return false
       } else if (colFilters.finalStatus === 'Delay') {
-        if (finalStatus !== 'Completed (Delay)') return false
+        if (finalStatus !== 'Delivered (Delay)') return false
       } else if (finalStatus !== colFilters.finalStatus) {
         return false
       }
@@ -895,53 +1000,38 @@ export function BodCustomerReportPage() {
 
   const downloadReport = () => {
     const headers = [
-      'Client',
-      'Source PDF',
+      'ISBN',
+      'eISBN',
+      'Revised',
       'Fastrack',
       'Fastrack Expected Date',
       'PDF Type',
       'PDF Language',
-      'PDF Page Count',
-      'Target EPUB',
-      'Job Created Date',
+      'PDF Page',
+      'Receipt Date',
       'Due Date',
-      'Production Status',
-      'Production Start Time',
-      'Production End Time',
-      'QC Status',
-      'QC Start Time',
-      'QC End Time',
+      'Delivered Date',
       'Status'
     ]
     const data = [headers]
     const dataToExport = tableJobs.length > 0 ? tableJobs : filteredReport
 
     dataToExport.forEach(job => {
-      const { finalStatus, prodStatus, qcStatus, prodData, qcData } = getJobStatuses(job)
-
-      const prodStart = prodData.start_time ? formatDateTime(prodData.start_time) : '-'
-      const prodEnd = prodData.end_time ? formatDateTime(prodData.end_time) : '-'
-
-      const qcStart = qcData.start_time ? formatDateTime(qcData.start_time) : '-'
-      const qcEnd = qcData.end_time ? formatDateTime(qcData.end_time) : '-'
+      const { finalStatus } = getJobStatuses(job)
+      const deliveredDateStr = getCompletedDate(job)
 
       data.push([
-        job.client_name || '',
-        job.pdf_filename || '',
+        job.isbn || job.project_name || '-',
+        job.eisbn || '-',
+        job.revision || (job.reopen_history?.length ? `R${job.reopen_history.length}` : '-'),
         job.is_fastrack ? 'Yes' : 'No',
         job.is_fastrack && job.fastrack_requested_date ? formatDateTime(job.fastrack_requested_date) : '-',
         job.pdf_type || '-',
         job.pdf_language || '-',
         job.pdf_page_count || '-',
-        job.epub_filename || '',
         formatDateTime(job.created_at),
         job.due_date ? formatDate(job.due_date) : '-',
-        prodStatus,
-        prodStart,
-        prodEnd,
-        qcStatus,
-        qcStart,
-        qcEnd,
+        deliveredDateStr ? formatDateTime(deliveredDateStr) : '-',
         finalStatus
       ])
     })
@@ -1041,219 +1131,354 @@ export function BodCustomerReportPage() {
           </div>
         </div>
 
-        {/* Action Bar (Search + Date Presets like internal page) */}
-        <div className="relative z-30 flex flex-col lg:flex-row items-stretch lg:items-center justify-start gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
-          {/* Date Presets Toolbar */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1 bg-background/80 border border-border/80 rounded-lg p-1">
-              <div className="flex items-center gap-1 px-1.5 text-muted">
-                <Calendar size={13} className="text-primary" />
-                <span className="text-[10px] font-bold uppercase tracking-wider text-primary hidden sm:inline">Date:</span>
-              </div>
-              {[
-                { id: 'all', label: 'All' },
-                { id: 'yesterday', label: 'Yesterday' },
-                { id: 'today', label: 'Today' },
-                { id: 'tomorrow', label: 'Tomorrow' },
-              ].map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => { setDatePreset(p.id as any); setMonthMenuOpen(false) }}
-                  className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === p.id
-                    ? 'bg-primary text-white border-primary shadow-xs'
-                    : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
-                    }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-
-              <div className="relative" ref={monthMenuRef}>
-                {(() => {
-                  const now = new Date()
-                  const activeEndDay = getMonthEndDay(selectedMonth, selectedYear, now)
-                  const isMonthActive = datePreset === 'month'
-                  return (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setMonthMenuOpen((o) => !o)}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all border cursor-pointer ${isMonthActive
-                          ? 'bg-primary text-white border-primary shadow-xs'
-                          : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
-                          }`}
-                        title="Filter by month & year (current month counts from day 1 up to today)"
-                      >
-                        <span>
-                          {isMonthActive
-                            ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} (1–${activeEndDay})`
-                            : 'Month'}
-                        </span>
-                        <ChevronDown
-                          size={10}
-                          className={`transition-transform duration-150 ${monthMenuOpen ? 'rotate-180' : ''}`}
-                        />
-                      </button>
-
-                      {monthMenuOpen && (
-                        <div className="absolute left-0 top-[calc(100%+6px)] w-[238px] bg-card border border-border/90 rounded-xl shadow-[0_12px_36px_-8px_rgba(0,0,0,0.22)] p-2 z-50 backdrop-blur-xl ring-1 ring-black/5">
-                          <div className="flex items-center justify-between gap-1 px-0.5 pb-1.5 mb-1.5 border-b border-border/60">
-                            <div className="inline-flex items-center bg-background/80 border border-border/70 rounded-lg px-0.5 py-0.5">
+        {/* Action Bar: Chart Period on Analytics tab, Date Presets on Records tab */}
+        {activeTab === 'chart' ? (
+          <div className="relative z-30 flex flex-wrap items-center justify-between gap-3 bg-card/60 border border-border/70 px-3 py-2 rounded-xl backdrop-blur-md shadow-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Calendar size={14} className="text-primary" />
+              <span className="text-xs font-semibold text-muted">Analytics Period:</span>
+              {(() => {
+                const now = new Date()
+                const [ayStr, amStr] = (inflowMonth || currentMonthStr).split('-')
+                const aYear = parseInt(ayStr, 10) || now.getFullYear()
+                const aMonthIdx = (parseInt(amStr, 10) || (now.getMonth() + 1)) - 1
+                const setAnalyticsYearMonth = (y: number, mIdx: number) => {
+                  const val = `${y}-${String(mIdx + 1).padStart(2, '0')}`
+                  setInflowMonth(val)
+                  setDeliveriesMonth(val)
+                }
+                return (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setAnalyticsMonthMenuOpen(o => !o)}
+                      className="h-7 px-2.5 text-xs font-semibold rounded-lg border border-border/80 bg-background/80 text-text hover:bg-accent/50 transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>{MONTH_NAMES[aMonthIdx]} {aYear}</span>
+                      <ChevronDown size={12} className={`transition-transform duration-150 ${analyticsMonthMenuOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                    {analyticsMonthMenuOpen && (
+                      <div className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-xl border border-border bg-white shadow-xl p-3">
+                        <div className="flex items-center justify-between gap-1.5 mb-2.5">
+                          <div className="flex items-center gap-0.5 rounded-lg border border-border px-1 py-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setAnalyticsYearMonth(aYear - 1, aMonthIdx)}
+                              className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                              title="Previous year"
+                            >
+                              <ChevronLeft size={12} />
+                            </button>
+                            <span className="w-11 text-center text-[11px] font-bold text-text">{aYear}</span>
+                            <button
+                              type="button"
+                              onClick={() => setAnalyticsYearMonth(aYear + 1, aMonthIdx)}
+                              className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                              title="Next year"
+                            >
+                              <ChevronRight size={12} />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const n = new Date()
+                              setAnalyticsYearMonth(n.getFullYear(), n.getMonth())
+                              setAnalyticsMonthMenuOpen(false)
+                            }}
+                            className="px-2 py-1 rounded-md text-[10px] font-semibold text-primary bg-primary/10 hover:bg-primary/20 transition-colors cursor-pointer"
+                          >
+                            This Month
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {MONTH_NAMES.map((mName, idx) => {
+                            const isSelected = aMonthIdx === idx
+                            const isCurrent = idx === now.getMonth() && aYear === now.getFullYear()
+                            return (
                               <button
+                                key={mName}
                                 type="button"
-                                onClick={() => updateYear(selectedYear - 1)}
-                                className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
-                                title="Previous year"
+                                onClick={() => {
+                                  setAnalyticsYearMonth(aYear, idx)
+                                  setAnalyticsMonthMenuOpen(false)
+                                }}
+                                className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${isSelected
+                                  ? 'bg-primary text-white shadow-xs'
+                                  : isCurrent
+                                    ? 'bg-primary/10 text-primary hover:bg-primary/20'
+                                    : 'text-text hover:bg-accent/70'
+                                  }`}
                               >
-                                <ChevronLeft size={12} />
+                                {mName}
                               </button>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                maxLength={4}
-                                value={yearInput}
-                                onChange={(e) => {
-                                  const digits = e.target.value.replace(/\D/g, '').slice(0, 4)
-                                  setYearInput(digits)
-                                  if (digits.length === 4) {
-                                    const parsed = Number(digits)
-                                    if (parsed >= 2000 && parsed <= 2100) {
-                                      setSelectedYear(parsed)
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
+              <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-[11px] font-semibold">
+                {(['daily', 'weekly', 'monthly'] as const).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => {
+                      setInflowGranularity(g)
+                      setDeliveriesGranularity(g)
+                    }}
+                    className={`px-2.5 py-0.5 rounded-md capitalize transition-colors ${inflowGranularity === g ? 'bg-primary text-white' : 'text-muted hover:text-text'
+                      }`}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Completion</span>
+                <span className="font-bold text-emerald-600">{completionPercentage}%</span>
+                <span className="text-[10px] text-emerald-700/70">({completedJobs}/{totalJobs})</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700">On-Time/Ahead</span>
+                <span className="font-bold text-blue-600">
+                  {completedJobs > 0 ? Math.round(((completedAhead + completedOnTime) / completedJobs) * 100) : 0}%
+                </span>
+                <span className="text-[10px] text-blue-700/70">({completedAhead + completedOnTime}/{completedJobs || 0})</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-500/10 border border-purple-500/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700">Production</span>
+                <span className="font-bold text-purple-600">{inProgressJobs}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-800">Hold</span>
+                <span className="font-bold text-sky-900">{holdJobs}</span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="relative z-30 flex flex-col lg:flex-row items-stretch lg:items-center justify-start gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
+            {/* Date Presets Toolbar */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1 bg-background/80 border border-border/80 rounded-lg p-1">
+                <div className="flex items-center gap-1 px-1.5 text-muted">
+                  <Calendar size={13} className="text-primary" />
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-primary hidden sm:inline">Date:</span>
+                </div>
+                {[
+                  { id: 'all', label: 'All' },
+                  { id: 'yesterday', label: 'Yesterday' },
+                  { id: 'today', label: 'Today' },
+                  { id: 'tomorrow', label: 'Tomorrow' },
+                ].map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => { setDatePreset(p.id as any); setMonthMenuOpen(false) }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === p.id
+                      ? 'bg-primary text-white border-primary shadow-xs'
+                      : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
+                      }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+
+                <div className="relative" ref={monthMenuRef}>
+                  {(() => {
+                    const now = new Date()
+                    const activeEndDay = getMonthEndDay(selectedMonth, selectedYear, now)
+                    const isMonthActive = datePreset === 'month'
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setMonthMenuOpen((o) => !o)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all border cursor-pointer ${isMonthActive
+                            ? 'bg-primary text-white border-primary shadow-xs'
+                            : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
+                            }`}
+                          title="Filter by month & year (current month counts from day 1 up to today)"
+                        >
+                          <span>
+                            {isMonthActive
+                              ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} (1–${activeEndDay})`
+                              : 'Month'}
+                          </span>
+                          <ChevronDown
+                            size={10}
+                            className={`transition-transform duration-150 ${monthMenuOpen ? 'rotate-180' : ''}`}
+                          />
+                        </button>
+
+                        {monthMenuOpen && (
+                          <div className="absolute left-0 top-[calc(100%+6px)] w-[238px] bg-card border border-border/90 rounded-xl shadow-[0_12px_36px_-8px_rgba(0,0,0,0.22)] p-2 z-50 backdrop-blur-xl ring-1 ring-black/5">
+                            <div className="flex items-center justify-between gap-1 px-0.5 pb-1.5 mb-1.5 border-b border-border/60">
+                              <div className="inline-flex items-center bg-background/80 border border-border/70 rounded-lg px-0.5 py-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => updateYear(selectedYear - 1)}
+                                  className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                                  title="Previous year"
+                                >
+                                  <ChevronLeft size={12} />
+                                </button>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  maxLength={4}
+                                  value={yearInput}
+                                  onChange={(e) => {
+                                    const digits = e.target.value.replace(/\D/g, '').slice(0, 4)
+                                    setYearInput(digits)
+                                    if (digits.length === 4) {
+                                      const parsed = Number(digits)
+                                      if (parsed >= 2000 && parsed <= 2100) {
+                                        setSelectedYear(parsed)
+                                      }
                                     }
-                                  }
-                                }}
-                                onBlur={() => {
-                                  const parsed = Number(yearInput)
-                                  if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
-                                    setSelectedYear(parsed)
-                                  } else {
-                                    setYearInput(String(selectedYear))
-                                  }
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
+                                  }}
+                                  onBlur={() => {
                                     const parsed = Number(yearInput)
                                     if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
                                       setSelectedYear(parsed)
                                     } else {
                                       setYearInput(String(selectedYear))
                                     }
-                                    e.currentTarget.blur()
-                                  } else if (e.key === 'ArrowUp') {
-                                    e.preventDefault()
-                                    updateYear(selectedYear + 1)
-                                  } else if (e.key === 'ArrowDown') {
-                                    e.preventDefault()
-                                    updateYear(selectedYear - 1)
-                                  }
-                                }}
-                                aria-label="Year"
-                                className="w-11 text-center text-[11px] font-bold text-text bg-transparent focus:outline-none focus:bg-accent/50 rounded px-0.5"
-                              />
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      const parsed = Number(yearInput)
+                                      if (yearInput.length === 4 && parsed >= 2000 && parsed <= 2100) {
+                                        setSelectedYear(parsed)
+                                      } else {
+                                        setYearInput(String(selectedYear))
+                                      }
+                                      e.currentTarget.blur()
+                                    } else if (e.key === 'ArrowUp') {
+                                      e.preventDefault()
+                                      updateYear(selectedYear + 1)
+                                    } else if (e.key === 'ArrowDown') {
+                                      e.preventDefault()
+                                      updateYear(selectedYear - 1)
+                                    }
+                                  }}
+                                  aria-label="Year"
+                                  className="w-11 text-center text-[11px] font-bold text-text bg-transparent focus:outline-none focus:bg-accent/50 rounded px-0.5"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => updateYear(selectedYear + 1)}
+                                  className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                                  title="Next year"
+                                >
+                                  <ChevronRight size={12} />
+                                </button>
+                              </div>
                               <button
                                 type="button"
-                                onClick={() => updateYear(selectedYear + 1)}
-                                className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
-                                title="Next year"
+                                onClick={() => {
+                                  const n = new Date()
+                                  updateYear(n.getFullYear())
+                                  setSelectedMonth(n.getMonth())
+                                  setDatePreset('month')
+                                  setMonthMenuOpen(false)
+                                }}
+                                className="px-2 py-1 rounded-md text-[10px] font-semibold text-primary bg-primary/10 hover:bg-primary/20 transition-colors cursor-pointer"
                               >
-                                <ChevronRight size={12} />
+                                This Month
                               </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const n = new Date()
-                                updateYear(n.getFullYear())
-                                setSelectedMonth(n.getMonth())
-                                setDatePreset('month')
-                                setMonthMenuOpen(false)
-                              }}
-                              className="px-2 py-1 rounded-md text-[10px] font-semibold text-primary bg-primary/10 hover:bg-primary/20 transition-colors cursor-pointer"
-                            >
-                              This Month
-                            </button>
-                          </div>
 
-                          <div className="grid grid-cols-3 gap-1">
-                            {MONTH_NAMES.map((mName, idx) => {
-                              const isSelected = isMonthActive && selectedMonth === idx
-                              const isCurrent = idx === now.getMonth() && selectedYear === now.getFullYear()
-                              return (
-                                <button
-                                  key={mName}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedMonth(idx)
-                                    setDatePreset('month')
-                                    setMonthMenuOpen(false)
-                                  }}
-                                  className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${isSelected
-                                    ? 'bg-primary text-white shadow-xs'
-                                    : isCurrent
-                                      ? 'bg-primary/10 text-primary hover:bg-primary/20'
-                                      : 'text-text hover:bg-accent/70'
-                                    }`}
-                                >
-                                  {mName}
-                                </button>
-                              )
-                            })}
+                            <div className="grid grid-cols-3 gap-1">
+                              {MONTH_NAMES.map((mName, idx) => {
+                                const isSelected = isMonthActive && selectedMonth === idx
+                                const isCurrent = idx === now.getMonth() && selectedYear === now.getFullYear()
+                                return (
+                                  <button
+                                    key={mName}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedMonth(idx)
+                                      setDatePreset('month')
+                                      setMonthMenuOpen(false)
+                                    }}
+                                    className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${isSelected
+                                      ? 'bg-primary text-white shadow-xs'
+                                      : isCurrent
+                                        ? 'bg-primary/10 text-primary hover:bg-primary/20'
+                                        : 'text-text hover:bg-accent/70'
+                                      }`}
+                                  >
+                                    {mName}
+                                  </button>
+                                )
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </>
-                  )
-                })()}
+                        )}
+                      </>
+                    )
+                  })()}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => { setDatePreset('custom'); setMonthMenuOpen(false) }}
+                  className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === 'custom'
+                    ? 'bg-primary text-white border-primary shadow-xs'
+                    : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
+                    }`}
+                >
+                  Custom
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => { setDatePreset('custom'); setMonthMenuOpen(false) }}
-                className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${datePreset === 'custom'
-                  ? 'bg-primary text-white border-primary shadow-xs'
-                  : 'bg-transparent border-transparent text-muted hover:text-text hover:bg-accent/50'
-                  }`}
-              >
-                Custom
-              </button>
+              {datePreset === 'custom' && (
+                <div className="flex items-center gap-1.5 bg-background/80 border border-border/80 rounded-lg px-2 py-1 text-[10px]">
+                  <span className="text-[9px] text-muted uppercase font-bold">From</span>
+                  <input
+                    type="date"
+                    value={customFromDate}
+                    onChange={(e) => setCustomFromDate(e.target.value)}
+                    className="bg-transparent border-0 text-[10px] text-text p-0 focus:outline-none focus:ring-0 cursor-pointer"
+                  />
+                  <span className="text-[9px] text-muted uppercase font-bold ml-1">To</span>
+                  <input
+                    type="date"
+                    value={customToDate}
+                    onChange={(e) => setCustomToDate(e.target.value)}
+                    className="bg-transparent border-0 text-[10px] text-text p-0 focus:outline-none focus:ring-0 cursor-pointer"
+                  />
+                </div>
+              )}
+
+              {isDateFilterActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDatePreset('all')
+                    setCustomFromDate('')
+                    setCustomToDate('')
+                  }}
+                  className="text-[10px] text-muted hover:text-red-500 font-semibold px-2 py-1 rounded hover:bg-red-500/10 transition-colors border border-border/60"
+                  title="Reset to All"
+                >
+                  Reset
+                </button>
+              )}
             </div>
-
-            {datePreset === 'custom' && (
-              <div className="flex items-center gap-1.5 bg-background/80 border border-border/80 rounded-lg px-2 py-1 text-[10px]">
-                <span className="text-[9px] text-muted uppercase font-bold">From</span>
-                <input
-                  type="date"
-                  value={customFromDate}
-                  onChange={(e) => setCustomFromDate(e.target.value)}
-                  className="bg-transparent border-0 text-[10px] text-text p-0 focus:outline-none focus:ring-0 cursor-pointer"
-                />
-                <span className="text-[9px] text-muted uppercase font-bold ml-1">To</span>
-                <input
-                  type="date"
-                  value={customToDate}
-                  onChange={(e) => setCustomToDate(e.target.value)}
-                  className="bg-transparent border-0 text-[10px] text-text p-0 focus:outline-none focus:ring-0 cursor-pointer"
-                />
-              </div>
-            )}
-
-            {isDateFilterActive && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDatePreset('all')
-                  setCustomFromDate('')
-                  setCustomToDate('')
-                }}
-                className="text-[10px] text-muted hover:text-red-500 font-semibold px-2 py-1 rounded hover:bg-red-500/10 transition-colors border border-border/60"
-                title="Reset to All"
-              >
-                Reset
-              </button>
-            )}
           </div>
-        </div>
+        )}
 
         {/* Metrics Row: Total Books, YTS, Production, Completed, Overdue, Hold, Revise */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 xl:grid-cols-[3.5fr_6.5fr_5fr_3.5fr_3.5fr_3.5fr_3.5fr] gap-2.5">
@@ -1287,15 +1512,15 @@ export function BodCustomerReportPage() {
                 className="flex items-center gap-1.5 cursor-pointer select-none group/title"
                 title="Show all Delivered jobs"
               >
-                <div className="p-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-md">
+                <div className="p-1 bg-emerald-500/10 text-emerald-600 rounded-md">
                   <CheckCircle2 size={13} />
                 </div>
-                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider group-hover/title:underline">Delivered</span>
+                <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider group-hover/title:underline">Delivered</span>
               </div>
               <button
                 type="button"
                 onClick={() => setCardFilter(cardFilter === 'completed' ? 'all' : 'completed')}
-                className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-colors ${cardFilter === 'completed' ? 'bg-emerald-600 text-white' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'}`}
+                className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-colors ${cardFilter === 'completed' ? 'bg-emerald-600 text-white' : 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20'}`}
               >
                 Total {completedJobs} ({completionPercentage}%)
               </button>
@@ -1309,7 +1534,7 @@ export function BodCustomerReportPage() {
                 title="Delivered ahead of schedule"
               >
                 <div className="flex items-center justify-between gap-0.5">
-                  <span className="text-[7.5px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5 truncate">
+                  <span className="text-[7.5px] font-bold uppercase tracking-wider text-emerald-600 flex items-center gap-0.5 truncate">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
                     Ahead
                   </span>
@@ -1324,7 +1549,7 @@ export function BodCustomerReportPage() {
                 title="Delivered on time"
               >
                 <div className="flex items-center justify-between gap-0.5">
-                  <span className="text-[7.5px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-0.5 truncate">
+                  <span className="text-[7.5px] font-bold uppercase tracking-wider text-blue-600 flex items-center gap-0.5 truncate">
                     <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"></span>
                     On-time
                   </span>
@@ -1339,7 +1564,7 @@ export function BodCustomerReportPage() {
                 title="Delivered with delay"
               >
                 <div className="flex items-center justify-between gap-0.5">
-                  <span className="text-[7.5px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-0.5 truncate">
+                  <span className="text-[7.5px] font-bold uppercase tracking-wider text-rose-600 flex items-center gap-0.5 truncate">
                     <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
                     Delay
                   </span>
@@ -1359,15 +1584,15 @@ export function BodCustomerReportPage() {
                 className="flex items-center gap-1.5 cursor-pointer select-none group/title"
                 title="Show all Production jobs"
               >
-                <div className="p-1 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-md">
+                <div className="p-1 bg-purple-500/10 text-purple-600 rounded-md">
                   <RefreshCw size={13} />
                 </div>
-                <span className="text-[10px] text-purple-600 dark:text-purple-400 font-bold uppercase tracking-wider group-hover/title:underline">Production</span>
+                <span className="text-[10px] text-purple-600 font-bold uppercase tracking-wider group-hover/title:underline">Production</span>
               </div>
               <button
                 type="button"
                 onClick={() => setCardFilter(cardFilter === 'in_progress' ? 'all' : 'in_progress')}
-                className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-colors ${cardFilter === 'in_progress' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20'}`}
+                className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-colors ${cardFilter === 'in_progress' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 hover:bg-purple-500/20'}`}
               >
                 Total {inProgressJobs}
               </button>
@@ -1381,7 +1606,7 @@ export function BodCustomerReportPage() {
                 title="Work in progress"
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-[8px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 flex items-center gap-1 truncate">
+                  <span className="text-[8px] font-bold uppercase tracking-wider text-purple-600 flex items-center gap-1 truncate">
                     <span className="w-1.5 h-1.5 rounded-full bg-purple-500 shrink-0"></span>
                     WIP
                   </span>
@@ -1396,7 +1621,7 @@ export function BodCustomerReportPage() {
                 title="Past customer due"
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-[8px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400 flex items-center gap-1 truncate">
+                  <span className="text-[8px] font-bold uppercase tracking-wider text-red-600 flex items-center gap-1 truncate">
                     <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"></span>
                     Overdue
                   </span>
@@ -1413,263 +1638,408 @@ export function BodCustomerReportPage() {
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
-                <div className="p-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-md">
+                <div className="p-1 bg-amber-500/10 text-amber-600 rounded-md">
                   <Clock size={13} />
                 </div>
-                <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold uppercase tracking-wider">YTS</span>
+                <span className="text-[10px] text-amber-600 font-bold uppercase tracking-wider">YTS</span>
               </div>
-              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400">Intake</span>
+              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-amber-500/10 text-amber-600">Intake</span>
             </div>
             <div className="flex items-baseline justify-between mt-2">
-              <span className="text-xl font-bold text-amber-600 dark:text-amber-400 leading-none">{ytsJobs}</span>
-              <span className="text-[9px] text-amber-600/80 dark:text-amber-400/80 truncate">Awaiting</span>
+              <span className="text-xl font-bold text-amber-600 leading-none">{ytsJobs}</span>
+              <span className="text-[9px] text-amber-600/80 truncate">Source files pending</span>
             </div>
           </div>
 
           {/* 6. Hold */}
           <div
             onClick={() => setCardFilter(cardFilter === 'hold' ? 'all' : 'hold')}
-            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'hold' ? 'border-sky-400 ring-2 ring-sky-300/40 dark:bg-sky-950/30' : 'border-border/80 hover:border-sky-300'}`}
+            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'hold' ? 'border-sky-400 ring-2 ring-sky-300/40' : 'border-border/80 hover:border-sky-300'}`}
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
-                <div className="p-1 bg-[#E0F2FE] text-sky-800 dark:bg-sky-950/50 dark:text-sky-300 rounded-md">
+                <div className="p-1 bg-[#E0F2FE] text-sky-800 rounded-md">
                   <PauseCircle size={13} />
                 </div>
-                <span className="text-[10px] text-sky-800 dark:text-sky-300 font-bold uppercase tracking-wider">Hold</span>
+                <span className="text-[10px] text-sky-800 font-bold uppercase tracking-wider">Hold</span>
               </div>
-              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-[#E0F2FE] text-sky-800 dark:bg-sky-950/50 dark:text-sky-300">Query</span>
+              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-[#E0F2FE] text-sky-800">Query</span>
             </div>
             <div className="flex items-baseline justify-between mt-2">
-              <span className="text-xl font-bold text-sky-900 dark:text-sky-200 leading-none">{holdJobs}</span>
-              <span className="text-[9px] text-sky-700/80 dark:text-sky-400/80 truncate">Awaiting response</span>
+              <span className="text-xl font-bold text-sky-900 leading-none">{holdJobs}</span>
+              <span className="text-[9px] text-sky-700/80 truncate">Awaiting response</span>
             </div>
           </div>
 
           {/* 6. Revise (Reopen) */}
           <div
             onClick={() => setCardFilter(cardFilter === 'reopen' ? 'all' : 'reopen')}
-            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'reopen' ? 'border-[#F8B88B] ring-2 ring-[#FCE4D6]/60 bg-[#FCE4D6] dark:bg-[#7C2D12]/30' : 'border-border/80 hover:border-[#F8B88B]'}`}
+            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'reopen' ? 'border-[#F8B88B] ring-2 ring-[#FCE4D6]/60 bg-[#FCE4D6]' : 'border-border/80 hover:border-[#F8B88B]'}`}
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
-                <div className="p-1 bg-[#FCE4D6] text-[#C2410C] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA] rounded-md">
-                  <RotateCcw size={13} className="text-[#EA580C] dark:text-[#FDBA74]" />
+                <div className="p-1 bg-[#FCE4D6] text-[#C2410C] rounded-md">
+                  <RotateCcw size={13} className="text-[#EA580C]" />
                 </div>
-                <span className="text-[10px] text-[#9A3412] dark:text-[#FED7AA] font-bold uppercase tracking-wider">Revise</span>
+                <span className="text-[10px] text-[#9A3412] font-bold uppercase tracking-wider">Revise</span>
               </div>
-              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-[#FCE4D6] text-[#9A3412] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA]">WIP</span>
+              <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-[#FCE4D6] text-[#9A3412]">WIP</span>
             </div>
             <div className="flex items-baseline justify-between mt-2">
-              <span className="text-xl font-bold text-[#7C2D12] dark:text-[#FFEDD5] leading-none">{reopenJobs}</span>
-              <span className="text-[9px] text-[#C2410C]/80 dark:text-[#FDBA74]/80 truncate">Revise Cycle</span>
+              <span className="text-xl font-bold text-[#7C2D12] leading-none">{reopenJobs}</span>
+              <span className="text-[9px] text-[#C2410C]/80 truncate">Revise Cycle</span>
             </div>
           </div>
 
           {/* 7. Suspended */}
           <div
             onClick={() => setCardFilter(cardFilter === 'suspended' ? 'all' : 'suspended')}
-            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'suspended' ? 'border-rose-500/60 ring-2 ring-rose-500/20' : 'border-border/80 hover:border-rose-500/40'}`}
+            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'suspended' ? 'border-slate-500/60 ring-2 ring-slate-500/20' : 'border-border/80 hover:border-slate-500/40'}`}
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
-                <div className="p-1 bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-md">
+                <div className="p-1 bg-slate-500/10 text-slate-600 rounded-md">
                   <AlertCircle size={13} />
                 </div>
-                <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold uppercase tracking-wider">Suspended</span>
+                <span className="text-[10px] text-slate-600 font-bold uppercase tracking-wider">Suspended</span>
               </div>
             </div>
             <div className="flex items-baseline justify-between mt-2">
-              <span className="text-xl font-bold text-rose-600 dark:text-rose-400 leading-none">{suspendedJobs}</span>
-              <span className="text-[9px] text-rose-500/80 truncate">Withdrawn</span>
+              <span className="text-xl font-bold text-slate-600 leading-none">{suspendedJobs}</span>
+              <span className="text-[9px] text-slate-500/80 truncate">Withdrawn</span>
             </div>
           </div>
         </div>
 
         {/* Split Views: Analytics (Charts) vs Records (Table) */}
         {activeTab === 'chart' && (
-          <div className="space-y-6 mt-6">
-            {/* Quick KPI Highlights for Customers */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <div className="bg-card border border-border/80 rounded-xl p-4 shadow-xs">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Completion Rate</span>
-                <div className="flex items-baseline gap-2 mt-1">
-                  <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">{completionPercentage}%</span>
-                  <span className="text-xs text-muted">({completedJobs}/{totalJobs})</span>
-                </div>
-                <div className="w-full bg-muted/30 h-1.5 rounded-full overflow-hidden mt-2">
-                  <div className="bg-emerald-500 h-full rounded-full transition-all" style={{ width: `${completionPercentage}%` }} />
-                </div>
+          <div className="space-y-4 mt-4">
+            {/* Chart Section Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-card/60 border border-border/70 px-3 py-2 rounded-xl">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 0 as const, label: 'Inflow & Deliveries' },
+                  { id: 1 as const, label: 'Deadlines & Speed' },
+                  { id: 2 as const, label: 'Status Breakdown' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setChartPage(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${chartPage === tab.id
+                      ? 'bg-primary text-white shadow-xs'
+                      : 'text-muted hover:text-text hover:bg-accent/60'
+                      }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
-
-              <div className="bg-card border border-border/80 rounded-xl p-4 shadow-xs">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">On-Time / Ahead Ratio</span>
-                <div className="flex items-baseline gap-2 mt-1">
-                  <span className="text-2xl font-bold text-blue-600 dark:text-blue-400">
-                    {completedJobs > 0 ? Math.round(((completedAhead + completedOnTime) / completedJobs) * 100) : 0}%
-                  </span>
-                  <span className="text-xs text-muted">({completedAhead + completedOnTime}/{completedJobs || 0})</span>
-                </div>
-                <div className="w-full bg-muted/30 h-1.5 rounded-full overflow-hidden mt-2">
-                  <div
-                    className="bg-blue-500 h-full rounded-full transition-all"
-                    style={{ width: `${completedJobs > 0 ? Math.round(((completedAhead + completedOnTime) / completedJobs) * 100) : 0}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="bg-card border border-border/80 rounded-xl p-4 shadow-xs">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Active Pipeline</span>
-                <div className="flex items-baseline gap-2 mt-1">
-                  <span className="text-2xl font-bold text-purple-600 dark:text-purple-400">{inProgressJobs}</span>
-                  <span className="text-xs text-muted">books in production</span>
-                </div>
-                <p className="text-[10px] text-muted m-0 mt-2">Active production stages</p>
-              </div>
-
-              <div className="bg-card border border-border/80 rounded-xl p-4 shadow-xs">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Customer Queries (Hold)</span>
-                <div className="flex items-baseline gap-2 mt-1">
-                  <span className="text-2xl font-bold text-sky-900 dark:text-sky-200">{holdJobs}</span>
-                  <span className="text-xs text-muted">Awaiting response</span>
-                </div>
-                <p className="text-[10px] text-sky-700/80 dark:text-sky-400/80 m-0 mt-2">Requires customer clarification</p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setChartPage((p) => (p > 0 ? ((p - 1) as 0 | 1 | 2) : 2))}
+                  className="h-7 w-7 flex items-center justify-center rounded-lg border border-border bg-background text-text hover:bg-accent transition-colors text-xs font-bold"
+                  title="Previous charts"
+                >
+                  ‹
+                </button>
+                <span className="text-[11px] font-semibold text-muted px-1">{chartPage + 1} / 3</span>
+                <button
+                  type="button"
+                  onClick={() => setChartPage((p) => (p < 2 ? ((p + 1) as 0 | 1 | 2) : 0))}
+                  className="h-7 w-7 flex items-center justify-center rounded-lg border border-border bg-background text-text hover:bg-accent transition-colors text-xs font-bold"
+                  title="Next charts"
+                >
+                  ›
+                </button>
               </div>
             </div>
-
             {/* Row 1: Time Series Charts */}
             {chartData.length > 0 ? (
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-                {/* Chart 1: Inflow vs Completed (Area) */}
-                <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                  <div className="mb-4">
-                    <h3 className="text-base font-bold font-serif text-text">Production Inflow vs Deliveries</h3>
-                    <p className="text-xs text-muted mt-0.5">Timeline of incoming customer jobs compared to delivered books.</p>
-                  </div>
-                  <div className="h-[280px] w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <defs>
-                          <linearGradient id="colorInflow" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                            <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                          </linearGradient>
-                          <linearGradient id="colorCompleted" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-                            <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
-                        <XAxis dataKey="date" stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} dy={10} />
-                        <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
-                        <Tooltip
-                          contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                          itemStyle={{ fontWeight: 600 }}
-                        />
-                        <Legend wrapperStyle={{ paddingTop: '15px', fontSize: '11px' }} iconType="circle" />
-                        <Area type="monotone" dataKey="inflow" name="Incoming Books" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorInflow)" />
-                        <Area type="monotone" dataKey="completed" name="Delivered Books" stroke="#10b981" strokeWidth={3} fillOpacity={1} fill="url(#colorCompleted)" />
-                      </AreaChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
+                {chartPage === 0 && (
+                  <>
+                    {/* Chart 1A: Production Inflow */}
+                    <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-4">
+                        <h3 className="text-base font-bold font-serif text-text">Production Inflow</h3>
+                        <p className="text-xs text-muted mt-0.5">Incoming books over time.</p>
+                      </div>
+                      <div className="flex w-full">
+                        {inflowGranularity === 'daily' && (
+                          <div className="w-[38px] shrink-0 h-[205px]">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={inflowChartData} margin={{ top: 10, right: 0, left: -20, bottom: 26 }}>
+                                <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Area type="monotone" dataKey="inflow" stroke="none" fill="none" />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 overflow-x-auto">
+                          <div
+                            className="h-[205px]"
+                            style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
+                          >
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={inflowChartData} margin={{ top: 10, right: 10, left: inflowGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                                <defs>
+                                  <linearGradient id="colorInflow" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
+                                    <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                                  </linearGradient>
+                                </defs>
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                                <XAxis
+                                  dataKey="date"
+                                  interval={0}
+                                  padding={{ left: 14, right: 14 }}
+                                  tick={{ fontSize: 10 }}
+                                  tickFormatter={(v) => formatChartDateLabel(String(v), inflowGranularity)}
+                                  stroke="currentColor"
+                                  className="text-muted text-xs"
+                                  tickLine={false}
+                                  axisLine={false}
+                                  dy={10}
+                                />
+                                <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Tooltip
+                                  labelFormatter={(v) => inflowGranularity === 'daily' ? formatDate(String(v)) : formatChartDateLabel(String(v), inflowGranularity)}
+                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
+                                  itemStyle={{ fontWeight: 600 }}
+                                />
+                                <Area type="monotone" dataKey="inflow" name="Incoming Books" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorInflow)" />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Chart 1B: Deliveries */}
+                    <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-4">
+                        <h3 className="text-base font-bold font-serif text-text">Deliveries</h3>
+                        <p className="text-xs text-muted mt-0.5">Completed &amp; delivered books over time.</p>
+                      </div>
+                      <div className="flex w-full">
+                        {deliveriesGranularity === 'daily' && (
+                          <div className="w-[38px] shrink-0 h-[205px]">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={deliveriesChartData} margin={{ top: 10, right: 0, left: -20, bottom: 26 }}>
+                                <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Area type="monotone" dataKey="completed" stroke="none" fill="none" />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 overflow-x-auto">
+                          <div
+                            className="h-[205px]"
+                            style={{ minWidth: deliveriesGranularity === 'daily' ? `${Math.max(deliveriesChartData.length * 46, 520)}px` : '100%' }}
+                          >
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={deliveriesChartData} margin={{ top: 10, right: 10, left: deliveriesGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                                <defs>
+                                  <linearGradient id="colorCompleted" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
+                                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                                  </linearGradient>
+                                </defs>
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                                <XAxis
+                                  dataKey="date"
+                                  interval={0}
+                                  padding={{ left: 14, right: 14 }}
+                                  tick={{ fontSize: 10 }}
+                                  tickFormatter={(v) => formatChartDateLabel(String(v), deliveriesGranularity)}
+                                  stroke="currentColor"
+                                  className="text-muted text-xs"
+                                  tickLine={false}
+                                  axisLine={false}
+                                  dy={10}
+                                />
+                                <YAxis hide={deliveriesGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Tooltip
+                                  labelFormatter={(v) => deliveriesGranularity === 'daily' ? formatDate(String(v)) : formatChartDateLabel(String(v), deliveriesGranularity)}
+                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
+                                  itemStyle={{ fontWeight: 600 }}
+                                />
+                                <Area type="monotone" dataKey="completed" name="Delivered Books" stroke="#10b981" strokeWidth={3} fillOpacity={1} fill="url(#colorCompleted)" />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 {/* Chart 2: Due vs Delays (Bar) */}
-                <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                  <div className="mb-4">
-                    <h3 className="text-base font-bold font-serif text-text">Deadlines & Schedule Adherence</h3>
-                    <p className="text-xs text-muted mt-0.5">Scheduled due dates versus jobs pending delivery past due.</p>
-                  </div>
-                  <div className="h-[280px] w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
-                        <XAxis dataKey="date" stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} dy={10} />
-                        <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
-                        <Tooltip
-                          cursor={{ fill: 'hsl(var(--accent))', opacity: 0.4 }}
-                          contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                          itemStyle={{ fontWeight: 600 }}
-                        />
-                        <Legend wrapperStyle={{ paddingTop: '15px', fontSize: '11px' }} iconType="circle" />
-                        <Bar dataKey="due" name="Total Due" fill="#f59e0b" radius={[6, 6, 6, 6]} barSize={24} />
-                        <Bar dataKey="delay" name="Past Due / Delayed" fill="#ef4444" radius={[6, 6, 6, 6]} barSize={24} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
+                {chartPage === 1 && (
+                  <>
+                    <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-2">
+                        <h3 className="text-base font-bold font-serif text-text">Deadlines & Schedule Adherence</h3>
+                        <p className="text-xs text-muted mt-0.5">Books due in each {inflowGranularity === 'daily' ? 'day' : inflowGranularity === 'weekly' ? 'week' : 'month'} vs. those that missed their deadline (late or overdue).</p>
+                      </div>
+                      <div className="flex w-full">
+                        {inflowGranularity === 'daily' && (
+                          <div className="w-[38px] shrink-0 h-[205px]">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={inflowChartData} margin={{ top: 10, right: 0, left: -20, bottom: 38 }}>
+                                <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Bar dataKey="due" fill="none" />
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 overflow-x-auto">
+                          <div
+                            className="h-[205px]"
+                            style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
+                          >
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={inflowChartData} margin={{ top: 10, right: 10, left: inflowGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                                <XAxis
+                                  dataKey="date"
+                                  interval={0}
+                                  tick={{ fontSize: 10 }}
+                                  tickFormatter={(v) => formatChartDateLabel(String(v), inflowGranularity)}
+                                  stroke="currentColor"
+                                  className="text-muted text-xs"
+                                  tickLine={false}
+                                  axisLine={false}
+                                  dy={10}
+                                />
+                                <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Tooltip
+                                  labelFormatter={(v) => inflowGranularity === 'daily' ? formatDate(String(v)) : formatChartDateLabel(String(v), inflowGranularity)}
+                                  cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }}
+                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
+                                  itemStyle={{ fontWeight: 600 }}
+                                />
+                                <Legend wrapperStyle={{ paddingTop: '15px', fontSize: '11px' }} iconType="circle" />
+                                <Bar dataKey="due" name="Scheduled Due" fill="#6366f1" radius={[4, 4, 0, 0]} barSize={14} />
+                                <Bar dataKey="delay" name="Missed Deadline" fill="#ef4444" radius={[4, 4, 0, 0]} barSize={14} />
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Delivery Performance Breakdown */}
+                    <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-2">
+                        <h3 className="text-base font-bold font-serif text-text">Delivery Speed Performance</h3>
+                        <p className="text-xs text-muted mt-0.5">Analysis of completed deliveries: ahead of time, on-time, or delayed.</p>
+                      </div>
+                      <div className="h-[205px] w-full flex items-center justify-center">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            layout="vertical"
+                            data={deliveryTimingData}
+                            margin={{ top: 10, right: 30, left: 40, bottom: 5 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="currentColor" className="text-border/40" />
+                            <XAxis type="number" stroke="currentColor" className="text-muted text-xs" allowDecimals={false} />
+                            <YAxis type="category" dataKey="name" stroke="currentColor" className="text-muted text-[11px]" tickLine={false} axisLine={false} width={130} />
+                            <Tooltip
+                              contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
+                            />
+                            <Bar dataKey="count" name="Jobs" radius={[0, 6, 6, 0]} barSize={22}>
+                              {deliveryTimingData.map((entry, index) => (
+                                <Cell key={`timing-cell-${index}`} fill={entry.fill} />
+                              ))}
+                            </Bar>
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (chartPage === 0 || chartPage === 1) ? (
+              <div className="bg-card border border-border/70 rounded-2xl p-12 shadow-sm flex flex-col items-center justify-center text-center">
+                <BarChart2 size={32} className="text-muted/50 mb-2" />
+                <p className="text-sm font-semibold text-text m-0">No data found</p>
+                <p className="text-xs text-muted mt-1 m-0">There are no records for the selected period.</p>
               </div>
             ) : null}
 
-            {/* Row 2: Status Breakdown & Delivery Performance */}
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-              {/* Donut Chart: Current Work Distribution */}
-              <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                <div className="mb-2">
-                  <h3 className="text-base font-bold font-serif text-text">Current Work Status Breakdown</h3>
-                  <p className="text-xs text-muted mt-0.5">Overall distribution of all books by operational status.</p>
-                </div>
-                {statusPieData.length > 0 ? (
-                  <div className="h-[260px] w-full flex items-center justify-center">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={statusPieData}
-                          dataKey="value"
-                          nameKey="name"
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={65}
-                          outerRadius={95}
-                          paddingAngle={3}
-                        >
-                          {statusPieData.map((entry, index) => (
-                            <Cell key={`cell-${index}`} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                        />
-                        <Legend wrapperStyle={{ fontSize: '11px' }} />
-                      </PieChart>
-                    </ResponsiveContainer>
+            {/* Row 2: Status Breakdown */}
+            {chartPage === 2 && (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                {/* Donut Chart: Current Work Distribution */}
+                <div className="xl:col-span-2 bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                  <div className="mb-2">
+                    <h3 className="text-base font-bold font-serif text-text">Current Work Status Breakdown</h3>
+                    <p className="text-xs text-muted mt-0.5">Overall distribution of all books by operational status.</p>
                   </div>
-                ) : (
-                  <div className="h-[220px] flex items-center justify-center text-xs text-muted">
-                    No active job distribution data
-                  </div>
-                )}
-              </div>
+                  {statusPieData.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
+                      <div className="relative h-[205px] w-full flex items-center justify-center">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie
+                              data={statusPieData}
+                              dataKey="value"
+                              nameKey="name"
+                              cx="50%"
+                              cy="50%"
+                              innerRadius={56}
+                              outerRadius={84}
+                              paddingAngle={3}
+                            >
+                              {statusPieData.map((entry, idx) => (
+                                <Cell key={`status-cell-${idx}`} fill={entry.color} />
+                              ))}
+                            </Pie>
+                            <Tooltip
+                              contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
+                            />
+                          </PieChart>
+                        </ResponsiveContainer>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                          <span className="text-2xl font-bold text-text">{totalJobs}</span>
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Total Books</span>
+                        </div>
+                      </div>
 
-              {/* Delivery Performance Breakdown */}
-              <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                <div className="mb-2">
-                  <h3 className="text-base font-bold font-serif text-text">Delivery Speed Performance</h3>
-                  <p className="text-xs text-muted mt-0.5">Analysis of completed deliveries: ahead of time, on-time, or delayed.</p>
-                </div>
-                <div className="h-[260px] w-full flex items-center justify-center">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      layout="vertical"
-                      data={deliveryTimingData}
-                      margin={{ top: 10, right: 30, left: 40, bottom: 5 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="currentColor" className="text-border/40" />
-                      <XAxis type="number" stroke="currentColor" className="text-muted text-xs" allowDecimals={false} />
-                      <YAxis type="category" dataKey="name" stroke="currentColor" className="text-muted text-[11px]" tickLine={false} axisLine={false} width={130} />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                      />
-                      <Bar dataKey="count" name="Jobs" radius={[0, 6, 6, 0]} barSize={22}>
-                        {deliveryTimingData.map((entry, index) => (
-                          <Cell key={`timing-cell-${index}`} fill={entry.fill} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
+                      <div className="space-y-1.5">
+                        {statusPieData.map((item) => {
+                          const pct = totalJobs > 0 ? Math.round((item.value / totalJobs) * 100) : 0
+                          return (
+                            <div key={item.name} className="px-2.5 py-1.5 rounded-lg bg-background/70 border border-border/60">
+                              <div className="flex items-center justify-between text-xs mb-1">
+                                <div className="flex items-center gap-2 font-semibold text-text">
+                                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                                  <span>{item.name}</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-text">{item.value}</span>
+                                  <span className="text-[11px] font-semibold text-muted w-9 text-right">{pct}%</span>
+                                </div>
+                              </div>
+                              <div className="w-full h-1.5 rounded-full bg-muted/30 overflow-hidden">
+                                <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, backgroundColor: item.color }} />
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="h-[220px] flex items-center justify-center text-xs text-muted">
+                      No active job distribution data
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -1924,7 +2294,7 @@ export function BodCustomerReportPage() {
                           { value: 'Ahead', label: 'Delivered (Ahead)' },
                           { value: 'On-time', label: 'Delivered (On-time)' },
                           { value: 'Delay', label: 'Delivered (Delay)' },
-                          { value: 'In-progress', label: 'In-progress' },
+                          { value: 'In-progress', label: 'WIP' },
                           { value: 'Hold', label: 'Hold' },
                           { value: 'Suspended', label: 'Suspended' },
                           { value: 'Revise', label: 'Revise' },
@@ -1956,13 +2326,13 @@ export function BodCustomerReportPage() {
                       const { finalStatus } = getJobStatuses(job)
 
                       const getStatusColor = (s: string) => {
-                        if (s === 'Completed (Ahead)' || s === 'Ahead') return 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30 font-bold'
-                        if (s === 'Completed (On-time)' || s === 'On-time') return 'bg-blue-500/10 text-blue-600 border-blue-500/30 font-bold'
-                        if (s === 'Completed (Delay)' || s === 'Delay') return 'bg-rose-500/10 text-rose-600 border-rose-500/30 font-bold'
+                        if (s === 'Delivered (Ahead)' || s === 'Ahead') return 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30 font-bold'
+                        if (s === 'Delivered (On-time)' || s === 'On-time') return 'bg-blue-500/10 text-blue-600 border-blue-500/30 font-bold'
+                        if (s === 'Delivered (Delay)' || s === 'Delay') return 'bg-rose-500/10 text-rose-600 border-rose-500/30 font-bold'
                         if (s === 'Completed') return 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-bold'
                         if (s === 'In-progress') return 'bg-amber-500/10 text-amber-600 border-amber-500/20'
-                        if (s === 'Hold') return 'bg-[#E0F2FE] text-sky-900 border-sky-300 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800 font-bold'
-                        if (s === 'Revise') return 'bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B] dark:bg-[#7C2D12]/40 dark:text-[#FED7AA] font-bold'
+                        if (s === 'Hold') return 'bg-[#E0F2FE] text-sky-900 border-sky-300 font-bold'
+                        if (s === 'Revise') return 'bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B] font-bold'
                         if (s === 'Overdue') return 'bg-red-500/10 text-red-600 border-red-500/20'
                         return 'bg-muted/10 text-muted-foreground border-border/50'
                       }
@@ -1981,11 +2351,11 @@ export function BodCustomerReportPage() {
                                     e.stopPropagation()
                                     setViewReviseJob(job)
                                   }}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/60 text-[#9A3412] dark:bg-[#7C2D12]/40 dark:text-[#FED7AA] border border-[#F8B88B]/60 shadow-xs transition-all cursor-pointer group/rev"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/60 text-[#9A3412] border border-[#F8B88B]/60 shadow-xs transition-all cursor-pointer group/rev"
                                   title="Click to view revision info, correction reasons & attachments"
                                 >
                                   <span>{job.revision}</span>
-                                  <Info size={10} className="text-[#C2410C] dark:text-[#FDBA74] opacity-75 group-hover/rev:opacity-100" />
+                                  <Info size={10} className="text-[#C2410C] opacity-75 group-hover/rev:opacity-100" />
                                 </button>
                               )}
                             </div>
@@ -2004,10 +2374,10 @@ export function BodCustomerReportPage() {
                                     disabled={completed || togglingFastrackId === job.id}
                                     className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold border transition-all shadow-xs select-none ${completed
                                       ? job.is_fastrack
-                                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
+                                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 opacity-60 cursor-not-allowed'
                                         : 'bg-background/40 border-border/40 text-muted/50 opacity-50 cursor-not-allowed'
                                       : job.is_fastrack
-                                        ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
+                                        ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
                                         : 'bg-background/80 border-border/70 text-muted hover:text-text hover:border-border hover:bg-muted/30 cursor-pointer'
                                       }`}
                                     title={
@@ -2052,7 +2422,7 @@ export function BodCustomerReportPage() {
                               </div>
                               {job.is_fastrack && job.fastrack_requested_date && (
                                 <div
-                                  className="flex items-center gap-1 mt-0.5 text-[9px] font-semibold text-amber-600 dark:text-amber-400"
+                                  className="flex items-center gap-1 mt-0.5 text-[9px] font-semibold text-amber-600"
                                   title={`Requested completion date: ${formatDate(job.fastrack_requested_date)}`}
                                 >
                                   <Clock size={8} className="shrink-0 text-amber-500" />
@@ -2063,7 +2433,7 @@ export function BodCustomerReportPage() {
                           </td>
                           <td className="px-2 py-3 text-[10px] text-muted whitespace-nowrap">
                             {isJobCompleted(job) && getCompletedDate(job) ? (
-                              <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                              <div className="flex items-center gap-1.5 text-emerald-600 font-medium">
                                 <CheckCircle2 size={10} />
                                 {formatDate(getCompletedDate(job))}
                               </div>
@@ -2074,13 +2444,13 @@ export function BodCustomerReportPage() {
                           <td className="px-2 py-3 whitespace-nowrap">
                             <div className="flex items-center gap-2">
                               <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border shadow-sm ${getStatusColor(finalStatus)}`}>
-                                {(finalStatus === 'Completed (Ahead)' || finalStatus === 'Ahead') && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
-                                {(finalStatus === 'Completed (On-time)' || finalStatus === 'On-time') && <CheckCircle2 size={10} className="mr-1 text-blue-500" />}
-                                {(finalStatus === 'Completed (Delay)' || finalStatus === 'Delay') && <AlertCircle size={10} className="mr-1 text-rose-500" />}
+                                {(finalStatus === 'Delivered (Ahead)' || finalStatus === 'Ahead') && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
+                                {(finalStatus === 'Delivered (On-time)' || finalStatus === 'On-time') && <CheckCircle2 size={10} className="mr-1 text-blue-500" />}
+                                {(finalStatus === 'Delivered (Delay)' || finalStatus === 'Delay') && <AlertCircle size={10} className="mr-1 text-rose-500" />}
                                 {finalStatus === 'Completed' && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
                                 {finalStatus === 'In-progress' && <RefreshCw size={10} className="mr-1 animate-spin-slow" />}
-                                {finalStatus === 'Revise' && <RotateCcw size={10} className="mr-1 text-[#EA580C] dark:text-[#FDBA74]" />}
-                                {finalStatus === 'Hold' && <PauseCircle size={10} className="mr-1 text-sky-600 dark:text-sky-400" />}
+                                {finalStatus === 'Revise' && <RotateCcw size={10} className="mr-1 text-[#EA580C]" />}
+                                {finalStatus === 'Hold' && <PauseCircle size={10} className="mr-1 text-sky-600" />}
                                 {finalStatus === 'Overdue' && <AlertCircle size={10} className="mr-1" />}
                                 {finalStatus}
                               </span>
@@ -2089,7 +2459,7 @@ export function BodCustomerReportPage() {
                                   type="button"
                                   onClick={(e) => handleOpenHoldAnswerModal(e, job)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-bold bg-sky-600 hover:bg-sky-700 text-white shadow-xs transition-all animate-pulse hover:animate-none"
-                                  title="Click to review query and provide customer answer to resume job"
+                                  title="Click to review query and provide your response to resume job"
                                 >
                                   <MessageSquare size={11} />
                                   <span>Query</span>
@@ -2101,10 +2471,10 @@ export function BodCustomerReportPage() {
                                 <button
                                   type="button"
                                   onClick={(e) => handleOpenReopenModal(e, job)}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/40 text-[#9A3412] dark:bg-[#7C2D12]/40 dark:text-[#FFEDD5] border border-[#F8B88B] shadow-xs transition-all cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/40 text-[#9A3412] border border-[#F8B88B] shadow-xs transition-all cursor-pointer"
                                   title="Reopen completed job for correction / revise"
                                 >
-                                  <RotateCcw size={10} className="text-[#C2410C] dark:text-[#FED7AA]" />
+                                  <RotateCcw size={10} className="text-[#C2410C]" />
                                   <span>Revise</span>
                                 </button>
                               )}
@@ -2127,7 +2497,7 @@ export function BodCustomerReportPage() {
           <div className="bg-card w-full max-w-sm rounded-xl shadow-2xl border border-border flex flex-col p-5 gap-4">
             <div className="flex items-center justify-between border-b border-border/60 pb-3">
               <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                <div className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600">
                   <Zap size={16} className="fill-amber-500 text-amber-500" />
                 </div>
                 <div>
@@ -2153,7 +2523,7 @@ export function BodCustomerReportPage() {
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-text">Current Status:</span>
                   <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${fastrackModalJob.is_fastrack
-                    ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40'
+                    ? 'bg-amber-500/20 text-amber-600 border border-amber-500/40'
                     : 'bg-muted text-muted-foreground'
                     }`}>
                     {fastrackModalJob.is_fastrack ? 'Fastrack Active' : 'Normal Priority'}
@@ -2161,14 +2531,14 @@ export function BodCustomerReportPage() {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-text">Current Due Date:</span>
-                  <span className="font-mono text-amber-600 dark:text-amber-400 font-bold">
+                  <span className="font-mono text-amber-600 font-bold">
                     {fastrackModalJob.due_date ? formatDate(fastrackModalJob.due_date) : 'No due date set'}
                   </span>
                 </div>
                 {fastrackModalJob.is_fastrack && fastrackModalJob.fastrack_requested_date && (
                   <div className="flex items-center justify-between border-t border-border/40 pt-1">
                     <span className="font-semibold text-text">Expected Date:</span>
-                    <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+                    <span className="font-mono text-emerald-600 font-bold">
                       {formatDate(fastrackModalJob.fastrack_requested_date)}
                     </span>
                   </div>
@@ -2218,7 +2588,7 @@ export function BodCustomerReportPage() {
                     type="button"
                     onClick={handleTurnOffFastrack}
                     disabled={savingFastrack}
-                    className="px-2.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-semibold rounded-lg transition-colors text-xs flex items-center gap-1 shadow-xs disabled:opacity-50"
+                    className="px-2.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 border border-rose-500/30 font-semibold rounded-lg transition-colors text-xs flex items-center gap-1 shadow-xs disabled:opacity-50"
                     title="Turn off Fastrack and return job to normal priority"
                   >
                     {savingFastrack && <Loader2 size={11} className="animate-spin" />}
@@ -2270,8 +2640,8 @@ export function BodCustomerReportPage() {
               {/* Header */}
               <div className="flex items-start justify-between gap-3 p-5 border-b border-border/60">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="p-2 rounded-lg bg-[#E0F2FE] text-sky-800 dark:bg-sky-950/50 dark:text-sky-300 shrink-0">
-                    <MessageSquare size={18} className="text-sky-600 dark:text-sky-400" />
+                  <div className="p-2 rounded-lg bg-[#E0F2FE] text-sky-800 shrink-0">
+                    <MessageSquare size={18} className="text-sky-600" />
                   </div>
                   <div className="min-w-0">
                     <h3 className="font-bold text-text text-sm m-0">Customer Support Queries</h3>
@@ -2290,11 +2660,13 @@ export function BodCustomerReportPage() {
                 </button>
               </div>
 
-              {/* Summary */}
-              <div className="px-5 py-3 bg-sky-50 dark:bg-sky-950/20 border-b border-sky-200 dark:border-sky-800 text-xs text-sky-900 dark:text-sky-200">
-                <span className="font-bold">{total} {total === 1 ? 'query is' : 'queries are'} open.</span>{' '}
-                Answer each query below. You can answer them in any order. Each query is resolved when you submit its answer.
-              </div>
+              {/* Summary (only shown when multiple queries are open) */}
+              {total > 1 && (
+                <div className="px-5 py-3 bg-sky-50 border-b border-sky-200 text-xs text-sky-900">
+                  <span className="font-bold">{total} queries are open.</span>{' '}
+                  Respond to each query below. You can respond to them in any order. Each query is resolved when you submit your response.
+                </div>
+              )}
 
               {/* Query list */}
               <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -2302,9 +2674,9 @@ export function BodCustomerReportPage() {
                   const draft = holdDrafts[ticket.id] || { text: '', files: [] }
                   const isSubmitting = submittingTicketId === ticket.id
                   return (
-                    <div key={ticket.id} className="border border-sky-200 dark:border-sky-800 rounded-lg p-4 space-y-3 bg-background">
+                    <div key={ticket.id} className="border border-sky-200 rounded-lg p-4 space-y-3 bg-background">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-sky-900 dark:text-sky-300 uppercase tracking-wider">
+                        <span className="text-xs font-bold text-sky-900 uppercase tracking-wider">
                           Query {idx + 1} of {total}
                         </span>
                         <span className="text-[10px] text-muted">
@@ -2315,8 +2687,8 @@ export function BodCustomerReportPage() {
                       <div className="text-xs text-text whitespace-pre-wrap bg-card p-3 rounded border border-border/60 leading-relaxed">
                         <div>{ticket.query_reason || 'Waiting for customer clarification.'}</div>
                         {ticket.customer_question && (
-                          <div className="mt-2 pt-2 border-t border-sky-200 dark:border-sky-800">
-                            <strong className="text-sky-800 dark:text-sky-300">Query:</strong> {ticket.customer_question}
+                          <div className="mt-2 pt-2 border-t border-sky-200">
+                            <strong className="text-sky-800">Query:</strong> {ticket.customer_question}
                           </div>
                         )}
                       </div>
@@ -2340,11 +2712,11 @@ export function BodCustomerReportPage() {
 
                       <div className="flex flex-col gap-1.5">
                         <label className="text-xs font-bold text-text">
-                          Your answer for Query {idx + 1} <span className="text-rose-500">*</span>
+                          Your response for Query {idx + 1} <span className="text-rose-500">*</span>
                         </label>
                         <textarea
                           rows={3}
-                          placeholder="Provide your answer or instruction for this query..."
+                          placeholder="Provide your response or instruction for this query..."
                           value={draft.text}
                           disabled={isSubmitting}
                           onChange={(e) => setDraftText(ticket.id, e.target.value)}
@@ -2373,7 +2745,7 @@ export function BodCustomerReportPage() {
                         />
                         <label
                           htmlFor={`customer-hold-files-${ticket.id}`}
-                          className="cursor-pointer self-start text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                          className="cursor-pointer self-start text-[11px] font-semibold text-emerald-600 hover:underline"
                         >
                           Click to attach file
                         </label>
@@ -2406,7 +2778,7 @@ export function BodCustomerReportPage() {
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                         >
                           {isSubmitting ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle size={13} />}
-                          Submit answer for Query {idx + 1}
+                          Submit response for Query {idx + 1}
                         </button>
                       </div>
                     </div>
@@ -2434,13 +2806,13 @@ export function BodCustomerReportPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setReopenModalJob(null)} />
           <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-lg flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
-            <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-[#FCE4D6]/50 dark:bg-[#7C2D12]/20 rounded-t-xl">
+            <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-[#FCE4D6]/50 rounded-t-xl">
               <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-lg bg-[#FCE4D6] text-[#C2410C] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA]">
-                  <RotateCcw size={18} className="text-[#EA580C] dark:text-[#FDBA74]" />
+                <div className="p-1.5 rounded-lg bg-[#FCE4D6] text-[#C2410C]">
+                  <RotateCcw size={18} className="text-[#EA580C]" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-[#7C2D12] dark:text-[#FFEDD5] m-0">
+                  <h2 className="text-base font-bold text-[#7C2D12] m-0">
                     Reopen Job for Revision
                   </h2>
                   <p className="text-[10px] text-muted m-0 truncate max-w-[260px]" title={reopenModalJob.pdf_filename}>
@@ -2500,9 +2872,9 @@ export function BodCustomerReportPage() {
                       htmlFor="customer-reopen-file-input"
                       className="cursor-pointer flex flex-col items-center justify-center gap-1.5 text-xs text-muted hover:text-text"
                     >
-                      <Paperclip size={20} className="text-[#EA580C] dark:text-[#FDBA74]" />
+                      <Paperclip size={20} className="text-[#EA580C]" />
                       <span>
-                        <span className="font-semibold text-[#EA580C] dark:text-[#FDBA74]">Click to browse</span> or drag and drop files
+                        <span className="font-semibold text-[#EA580C]">Click to browse</span> or drag and drop files
                       </span>
                       <span className="text-[10px] text-muted">
                         Supports images, PDF, Excel (.xlsx, .xls, .csv), Word (.doc, .docx)
@@ -2518,7 +2890,7 @@ export function BodCustomerReportPage() {
                           className="flex items-center justify-between gap-2 p-2 rounded-md bg-background border border-border text-xs"
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <File size={14} className="text-[#EA580C] dark:text-[#FDBA74] shrink-0" />
+                            <File size={14} className="text-[#EA580C] shrink-0" />
                             <span className="font-medium text-text truncate max-w-[260px]">{file.name}</span>
                             <span className="text-[10px] text-muted shrink-0">({(file.size / 1024).toFixed(1)} KB)</span>
                           </div>
@@ -2568,18 +2940,18 @@ export function BodCustomerReportPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setViewReviseJob(null)} />
           <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
-            <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-[#FCE4D6]/50 dark:bg-[#7C2D12]/20 rounded-t-xl shrink-0">
+            <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-[#FCE4D6]/50 rounded-t-xl shrink-0">
               <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-lg bg-[#FCE4D6] text-[#C2410C] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA]">
-                  <RotateCcw size={18} className="text-[#EA580C] dark:text-[#FDBA74]" />
+                <div className="p-1.5 rounded-lg bg-[#FCE4D6] text-[#C2410C]">
+                  <RotateCcw size={18} className="text-[#EA580C]" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <h2 className="text-base font-bold text-[#7C2D12] dark:text-[#FFEDD5] m-0">
+                    <h2 className="text-base font-bold text-[#7C2D12] m-0">
                       Revision Details
                     </h2>
                     {viewReviseJob.revision && (
-                      <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-[#FCE4D6] text-[#9A3412] dark:bg-[#7C2D12]/60 dark:text-[#FED7AA] border border-[#F8B88B]">
+                      <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-[#FCE4D6] text-[#9A3412] border border-[#F8B88B]">
                         {viewReviseJob.revision}
                       </span>
                     )}
@@ -2608,7 +2980,7 @@ export function BodCustomerReportPage() {
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
                         <div className="flex items-center gap-2">
-                          <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded bg-[#FCE4D6] border border-[#F8B88B] text-[#9A3412] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA]">
+                          <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded bg-[#FCE4D6] border border-[#F8B88B] text-[#9A3412]">
                             {record.revision || `R${viewReviseJob.reopen_history.length - idx}`}
                           </span>
                           <span className="text-[10px] font-semibold text-muted">
@@ -2634,7 +3006,7 @@ export function BodCustomerReportPage() {
                       {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
                         <div className="space-y-1.5 pt-1 border-t border-border/40">
                           <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
-                            <Paperclip size={11} className="text-[#EA580C] dark:text-[#FDBA74]" />
+                            <Paperclip size={11} className="text-[#EA580C]" />
                             Attached Files ({record.attachments.length})
                           </p>
                           <div className="space-y-1.5">
@@ -2657,11 +3029,11 @@ export function BodCustomerReportPage() {
                                   className="flex items-center justify-between gap-2 p-2 rounded-lg bg-background border border-border hover:border-[#F8B88B] hover:bg-[#FCE4D6]/20 transition-all group/att"
                                 >
                                   <div className="flex items-center gap-2 min-w-0">
-                                    <div className="p-1 rounded bg-[#FCE4D6]/50 text-[#C2410C] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA] shrink-0">
+                                    <div className="p-1 rounded bg-[#FCE4D6]/50 text-[#C2410C] shrink-0">
                                       {isImg ? <ImageIcon size={13} /> : isSheet ? <FileSpreadsheet size={13} /> : <FileText size={13} />}
                                     </div>
                                     <div className="min-w-0">
-                                      <p className="text-xs font-medium text-text group-hover/att:text-[#C2410C] dark:group-hover/att:text-[#FED7AA] truncate m-0">
+                                      <p className="text-xs font-medium text-text group-hover/att:text-[#C2410C] truncate m-0">
                                         {att.filename}
                                       </p>
                                       {att.size ? (
@@ -2671,7 +3043,7 @@ export function BodCustomerReportPage() {
                                       ) : null}
                                     </div>
                                   </div>
-                                  <Download size={13} className="text-muted group-hover/att:text-[#C2410C] dark:group-hover/att:text-[#FED7AA] shrink-0" />
+                                  <Download size={13} className="text-muted group-hover/att:text-[#C2410C] shrink-0" />
                                 </a>
                               )
                             })}

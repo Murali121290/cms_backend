@@ -37,6 +37,7 @@ from app.processing.language_editing import (
     docx_io,
     engine,
     finding_sanitizer,
+    genus_species,
     segmenter,
     spell_check,
 )
@@ -1190,6 +1191,33 @@ def start_language_edit_analysis(
         )
         basic_grammar_state = {}
 
+    # Genus-Species workbook pre-pass. Two pieces of state:
+    #   * first_full_use — earliest full-binomial per genus (powers
+    #     GS-001 "abbreviation before full").
+    #   * italic_spans_by_para — real italic character ranges from
+    #     each paragraph's ``w:r`` runs (powers GS-003 — a genus /
+    #     species span that is NOT fully italicised is a real
+    #     formatting violation; a span that IS italicised silently
+    #     passes). Without this map GS-003 stays silent rather than
+    #     firing a bogus reminder on correct text.
+    # Shares the same body-only paragraph filter as the basic grammar
+    # pre-pass so headings / tables / references don't count as
+    # "the genus was introduced here".
+    try:
+        from app.processing.language_editing import genus_species as _genus_species
+
+        italic_spans = docx_io.build_italic_spans_by_para(doc_obj)
+        genus_species_state = _genus_species.build_document_state(
+            _basic_grammar_input_paragraphs(),
+            italic_spans_by_para=italic_spans,
+        )
+    except Exception:
+        logger.exception(
+            "Failed to build genus_species document state; GS-001 and "
+            "GS-003 may over-flag on the first affected paragraph",
+        )
+        genus_species_state = {}
+
     # Paragraph-level exclusion: six document regions must bypass ALL
     # language-editing analysis — ``ref`` / ``epigraph`` / ``heading`` /
     # ``src`` / ``table`` / ``extract`` from the user's spec, plus
@@ -1287,6 +1315,7 @@ def start_language_edit_analysis(
             project_profile_keys=project_profile_keys,
             is_lww_ne_project=is_lww_ne_project,
             basic_grammar_state=basic_grammar_state,
+            genus_species_state=genus_species_state,
         )
         # Build exact-span dedup set: only (start, end) pairs from word-level
         # rules — so a Sentence finding covering a whole clause doesn't
@@ -2545,7 +2574,10 @@ def _serialize_finding_row(
             if isinstance(f.rule_id, str) and f.rule_id.startswith("LWW-NE-")
             else None
         ),
-        "subcategory": basic_grammar.subcategory_for(f.rule_id),
+        "subcategory": (
+            basic_grammar.subcategory_for(f.rule_id)
+            or genus_species.subcategory_for(f.rule_id)
+        ),
         "rule_subcategory": basic_grammar.rule_subcategory_for(f.rule_id),
         "editorial_hint": basic_grammar.rule_editorial_hint_for(f.rule_id),
         "decided_at": (
@@ -3563,6 +3595,27 @@ def export_redlined_docx(
             if f.status == "highlighted":
                 color = "cyan" if f.category == "spelling" else "magenta" if f.category == "sentence" else "yellow"
                 docx_io.apply_highlight_change(para, start=f.start_offset, end=f.end_offset, color=color)
+            elif (
+                isinstance(f.rule_id, str)
+                and f.rule_id == "GS-003"
+                and (f.edited_text or f.suggestion) == f.original_text
+            ):
+                # GS-003 italic-violation: text is unchanged, the fix
+                # is a formatting change (apply w:i to the run). Using
+                # the standard text-replacement path would write the
+                # literal suggestion string into the document (and did
+                # write *asterisks* when a decorative wrapper was used
+                # as a visual cue). The formatting-only tracked-change
+                # helper wraps the existing span in w:del + w:ins with
+                # w:i on the inserted rPr — no character content
+                # changes, but Word shows the italic as a tracked
+                # revision the reviewer can Accept or Reject in Word.
+                docx_io.apply_italic_tracked_change(
+                    para,
+                    start=f.start_offset,
+                    end=f.end_offset,
+                    author="S4c_LE",
+                )
             else:
                 target_text = f.edited_text if f.status == "edited" and f.edited_text else f.suggestion
                 from app.core.review_stages import stage_author

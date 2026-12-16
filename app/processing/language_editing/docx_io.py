@@ -266,6 +266,81 @@ def read_paragraphs(path: str) -> tuple[Document, list[tuple[int, str]]]:
     return doc, paras
 
 
+def build_italic_spans_by_para(doc: Document) -> dict[int, dict[str, list[tuple[int, int]]]]:
+    """Return per-paragraph italic character ranges.
+
+    Walks every ``w:p`` run and classifies each character range into
+    one of two sets based on ``run.italic``:
+
+    * ``"italic"`` — ``run.italic is True`` (direct formatting).
+    * ``"not_italic"`` — ``run.italic is False`` (direct formatting
+      that explicitly disables italic).
+
+    Runs with ``run.italic is None`` — meaning "inherit from paragraph
+    or character style" — are treated as UNKNOWN and recorded in
+    NEITHER set. This matters for the Genus-Species GS-003 italic
+    check: a run whose italic comes from a style (very common in
+    scientific publishing — journals set a species style that applies
+    italic) looks like ``italic=None`` on the run even though the
+    rendered text is italic. Firing GS-003 on inherited italic would
+    generate a false positive on a correctly-formatted name, exactly
+    the behaviour the user flagged ("do not generate a finding on a
+    correct name"). GS-003 therefore reads ``not_italic`` only: it
+    fires only when the span contains at least one character whose
+    italic state is explicitly False.
+
+    Return shape: ``{para_index: {"italic": [...], "not_italic": [...]}}``.
+    Paragraphs with no relevant runs are omitted; callers treat a
+    missing entry as "no explicit formatting to evaluate".
+
+    Includes footnote and endnote paragraphs so the GS detector sees
+    the same universe of text the engine analyses."""
+    out: dict[int, dict[str, list[tuple[int, int]]]] = {}
+
+    def _collect(para_index: int, paragraph) -> None:
+        italic: list[tuple[int, int]] = []
+        not_italic: list[tuple[int, int]] = []
+        cursor = 0
+        for run in paragraph.runs:
+            text = run.text or ""
+            n = len(text)
+            if n == 0:
+                continue
+            start, end = cursor, cursor + n
+            cursor = end
+            state = run.italic  # True / False / None
+            if state is True:
+                _append_or_merge(italic, start, end)
+            elif state is False:
+                _append_or_merge(not_italic, start, end)
+            # state is None → inherited; do not record in either set.
+        if italic or not_italic:
+            out[para_index] = {"italic": italic, "not_italic": not_italic}
+
+    for i, p in enumerate(doc.paragraphs):
+        _collect(i, p)
+
+    try:
+        from app.processing import word_notes
+        for idx, p, _kind, _nid in word_notes.iter_note_paragraphs(doc):
+            _collect(idx, p)
+    except Exception:
+        pass
+
+    return out
+
+
+def _append_or_merge(spans: list[tuple[int, int]], start: int, end: int) -> None:
+    """Append ``(start, end)`` or merge with the previous span when
+    they are adjacent — keeps logically-contiguous formatting in a
+    single range so the detector can answer coverage questions with
+    one pass instead of walking fragmented runs."""
+    if spans and spans[-1][1] == start:
+        spans[-1] = (spans[-1][0], end)
+    else:
+        spans.append((start, end))
+
+
 def paragraph_at(doc: Document, para_index: int):
     """The paragraph a finding's ``para_index`` names: body or footnote / endnote."""
     from app.processing import word_notes
@@ -629,6 +704,122 @@ def _wrap(tag: str, author: str, date: str, child):
     el.set(qn("w:date"), date)
     el.append(child)
     return el
+
+
+def _rPr_with_italic(src_rPr):
+    """Clone ``src_rPr`` (may be None) and ensure it declares ``w:i``
+    and ``w:iCs`` (complex-script italic). Preserves every other
+    property (bold, font, color, size, …). Used by
+    :func:`apply_italic_tracked_change` to build the inserted run's
+    formatting without mutating the original rPr in place."""
+    rPr = copy.deepcopy(src_rPr) if src_rPr is not None else OxmlElement("w:rPr")
+    # Strip any pre-existing w:i / w:iCs so we don't end up with
+    # duplicated elements after the clone — Word tolerates duplicates
+    # but a clean rPr is easier to inspect in regression tests.
+    for tag in ("w:i", "w:iCs"):
+        for existing in rPr.findall(qn(tag)):
+            rPr.remove(existing)
+    i_el = OxmlElement("w:i")
+    iCs_el = OxmlElement("w:iCs")
+    rPr.append(i_el)
+    rPr.append(iCs_el)
+    return rPr
+
+
+def apply_italic_tracked_change(
+    paragraph,
+    start: int,
+    end: int,
+    author: str = "S4c_LE",
+    date: str | None = None,
+):
+    """Apply italic formatting to ``paragraph.text[start:end]`` as a
+    Word tracked change WITHOUT modifying the text itself.
+
+    Writes a ``w:del`` wrapping the original span (so Word users see
+    the strikethrough of the un-italicised version) and a ``w:ins``
+    wrapping the same text with ``w:i`` + ``w:iCs`` applied on the
+    inserted run's ``w:rPr``. Preserves every other formatting
+    property via :func:`_rPr_with_italic`.
+
+    Single-run and multi-run paths mirror :func:`apply_tracked_change`
+    so span offsets that straddle runs are handled correctly. Returns
+    the modified paragraph element for chaining.
+
+    No decorative markers appear in the output — the asterisks /
+    markdown italic the reviewer previously saw in the DOCX were a
+    side-effect of writing ``*text*`` as a text replacement. This
+    helper preserves the exact character content and only changes the
+    run's ``w:rPr`` metadata.
+    """
+    date = date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    runs = paragraph.runs
+    if not runs or start >= end:
+        return paragraph
+
+    si, so = _run_at(runs, start)
+    ei, eo = _run_at(runs, end)
+
+    if si == ei:
+        run = runs[si]
+        rPr = run._r.find(qn("w:rPr"))
+        text = run.text
+        pre, body, post = text[:so], text[so:eo], text[eo:]
+        if not body:
+            return paragraph
+        run.text = pre
+        anchor = run._r
+        seq = [
+            _wrap("w:del", author, date, _mk_run(rPr, body, deltext=True)),
+            _wrap("w:ins", author, date, _mk_run(_rPr_with_italic(rPr), body)),
+        ]
+        if post:
+            seq.append(_mk_run(rPr, post))
+        for el in reversed(seq):
+            anchor.addnext(el)
+        return paragraph
+
+    # Multi-run span. Each contributing run keeps its own rPr in the
+    # delete fragments; the matching insert fragments add w:i to each
+    # run's rPr so the italic surface is per-run (Word collapses them
+    # into a single italic span on render).
+    first_run = runs[si]
+    last_run = runs[ei]
+    first_rPr = first_run._r.find(qn("w:rPr"))
+    last_rPr = last_run._r.find(qn("w:rPr"))
+
+    first_text = first_run.text
+    last_text = last_run.text
+    pre_first = first_text[:so]
+    body_first = first_text[so:]
+    body_last = last_text[:eo]
+    post_last = last_text[eo:]
+
+    middle = [runs[i] for i in range(si + 1, ei)]
+    middle_fragments = [
+        (r._r.find(qn("w:rPr")), r.text) for r in middle
+    ]
+
+    first_run.text = pre_first
+    for r in middle:
+        r._r.getparent().remove(r._r)
+    last_run.text = post_last
+
+    anchor = first_run._r
+
+    del_el = _wrap("w:del", author, date, _mk_run(first_rPr, body_first, deltext=True))
+    ins_el = _wrap("w:ins", author, date, _mk_run(_rPr_with_italic(first_rPr), body_first))
+    for rPr, text in middle_fragments:
+        if text:
+            del_el.append(_mk_run(rPr, text, deltext=True))
+            ins_el.append(_mk_run(_rPr_with_italic(rPr), text))
+    if body_last:
+        del_el.append(_mk_run(last_rPr, body_last, deltext=True))
+        ins_el.append(_mk_run(_rPr_with_italic(last_rPr), body_last))
+
+    anchor.addnext(ins_el)
+    anchor.addnext(del_el)
+    return paragraph
 
 
 def apply_tracked_change(

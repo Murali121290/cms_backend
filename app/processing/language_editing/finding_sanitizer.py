@@ -239,6 +239,18 @@ def sanitize_findings(
             out.append(f)
             continue
 
+        # Formatting-only findings deliberately ship
+        # ``original == suggestion`` because the correction is not a
+        # text change. The engine's export path detects the rule and
+        # applies the formatting (e.g. GS-003 → w:i on the inserted
+        # run via ``docx_io.apply_italic_tracked_change``). Dropping
+        # them here as identity findings would silently discard every
+        # italic violation; keeping them preserves the Accept/Edit
+        # UX the user needs to approve the formatting change.
+        if rule_id == "GS-003":
+            out.append(f)
+            continue
+
         if is_identity_after_normalisation(original, suggestion):
             _drop(REASON_IDENTITY)
             continue
