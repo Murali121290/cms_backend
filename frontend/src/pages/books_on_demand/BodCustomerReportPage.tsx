@@ -223,7 +223,7 @@ export function BodCustomerReportPage() {
         stage_history: data.job?.stage_history || j.stage_history
       } : j))
 
-      toast.success(data.message || `Job reopened for revision ${data.revision || 'R1'}! Moved to QC.`)
+      toast.success(data.message || `Job reopened for revision ${data.revision || 'R1'}!`)
       setReopenModalJob(null)
     } catch (err: any) {
       console.error(err)
@@ -276,14 +276,14 @@ export function BodCustomerReportPage() {
       const remaining = openHoldTickets(updatedJob).length
       if (remaining > 0) {
         setHoldAnswerJob(updatedJob)
-        toast.success(`Answer saved. ${remaining} query(ies) still open.`)
+        toast.success(`Response submitted. ${remaining} ${remaining === 1 ? 'query remains' : 'queries remain'} open.`)
       } else {
         setHoldAnswerJob(null)
-        toast.success("All queries answered. Work has been resumed.")
+        toast.success("Response submitted. Production has resumed.")
       }
     } catch (err: any) {
       console.error(err)
-      toast.error(err.response?.data?.detail || "Failed to submit answer")
+      toast.error(err.response?.data?.detail || "Failed to submit response")
     } finally {
       setSubmittingTicketId(null)
     }
@@ -2375,7 +2375,7 @@ export function BodCustomerReportPage() {
                                   type="button"
                                   onClick={(e) => handleOpenHoldAnswerModal(e, job)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-bold bg-sky-600 hover:bg-sky-700 text-white shadow-xs transition-all animate-pulse hover:animate-none"
-                                  title="Click to review query and provide customer answer to resume job"
+                                  title="Click to review query and provide your response to resume job"
                                 >
                                   <MessageSquare size={11} />
                                   <span>Query</span>
@@ -2576,11 +2576,13 @@ export function BodCustomerReportPage() {
                 </button>
               </div>
 
-              {/* Summary */}
-              <div className="px-5 py-3 bg-sky-50 border-b border-sky-200 text-xs text-sky-900">
-                <span className="font-bold">{total} {total === 1 ? 'query is' : 'queries are'} open.</span>{' '}
-                Answer each query below. You can answer them in any order. Each query is resolved when you submit its answer.
-              </div>
+              {/* Summary (only shown when multiple queries are open) */}
+              {total > 1 && (
+                <div className="px-5 py-3 bg-sky-50 border-b border-sky-200 text-xs text-sky-900">
+                  <span className="font-bold">{total} queries are open.</span>{' '}
+                  Respond to each query below. You can respond to them in any order. Each query is resolved when you submit your response.
+                </div>
+              )}
 
               {/* Query list */}
               <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -2626,11 +2628,11 @@ export function BodCustomerReportPage() {
 
                       <div className="flex flex-col gap-1.5">
                         <label className="text-xs font-bold text-text">
-                          Your answer for Query {idx + 1} <span className="text-rose-500">*</span>
+                          Your response for Query {idx + 1} <span className="text-rose-500">*</span>
                         </label>
                         <textarea
                           rows={3}
-                          placeholder="Provide your answer or instruction for this query..."
+                          placeholder="Provide your response or instruction for this query..."
                           value={draft.text}
                           disabled={isSubmitting}
                           onChange={(e) => setDraftText(ticket.id, e.target.value)}
@@ -2692,7 +2694,7 @@ export function BodCustomerReportPage() {
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                         >
                           {isSubmitting ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle size={13} />}
-                          Submit answer for Query {idx + 1}
+                          Submit response for Query {idx + 1}
                         </button>
                       </div>
                     </div>

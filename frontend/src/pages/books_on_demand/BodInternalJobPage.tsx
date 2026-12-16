@@ -48,6 +48,45 @@ export function BodInternalJobPage() {
   const { jobId } = useParams()
   const navigate = useNavigate()
   const { isAdmin } = useRBAC()
+  const [editingQueryIdx, setEditingQueryIdx] = useState<number | null>(null)
+  const [editingQueryText, setEditingQueryText] = useState('')
+  const [editingQueryFiles, setEditingQueryFiles] = useState<File[]>([])
+  const [removedAttachments, setRemovedAttachments] = useState<string[]>([])
+  const [savingQueryEdit, setSavingQueryEdit] = useState(false)
+
+  const handleSaveOpenQuery = async (record: any) => {
+    if (!job || !editingQueryText.trim()) return
+    const rawHistory = Array.isArray(job.hold_support_history) ? job.hold_support_history : []
+    const realIndex = rawHistory.findIndex(
+      (r: any) => (record?.id && r?.id === record.id) || (r?.created_at === record?.created_at && r?.notes === record?.notes)
+    )
+    if (realIndex < 0) {
+      toast.error('Query record not found')
+      return
+    }
+    setSavingQueryEdit(true)
+    try {
+      const formData = new FormData()
+      formData.append('notes', editingQueryText.trim())
+      if (removedAttachments.length > 0) {
+        formData.append('removed_attachments', JSON.stringify(removedAttachments))
+      }
+      editingQueryFiles.forEach((f) => formData.append('files', f))
+      await api.patch(`/bod/jobs/${job.id}/hold-support/${realIndex}`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+      toast.success('Open query updated')
+      setEditingQueryIdx(null)
+      setEditingQueryText('')
+      setEditingQueryFiles([])
+      setRemovedAttachments([])
+      fetchJob()
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to update query')
+    } finally {
+      setSavingQueryEdit(false)
+    }
+  }
   const viewer = useSessionStore(s => s.viewer)
 
   const [job, setJob] = useState<any>(null)
@@ -2290,6 +2329,125 @@ export function BodInternalJobPage() {
                               <p className="text-[10px] text-muted m-0 pt-0.5">
                                 Reported by <strong className="text-text/90">{record.created_by || 'Unknown'}</strong> at stage "{record.stage_at_hold || job.current_stage_name}" • {formatDateTime(record.created_at)}
                               </p>
+                              {isAdmin && !record.resolved_at && (
+                                <div className="pt-1.5">
+                                  {editingQueryIdx === idx ? (
+                                    <div className="space-y-1.5">
+                                      <textarea
+                                        value={editingQueryText}
+                                        onChange={(e) => setEditingQueryText(e.target.value)}
+                                        rows={2}
+                                        className="w-full text-xs p-2 rounded border border-border bg-background text-text"
+                                      />
+                                      {Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                                        <div className="space-y-1">
+                                          <span className="block text-[10px] font-bold uppercase tracking-wider text-muted">
+                                            Existing Attachments
+                                          </span>
+                                          <div className="flex flex-wrap gap-1.5">
+                                            {record.attachments
+                                              .filter((att: any) => !removedAttachments.includes(att.saved_filename || att.filename))
+                                              .map((att: any, aIdx: number) => {
+                                                const key = att.saved_filename || att.filename
+                                                return (
+                                                  <span key={aIdx} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/40 text-[10px] text-text">
+                                                    {att.filename || att.saved_filename}
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setRemovedAttachments((prev) => [...prev, key])}
+                                                      className="text-muted hover:text-rose-500 font-bold"
+                                                      title="Remove attachment"
+                                                    >
+                                                      ×
+                                                    </button>
+                                                  </span>
+                                                )
+                                              })}
+                                          </div>
+                                        </div>
+                                      )}
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-muted mb-1">
+                                          Attach Screenshots / Reference Files <span className="font-normal normal-case">(optional)</span>
+                                        </label>
+                                        <label
+                                          onDragOver={(e) => e.preventDefault()}
+                                          onDrop={(e) => {
+                                            e.preventDefault()
+                                            const dropped = Array.from(e.dataTransfer.files || [])
+                                            if (dropped.length) setEditingQueryFiles((prev) => [...prev, ...dropped])
+                                          }}
+                                          className="flex flex-col items-center justify-center p-2.5 border border-dashed border-border rounded-lg bg-background/70 hover:bg-accent/40 cursor-pointer transition-colors text-center"
+                                        >
+                                          <span className="text-[11px] font-medium text-text">Click to attach screenshot/file or drag and drop</span>
+                                          <span className="text-[10px] text-muted">Supports screenshot images (.png, .jpg, .jpeg), PDF, Excel, Word</span>
+                                          <input
+                                            type="file"
+                                            multiple
+                                            accept=".png,.jpg,.jpeg,.pdf,.xls,.xlsx,.doc,.docx"
+                                            onChange={(e) => {
+                                              const picked = Array.from(e.target.files || [])
+                                              if (picked.length) setEditingQueryFiles((prev) => [...prev, ...picked])
+                                            }}
+                                            className="hidden"
+                                          />
+                                        </label>
+                                        {editingQueryFiles.length > 0 && (
+                                          <div className="mt-1 flex flex-wrap gap-1.5">
+                                            {editingQueryFiles.map((f, fIdx) => (
+                                              <span key={fIdx} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/40 text-[10px] text-text">
+                                                {f.name}
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setEditingQueryFiles((prev) => prev.filter((_, i) => i !== fIdx))}
+                                                  className="text-muted hover:text-rose-500 font-bold"
+                                                >
+                                                  ×
+                                                </button>
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-1.5">
+                                        <Button
+                                          size="sm"
+                                          disabled={savingQueryEdit}
+                                          onClick={() => handleSaveOpenQuery(record)}
+                                          className="h-7 px-2.5 text-[11px]"
+                                        >
+                                          {savingQueryEdit ? 'Saving...' : 'Save'}
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => {
+                                            setEditingQueryIdx(null)
+                                            setEditingQueryFiles([])
+                                            setRemovedAttachments([])
+                                          }}
+                                          className="h-7 px-2.5 text-[11px]"
+                                        >
+                                          Cancel
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingQueryIdx(idx)
+                                        setEditingQueryText(record.query_reason || record.notes || record.reason || '')
+                                        setEditingQueryFiles([])
+                                        setRemovedAttachments([])
+                                      }}
+                                      className="text-[11px] font-semibold text-primary hover:underline"
+                                    >
+                                      Edit Query
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </div>
 
                             {/* Attachments for query */}
