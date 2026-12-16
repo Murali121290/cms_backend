@@ -141,7 +141,7 @@ export const BodDispatchedPage: React.FC = () => {
             Back to Jobs
           </Button>
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+            <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
               <CheckCircle2 size={20} />
             </div>
             <div>
@@ -182,7 +182,7 @@ export const BodDispatchedPage: React.FC = () => {
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Ahead</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Ahead</span>
             <span className="w-2 h-2 rounded-full bg-emerald-500" />
           </div>
           <div className="mt-1.5 text-2xl font-bold text-text">{counts.ahead}</div>
@@ -198,7 +198,7 @@ export const BodDispatchedPage: React.FC = () => {
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">On Time</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600">On Time</span>
             <span className="w-2 h-2 rounded-full bg-blue-500" />
           </div>
           <div className="mt-1.5 text-2xl font-bold text-text">{counts.ontime}</div>
@@ -214,7 +214,7 @@ export const BodDispatchedPage: React.FC = () => {
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">Delay</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-rose-600">Delay</span>
             <span className="w-2 h-2 rounded-full bg-rose-500" />
           </div>
           <div className="mt-1.5 text-2xl font-bold text-text">{counts.delay}</div>
@@ -307,7 +307,7 @@ export const BodDispatchedPage: React.FC = () => {
                       onClick={() => navigate(`/bod/internal/${job.id}?from=dispatched`)}
                       className="hover:bg-accent/50 cursor-pointer transition-colors group"
                     >
-                      <td className="px-4 py-3 font-mono font-semibold text-text group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                      <td className="px-4 py-3 font-mono font-semibold text-text group-hover:text-emerald-600 transition-colors">
                         {job.isbn || job.project_name || '—'}
                       </td>
                       <td className="px-4 py-3 font-mono text-muted-foreground">{job.eisbn || '—'}</td>
@@ -316,10 +316,10 @@ export const BodDispatchedPage: React.FC = () => {
                         <span
                           className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                             timing === 'Ahead'
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
+                              ? 'bg-emerald-500/12 text-emerald-700 border border-emerald-500/25'
                               : timing === 'Delay'
-                              ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/25'
-                              : 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/25'
+                              ? 'bg-rose-500/12 text-rose-700 border border-rose-500/25'
+                              : 'bg-blue-500/12 text-blue-700 border border-blue-500/25'
                           }`}
                         >
                           <span

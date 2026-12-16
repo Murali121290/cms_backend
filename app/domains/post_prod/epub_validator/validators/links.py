@@ -570,7 +570,7 @@ def validate_page_citation_links(file_details, rule_config=None):
             if page_num_raw is not None:
                 # Skip external bibliographic citations like "(Frankl, 2005, S. 46)" or "(Grübler, 1914–1915, S. 25)"
                 prefix_ctx = str(text_node)[max(0, m.start() - 30):m.start()]
-                bib_pat = r"[A-Za-zÀ-ÖØ-öø-ÿ]+\s*,\s*(?:1[5-9]\d{2}|20\d{2})(?:\s*[–-]\s*(?:1[5-9]\d{2}|20\d{2}))?\s*,\s*$"
+                bib_pat = r"[A-Za-zÀ-ÖØ-öø-ÿ]+[\"'“”„»«’]?\s*,\s*(?:1[5-9]\d{2}|20\d{2})(?:\s*[–-]\s*(?:1[5-9]\d{2}|20\d{2}))?\s*,\s*$"
                 is_bib = bool(re.search(bib_pat, prefix_ctx))
                 if not is_bib and m.start() < 30 and parent is not None:
                     parent_txt = parent.get_text()
@@ -864,8 +864,20 @@ def validate_external_urls(file_details, rule_config=None):
     hrefs = []
     mailto_links = []
 
+    cfg = (rule_config.get("rule_config") if rule_config and isinstance(rule_config, dict) and "rule_config" in rule_config else rule_config) or {}
+    excluded_urls = [u.lower().rstrip("/") for u in (cfg.get("excluded_urls") or []) if u]
+
     for link in soup.find_all("a", href=True):
         href = link["href"].strip()
+        if excluded_urls and any(href.lower().rstrip("/").startswith(ex) for ex in excluded_urls):
+            issues.append({
+                "type": "excluded_url",
+                "message": f"External URL '{href}' is excluded from connectivity check.",
+                "category": "Info",
+                "line_number": getattr(link, "sourceline", None),
+                "file_path": file_path,
+            })
+            continue
         line_num = getattr(link, "sourceline", None)
 
         # Check mailto: links
@@ -1311,7 +1323,7 @@ def validate_page_reference_arrow_substitution(file_details, rule_config=None):
     # Multilingual: English, German, French, Spanish, Italian, Danish, Swedish, Finnish, Portuguese, Dutch
     page_ref_pattern = re.compile(
         r"\b(?:(?:see|siehe|voir|vea|véase|vedi|se|katso|zie)\s+)?"
-        r"(?:pages?|pp?\.?|seiten?|s\.?|páginas?|págs?\.?|pag\.?|sivut?|blz\.?)"
+        r"(?:pages?|pp?\.|seiten?|s\.|páginas?|págs?\.|pag\.|sivut?|blz\.)"
         r"[ \t\-]*(\d{1,4})(?:[ \t]*[\-–][ \t]*\d{1,4})?\b",
         re.IGNORECASE
     )
@@ -1329,7 +1341,7 @@ def validate_page_reference_arrow_substitution(file_details, rule_config=None):
 
             # Skip external bibliographic citations like "(Frankl, 2005, S. 46)" or "(Grübler, 1914–1915, S. 25)"
             prefix_ctx = text_val[max(0, m.start() - 30):m.start()]
-            if re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ]+\s*,\s*(?:1[5-9]\d{2}|20\d{2})(?:\s*[–-]\s*(?:1[5-9]\d{2}|20\d{2}))?\s*,\s*$", prefix_ctx):
+            if re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ]+[\"'“”„»«’]?\s*,\s*(?:1[5-9]\d{2}|20\d{2})(?:\s*[–-]\s*(?:1[5-9]\d{2}|20\d{2}))?\s*,\s*$", prefix_ctx):
                 continue
 
             # If the book has page IDs, check whether this page number exists in the book
