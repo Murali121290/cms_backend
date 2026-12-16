@@ -66,6 +66,7 @@ export function BodCustomerReportPage() {
   const [yearInput, setYearInput] = useState<string>(() => String(new Date().getFullYear()))
   const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth())
   const [monthMenuOpen, setMonthMenuOpen] = useState(false)
+  const [analyticsMonthMenuOpen, setAnalyticsMonthMenuOpen] = useState(false)
   const monthMenuRef = useRef<HTMLDivElement>(null)
   const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   const updateYear = (y: number) => {
@@ -596,10 +597,12 @@ export function BodCustomerReportPage() {
       const ym = (job.created_at || '').slice(0, 7)
       if (!ym) return false
       if (inflowGranularity === 'monthly') {
-        const now = new Date()
-        const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1)
+        const [yStr, mStr] = (inflowMonth || currentMonthStr).split('-')
+        const endDate = new Date(Number(yStr), Number(mStr) - 1, 1)
+        const sixMonthsAgo = new Date(endDate.getFullYear(), endDate.getMonth() - 5, 1)
         const minYm = `${sixMonthsAgo.getFullYear()}-${String(sixMonthsAgo.getMonth() + 1).padStart(2, '0')}`
-        return textMatch && ym >= minYm
+        const maxYm = inflowMonth || currentMonthStr
+        return textMatch && ym >= minYm && ym <= maxYm
       }
       return textMatch && ym === inflowMonth
     }
@@ -789,9 +792,8 @@ export function BodCustomerReportPage() {
       acc.delay += row.delay
     }
     const months: { date: string, inflow: number, due: number, completed: number, delay: number }[] = []
-    const now = new Date()
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+      const d = new Date(year, monthIdx - i, 1)
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
       months.push(grouped.get(key) || { date: key, inflow: 0, due: 0, completed: 0, delay: 0 })
     }
@@ -1135,18 +1137,89 @@ export function BodCustomerReportPage() {
             <div className="flex flex-wrap items-center gap-2">
               <Calendar size={14} className="text-primary" />
               <span className="text-xs font-semibold text-muted">Analytics Period:</span>
-              {inflowGranularity !== 'monthly' && (
-                <input
-                  type="month"
-                  value={inflowMonth}
-                  onChange={(e) => {
-                    const val = e.target.value || currentMonthStr
-                    setInflowMonth(val)
-                    setDeliveriesMonth(val)
-                  }}
-                  className="h-7 px-2 text-xs font-semibold rounded-lg border border-border/80 bg-background/80 text-text focus:outline-none focus:ring-1 focus:ring-primary"
-                />
-              )}
+              {(() => {
+                const now = new Date()
+                const [ayStr, amStr] = (inflowMonth || currentMonthStr).split('-')
+                const aYear = parseInt(ayStr, 10) || now.getFullYear()
+                const aMonthIdx = (parseInt(amStr, 10) || (now.getMonth() + 1)) - 1
+                const setAnalyticsYearMonth = (y: number, mIdx: number) => {
+                  const val = `${y}-${String(mIdx + 1).padStart(2, '0')}`
+                  setInflowMonth(val)
+                  setDeliveriesMonth(val)
+                }
+                return (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setAnalyticsMonthMenuOpen(o => !o)}
+                      className="h-7 px-2.5 text-xs font-semibold rounded-lg border border-border/80 bg-background/80 text-text hover:bg-accent/50 transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>{MONTH_NAMES[aMonthIdx]} {aYear}</span>
+                      <ChevronDown size={12} className={`transition-transform duration-150 ${analyticsMonthMenuOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                    {analyticsMonthMenuOpen && (
+                      <div className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-xl border border-border bg-white shadow-xl p-3">
+                        <div className="flex items-center justify-between gap-1.5 mb-2.5">
+                          <div className="flex items-center gap-0.5 rounded-lg border border-border px-1 py-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setAnalyticsYearMonth(aYear - 1, aMonthIdx)}
+                              className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                              title="Previous year"
+                            >
+                              <ChevronLeft size={12} />
+                            </button>
+                            <span className="w-11 text-center text-[11px] font-bold text-text">{aYear}</span>
+                            <button
+                              type="button"
+                              onClick={() => setAnalyticsYearMonth(aYear + 1, aMonthIdx)}
+                              className="p-1 rounded-md text-muted hover:text-text hover:bg-accent/60 transition-colors cursor-pointer"
+                              title="Next year"
+                            >
+                              <ChevronRight size={12} />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const n = new Date()
+                              setAnalyticsYearMonth(n.getFullYear(), n.getMonth())
+                              setAnalyticsMonthMenuOpen(false)
+                            }}
+                            className="px-2 py-1 rounded-md text-[10px] font-semibold text-primary bg-primary/10 hover:bg-primary/20 transition-colors cursor-pointer"
+                          >
+                            This Month
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {MONTH_NAMES.map((mName, idx) => {
+                            const isSelected = aMonthIdx === idx
+                            const isCurrent = idx === now.getMonth() && aYear === now.getFullYear()
+                            return (
+                              <button
+                                key={mName}
+                                type="button"
+                                onClick={() => {
+                                  setAnalyticsYearMonth(aYear, idx)
+                                  setAnalyticsMonthMenuOpen(false)
+                                }}
+                                className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${isSelected
+                                  ? 'bg-primary text-white shadow-xs'
+                                  : isCurrent
+                                    ? 'bg-primary/10 text-primary hover:bg-primary/20'
+                                    : 'text-text hover:bg-accent/70'
+                                  }`}
+                              >
+                                {mName}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
               <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-[11px] font-semibold">
                 {(['daily', 'weekly', 'monthly'] as const).map((g) => (
                   <button
@@ -1883,6 +1956,12 @@ export function BodCustomerReportPage() {
                     </div>
                   </>
                 )}
+              </div>
+            ) : (chartPage === 0 || chartPage === 1) ? (
+              <div className="bg-card border border-border/70 rounded-2xl p-12 shadow-sm flex flex-col items-center justify-center text-center">
+                <BarChart2 size={32} className="text-muted/50 mb-2" />
+                <p className="text-sm font-semibold text-text m-0">No data found</p>
+                <p className="text-xs text-muted mt-1 m-0">There are no records for the selected period.</p>
               </div>
             ) : null}
 
