@@ -54,6 +54,14 @@ export function BodCustomerReportPage() {
 
   // Date Filter states (identical to internal page)
   const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'tomorrow' | 'month' | 'custom'>('month')
+  const currentMonthStr = (() => {
+    const t = new Date()
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`
+  })()
+  const [inflowGranularity, setInflowGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
+  const [deliveriesGranularity, setDeliveriesGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
+  const [inflowMonth, setInflowMonth] = useState<string>(currentMonthStr)
+  const [deliveriesMonth, setDeliveriesMonth] = useState<string>(currentMonthStr)
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
   const [yearInput, setYearInput] = useState<string>(() => String(new Date().getFullYear()))
   const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth())
@@ -433,7 +441,7 @@ export function BodCustomerReportPage() {
     const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
     const startOfAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0)
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 0, 0, 0, 0)
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
 
     if (preset === 'today') return d >= startOfToday && d < startOfTomorrow
     if (preset === 'yesterday') return d >= startOfYesterday && d < startOfToday
@@ -461,7 +469,7 @@ export function BodCustomerReportPage() {
     const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
     const startOfAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0)
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 0, 0, 0, 0)
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
 
     const dateMatchesPreset = (dateStr: string | null | undefined): boolean => {
       if (!dateStr) return false
@@ -503,7 +511,7 @@ export function BodCustomerReportPage() {
       const compDateStr = getCompletedDate(job)
       // If user selected Today but 0 completed today, allow completed jobs to show under Completed filter
       if (datePreset === 'today') return true
-      return dateMatchesPreset(compDateStr) || dateMatchesPreset(job.created_at)
+      return dateMatchesPreset(job.created_at)
     }
 
     // For tomorrow and future days, no jobs completed in the future
@@ -511,9 +519,8 @@ export function BodCustomerReportPage() {
       return false
     }
 
-    // Completed jobs are included only if completed or created within the selected date window
-    const compDateStr = getCompletedDate(job)
-    return dateMatchesPreset(compDateStr) || dateMatchesPreset(job.created_at)
+    // Completed jobs are included only if created within the selected date window
+    return dateMatchesPreset(job.created_at)
   }
 
   const isDateFilterActive = datePreset !== 'all' || Boolean(customFromDate || customToDate)
@@ -585,6 +592,17 @@ export function BodCustomerReportPage() {
       job.pdf_filename.toLowerCase().includes(search.toLowerCase().trim()) ||
       (job.client_name && job.client_name.toLowerCase().includes(search.toLowerCase().trim()))
 
+    if (activeTab === 'chart') {
+      const ym = (job.created_at || '').slice(0, 7)
+      if (!ym) return false
+      if (inflowGranularity === 'monthly') {
+        const now = new Date()
+        const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1)
+        const minYm = `${sixMonthsAgo.getFullYear()}-${String(sixMonthsAgo.getMonth() + 1).padStart(2, '0')}`
+        return textMatch && ym >= minYm
+      }
+      return textMatch && ym === inflowMonth
+    }
     return textMatch && matchesDateFilter(job)
   })
 
@@ -713,15 +731,7 @@ export function BodCustomerReportPage() {
 
   const chartData = Array.from(chartDataMap.values()).sort((a, b) => a.date.localeCompare(b.date))
 
-  const currentMonthStr = (() => {
-    const t = new Date()
-    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`
-  })()
   const [chartPage, setChartPage] = useState<0 | 1 | 2>(0)
-  const [inflowGranularity, setInflowGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
-  const [deliveriesGranularity, setDeliveriesGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
-  const [inflowMonth, setInflowMonth] = useState<string>(currentMonthStr)
-  const [deliveriesMonth, setDeliveriesMonth] = useState<string>(currentMonthStr)
 
   const aggregateChartData = (granularity: 'daily' | 'weekly' | 'monthly', selectedMonth: string) => {
     const byDate = new Map(chartData.map((r) => [r.date, r]))
@@ -1187,7 +1197,7 @@ export function BodCustomerReportPage() {
               </div>
               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-500/10 border border-purple-500/25">
                 <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
-                <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700">Pipeline</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700">Production</span>
                 <span className="font-bold text-purple-600">{inProgressJobs}</span>
               </div>
               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/25">

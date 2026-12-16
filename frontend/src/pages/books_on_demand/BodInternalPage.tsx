@@ -542,21 +542,11 @@ export function BodInternalPage() {
       return true
     }
 
-    // Include any job whose Receipt (created_at), Due Date (due_date), or Dispatch date falls in the selected date window
-    const matchesCreatedOrDue =
-      isDateInPreset(job.created_at, datePreset) ||
-      isDateInPreset(job.due_date, datePreset)
-
-    if (matchesCreatedOrDue) {
+    if (!isJobCompleted(job)) {
       return true
     }
 
-    if (isJobCompleted(job)) {
-      const compDateStr = getCompletedDate(job)
-      return isDateInPreset(compDateStr, datePreset)
-    }
-
-    return false
+    return isDateInPreset(job.created_at, datePreset)
   }
 
   const isDateFilterActive = datePreset !== 'all' || Boolean(customFromDate || customToDate)
