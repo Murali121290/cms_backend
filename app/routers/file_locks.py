@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import unicodedata
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, File as FastAPIFile, Form, HTTPException, Query, UploadFile, status
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app import database, models
 from app.domains.auth.security import get_current_user_from_cookie
-from app.domains.files import lock_service
+from app.domains.files import checksums, lock_service
 from app.domains.workflow import access as wf_access
 from app.utils.timezone import now_ist_naive
 
@@ -62,6 +63,18 @@ def download_with_lock(file_id: int, db: Session = Depends(database.get_db), use
     }
 
 
+@router.get("/files/{file_id}/checksum")
+def get_file_checksum(file_id: int, db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+    """Return size and SHA-256 of the current file version for client-side no-changes detection before check-in."""
+    viewer = _require_user(user)
+    f = _get_file(db, file_id)
+    wf_access.ensure_can_write_file(db, viewer, f)
+    target = checksums.resolve_file_path(f)
+    candidates = checksums.expected_file_fingerprints(target, f.filename or "")
+    primary = candidates[0] if candidates else {"size": None, "sha256": None}
+    return {"file_id": f.id, "size": primary["size"], "sha256": primary["sha256"], "candidates": candidates}
+
+
 @router.post("/files/{file_id}/checkin")
 async def checkin_file(
     file_id: int,
@@ -86,19 +99,32 @@ async def checkin_file(
     if not raw:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail={"code": "EMPTY_UPLOAD", "message": "The uploaded file is empty."})
-    src_ext = os.path.splitext(file.filename or "")[1].lower()
-    dst_ext = os.path.splitext(f.filename or "")[1].lower()
-    if src_ext and dst_ext and src_ext != dst_ext:
+    src_name = unicodedata.normalize("NFC", os.path.basename((file.filename or "").strip()))
+    dst_name = unicodedata.normalize("NFC", os.path.basename((f.filename or "").strip()))
+    src_ext = os.path.splitext(src_name)[1].lower()
+    dst_ext = os.path.splitext(dst_name)[1].lower()
+    if dst_ext and src_ext != dst_ext:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={
             "code": "EXTENSION_MISMATCH",
-            "message": f"Upload a {dst_ext} file to replace {f.filename} (got {src_ext}).",
+            "message": f"Upload a {dst_ext} file to replace {f.filename} (got {src_ext or 'none'}).",
+        })
+    if dst_name and src_name.lower() != dst_name.lower():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={
+            "code": "FILENAME_MISMATCH",
+            "message": f'Upload "{dst_name}" (exact same filename and extension). Received "{src_name}".',
         })
 
-    from app.domains.processing.service import resolve_physical_file_path
     from app.services import version_service
-    from app.services.file_service import UPLOAD_DIR
 
-    target = f.path if (f.path and os.path.isabs(f.path) and os.path.exists(f.path)) else resolve_physical_file_path(f.path, UPLOAD_DIR)
+    target = checksums.resolve_file_path(f)
+    if checksums.bytes_match_file(raw, target, f.filename or ""):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "NO_CHANGES",
+                "message": f'No changes detected: "{f.filename}" is identical to the current version (v{f.version or 1}). Upload an edited file or release the lock without changes.',
+            },
+        )
     note_clean = (note or "").strip() or None
     if target and os.path.exists(target):
         version_service.archive_existing_file(

@@ -2979,12 +2979,17 @@ def api_v2_apply_workflows(
                                 detail="Add at least one art chapter, or turn the Art track off.")
 
     fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
-    has_batches = bool(fd.get("batches"))
+    has_batches = any(isinstance(b, dict) and b.get("kind") in ("chapter", "art") for b in (fd.get("batches") or []))
+    all_sds = db.query(StageDetail).filter(StageDetail.project == project.project_code).all()
     non_intake_sds = [
-        sd for sd in db.query(StageDetail).filter(StageDetail.project == project.project_code).all()
+        sd for sd in all_sds
         if _ss.chapter_track(sd.chapters) not in ("intake", "sample")  # samples run on their own, before the plan
     ]
-    if (project.status or "").strip().lower() not in ("planning", "") or has_batches or non_intake_sds:
+    # Samples first, live chapters later: approving the samples makes the project Active, but Step A stays open
+    # for the live chapters until manuscript / art / design work is planned.
+    samples_planned = any(_ss.chapter_track(sd.chapters) == "sample" for sd in all_sds)
+    status_locked = (project.status or "").strip().lower() not in ("planning", "") and not samples_planned
+    if status_locked or has_batches or non_intake_sds:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Workflows cannot be changed after the plan has been approved.",
@@ -2995,20 +3000,18 @@ def api_v2_apply_workflows(
         v = (payload.tracks.get(k) or "").strip()
         if v:
             clean_tracks[k] = v
+    if not clean_tracks:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="Choose at least one track workflow.")
 
     # Samples come in through MA like chapters (Type = Sample); the PM must choose their workflow here.
     from app.domains.workflow import samples as _samples
     proj_labels = [c for (c,) in db.query(ChapterInfo.chapters).filter(ChapterInfo.project == project.project_code).all()]
     has_samples = any(_ss.chapter_track(c) == "sample" for c in proj_labels)
     has_ms = any(_ss.chapter_track(c) == "manuscript" for c in proj_labels)
-    sample_wf = clean_tracks.get("sample")
+    sample_wf = clean_tracks.get("sample")  # optional: samples without one stay unplanned until it is chosen
     if sample_wf:
         _samples.check_sample_workflow(db, project, sample_wf)
-    elif has_samples:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Choose the Sample workflow.",
-        )
 
     ms_wf = clean_tracks.get("manuscript")
     if not ms_wf and (has_ms or not has_samples):

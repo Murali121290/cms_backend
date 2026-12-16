@@ -115,7 +115,9 @@ def test_batch_art_same_other_and_art_only(client, db_session, monkeypatch):
     assert set(_art(db_session, "BATCH_ART")) == before
 
 
-def test_batch_art_needs_an_art_workflow(db_session):
+def test_batch_art_without_an_art_workflow_waits_for_step_a(db_session):
+    """No Art workflow yet: the art chapters are still created on Complete & Notify PM (with their art count);
+    the PM chooses the Art workflow afterwards in Planning Step A."""
     from app.routers.ma_inputs import _create_batch_art_chapters
 
     _setup_world(db_session)
@@ -124,6 +126,7 @@ def test_batch_art_needs_an_art_workflow(db_session):
     db_session.add(proj)
     db_session.commit()
     state = {"step": "prepare", "batch_art": {"rows": [{"part": "CH", "no": "70", "label": "Ch 70 - Art", "art": 3}]}}
-    with pytest.raises(HTTPException) as exc:
-        _create_batch_art_chapters(db_session, proj, state, 2)
-    assert exc.value.status_code == 409 and "Art workflow" in exc.value.detail
+    assert _create_batch_art_chapters(db_session, proj, state, 2) == ["Ch 70 - Art"]
+    db_session.commit()
+    ci = db_session.query(ChapterInfo).filter_by(project="NO_ART_WF", chapters="Ch 70 - Art").one()
+    assert (ci.workflow or "") == "" and ci.tat_counts["counts"]["art_planned"] == 3

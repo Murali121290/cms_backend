@@ -118,6 +118,10 @@ app.include_router(eoc_validator, prefix="/api/v2", tags=["EOC Validator"])
 from app.domains.post_prod.eoc_builder import router as eoc_builder
 app.include_router(eoc_builder, prefix="/api/v2", tags=["EOC Builder"])
 
+# EC Tool Router (Word chapters → WK MS / Art / Permissions Log)
+from app.domains.post_prod.ec_tool.router import router as ec_tool_router
+app.include_router(ec_tool_router, prefix="/api/v2", tags=["WKH EC Tool"])
+
 # XML Conversion Router
 from app.domains.post_prod.xml_conversion.router import router as xml_conversion_router
 app.include_router(xml_conversion_router, prefix="/api/v2/post-prod", tags=["XML Conversion"])

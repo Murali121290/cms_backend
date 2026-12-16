@@ -9,6 +9,8 @@ StageDetail rows). Chapters left out keep their workflow, so their history and o
   add X after A    : chapters whose current stage is A or earlier (A not finished). Already past A: not affected.
   remove X         : chapters that haven't started X (not current, no actual start, not completed).
   Completed / in-progress stages are never removed or reordered.
+  reopen_completed (add only): a completed chapter whose last stage is A is reopened at X — its history stays,
+  X starts today and waits for X's owner.
 
 Dates: later not-started stages are re-chained in working days from the previous stage's due (each keeps its
 length; a new stage gets its TAT from StageMaster), unless keep_dates. Every edit is written to
@@ -190,10 +192,12 @@ class _Item:
     plan: dict = field(default_factory=dict)
     old_finish: Optional[date] = None
     new_finish: Optional[date] = None
+    reopen: bool = False
 
 
 def plan_edit(db: Session, project, *, action: str, stage: str, after: Optional[str] = None,
-              track: Optional[str] = None, chapters: Optional[list[str]] = None, keep_dates: bool = False):
+              track: Optional[str] = None, chapters: Optional[list[str]] = None, keep_dates: bool = False,
+              reopen_completed: bool = False):
     """(affected items, not-affected [{chapter, reason}]) — nothing is saved."""
     action = (action or "").strip().lower()
     stage = (stage or "").strip()
@@ -237,6 +241,20 @@ def plan_edit(db: Session, project, *, action: str, stage: str, after: Optional[
             skipped.append({"chapter": label, "reason": "not planned yet — change it on the Planning page"})
             continue
         if chapter_finished(ci, names, rows):
+            last = names[-1]
+            if action == "add" and after == last and stage not in names:
+                if not reopen_completed:
+                    skipped.append({"chapter": label, "reason": "completed — tick \"Reopen completed chapters\""})
+                    continue
+                # Reopen: X after the last stage, starting today; the finished stages are not touched.
+                s = tat_replan.ensure_working_day(stage_service.today_local(), cal)
+                item = _Item(ci, wf, names + [stage], reopen=True)
+                item.plan = {stage: (s, tat_replan.due_after(s, _tat_days(db, project, ci, stage), cal))}
+                item.old_finish = max((stage_service.local_date(r.planned_end_date)
+                                       for r in rows.values() if r.planned_end_date), default=None)
+                item.new_finish = item.plan[stage][1]
+                items.append(item)
+                continue
             skipped.append({"chapter": label, "reason": "completed"})
             continue
         if action == "add":
@@ -312,6 +330,7 @@ def _summary(db: Session, project, items: list[_Item], skipped: list[dict], name
             "finish_old": iso(it.old_finish),
             "finish_new": iso(it.new_finish),
             "shift_days": (it.new_finish - it.old_finish).days if it.old_finish and it.new_finish else None,
+            "reopened": it.reopen,
         } for it in items],
         "not_affected": skipped,
     }
@@ -373,6 +392,18 @@ def apply(db: Session, project, *, actor: str, reason: str, **kw) -> dict:
                                  at=now)
             db.add(sd)
             rows[stage] = sd
+            if it.reopen:
+                # The completed chapter moves on to the new stage now: it waits in the owner's Inbound.
+                sd.actual_start_date = now
+                owner = stage_service.resolve_stage_owner_by_designation(db, stage, project_code=code,
+                                                                         client_identifier=sd.client)
+                if owner:
+                    sd.assignee_name = owner.username
+                    ci.current_assignee_name = owner.username
+                custody.record_event(sd, "arrived", actor, to_status=custody.UNASSIGNED,
+                                     extra={"from_stage": after, "reopened": True}, at=now)
+                ci.stage_name = stage
+                ci.status = "In-progress"
         else:
             sd = rows.pop(stage, None)
             if sd is not None:
@@ -408,6 +439,7 @@ def apply(db: Session, project, *, actor: str, reason: str, **kw) -> dict:
         "not_affected": skipped,
         "workflows": sorted(set(names_for.values())),
         "keep_dates": bool(kw.get("keep_dates")),
+        "reopened": [it.ci.chapters for it in items if it.reopen],
         "changed_by": actor, "reason": reason, "timestamp": now.isoformat(),
     })
     fd["stage_edits_history"] = hist

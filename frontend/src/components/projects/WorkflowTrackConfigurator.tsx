@@ -195,7 +195,7 @@ export function WorkflowTrackConfigurator({
                 placeholder="Choose sample workflow"
               />
               {!sampleWfName && (
-                <p className="text-xs text-red-600">Choose the Sample workflow — Apply and Approve stay blocked until then.</p>
+                <p className="text-xs text-muted">Optional — samples without a workflow stay unplanned until one is chosen.</p>
               )}
               {sampleWfName && renderSampleExtras?.(sampleWfName)}
             </div>

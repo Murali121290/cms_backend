@@ -59,6 +59,7 @@ CUSTODY_CHANGE = "custody_change"
 # far less often, so it gets the WebDAV TTL instead.
 EDITOR_IDLE_TIMEOUT = timedelta(minutes=10)
 WORD_IDLE_TIMEOUT = timedelta(minutes=125)
+CLIENT_STALE_WINDOW = timedelta(minutes=3)
 
 
 def _utcnow() -> datetime:
@@ -405,9 +406,26 @@ def close_client(db: Session, session_id: int, user: models.User, *, client_id: 
     s = db.get(models.FileLockSession, session_id)
     if s is None or s.user_id != user.id or s.ended_at is not None:
         return s
+    # Serialize with acquire() on the file row so a concurrent page reload/re-open
+    # cannot re-enter this session and then immediately have the old page close it.
+    if s.file_id:
+        _lock_row(db, s.file_id)
+        db.refresh(s)
+        if s.ended_at is not None:
+            return s
     if client_id and s.clients:
-        clients = dict(s.clients)
-        clients.pop(client_id, None)
+        cutoff = _utcnow() - CLIENT_STALE_WINDOW
+        clients: dict[str, str] = {}
+        for cid, ts in dict(s.clients).items():
+            if cid == client_id:
+                continue
+            try:
+                parsed = _aware(datetime.fromisoformat(str(ts)))
+                if parsed is not None and parsed < cutoff:
+                    continue
+            except Exception:
+                pass
+            clients[cid] = ts
         s.clients = clients
         try:
             from sqlalchemy.orm.attributes import flag_modified

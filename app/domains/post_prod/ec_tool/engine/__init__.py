@@ -1,0 +1,1 @@
+"""WordToExcelExtractor engine (recovered)."""

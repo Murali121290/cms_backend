@@ -56,7 +56,7 @@ describe('Step A · Sample row', () => {
     render(<WorkflowTrackConfigurator {...base} sampleWorkflowNames={['SPC-SAMPLE', 'SPC-Design Sample']}
       sampleWfName="" onSampleWfNameChange={onPick} />)
     expect(screen.getByTestId('sample-track')).toBeInTheDocument()
-    expect(screen.getByText(/Apply and Approve stay blocked/)).toBeInTheDocument()
+    expect(screen.getByText(/Optional — samples without a workflow stay unplanned/)).toBeInTheDocument()
     const select = screen.getByLabelText('Sample Workflow') as HTMLSelectElement
     expect(Array.from(select.options).map(o => o.value)).toEqual(expect.arrayContaining(['SPC-SAMPLE', 'SPC-Design Sample']))
     expect(Array.from(select.options).map(o => o.value)).not.toContain('WF-M')
