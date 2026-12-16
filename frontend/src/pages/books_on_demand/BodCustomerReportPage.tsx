@@ -1916,6 +1916,7 @@ export function BodCustomerReportPage() {
                                 />
                                 <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
                                 <Tooltip
+                                  labelFormatter={(v) => inflowGranularity === 'daily' ? formatDate(String(v)) : formatChartDateLabel(String(v), inflowGranularity)}
                                   cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }}
                                   contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
                                   itemStyle={{ fontWeight: 600 }}
