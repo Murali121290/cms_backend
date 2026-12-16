@@ -537,9 +537,7 @@ export function BodCustomerReportPage() {
       if (!isNaN(from.getTime())) return from
     }
     if (datePreset === 'month') {
-      const m = new Date(now)
-      m.setDate(m.getDate() - 30)
-      return m
+      return now
     }
     return now
   }
@@ -659,8 +657,8 @@ export function BodCustomerReportPage() {
   // Reopen / Revise: Active jobs with revision or reopen history
   const reopenJobs = baseJobs.filter(j => !isJobCompleted(j) && (Boolean(j.revision) || (j.reopen_history && j.reopen_history.length > 0))).length
 
-  // Overdue (excludes revised jobs and hold jobs)
-  const overdueJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && !isJobRevised(j) && Boolean(overdueRefDate && isOverdue(j.due_date, overdueRefDate))).length
+  // Overdue (excludes revised, hold, and suspended jobs)
+  const overdueJobs = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Hold' && j.status !== 'Suspended' && !isJobRevised(j) && Boolean(overdueRefDate && isOverdue(j.due_date, overdueRefDate))).length
 
   // Completed metrics
   const completedJobs = baseJobs.filter(isJobCompleted).length
@@ -719,6 +717,7 @@ export function BodCustomerReportPage() {
     const t = new Date()
     return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`
   })()
+  const [chartPage, setChartPage] = useState<0 | 1 | 2>(0)
   const [inflowGranularity, setInflowGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
   const [deliveriesGranularity, setDeliveriesGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
   const [inflowMonth, setInflowMonth] = useState<string>(currentMonthStr)
@@ -808,10 +807,11 @@ export function BodCustomerReportPage() {
   // Status Distribution for Donut Chart (Easy Customer Understanding)
   const statusPieData = [
     { name: 'Completed', value: completedJobs, color: '#10b981' },
-    { name: 'Production', value: inProgressJobs, color: '#a855f7' },
-    { name: 'Hold (Query)', value: holdJobs, color: '#38bdf8' },
-    { name: 'Revise', value: reopenJobs, color: '#fb923c' },
+    { name: 'Hold (Query)', value: holdJobs, color: '#89c0e4ff' },
+    { name: 'WIP', value: Math.max(0, inProgressJobs - overdueJobs), color: '#a855f7' },
     { name: 'Overdue', value: overdueJobs, color: '#ef4444' },
+    { name: 'Revise', value: reopenJobs, color: '#C2410C' },
+    { name: 'Suspended', value: suspendedJobs, color: '#64748b' },
   ].filter(d => d.value > 0)
 
   // Delivery Timeliness (Ahead, On-time, Delay)
@@ -1136,8 +1136,8 @@ export function BodCustomerReportPage() {
 
         {/* Action Bar: Chart Period on Analytics tab, Date Presets on Records tab */}
         {activeTab === 'chart' ? (
-          <div className="relative z-30 flex flex-wrap items-center justify-between gap-3 bg-card/60 border border-border/70 p-3 rounded-xl backdrop-blur-md shadow-xs">
-            <div className="flex items-center gap-2">
+          <div className="relative z-30 flex flex-wrap items-center justify-between gap-3 bg-card/60 border border-border/70 px-3 py-2 rounded-xl backdrop-blur-md shadow-xs">
+            <div className="flex flex-wrap items-center gap-2">
               <Calendar size={14} className="text-primary" />
               <span className="text-xs font-semibold text-muted">Analytics Period:</span>
               {inflowGranularity !== 'monthly' && (
@@ -1149,26 +1149,52 @@ export function BodCustomerReportPage() {
                     setInflowMonth(val)
                     setDeliveriesMonth(val)
                   }}
-                  className="h-8 px-2.5 text-xs font-semibold rounded-lg border border-border/80 bg-background/80 text-text focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="h-7 px-2 text-xs font-semibold rounded-lg border border-border/80 bg-background/80 text-text focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               )}
+              <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-[11px] font-semibold">
+                {(['daily', 'weekly', 'monthly'] as const).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => {
+                      setInflowGranularity(g)
+                      setDeliveriesGranularity(g)
+                    }}
+                    className={`px-2.5 py-0.5 rounded-md capitalize transition-colors ${inflowGranularity === g ? 'bg-primary text-white' : 'text-muted hover:text-text'
+                      }`}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-xs font-semibold">
-              {(['daily', 'weekly', 'monthly'] as const).map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  onClick={() => {
-                    setInflowGranularity(g)
-                    setDeliveriesGranularity(g)
-                  }}
-                  className={`px-3 py-1 rounded-md capitalize transition-colors ${
-                    inflowGranularity === g ? 'bg-primary text-white' : 'text-muted hover:text-text'
-                  }`}
-                >
-                  {g}
-                </button>
-              ))}
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Completion</span>
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">{completionPercentage}%</span>
+                <span className="text-[10px] text-emerald-700/70 dark:text-emerald-300/70">({completedJobs}/{totalJobs})</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">On-Time/Ahead</span>
+                <span className="font-bold text-blue-600 dark:text-blue-400">
+                  {completedJobs > 0 ? Math.round(((completedAhead + completedOnTime) / completedJobs) * 100) : 0}%
+                </span>
+                <span className="text-[10px] text-blue-700/70 dark:text-blue-300/70">({completedAhead + completedOnTime}/{completedJobs || 0})</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-500/10 border border-purple-500/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-300">Pipeline</span>
+                <span className="font-bold text-purple-600 dark:text-purple-400">{inProgressJobs}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-200">Hold</span>
+                <span className="font-bold text-sky-900 dark:text-sky-100">{holdJobs}</span>
+              </div>
             </div>
           </div>
         ) : (
@@ -1600,283 +1626,341 @@ export function BodCustomerReportPage() {
           {/* 7. Suspended */}
           <div
             onClick={() => setCardFilter(cardFilter === 'suspended' ? 'all' : 'suspended')}
-            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'suspended' ? 'border-rose-500/60 ring-2 ring-rose-500/20' : 'border-border/80 hover:border-rose-500/40'}`}
+            className={`bg-card border rounded-xl px-3 py-2 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[72px] ${cardFilter === 'suspended' ? 'border-slate-500/60 ring-2 ring-slate-500/20' : 'border-border/80 hover:border-slate-500/40'}`}
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
-                <div className="p-1 bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-md">
+                <div className="p-1 bg-slate-500/10 text-slate-600 dark:text-slate-400 rounded-md">
                   <AlertCircle size={13} />
                 </div>
-                <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold uppercase tracking-wider">Suspended</span>
+                <span className="text-[10px] text-slate-600 dark:text-slate-400 font-bold uppercase tracking-wider">Suspended</span>
               </div>
             </div>
             <div className="flex items-baseline justify-between mt-2">
-              <span className="text-xl font-bold text-rose-600 dark:text-rose-400 leading-none">{suspendedJobs}</span>
-              <span className="text-[9px] text-rose-500/80 truncate">Withdrawn</span>
+              <span className="text-xl font-bold text-slate-600 dark:text-slate-400 leading-none">{suspendedJobs}</span>
+              <span className="text-[9px] text-slate-500/80 truncate">Withdrawn</span>
             </div>
           </div>
         </div>
 
         {/* Split Views: Analytics (Charts) vs Records (Table) */}
         {activeTab === 'chart' && (
-          <div className="space-y-6 mt-6">
-            {/* Quick KPI Highlights for Customers */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <div className="bg-card border border-border/80 rounded-xl p-4 shadow-xs">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Completion Rate</span>
-                <div className="flex items-baseline gap-2 mt-1">
-                  <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">{completionPercentage}%</span>
-                  <span className="text-xs text-muted">({completedJobs}/{totalJobs})</span>
-                </div>
-                <div className="w-full bg-muted/30 h-1.5 rounded-full overflow-hidden mt-2">
-                  <div className="bg-emerald-500 h-full rounded-full transition-all" style={{ width: `${completionPercentage}%` }} />
-                </div>
+          <div className="space-y-4 mt-4">
+            {/* Chart Section Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-card/60 border border-border/70 px-3 py-2 rounded-xl">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 0 as const, label: 'Inflow & Deliveries' },
+                  { id: 1 as const, label: 'Deadlines & Speed' },
+                  { id: 2 as const, label: 'Status Breakdown' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setChartPage(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${chartPage === tab.id
+                      ? 'bg-primary text-white shadow-xs'
+                      : 'text-muted hover:text-text hover:bg-accent/60'
+                      }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
-
-              <div className="bg-card border border-border/80 rounded-xl p-4 shadow-xs">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">On-Time / Ahead Ratio</span>
-                <div className="flex items-baseline gap-2 mt-1">
-                  <span className="text-2xl font-bold text-blue-600 dark:text-blue-400">
-                    {completedJobs > 0 ? Math.round(((completedAhead + completedOnTime) / completedJobs) * 100) : 0}%
-                  </span>
-                  <span className="text-xs text-muted">({completedAhead + completedOnTime}/{completedJobs || 0})</span>
-                </div>
-                <div className="w-full bg-muted/30 h-1.5 rounded-full overflow-hidden mt-2">
-                  <div
-                    className="bg-blue-500 h-full rounded-full transition-all"
-                    style={{ width: `${completedJobs > 0 ? Math.round(((completedAhead + completedOnTime) / completedJobs) * 100) : 0}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="bg-card border border-border/80 rounded-xl p-4 shadow-xs">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Active Pipeline</span>
-                <div className="flex items-baseline gap-2 mt-1">
-                  <span className="text-2xl font-bold text-purple-600 dark:text-purple-400">{inProgressJobs}</span>
-                  <span className="text-xs text-muted">books in production</span>
-                </div>
-                <p className="text-[10px] text-muted m-0 mt-2">Active production stages</p>
-              </div>
-
-              <div className="bg-card border border-border/80 rounded-xl p-4 shadow-xs">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Customer Queries (Hold)</span>
-                <div className="flex items-baseline gap-2 mt-1">
-                  <span className="text-2xl font-bold text-sky-900 dark:text-sky-200">{holdJobs}</span>
-                  <span className="text-xs text-muted">Awaiting response</span>
-                </div>
-                <p className="text-[10px] text-sky-700/80 dark:text-sky-400/80 m-0 mt-2">Requires customer clarification</p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setChartPage((p) => (p > 0 ? ((p - 1) as 0 | 1 | 2) : 2))}
+                  className="h-7 w-7 flex items-center justify-center rounded-lg border border-border bg-background text-text hover:bg-accent transition-colors text-xs font-bold"
+                  title="Previous charts"
+                >
+                  ‹
+                </button>
+                <span className="text-[11px] font-semibold text-muted px-1">{chartPage + 1} / 3</span>
+                <button
+                  type="button"
+                  onClick={() => setChartPage((p) => (p < 2 ? ((p + 1) as 0 | 1 | 2) : 0))}
+                  className="h-7 w-7 flex items-center justify-center rounded-lg border border-border bg-background text-text hover:bg-accent transition-colors text-xs font-bold"
+                  title="Next charts"
+                >
+                  ›
+                </button>
               </div>
             </div>
-
             {/* Row 1: Time Series Charts */}
             {chartData.length > 0 ? (
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-                {/* Chart 1A: Production Inflow */}
-                <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                  <div className="mb-4">
-                    <h3 className="text-base font-bold font-serif text-text">Production Inflow</h3>
-                    <p className="text-xs text-muted mt-0.5">Incoming customer jobs over time.</p>
-                  </div>
-                  <div className="flex w-full">
-                    {inflowGranularity === 'daily' && (
-                      <div className="w-[38px] shrink-0 h-[260px]">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <AreaChart data={inflowChartData} margin={{ top: 10, right: 0, left: -20, bottom: 26 }}>
-                            <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
-                            <Area type="monotone" dataKey="inflow" stroke="none" fill="none" />
-                          </AreaChart>
-                        </ResponsiveContainer>
+                {chartPage === 0 && (
+                  <>
+                    {/* Chart 1A: Production Inflow */}
+                    <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-4">
+                        <h3 className="text-base font-bold font-serif text-text">Production Inflow</h3>
+                        <p className="text-xs text-muted mt-0.5">Incoming customer jobs over time.</p>
                       </div>
-                    )}
-                    <div className="flex-1 min-w-0 overflow-x-auto">
-                      <div
-                        className="h-[260px]"
-                        style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
-                      >
-                        <ResponsiveContainer width="100%" height="100%">
-                          <AreaChart data={inflowChartData} margin={{ top: 10, right: 10, left: inflowGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
-                            <defs>
-                              <linearGradient id="colorInflow" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                                <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                              </linearGradient>
-                            </defs>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
-                            <XAxis
-                              dataKey="date"
-                              interval={0}
-                              tick={{ fontSize: 10 }}
-                              tickFormatter={(v) => formatChartDateLabel(String(v), inflowGranularity)}
-                              stroke="currentColor"
-                              className="text-muted text-xs"
-                              tickLine={false}
-                              axisLine={false}
-                              dy={10}
-                            />
-                            <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
-                            <Tooltip
-                              contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                              itemStyle={{ fontWeight: 600 }}
-                            />
-                            <Area type="monotone" dataKey="inflow" name="Incoming Books" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorInflow)" />
-                          </AreaChart>
-                        </ResponsiveContainer>
+                      <div className="flex w-full">
+                        {inflowGranularity === 'daily' && (
+                          <div className="w-[38px] shrink-0 h-[205px]">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={inflowChartData} margin={{ top: 10, right: 0, left: -20, bottom: 26 }}>
+                                <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Area type="monotone" dataKey="inflow" stroke="none" fill="none" />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 overflow-x-auto">
+                          <div
+                            className="h-[205px]"
+                            style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
+                          >
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={inflowChartData} margin={{ top: 10, right: 10, left: inflowGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                                <defs>
+                                  <linearGradient id="colorInflow" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
+                                    <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                                  </linearGradient>
+                                </defs>
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                                <XAxis
+                                  dataKey="date"
+                                  interval={0}
+                                  tick={{ fontSize: 10 }}
+                                  tickFormatter={(v) => formatChartDateLabel(String(v), inflowGranularity)}
+                                  stroke="currentColor"
+                                  className="text-muted text-xs"
+                                  tickLine={false}
+                                  axisLine={false}
+                                  dy={10}
+                                />
+                                <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Tooltip
+                                  contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                                  itemStyle={{ fontWeight: 600 }}
+                                />
+                                <Area type="monotone" dataKey="inflow" name="Incoming Books" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorInflow)" />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </div>
 
-                {/* Chart 1B: Deliveries */}
-                <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                  <div className="mb-4">
-                    <h3 className="text-base font-bold font-serif text-text">Deliveries</h3>
-                    <p className="text-xs text-muted mt-0.5">Completed &amp; delivered books over time.</p>
-                  </div>
-                  <div className="flex w-full">
-                    {deliveriesGranularity === 'daily' && (
-                      <div className="w-[38px] shrink-0 h-[260px]">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <AreaChart data={deliveriesChartData} margin={{ top: 10, right: 0, left: -20, bottom: 26 }}>
-                            <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
-                            <Area type="monotone" dataKey="completed" stroke="none" fill="none" />
-                          </AreaChart>
-                        </ResponsiveContainer>
+                    {/* Chart 1B: Deliveries */}
+                    <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-4">
+                        <h3 className="text-base font-bold font-serif text-text">Deliveries</h3>
+                        <p className="text-xs text-muted mt-0.5">Completed &amp; delivered books over time.</p>
                       </div>
-                    )}
-                    <div className="flex-1 min-w-0 overflow-x-auto">
-                      <div
-                        className="h-[260px]"
-                        style={{ minWidth: deliveriesGranularity === 'daily' ? `${Math.max(deliveriesChartData.length * 46, 520)}px` : '100%' }}
-                      >
-                        <ResponsiveContainer width="100%" height="100%">
-                          <AreaChart data={deliveriesChartData} margin={{ top: 10, right: 10, left: deliveriesGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
-                            <defs>
-                              <linearGradient id="colorCompleted" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-                                <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                              </linearGradient>
-                            </defs>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
-                            <XAxis
-                              dataKey="date"
-                              interval={0}
-                              tick={{ fontSize: 10 }}
-                              tickFormatter={(v) => formatChartDateLabel(String(v), deliveriesGranularity)}
-                              stroke="currentColor"
-                              className="text-muted text-xs"
-                              tickLine={false}
-                              axisLine={false}
-                              dy={10}
-                            />
-                            <YAxis hide={deliveriesGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
-                            <Tooltip
-                              contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                              itemStyle={{ fontWeight: 600 }}
-                            />
-                            <Area type="monotone" dataKey="completed" name="Delivered Books" stroke="#10b981" strokeWidth={3} fillOpacity={1} fill="url(#colorCompleted)" />
-                          </AreaChart>
-                        </ResponsiveContainer>
+                      <div className="flex w-full">
+                        {deliveriesGranularity === 'daily' && (
+                          <div className="w-[38px] shrink-0 h-[205px]">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={deliveriesChartData} margin={{ top: 10, right: 0, left: -20, bottom: 26 }}>
+                                <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Area type="monotone" dataKey="completed" stroke="none" fill="none" />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 overflow-x-auto">
+                          <div
+                            className="h-[205px]"
+                            style={{ minWidth: deliveriesGranularity === 'daily' ? `${Math.max(deliveriesChartData.length * 46, 520)}px` : '100%' }}
+                          >
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={deliveriesChartData} margin={{ top: 10, right: 10, left: deliveriesGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                                <defs>
+                                  <linearGradient id="colorCompleted" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
+                                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                                  </linearGradient>
+                                </defs>
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                                <XAxis
+                                  dataKey="date"
+                                  interval={0}
+                                  tick={{ fontSize: 10 }}
+                                  tickFormatter={(v) => formatChartDateLabel(String(v), deliveriesGranularity)}
+                                  stroke="currentColor"
+                                  className="text-muted text-xs"
+                                  tickLine={false}
+                                  axisLine={false}
+                                  dy={10}
+                                />
+                                <YAxis hide={deliveriesGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Tooltip
+                                  contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                                  itemStyle={{ fontWeight: 600 }}
+                                />
+                                <Area type="monotone" dataKey="completed" name="Delivered Books" stroke="#10b981" strokeWidth={3} fillOpacity={1} fill="url(#colorCompleted)" />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </div>
+                  </>
+                )}
 
                 {/* Chart 2: Due vs Delays (Bar) */}
-                <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                  <div className="mb-4">
-                    <h3 className="text-base font-bold font-serif text-text">Deadlines & Schedule Adherence</h3>
-                    <p className="text-xs text-muted mt-0.5">Scheduled due dates versus jobs pending delivery past due.</p>
-                  </div>
-                  <div className="h-[280px] w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
-                        <XAxis dataKey="date" stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} dy={10} />
-                        <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
-                        <Tooltip
-                          cursor={{ fill: 'hsl(var(--accent))', opacity: 0.4 }}
-                          contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                          itemStyle={{ fontWeight: 600 }}
-                        />
-                        <Legend wrapperStyle={{ paddingTop: '15px', fontSize: '11px' }} iconType="circle" />
-                        <Bar dataKey="due" name="Total Due" fill="#f59e0b" radius={[6, 6, 6, 6]} barSize={24} />
-                        <Bar dataKey="delay" name="Past Due / Delayed" fill="#ef4444" radius={[6, 6, 6, 6]} barSize={24} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
+                {chartPage === 1 && (
+                  <>
+                    <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-2">
+                        <h3 className="text-base font-bold font-serif text-text">Deadlines & Schedule Adherence</h3>
+                        <p className="text-xs text-muted mt-0.5">Scheduled due dates versus jobs pending delivery past due.</p>
+                      </div>
+                      <div className="flex w-full">
+                        {inflowGranularity === 'daily' && (
+                          <div className="w-[38px] shrink-0 h-[205px]">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={inflowChartData} margin={{ top: 10, right: 0, left: -20, bottom: 38 }}>
+                                <YAxis stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Bar dataKey="due" fill="none" />
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 overflow-x-auto">
+                          <div
+                            className="h-[205px]"
+                            style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
+                          >
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={inflowChartData} margin={{ top: 10, right: 10, left: inflowGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                                <XAxis
+                                  dataKey="date"
+                                  interval={0}
+                                  tick={{ fontSize: 10 }}
+                                  tickFormatter={(v) => formatChartDateLabel(String(v), inflowGranularity)}
+                                  stroke="currentColor"
+                                  className="text-muted text-xs"
+                                  tickLine={false}
+                                  axisLine={false}
+                                  dy={10}
+                                />
+                                <YAxis hide={inflowGranularity === 'daily'} stroke="currentColor" className="text-muted text-xs" tickLine={false} axisLine={false} allowDecimals={false} />
+                                <Tooltip
+                                  cursor={{ fill: 'hsl(var(--accent))', opacity: 0.4 }}
+                                  contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                                  itemStyle={{ fontWeight: 600 }}
+                                />
+                                <Legend wrapperStyle={{ paddingTop: '15px', fontSize: '11px' }} iconType="circle" />
+                                <Bar dataKey="due" name="Total Due" fill="#f59e0b" radius={[6, 6, 6, 6]} barSize={24} />
+                                <Bar dataKey="delay" name="Past Due / Delayed" fill="#ef4444" radius={[6, 6, 6, 6]} barSize={24} />
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Delivery Performance Breakdown */}
+                    <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-2">
+                        <h3 className="text-base font-bold font-serif text-text">Delivery Speed Performance</h3>
+                        <p className="text-xs text-muted mt-0.5">Analysis of completed deliveries: ahead of time, on-time, or delayed.</p>
+                      </div>
+                      <div className="h-[205px] w-full flex items-center justify-center">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            layout="vertical"
+                            data={deliveryTimingData}
+                            margin={{ top: 10, right: 30, left: 40, bottom: 5 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="currentColor" className="text-border/40" />
+                            <XAxis type="number" stroke="currentColor" className="text-muted text-xs" allowDecimals={false} />
+                            <YAxis type="category" dataKey="name" stroke="currentColor" className="text-muted text-[11px]" tickLine={false} axisLine={false} width={130} />
+                            <Tooltip
+                              contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                            />
+                            <Bar dataKey="count" name="Jobs" radius={[0, 6, 6, 0]} barSize={22}>
+                              {deliveryTimingData.map((entry, index) => (
+                                <Cell key={`timing-cell-${index}`} fill={entry.fill} />
+                              ))}
+                            </Bar>
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             ) : null}
 
-            {/* Row 2: Status Breakdown & Delivery Performance */}
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-              {/* Donut Chart: Current Work Distribution */}
-              <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                <div className="mb-2">
-                  <h3 className="text-base font-bold font-serif text-text">Current Work Status Breakdown</h3>
-                  <p className="text-xs text-muted mt-0.5">Overall distribution of all books by operational status.</p>
-                </div>
-                {statusPieData.length > 0 ? (
-                  <div className="h-[260px] w-full flex items-center justify-center">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={statusPieData}
-                          dataKey="value"
-                          nameKey="name"
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={65}
-                          outerRadius={95}
-                          paddingAngle={3}
-                        >
-                          {statusPieData.map((entry, index) => (
-                            <Cell key={`cell-${index}`} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                        />
-                        <Legend wrapperStyle={{ fontSize: '11px' }} />
-                      </PieChart>
-                    </ResponsiveContainer>
+            {/* Row 2: Status Breakdown */}
+            {chartPage === 2 && (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                {/* Donut Chart: Current Work Distribution */}
+                <div className="xl:col-span-2 bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                  <div className="mb-2">
+                    <h3 className="text-base font-bold font-serif text-text">Current Work Status Breakdown</h3>
+                    <p className="text-xs text-muted mt-0.5">Overall distribution of all books by operational status.</p>
                   </div>
-                ) : (
-                  <div className="h-[220px] flex items-center justify-center text-xs text-muted">
-                    No active job distribution data
-                  </div>
-                )}
-              </div>
+                  {statusPieData.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
+                      <div className="relative h-[205px] w-full flex items-center justify-center">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie
+                              data={statusPieData}
+                              dataKey="value"
+                              nameKey="name"
+                              cx="50%"
+                              cy="50%"
+                              innerRadius={56}
+                              outerRadius={84}
+                              paddingAngle={3}
+                            >
+                              {statusPieData.map((entry, idx) => (
+                                <Cell key={`status-cell-${idx}`} fill={entry.color} />
+                              ))}
+                            </Pie>
+                            <Tooltip
+                              contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                            />
+                          </PieChart>
+                        </ResponsiveContainer>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                          <span className="text-2xl font-bold text-text">{totalJobs}</span>
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Total Books</span>
+                        </div>
+                      </div>
 
-              {/* Delivery Performance Breakdown */}
-              <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow">
-                <div className="mb-2">
-                  <h3 className="text-base font-bold font-serif text-text">Delivery Speed Performance</h3>
-                  <p className="text-xs text-muted mt-0.5">Analysis of completed deliveries: ahead of time, on-time, or delayed.</p>
-                </div>
-                <div className="h-[260px] w-full flex items-center justify-center">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      layout="vertical"
-                      data={deliveryTimingData}
-                      margin={{ top: 10, right: 30, left: 40, bottom: 5 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="currentColor" className="text-border/40" />
-                      <XAxis type="number" stroke="currentColor" className="text-muted text-xs" allowDecimals={false} />
-                      <YAxis type="category" dataKey="name" stroke="currentColor" className="text-muted text-[11px]" tickLine={false} axisLine={false} width={130} />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '12px', color: 'hsl(var(--text))', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                      />
-                      <Bar dataKey="count" name="Jobs" radius={[0, 6, 6, 0]} barSize={22}>
-                        {deliveryTimingData.map((entry, index) => (
-                          <Cell key={`timing-cell-${index}`} fill={entry.fill} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
+                      <div className="space-y-1.5">
+                        {statusPieData.map((item) => {
+                          const pct = totalJobs > 0 ? Math.round((item.value / totalJobs) * 100) : 0
+                          return (
+                            <div key={item.name} className="px-2.5 py-1.5 rounded-lg bg-background/70 border border-border/60">
+                              <div className="flex items-center justify-between text-xs mb-1">
+                                <div className="flex items-center gap-2 font-semibold text-text">
+                                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                                  <span>{item.name}</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-text">{item.value}</span>
+                                  <span className="text-[11px] font-semibold text-muted w-9 text-right">{pct}%</span>
+                                </div>
+                              </div>
+                              <div className="w-full h-1.5 rounded-full bg-muted/30 overflow-hidden">
+                                <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, backgroundColor: item.color }} />
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="h-[220px] flex items-center justify-center text-xs text-muted">
+                      No active job distribution data
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
+            )}
           </div>
         )}
 

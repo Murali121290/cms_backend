@@ -2405,21 +2405,21 @@ export function BodInternalPage() {
             {/* 5. Suspended */}
             <div
               onClick={() => navigate('/bod/suspended')}
-              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'suspended' ? 'border-rose-500/60 ring-2 ring-rose-500/20 bg-rose-500/5' : 'border-border/80 hover:border-rose-500/40'}`}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'suspended' ? 'border-slate-500/60 ring-2 ring-slate-500/20 bg-slate-500/5' : 'border-border/80 hover:border-slate-500/40'}`}
               title="Click to view all suspended jobs"
             >
               <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-lg">
+                <div className="p-2 bg-slate-500/10 text-slate-600 dark:text-slate-400 rounded-lg">
                   <XCircle size={16} />
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider block">Suspended</span>
+                  <span className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider block">Suspended</span>
                   <span className="text-[9px] text-muted">Withdrawn</span>
                 </div>
               </div>
               <div className="text-right">
-                <span className="text-xl font-bold text-rose-600 dark:text-rose-400 leading-none">{suspendedJobsCount}</span>
-                <span className="text-[9px] text-rose-500/80 block mt-0.5">Suspended</span>
+                <span className="text-xl font-bold text-slate-600 dark:text-slate-400 leading-none">{suspendedJobsCount}</span>
+                <span className="text-[9px] text-slate-500/80 block mt-0.5">Suspended</span>
               </div>
             </div>
           </div>
