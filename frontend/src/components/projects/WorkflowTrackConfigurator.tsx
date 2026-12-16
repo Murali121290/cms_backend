@@ -21,6 +21,19 @@ export interface WorkflowTrackConfiguratorProps {
   onArtWfNameChange: (name: string) => void
   errorMessage?: string
   renderTrackExtras?: (track: TrackKey, workflowName: string) => React.ReactNode
+  /** Sample track (Planning › Step A when the project has samples): only this client's Track = Sample workflows.
+   *  Nothing is pre-selected — the PM must choose. Omit to hide the row. */
+  sampleWorkflowNames?: string[]
+  sampleWfName?: string
+  onSampleWfNameChange?: (name: string) => void
+  renderSampleExtras?: (workflowName: string) => React.ReactNode
+}
+
+/** Workflows whose name says the track (e.g. "SPC-Art" for Art) first; every workflow stays available. */
+export function trackWorkflowOptions(names: string[], track: 'design' | 'art') {
+  const word = track === 'art' ? /\bart\b/i : /\bdesign\b/i
+  const first = names.filter(n => word.test(n))
+  return [...first, ...names.filter(n => !word.test(n))].map(n => ({ value: n, label: n }))
 }
 
 export function WorkflowTrackConfigurator({
@@ -41,6 +54,10 @@ export function WorkflowTrackConfigurator({
   onArtWfNameChange,
   errorMessage,
   renderTrackExtras,
+  sampleWorkflowNames,
+  sampleWfName = '',
+  onSampleWfNameChange,
+  renderSampleExtras,
 }: WorkflowTrackConfiguratorProps) {
   return (
     <div className="space-y-4">
@@ -82,7 +99,7 @@ export function WorkflowTrackConfigurator({
                 label="Design Workflow"
                 value={designWfName}
                 onChange={e => onDesignWfNameChange(e.target.value)}
-                options={workflowNames.map(n => ({ value: n, label: n }))}
+                options={trackWorkflowOptions(workflowNames, 'design')}
                 placeholder="Select Design Workflow"
               />
               {designWfName && renderTrackExtras?.('design', designWfName)}
@@ -147,11 +164,40 @@ export function WorkflowTrackConfigurator({
                   label="Art Workflow"
                   value={artWfName}
                   onChange={e => onArtWfNameChange(e.target.value)}
-                  options={workflowNames.map(n => ({ value: n, label: n }))}
+                  options={trackWorkflowOptions(workflowNames, 'art')}
                   placeholder="Select Art Workflow"
                 />
               </div>
               {artWfName && renderTrackExtras?.('art', artWfName)}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sample Track */}
+      {sampleWorkflowNames && (
+        <div className="p-4 rounded-xl border transition-all bg-violet-50/40 border-violet-200" data-testid="sample-track">
+          <div className="flex items-center justify-between mb-3">
+            <span className="font-semibold text-sm text-text">🧪 Sample Track Workflow</span>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 font-bold uppercase">Sample</span>
+          </div>
+          {sampleWorkflowNames.length === 0 ? (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              This client has no sample workflow yet. Create one in Settings &rarr; Workflow Management with Track = Sample.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <Select
+                label="Sample Workflow"
+                value={sampleWfName}
+                onChange={e => onSampleWfNameChange?.(e.target.value)}
+                options={sampleWorkflowNames.map(n => ({ value: n, label: n }))}
+                placeholder="Choose sample workflow"
+              />
+              {!sampleWfName && (
+                <p className="text-xs text-red-600">Choose the Sample workflow — Apply and Approve stay blocked until then.</p>
+              )}
+              {sampleWfName && renderSampleExtras?.(sampleWfName)}
             </div>
           )}
         </div>

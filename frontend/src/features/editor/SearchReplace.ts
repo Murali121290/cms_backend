@@ -1,6 +1,7 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { trackedReplace } from "./trackedReplace";
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -673,8 +674,15 @@ export const SearchReplace = Extension.create({
           : text;
 
         if (dispatch) {
+          const tcStorage = (this.editor.storage as any)?.trackChanges;
+          const tcOn = !!tcStorage?.enabled;
+          const author = tcStorage?.author || "Unknown";
           const tr = state.tr;
-          tr.insertText(replacement, active.from, active.to);
+          trackedReplace(tr, state.schema, active.from, active.to, replacement, {
+            track: tcOn,
+            author,
+            changeId: crypto.randomUUID(),
+          });
           dispatch(tr);
           const nextTerm = storage.searchTerm;
           this.editor.commands.setSearchTerm(nextTerm);
@@ -688,13 +696,20 @@ export const SearchReplace = Extension.create({
         if (storage.results.length === 0) return false;
 
         if (dispatch) {
+          const tcStorage = (this.editor.storage as any)?.trackChanges;
+          const tcOn = !!tcStorage?.enabled;
+          const author = tcStorage?.author || "Unknown";
           const tr = state.tr;
           const sorted = [...storage.results].sort((a, b) => b.from - a.from);
           sorted.forEach(res => {
             const replacement = storage.regexMode
               ? expandBackrefs(text, res.groups ?? [])
               : text;
-            tr.insertText(replacement, res.from, res.to);
+            trackedReplace(tr, state.schema, res.from, res.to, replacement, {
+              track: tcOn,
+              author,
+              changeId: crypto.randomUUID(),
+            });
           });
           dispatch(tr);
           this.editor.commands.setSearchTerm("");

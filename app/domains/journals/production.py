@@ -409,7 +409,13 @@ def complete_stage6_proof(db: Session, article: JournalArticle, user_id: Optiona
 
     # If updated XHTML content is provided from TinyMCE editor, save to proof/ folder first
     if xhtml_content is not None:
-        row = save_version(db, article, "Proof_XHTML", f"{base}_proof.xhtml", xhtml_content.encode("utf-8"), "proof")
+        from app.utils.xhtml_utils import merge_xhtml_body_preserving_head
+        merged_xhtml = merge_xhtml_body_preserving_head(
+            xhtml_content,
+            existing_path=article.xhtml_path,
+            default_css_href="style.css",
+        )
+        row = save_version(db, article, "Proof_XHTML", f"{base}_proof.xhtml", merged_xhtml.encode("utf-8"), "proof")
         article.xhtml_path = row.path
         db.commit()
 

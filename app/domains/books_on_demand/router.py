@@ -24,7 +24,7 @@ def get_local_iso() -> str:
 
 
 from app.database import get_db, SessionLocal
-from app.domains.books_on_demand.models import BodJob
+from app.domains.books_on_demand.models import BodJob, BodCsvEntry
 from app.domains.books_on_demand.services.ftp_service import BodFtpService
 from app.domains.books_on_demand.utils import (
     calculate_bod_due_date,
@@ -36,6 +36,7 @@ from app.domains.notifications.email_service import (
     send_bod_qc_ready_email,
     send_bod_new_job_email,
     send_bod_job_completed_email,
+    send_bod_bulk_dispatch_summary_email,
     send_bod_ready_to_dispatch_email,
     send_bod_fastrack_alert_email
 )
@@ -349,6 +350,7 @@ def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = 
             "pdf_page_count": job.pdf_page_count,
             "pdf_type": job.pdf_type,
             "pdf_language": job.pdf_language,
+            "complexity": job.complexity,
             "epub_filename": job.epub_filename,
             "epub_filepath": job.epub_filepath,
             "has_epub": has_epub,
@@ -396,6 +398,28 @@ def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = 
     return result
 
 
+@router.get("/jobs/dispatch-email-defaults")
+def get_dispatch_email_defaults(current_user = Depends(get_current_user_from_cookie)):
+    """Returns default To, CC, and customer contact for dispatch summary email previews."""
+    settings = get_settings()
+    to_email = getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL or ""
+    from app.domains.notifications.email_service import _bod_cc_emails
+    cc_list = _bod_cc_emails() or []
+    customer_contact = os.getenv("BOD_CUSTOMER_CONTACT") or "Customer"
+    delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+    delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+    if delivery_dir and delivery_subdir_fmt:
+        from app.domains.books_on_demand.config import BOD_TIMEZONE
+        today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+        delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+    return {
+        "to_email": to_email,
+        "cc_emails": ", ".join(cc_list),
+        "customer_contact": customer_contact,
+        "delivery_path": delivery_dir,
+    }
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: int, db: Session = Depends(get_db)):
     """Get a specific BOD job."""
@@ -413,6 +437,12 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
     history_csv_path = os.path.join(bod_proj_dir, "history.csv") if bod_proj_dir else None
     has_history_csv = bool(history_csv_path and os.path.exists(history_csv_path))
 
+    csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.matched_job_id == job.id).first()
+    if not csv_entry and job.isbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.isbn == job.isbn).first()
+    if not csv_entry and job.eisbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.eisbn == job.eisbn).first()
+
     return {
         "id": job.id,
         "project_name": job.project_name,
@@ -429,6 +459,7 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "pdf_page_count": job.pdf_page_count,
         "pdf_type": job.pdf_type,
         "pdf_language": job.pdf_language,
+        "complexity": job.complexity,
         "epub_filename": job.epub_filename,
         "epub_filepath": job.epub_filepath,
         "current_stage_index": job.current_stage_index,
@@ -443,6 +474,8 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "due_date_history": job.due_date_history,
         "client_name": "BOD",
         "pdf_downloaded": pdf_downloaded,
+        "csv_extra_data": csv_entry.extra_data if csv_entry else None,
+        "source_csv_filename": csv_entry.source_csv_filename if csv_entry else None,
         "pdf_downloaded_at": prod_info.get("pdf_downloaded_at"),
         "ace_report_filepath": job.ace_report_filepath,
         "ace_report_filename": os.path.basename(job.ace_report_filepath) if job.ace_report_filepath else None,
@@ -470,6 +503,348 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
         "has_history_csv": has_history_csv,
         "history_csv_filename": "history.csv" if has_history_csv else None
     }
+
+def _sync_ignored_issues_to_bod(
+    job: BodJob,
+    settings,
+    ev_project_id: Optional[str] = None,
+    stage_name: Optional[str] = None,
+) -> Optional[str]:
+    """Copies ignored_issues.json from epub_validator into the BOD job folder, named by stage if provided."""
+    try:
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+    except Exception:
+        return None
+
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    if not job.project_name:
+        return None
+    bod_dir = os.path.join(upload_dir, "bod", "BOD", job.project_name)
+    os.makedirs(bod_dir, exist_ok=True)
+
+    if stage_name == "Production":
+        dest_filename = "ignored_issues_production.json"
+    elif stage_name == "QC":
+        dest_filename = "ignored_issues_QC.json"
+    else:
+        dest_filename = "ignored_issues.json"
+    dest_path = os.path.join(bod_dir, dest_filename)
+
+    candidates = []
+    for c in (ev_project_id, _resolve_job_isbn(job), job.isbn, job.project_name):
+        if c and c not in candidates:
+            candidates.append(c)
+
+    for cand in candidates:
+        src_path = os.path.join(EV_UPLOAD_DIR, cand, "ignored_issues.json")
+        if os.path.isfile(src_path):
+            shutil.copy2(src_path, dest_path)
+            return dest_path
+    return dest_path if os.path.isfile(dest_path) else None
+
+
+@router.get("/ignored-issues-report")
+def get_ignored_issues_report(
+    format: str = "json",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    received_start_date: Optional[str] = None,
+    received_end_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Consolidated report of all ignored epub_validator issues for dispatched BOD jobs (optionally filtered by dispatch date)."""
+    import json
+    from app.domains.books_on_demand.config import BOD_TIMEZONE
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    try:
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+    except Exception:
+        EV_UPLOAD_DIR = None
+
+    query = db.query(BodJob).filter(BodJob.is_deleted == False)
+    if start_date or end_date:
+        query = query.filter(BodJob.dispatched_at.isnot(None))
+    jobs = query.order_by(BodJob.dispatched_at.desc(), BodJob.id.desc()).all()
+
+    items = []
+    for job in jobs:
+        if start_date or end_date:
+            if not job.dispatched_at:
+                continue
+            disp_dt = job.dispatched_at
+            if disp_dt.tzinfo is None:
+                disp_dt = disp_dt.replace(tzinfo=timezone.utc)
+            disp_ymd = disp_dt.astimezone(BOD_TIMEZONE).strftime("%Y-%m-%d")
+            if start_date and disp_ymd < start_date:
+                continue
+            if end_date and disp_ymd > end_date:
+                continue
+        if received_start_date or received_end_date:
+            if not job.created_at:
+                continue
+            rec_dt = job.created_at
+            if rec_dt.tzinfo is None:
+                rec_dt = rec_dt.replace(tzinfo=timezone.utc)
+            rec_ymd = rec_dt.astimezone(BOD_TIMEZONE).strftime("%Y-%m-%d")
+            if received_start_date and rec_ymd < received_start_date:
+                continue
+            if received_end_date and rec_ymd > received_end_date:
+                continue
+
+        stage_sources: list[tuple[str, list]] = []
+        bod_candidates = []
+        for c in (job.project_name, _resolve_job_isbn(job), job.isbn):
+            if c and c not in bod_candidates:
+                bod_candidates.append(c)
+        for cand_dir in bod_candidates:
+            bod_dir = os.path.join(upload_dir, "bod", "BOD", cand_dir)
+            for fname, stg in (
+                ("ignored_issues_QC.json", "QC"),
+                ("ignored_issues_production.json", "Production"),
+                ("ignored_issues.json", ""),
+            ):
+                fpath = os.path.join(bod_dir, fname)
+                if os.path.isfile(fpath):
+                    try:
+                        with open(fpath, "r", encoding="utf-8") as f:
+                            loaded = json.load(f)
+                        if isinstance(loaded, list):
+                            stage_sources.append((stg, loaded))
+                    except Exception:
+                        pass
+            if stage_sources:
+                break
+
+        if not stage_sources and EV_UPLOAD_DIR:
+            for cand in (_resolve_job_isbn(job), job.isbn, job.project_name):
+                if not cand:
+                    continue
+                ev_path = os.path.join(EV_UPLOAD_DIR, cand, "ignored_issues.json")
+                if os.path.isfile(ev_path):
+                    try:
+                        with open(ev_path, "r", encoding="utf-8") as f:
+                            loaded = json.load(f)
+                        if isinstance(loaded, list):
+                            stage_sources.append(("", loaded))
+                        break
+                    except Exception:
+                        pass
+
+        for stg, data in stage_sources:
+            for entry in data:
+                if not isinstance(entry, dict):
+                    continue
+                items.append({
+                    "job_id": job.id,
+                    "isbn": job.isbn or _resolve_job_isbn(job),
+                    "title": job.title or job.project_name,
+                    "project_name": job.project_name,
+                    "stage": stg,
+                    "status": job.status or "Active",
+                    "received_date": (
+                        (job.created_at.replace(tzinfo=timezone.utc) if job.created_at.tzinfo is None else job.created_at)
+                        .astimezone(BOD_TIMEZONE)
+                        .strftime("%Y-%m-%d")
+                        if job.created_at
+                        else ""
+                    ),
+                    "rule_id": entry.get("rule_id"),
+                    "file_name": entry.get("file_name"),
+                    "line_number": entry.get("line_number"),
+                    "snippet": entry.get("snippet"),
+                    "reason": entry.get("reason"),
+                })
+
+    if format.lower() in ("xlsx", "excel"):
+        import io
+        from fastapi.responses import Response
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Ignore Analysis"
+        headers = ["ISBN", "Title", "Project Name", "Stage", "Status", "Received Date", "Rule ID", "File Name", "Line Number", "Snippet", "Reason"]
+        ws.append(headers)
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
+        for item in items:
+            ws.append([
+                item.get("isbn"),
+                item.get("title"),
+                item.get("project_name"),
+                item.get("stage"),
+                item.get("status"),
+                item.get("received_date"),
+                item.get("rule_id"),
+                item.get("file_name"),
+                item.get("line_number"),
+                item.get("snippet"),
+                item.get("reason"),
+            ])
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="bod_ignored_issues_report.xlsx"'},
+        )
+
+    if format.lower() == "csv":
+        import csv
+        import io
+        from fastapi.responses import Response
+        output = io.StringIO()
+        fieldnames = ["job_id", "isbn", "title", "project_name", "stage", "status", "rule_id", "file_name", "line_number", "snippet", "reason"]
+        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(items)
+        return Response(
+            content=output.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="bod_ignored_issues_report.csv"'},
+        )
+
+    return {"total": len(items), "items": items}
+
+
+@router.get("/jobs/{job_id}/ignored-issues")
+def get_job_ignored_issues(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie),
+):
+    """Returns ignored epub_validator issues for a single BOD job."""
+    import json
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    try:
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+    except Exception:
+        EV_UPLOAD_DIR = None
+
+    stage_sources: list[tuple[str, list]] = []
+    bod_candidates = []
+    for c in (job.project_name, _resolve_job_isbn(job), job.isbn):
+        if c and c not in bod_candidates:
+            bod_candidates.append(c)
+    for cand_dir in bod_candidates:
+        bod_dir = os.path.join(upload_dir, "bod", "BOD", cand_dir)
+        for fname, stg in (
+            ("ignored_issues_QC.json", "QC"),
+            ("ignored_issues_production.json", "Production"),
+            ("ignored_issues.json", ""),
+        ):
+            fpath = os.path.join(bod_dir, fname)
+            if os.path.isfile(fpath):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, list):
+                        stage_sources.append((stg, loaded))
+                except Exception:
+                    pass
+        if stage_sources:
+            break
+
+    if not stage_sources and EV_UPLOAD_DIR:
+        for cand in (_resolve_job_isbn(job), job.isbn, job.project_name):
+            if not cand:
+                continue
+            ev_path = os.path.join(EV_UPLOAD_DIR, cand, "ignored_issues.json")
+            if os.path.isfile(ev_path):
+                try:
+                    with open(ev_path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, list):
+                        stage_sources.append(("", loaded))
+                    break
+                except Exception:
+                    pass
+
+    items = []
+    for stg, data in stage_sources:
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            items.append({
+                "stage": stg,
+                "rule_id": entry.get("rule_id"),
+                "file_name": entry.get("file_name"),
+                "line_number": entry.get("line_number"),
+                "snippet": entry.get("snippet"),
+                "reason": entry.get("reason"),
+            })
+    return {"total": len(items), "items": items}
+
+
+@router.post("/sync-ignored-issues")
+def sync_all_ignored_issues_to_bod(
+    db: Session = Depends(get_db),
+):
+    """One-time / on-demand sync: copies existing ignored_issues.json from epub_validator into each BOD job folder."""
+    settings = get_settings()
+    jobs = db.query(BodJob).filter(BodJob.is_deleted == False).all()
+    synced = 0
+    for job in jobs:
+        dest = _sync_ignored_issues_to_bod(job, settings)
+        if dest:
+            synced += 1
+    return {"message": f"Synced ignored_issues.json for {synced} job(s)", "synced_count": synced}
+
+
+@router.get("/jobs/{job_id}/download-source-csv")
+def download_source_csv(job_id: int, db: Session = Depends(get_db)):
+    """Download the source CSV file (or fallback CSV built from extra_data) for a BOD job."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.matched_job_id == job.id).first()
+    if not csv_entry and job.isbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.isbn == job.isbn).first()
+    if not csv_entry and job.eisbn:
+        csv_entry = db.query(BodCsvEntry).filter(BodCsvEntry.eisbn == job.eisbn).first()
+
+    if not csv_entry:
+        raise HTTPException(status_code=404, detail="No CSV entry found for this job")
+
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    src_name = csv_entry.source_csv_filename or f"{job.isbn or job.project_name or f'job_{job.id}'}.csv"
+
+    candidate_paths = [
+        os.path.join(upload_dir, "bod", src_name),
+        os.path.join(upload_dir, "bod", "BOD", src_name),
+        os.path.join(upload_dir, "bod", "BOD", job.project_name or "", src_name),
+    ]
+    for path in candidate_paths:
+        if path and os.path.isfile(path):
+            return FileResponse(path=path, filename=os.path.basename(path), media_type="text/csv")
+
+    if isinstance(csv_entry.extra_data, dict) and csv_entry.extra_data:
+        import csv
+        import io
+        from fastapi.responses import Response
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=list(csv_entry.extra_data.keys()))
+        writer.writeheader()
+        writer.writerow(csv_entry.extra_data)
+        return Response(
+            content=output.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{os.path.basename(src_name)}"'},
+        )
+
+    raise HTTPException(status_code=404, detail="Source CSV file not found")
+
 
 @router.get("/jobs/{job_id}/download-pdf")
 def download_pdf(job_id: int, db: Session = Depends(get_db)):
@@ -671,7 +1046,14 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     if not (job.epubcheck_report_filepath and os.path.exists(job.epubcheck_report_filepath)):
         raise ValueError("EPUBCheck log is missing.")
 
-    if job.pdf_filename:
+    isbn_val = _resolve_job_isbn(job)
+    if not isbn_val and job.epub_filename:
+        isbn_val = _extract_isbn_digits_from_text(job.epub_filename) or job.epub_filename.rsplit('.', 1)[0].strip()
+    version_val = _resolve_job_epub_version(job)
+
+    if isbn_val:
+        zip_filename = f"{isbn_val}.zip"
+    elif job.pdf_filename:
         zip_filename = job.pdf_filename.replace('.pdf', '.zip')
     else:
         zip_filename = (job.epub_filename or f"deliverable_{job.id}").replace('.epub', '.zip')
@@ -686,11 +1068,7 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     os.makedirs(local_dir, exist_ok=True)
     zip_filepath = os.path.join(local_dir, zip_filename)
 
-    isbn_val = _resolve_job_isbn(job)
-    if not isbn_val and job.epub_filename:
-        isbn_val = _extract_isbn_digits_from_text(job.epub_filename) or job.epub_filename.rsplit('.', 1)[0].strip()
-
-    target_epub_entry_name = f"{isbn_val}_{_resolve_job_epub_version(job)}_ePub_all.epub" if isbn_val else (
+    target_epub_entry_name = f"{isbn_val}_{version_val}_ePub_all.epub" if isbn_val else (
         os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath)
     )
 
@@ -840,6 +1218,7 @@ def get_customer_report(
             "cover_filepath": getattr(job, "cover_filepath", None),
             "pdf_type": job.pdf_type,
             "pdf_language": job.pdf_language,
+            "complexity": job.complexity,
             "pdf_page_count": job.pdf_page_count,
             "epub_filename": job.epub_filename,
             "current_stage": job.current_stage_name,
@@ -1336,6 +1715,14 @@ def resolve_job_query(
     record["resolution_notes"] = desc
     record["resolved_by"] = full_name
     record["resolved_at"] = now_iso
+    conv = list(record.get("conversation") or [])
+    conv.append({
+        "role": "customer",
+        "message": desc,
+        "by": full_name,
+        "at": now_iso,
+    })
+    record["conversation"] = conv
 
     job.hold_support_history = hold_history
     flag_modified(job, "hold_support_history")
@@ -1380,9 +1767,13 @@ def unresolve_job_query(
     else:
         full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
 
+    from app.domains.books_on_demand.config import BOD_AUTO_QUERY_TYPE
+    now_iso = datetime.now(timezone.utc).isoformat()
+    record["type"] = BOD_AUTO_QUERY_TYPE
     record["status"] = "Open"
+    record["sent_to_customer"] = False
     record["unresolved_by"] = full_name
-    record["unresolved_at"] = datetime.now(timezone.utc).isoformat()
+    record["unresolved_at"] = now_iso
     record["resolution_notes"] = None
     record["resolved_by"] = None
     record["resolved_at"] = None
@@ -1471,6 +1862,14 @@ def answer_hold_ticket(
     record["resolution_notes"] = desc
     record["resolved_by"] = full_name
     record["resolved_at"] = now_iso
+    conv = list(record.get("conversation") or [])
+    conv.append({
+        "role": "customer",
+        "message": desc,
+        "by": full_name,
+        "at": now_iso,
+    })
+    record["conversation"] = conv
     if saved_attachments:
         record["resolution_attachments"] = (record.get("resolution_attachments") or []) + saved_attachments
 
@@ -1513,11 +1912,11 @@ def email_customer_queries(
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_from_cookie)
 ):
-    """Email the customer every open query that was moved to the customer (BOD_CUSTOMER_EMAIL)."""
+    """Email the manager every open query that was moved to the customer (BOD_MANAGER_EMAIL)."""
     settings = get_settings()
-    customer_email = (getattr(settings, "BOD_CUSTOMER_EMAIL", "") or "").strip()
-    if not customer_email:
-        raise HTTPException(status_code=400, detail="BOD_CUSTOMER_EMAIL is not set in the environment.")
+    manager_email = (getattr(settings, "BOD_MANAGER_EMAIL", "") or "").strip()
+    if not manager_email:
+        raise HTTPException(status_code=400, detail="BOD_MANAGER_EMAIL is not set in the environment.")
 
     job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
     if not job:
@@ -1532,10 +1931,10 @@ def email_customer_queries(
         raise HTTPException(status_code=400, detail="No queries have been moved to the customer.")
 
     project_name = job.project_name or job.pdf_filename or str(job.id)
-    if not send_bod_customer_queries_email(customer_email, project_name, queries):
+    if not send_bod_customer_queries_email(manager_email, project_name, queries):
         raise HTTPException(status_code=502, detail="Email could not be sent. Check the SMTP settings and try again.")
 
-    return {"status": "success", "emailed_to": customer_email, "query_count": len(queries)}
+    return {"status": "success", "emailed_to": manager_email, "query_count": len(queries)}
 
 
 @router.put("/jobs/{job_id}/queries/{record_id}/finding")
@@ -1620,6 +2019,14 @@ def ask_customer_about_query(
     record["sent_to_customer"] = True
     record["sent_to_customer_at"] = now_iso
     record["customer_ticket_id"] = None
+    conv = list(record.get("conversation") or [])
+    conv.append({
+        "role": "team",
+        "message": finding,
+        "by": full_name,
+        "at": now_iso,
+    })
+    record["conversation"] = conv
     job.hold_support_history = hold_history
     flag_modified(job, "hold_support_history")
 
@@ -2060,6 +2467,7 @@ class BodAnalysisUpdateRequest(BaseModel):
     pdf_page_count: Optional[int] = None
     pdf_type: Optional[str] = None
     pdf_language: Optional[str] = None
+    complexity: Optional[str] = None
     isbn: Optional[str] = None
     eisbn: Optional[str] = None
     title: Optional[str] = None
@@ -2094,6 +2502,18 @@ def update_job_analysis(
             "new": new_val
         })
         job.pdf_page_count = payload.pdf_page_count
+
+    # Complexity
+    if payload.complexity is not None:
+        new_comp = payload.complexity.strip() if payload.complexity else None
+        old_comp = (job.complexity or "").strip() or None
+        if new_comp != old_comp:
+            changes.append({
+                "field": "Complexity",
+                "old": old_comp,
+                "new": new_comp,
+            })
+            job.complexity = new_comp
 
     # 2. PDF Type
     type_changed = False
@@ -2245,6 +2665,7 @@ def update_job_analysis(
             "pdf_page_count": job.pdf_page_count,
             "pdf_type": job.pdf_type,
             "pdf_language": job.pdf_language,
+            "complexity": job.complexity,
             "epub_filename": job.epub_filename,
             "epub_filepath": job.epub_filepath,
             "current_stage_index": job.current_stage_index,
@@ -2272,6 +2693,30 @@ def update_job_analysis(
             ),
         }
     }
+
+
+def _sync_ev_project_assignee(job: BodJob, assignee: Optional[str]) -> None:
+    """Keep the linked EPUB validator project's assignee in sync with the BOD job."""
+    if not job.project_name:
+        return
+    try:
+        from app.domains.post_prod.epub_validator.services import ev_projects_db
+        from app.domains.post_prod.epub_validator.models import EvProject
+
+        ev_db = ev_projects_db.SessionLocal()
+        try:
+            ev_proj = (
+                ev_db.query(EvProject)
+                .filter(EvProject.folder_name == job.project_name, EvProject.is_deleted == False)
+                .first()
+            )
+            if ev_proj and ev_proj.assignee != assignee:
+                ev_proj.assignee = assignee
+                ev_db.commit()
+        finally:
+            ev_db.close()
+    except Exception:
+        pass
 
 
 @router.post("/jobs/{job_id}/assign")
@@ -2314,6 +2759,7 @@ def assign_job(
         
         db.commit()
         db.refresh(job)
+        _sync_ev_project_assignee(job, None)
         return {"message": "User unassigned successfully", "job": job}
 
     job.current_assignee = user_id
@@ -2340,8 +2786,100 @@ def assign_job(
     
     db.commit()
     db.refresh(job)
-    
+    _sync_ev_project_assignee(job, user_id)
+
     return {"message": "User assigned successfully", "job": job}
+
+
+class SuspendJobPayload(BaseModel):
+    reason: str
+
+
+@router.post("/jobs/{job_id}/suspend")
+def suspend_job(
+    job_id: int,
+    payload: SuspendJobPayload,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Mark a BOD job as Suspended with a reason so it cannot proceed further."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Suspension reason is required")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    job.status = "Suspended"
+    job.current_assignee = None
+
+    history = dict(job.stage_history) if job.stage_history else {}
+    stage_data = dict(history.get(job.current_stage_name, {}) or {})
+    stage_data["assignee"] = None
+    suspensions = list(stage_data.get("suspensions") or [])
+    suspensions.append({
+        "reason": reason,
+        "suspended_by": full_name,
+        "suspended_at": now_iso,
+        "revoked_by": None,
+        "revoked_at": None,
+    })
+    stage_data["suspensions"] = suspensions
+    history[job.current_stage_name] = stage_data
+    job.stage_history = history
+    flag_modified(job, "stage_history")
+
+    db.commit()
+    db.refresh(job)
+    return {"status": "success", "job_id": job.id, "job_status": job.status}
+
+
+@router.post("/jobs/{job_id}/revoke-suspend")
+def revoke_suspend_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Revoke Suspended status on a BOD job and return it to Active."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip()
+    ln = (getattr(current_user, "last_name", None) or "").strip()
+    if fn and ln:
+        full_name = fn if (fn.endswith(f" {ln}") or fn.endswith(ln)) else f"{fn} {ln}"
+    else:
+        full_name = fn or ln or getattr(current_user, "username", getattr(current_user, "user_name", "Unknown"))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    job.status = "Active"
+
+    history = dict(job.stage_history) if job.stage_history else {}
+    stage_data = dict(history.get(job.current_stage_name, {}) or {})
+    suspensions = list(stage_data.get("suspensions") or [])
+    for s in reversed(suspensions):
+        if not s.get("revoked_at"):
+            s["revoked_by"] = full_name
+            s["revoked_at"] = now_iso
+            break
+    stage_data["suspensions"] = suspensions
+    history[job.current_stage_name] = stage_data
+    job.stage_history = history
+    flag_modified(job, "stage_history")
+
+    db.commit()
+    db.refresh(job)
+    return {"status": "success", "job_id": job.id, "job_status": job.status}
 
 
 @router.post("/jobs/{job_id}/advance")
@@ -2363,6 +2901,9 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     except ValueError:
         curr_idx = job.current_stage_index
     
+    if job.status == "Suspended":
+        raise HTTPException(status_code=400, detail="Job is Suspended and cannot proceed further.")
+
     if curr_idx >= len(stages) - 1:
         raise HTTPException(status_code=400, detail="Job is already at the final stage")
         
@@ -2400,6 +2941,28 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
         if not success:
             raise HTTPException(status_code=400, detail=error or "Failed to upload deliverable to FTP")
         return {"message": "Job dispatched successfully and uploaded to FTP", "job": job}
+
+    if current_stage == "Job Analysis":
+        missing_fields = []
+        if not (job.eisbn or "").strip():
+            missing_fields.append("eISBN")
+        if not (job.title or "").strip():
+            missing_fields.append("Title")
+        if not job.pdf_page_count:
+            missing_fields.append("Pages")
+        if not (job.pdf_type or "").strip():
+            missing_fields.append("PDF Type")
+        if not (job.pdf_language or "").strip() or str(job.pdf_language).strip().lower() == "none":
+            missing_fields.append("Language")
+        if not (job.complexity or "").strip():
+            missing_fields.append("Complexity")
+        if not job.due_date:
+            missing_fields.append("Due Date")
+        if missing_fields:
+            raise HTTPException(
+                status_code=400,
+                detail=f"All Job Analysis fields are mandatory before advancing to Production. Missing: {', '.join(missing_fields)}",
+            )
 
     # A 0 KB PDF cannot move from Add job to Job Analysis
     if current_stage == "Add job" and stages[curr_idx + 1] == "Job Analysis":
@@ -2526,6 +3089,11 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
     delivery_dir = settings.BOD_FTP_DELIVERY_PATH
     if not delivery_dir:
         return False, "BOD_FTP_DELIVERY_PATH is missing from environment configuration."
+    delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+    if delivery_subdir_fmt:
+        from app.domains.books_on_demand.config import BOD_TIMEZONE
+        today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+        delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
 
     try:
         zip_filepath, zip_filename = _build_dispatch_zip(job, settings, db=db)
@@ -2637,9 +3205,89 @@ def dispatch_job(
     return {"message": "Job dispatched successfully and uploaded to FTP", "job": job}
 
 
+@router.post("/jobs/{job_id}/manual-dispatch")
+def manual_dispatch_job(
+    job_id: int,
+    payload: Optional[SingleDispatchPayload] = None,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Manual dispatch: skips FTP upload, marks job Completed/Archive, and returns the dispatch ZIP for download."""
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if job.status == "Completed" or job.current_stage_name == "Archive":
+        raise HTTPException(status_code=400, detail="Job is already completed")
+
+    user_identifier = (payload.dispatched_by if payload and payload.dispatched_by else None) or (current_user.username if current_user else None) or "System"
+    settings = get_settings()
+
+    try:
+        zip_filepath, zip_filename = _build_dispatch_zip(job, settings, db=db)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Cannot dispatch: {e}")
+
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
+    stages = [s.strip() for s in stages_str.split(",")]
+    archive_index = stages.index("Archive") if "Archive" in stages else len(stages) - 1
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    history = dict(job.stage_history) if job.stage_history else {}
+    current_stage = job.current_stage_name
+    stage_data = history.get(current_stage, {})
+    stage_data["end_time"] = now_iso
+    stage_data["dispatched_by"] = user_identifier
+    if not stage_data.get("assignee"):
+        stage_data["assignee"] = user_identifier
+    history[current_stage] = stage_data
+
+    job.current_assignee = user_identifier
+    job.dispatched_by = user_identifier
+    job.dispatched_at = datetime.now(timezone.utc)
+    job.current_stage_index = archive_index
+    job.current_stage_name = "Archive"
+    job.status = "Completed"
+
+    new_stage_data = history.get("Archive", {})
+    new_stage_data["start_time"] = now_iso
+    new_stage_data["end_time"] = now_iso
+    new_stage_data["dispatched_by"] = user_identifier
+    new_stage_data["assignee"] = user_identifier
+    history["Archive"] = new_stage_data
+
+    from sqlalchemy.orm.attributes import flag_modified
+    job.stage_history = history
+    flag_modified(job, "stage_history")
+
+    history_list = job.assigned_users if isinstance(job.assigned_users, list) else []
+    new_history = list(history_list)
+    new_history.append({
+        "user_id": user_identifier,
+        "stage": "Ready to Dispatch",
+        "time": now_iso,
+        "assigned_by": user_identifier,
+        "action": f"Manual dispatch (ZIP downloaded) by {user_identifier}"
+    })
+    job.assigned_users = new_history
+    flag_modified(job, "assigned_users")
+
+    db.commit()
+    db.refresh(job)
+
+    manager_email = settings.BOD_MANAGER_EMAIL
+    if manager_email:
+        send_bod_job_completed_email(manager_email, job.project_name, job.epub_filename or job.pdf_filename)
+
+    return FileResponse(path=zip_filepath, filename=zip_filename, media_type="application/zip")
+
+
 class BulkDispatchPayload(BaseModel):
     job_ids: List[int]
     dispatched_by: Optional[str] = None
+    send_email: bool = True
+    to_email: Optional[str] = None
+    cc_emails: Optional[str] = None
 
 
 @router.post("/jobs/bulk-dispatch")
@@ -2656,6 +3304,7 @@ def bulk_dispatch_jobs(
 
     settings = get_settings()
     results = []
+    dispatched_summary = []
     success_count = 0
     failed_count = 0
 
@@ -2678,9 +3327,35 @@ def bulk_dispatch_jobs(
         if success:
             success_count += 1
             results.append({"job_id": jid, "job_name": job.pdf_filename, "success": True})
+            dispatched_summary.append({
+                "project_name": job.project_name,
+                "isbn": job.isbn,
+                "title": job.title,
+                "pages": job.pdf_page_count,
+                "filename": job.epub_filename or job.pdf_filename,
+            })
         else:
             failed_count += 1
             results.append({"job_id": jid, "job_name": job.pdf_filename, "success": False, "error": err})
+
+    if payload.send_email and dispatched_summary:
+        customer_email = (payload.to_email or "").strip() or getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL
+        parsed_cc = [e.strip() for e in payload.cc_emails.split(",") if e.strip()] if payload.cc_emails is not None else None
+        if customer_email:
+            delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+            delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+            if delivery_dir and delivery_subdir_fmt:
+                from app.domains.books_on_demand.config import BOD_TIMEZONE
+                today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+                delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+            send_bod_bulk_dispatch_summary_email(
+                customer_email,
+                dispatched_summary,
+                dispatch_mode="FTP",
+                delivery_path=delivery_dir,
+                customer_contact=os.getenv("BOD_CUSTOMER_CONTACT", ""),
+                cc_emails=parsed_cc,
+            )
 
     return {
         "message": f"Bulk dispatch finished: {success_count} succeeded, {failed_count} failed",
@@ -2688,6 +3363,139 @@ def bulk_dispatch_jobs(
         "failed_count": failed_count,
         "results": results
     }
+
+
+@router.post("/jobs/bulk-manual-dispatch")
+def bulk_manual_dispatch_jobs(
+    payload: BulkDispatchPayload,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user_from_cookie)
+):
+    """Bulk manual dispatch: skips FTP upload, marks eligible jobs Completed/Archive, and returns a ZIP download."""
+    if not payload.job_ids:
+        raise HTTPException(status_code=400, detail="No job IDs provided")
+
+    user_identifier = (payload.dispatched_by if payload and payload.dispatched_by else None) or (current_user.username if current_user else None) or "System"
+    settings = get_settings()
+
+    built_zips: list[tuple[str, str]] = []
+    dispatched_summary: list[dict] = []
+    errors: list[str] = []
+
+    stages_str = settings.BOD_CUSTOM_STAGES or BOD_DEFAULT_STAGES_CSV
+    stages = [s.strip() for s in stages_str.split(",")]
+    archive_index = stages.index("Archive") if "Archive" in stages else len(stages) - 1
+
+    for jid in payload.job_ids:
+        job = db.query(BodJob).filter(BodJob.id == jid, BodJob.is_deleted == False).first()
+        if not job:
+            errors.append(f"Job #{jid}: not found")
+            continue
+        if job.status == "Completed" or job.current_stage_name == "Archive":
+            errors.append(f"Job #{jid}: already completed")
+            continue
+        if job.current_stage_name != "Ready to Dispatch":
+            errors.append(f"Job #{jid}: in '{job.current_stage_name}', not 'Ready to Dispatch'")
+            continue
+
+        try:
+            zip_filepath, zip_filename = _build_dispatch_zip(job, settings, db=db)
+        except ValueError as e:
+            errors.append(f"Job #{jid}: {e}")
+            continue
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        history = dict(job.stage_history) if job.stage_history else {}
+        current_stage = job.current_stage_name
+        stage_data = history.get(current_stage, {})
+        stage_data["end_time"] = now_iso
+        stage_data["dispatched_by"] = user_identifier
+        if not stage_data.get("assignee"):
+            stage_data["assignee"] = user_identifier
+        history[current_stage] = stage_data
+
+        job.current_assignee = user_identifier
+        job.dispatched_by = user_identifier
+        job.dispatched_at = datetime.now(timezone.utc)
+        job.current_stage_index = archive_index
+        job.current_stage_name = "Archive"
+        job.status = "Completed"
+
+        new_stage_data = history.get("Archive", {})
+        new_stage_data["start_time"] = now_iso
+        new_stage_data["end_time"] = now_iso
+        new_stage_data["dispatched_by"] = user_identifier
+        new_stage_data["assignee"] = user_identifier
+        history["Archive"] = new_stage_data
+
+        from sqlalchemy.orm.attributes import flag_modified
+        job.stage_history = history
+        flag_modified(job, "stage_history")
+
+        history_list = job.assigned_users if isinstance(job.assigned_users, list) else []
+        new_history = list(history_list)
+        new_history.append({
+            "user_id": user_identifier,
+            "stage": "Ready to Dispatch",
+            "time": now_iso,
+            "assigned_by": user_identifier,
+            "action": f"Manual dispatch (ZIP downloaded) by {user_identifier}"
+        })
+        job.assigned_users = new_history
+        flag_modified(job, "assigned_users")
+
+        db.commit()
+        db.refresh(job)
+
+        manager_email = settings.BOD_MANAGER_EMAIL
+        if manager_email:
+            send_bod_job_completed_email(manager_email, job.project_name, job.epub_filename or job.pdf_filename)
+
+        built_zips.append((zip_filepath, zip_filename))
+        dispatched_summary.append({
+            "project_name": job.project_name,
+            "isbn": job.isbn,
+            "title": job.title,
+            "pages": job.pdf_page_count,
+            "filename": job.epub_filename or job.pdf_filename,
+        })
+
+    if not built_zips:
+        raise HTTPException(status_code=400, detail="; ".join(errors) if errors else "No eligible jobs for manual dispatch")
+
+    if payload.send_email and dispatched_summary:
+        customer_email = (payload.to_email or "").strip() or getattr(settings, "BOD_CUSTOMER_EMAIL", None) or os.getenv("BOD_CUSTOMER_EMAIL") or settings.BOD_MANAGER_EMAIL
+        parsed_cc = [e.strip() for e in payload.cc_emails.split(",") if e.strip()] if payload.cc_emails is not None else None
+        if customer_email:
+            delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
+            delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+            if delivery_dir and delivery_subdir_fmt:
+                from app.domains.books_on_demand.config import BOD_TIMEZONE
+                today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
+                delivery_dir = f"{delivery_dir.rstrip('/')}/{today_dispatch_dir}"
+            send_bod_bulk_dispatch_summary_email(
+                customer_email,
+                dispatched_summary,
+                dispatch_mode="FTP",
+                delivery_path=delivery_dir,
+                customer_contact=os.getenv("BOD_CUSTOMER_CONTACT", ""),
+                cc_emails=parsed_cc,
+            )
+
+    if len(built_zips) == 1:
+        zip_filepath, zip_filename = built_zips[0]
+        return FileResponse(path=zip_filepath, filename=zip_filename, media_type="application/zip")
+
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    bundle_dir = os.path.join(upload_dir, "bod")
+    os.makedirs(bundle_dir, exist_ok=True)
+    bundle_filename = f"bod_manual_dispatch_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.zip"
+    bundle_filepath = os.path.join(bundle_dir, bundle_filename)
+    with zipfile.ZipFile(bundle_filepath, 'w', zipfile.ZIP_DEFLATED) as bundle_zip:
+        for zpath, zname in built_zips:
+            bundle_zip.write(zpath, zname)
+
+    return FileResponse(path=bundle_filepath, filename=bundle_filename, media_type="application/zip")
 
 
 @router.post("/jobs/{job_id}/upload-qc-reports")
@@ -3197,6 +4005,17 @@ def sync_job_to_validator(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    if job.current_stage_name == "QC":
+        history = dict(job.stage_history) if job.stage_history else {}
+        qc_data = dict(history.get("QC", {}) or {})
+        if not qc_data.get("qc_started"):
+            qc_data["qc_started"] = True
+            qc_data["qc_started_at"] = datetime.now(timezone.utc).isoformat()
+            history["QC"] = qc_data
+            job.stage_history = history
+            flag_modified(job, "stage_history")
+            db.commit()
+
     if not job.epub_filepath or not os.path.exists(job.epub_filepath):
         raise HTTPException(status_code=400, detail="Processed EPUB not found for this job. Please ensure EPUB is uploaded first.")
 
@@ -3329,6 +4148,8 @@ def sync_qc_reports_and_complete(
             status_code=400,
             detail=f"Cannot sync reports from EPUB Validator when job is in '{job.current_stage_name}'.",
         )
+
+    _sync_ignored_issues_to_bod(job, get_settings(), stage_name=job.current_stage_name)
 
     folder_name = job.project_name or (job.pdf_filename.rsplit('.', 1)[0] if job.pdf_filename else f"bod_job_{job.id}")
     folder_name = re.sub(r'[^a-zA-Z0-9_\-]', '_', folder_name)

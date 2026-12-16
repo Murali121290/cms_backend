@@ -34,7 +34,7 @@ export function ActivityDrawer({ item, nameOf, todayKey, onClose }: { item: Work
         {t.qa_approved_by ? row("QA approved", `${nameOf(t.qa_approved_by)} · ${fmtDateTime(t.qa_approved_at)}`) : null}
       </dl>
       {t.assignment_notes && <p className="mt-3 rounded-lg border-l-[3px] border-l-blue-500 bg-background px-2.5 py-1.5 text-sm"><b>Instructions:</b> {t.assignment_notes}</p>}
-      <h3 className="mt-5 mb-2 text-sm font-semibold text-text">Activity</h3>
+      <h3 className="mt-5 mb-2 font-serif text-base font-bold text-text">Activity</h3>
       {q.isLoading ? (
         <div className="space-y-2"><Skeleton className="h-10" /><Skeleton className="h-10" /><Skeleton className="h-10" /></div>
       ) : q.isError ? (

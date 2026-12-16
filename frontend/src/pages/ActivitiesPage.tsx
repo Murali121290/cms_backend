@@ -12,7 +12,7 @@ async function getActivities() {
 }
 
 export function ActivitiesPage() {
-  useDocumentTitle("Activities â€” S4 Carlisle CMS");
+  useDocumentTitle("Activities — S4 Carlisle CMS");
   const query = useQuery({ queryKey: ["activities"], queryFn: getActivities });
   const activities = query.data?.activities ?? [];
 
@@ -52,8 +52,8 @@ export function ActivitiesPage() {
                     </span>
                   </td>
                   <td className="px-4 py-3 text-sm text-text font-medium">{a.title}</td>
-                  <td className="px-4 py-3 text-sm text-text">{a.project?.title ?? "â€”"}</td>
-                  <td className="px-4 py-3 text-sm text-text">{a.chapter?.title ?? "â€”"}</td>
+                  <td className="px-4 py-3 text-sm text-text">{a.project?.title ?? "—"}</td>
+                  <td className="px-4 py-3 text-sm text-text">{a.chapter?.title ?? "—"}</td>
                   <td className="px-4 py-3 text-sm text-muted">{formatDateTime(a.timestamp)}</td>
                 </tr>
               ))}

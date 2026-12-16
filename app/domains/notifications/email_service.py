@@ -148,6 +148,15 @@ def send_email(
         return False
 
 
+def _format_bod_subject(subject: str) -> str:
+    """Prefix BOD email subjects with '[Testing] ' when ENVIRONMENT is not 'production'."""
+    import os
+    env = os.getenv("ENVIRONMENT", "development").strip().lower()
+    if env != "production" and not subject.startswith("[Testing]"):
+        return f"[Testing] {subject}"
+    return subject
+
+
 def send_bod_new_job_email(
     manager_email: str,
     project_name: str,
@@ -158,7 +167,7 @@ def send_bod_new_job_email(
     fastrack_note: str = None,
     pdf_zero_kb: bool = False,
 ):
-    subject = f"Books on Demand - Action Required: New Project Ingested [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Action Required: New Project Ingested [{project_name}]")
 
     # The PDF is 0 KB: the job is put on Hold in Add job until a corrected PDF is uploaded
     zero_kb_line_txt = ""
@@ -203,7 +212,7 @@ Project Details:
 Please log in to Inkflow to assign this project to a team member to begin the Production stage.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -224,7 +233,7 @@ S4Carlisle Inkflow Automated System
         <p>Please log in to Inkflow to assign this project to a team member so they can begin the Production stage.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -232,7 +241,7 @@ S4Carlisle Inkflow Automated System
 
 
 def send_bod_qc_ready_email(manager_email: str, project_name: str, epub_filename: str):
-    subject = f"Books on Demand - Action Required: Project Ready for QC [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Action Required: Project Ready for QC [{project_name}]")
     
     text_body = f"""Hello,
 
@@ -245,7 +254,7 @@ Project Details:
 Please log in to Inkflow to assign this project to a QC specialist.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -263,15 +272,99 @@ S4Carlisle Inkflow Automated System
         <p>Please log in to Inkflow to assign this project to a QC specialist.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
     send_email(manager_email, subject, text_body, html_body)
 
 
+def send_bod_bulk_dispatch_summary_email(
+    recipient_email: str,
+    dispatched_jobs: list[dict],
+    dispatch_mode: str = "FTP",
+    delivery_path: str = "",
+    customer_contact: str = "",
+    cc_emails: list[str] | None = None,
+):
+    """Send 1 combined summary email to the customer for a bulk dispatch batch."""
+    if not recipient_email or not dispatched_jobs:
+        return False
+
+    import os
+    from datetime import datetime
+    from app.domains.books_on_demand.config import BOD_TIMEZONE, BOD_REPORT_DATE_FORMAT
+
+    contact = (customer_contact or os.getenv("BOD_CUSTOMER_CONTACT") or "Customer").strip()
+    date_str = datetime.now(BOD_TIMEZONE).strftime(BOD_REPORT_DATE_FORMAT)
+    subject = _format_bod_subject("Books on Demand - Dispatch Summary")
+    title_phrase = "title has" if len(dispatched_jobs) == 1 else "titles have"
+
+    lines = [
+        f"- ISBN: {j.get('isbn') or '-'} | Title: {j.get('title') or j.get('project_name') or '-'} | Pages: {j.get('pages') if j.get('pages') is not None else '-'}"
+        for j in dispatched_jobs
+    ]
+    path_line_text = f"\nFTP Path: {delivery_path}\n" if delivery_path else "\n"
+    text_body = (
+        f"Books on Demand – Dispatch Summary (Date: {date_str})\n\n"
+        f"Dear {contact},\n\n"
+        f"The following {title_phrase} been dispatched via {dispatch_mode}:\n"
+        f"{path_line_text}\n"
+        + "\n".join(lines)
+        + "\n\nBest regards,\nS4Carlisle Automated System\n"
+    )
+
+    rows_html = "".join(
+        f"<tr>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;\">{j.get('isbn') or '-'}</td>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;\">{j.get('title') or j.get('project_name') or '-'}</td>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: center;\">{j.get('pages') if j.get('pages') is not None else '-'}</td>"
+        f"</tr>"
+        for j in dispatched_jobs
+    )
+    subtitle_text = f"FTP Path: {delivery_path}" if delivery_path else f"Dispatch Mode: {dispatch_mode}"
+    html_body = f"""
+    <html>
+      <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6; background-color: #f4f6f9; margin: 0; padding: 20px;">
+        <div style="max-width: 700px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden;">
+          <table style="width: 100%; border-collapse: collapse; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+            <tr>
+              <td style="vertical-align: middle; padding: 18px 24px; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+                <div style="font-size: 20px; font-weight: bold; color: #ffffff; margin: 0;">Books on Demand – Dispatch Summary</div>
+                <div style="font-size: 13px; color: #dbeafe; margin-top: 4px;">{subtitle_text}</div>
+              </td>
+              <td style="vertical-align: middle; text-align: right; white-space: nowrap; padding: 18px 24px; background-color: #1e3a8a;" bgcolor="#1e3a8a">
+                <span style="display: inline-block; background-color: #3b5998; color: #ffffff; font-size: 12px; font-weight: bold; padding: 6px 12px; border-radius: 4px;">Date: {date_str}</span>
+              </td>
+            </tr>
+          </table>
+          <div style="padding: 20px 24px;">
+            <p style="margin-top: 0;">Dear {contact},</p>
+            <p>The following {title_phrase} been dispatched via {dispatch_mode}:</p>
+            <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
+              <thead>
+                <tr style="background-color: #f8fafc;">
+                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">ISBN</th>
+                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">Title</th>
+                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: center; color: #1e293b;">Pages</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows_html}
+              </tbody>
+            </table>
+            <p style="color: #64748b; font-size: 13px; margin-bottom: 0;">Best regards,<br/>S4Carlisle Automated System</p>
+          </div>
+        </div>
+      </body>
+    </html>
+    """
+    resolved_cc = cc_emails if cc_emails is not None else _bod_cc_emails()
+    return bool(send_email(recipient_email, subject, text_body, html_body, cc_emails=resolved_cc))
+
+
 def send_bod_job_completed_email(manager_email: str, project_name: str, epub_filename: str):
-    subject = f"Books on Demand - Project Completed [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Project Completed [{project_name}]")
     
     text_body = f"""Hello,
 
@@ -284,7 +377,7 @@ Project Details:
 No further action is required for this project in Inkflow.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -302,7 +395,7 @@ S4Carlisle Inkflow Automated System
         <p>No further action is required for this project in Inkflow.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -310,7 +403,7 @@ S4Carlisle Inkflow Automated System
 
 
 def send_bod_ready_to_dispatch_email(manager_email: str, project_name: str, epub_filename: str):
-    subject = f"Books on Demand - Ready to Dispatch [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Ready to Dispatch [{project_name}]")
     
     text_body = f"""Hello,
 
@@ -323,7 +416,7 @@ Project Details:
 This job has been automatically assigned to you for final package inspection and FTP dispatch.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -341,7 +434,7 @@ S4Carlisle Inkflow Automated System
         <p>This job has been automatically assigned to you for final package inspection and FTP dispatch.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -356,7 +449,7 @@ def send_bod_fastrack_alert_email(
     expected_date: str,
     due_date: Optional[str] = None
 ):
-    subject = f"Books on Demand - Action Required: Project Marked as Fastrack [{project_name or pdf_filename}]"
+    subject = _format_bod_subject(f"Books on Demand - Action Required: Project Marked as Fastrack [{project_name or pdf_filename}]")
     
     text_body = f"""Hello,
 
@@ -371,7 +464,7 @@ Project Details:
 Please prioritize production and QC to meet the customer's expected date.
 
 Best regards,
-S4Carlisle Inkflow Automated System
+S4Carlisle Automated System
 """
 
     html_body = f"""
@@ -391,7 +484,7 @@ S4Carlisle Inkflow Automated System
         <p>Please review the job on the Inkflow BOD dashboard and coordinate with the team to meet the requested timeline.</p>
         
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """
@@ -524,7 +617,7 @@ def _send_bod_receipt_table_email(
         </tr>
         """
 
-    text_body = "\n".join(text_rows) + "\n\nBest regards,\nS4Carlisle Inkflow Automated System"
+    text_body = "\n".join(text_rows) + "\n\nBest regards,\nS4Carlisle Automated System"
 
     html_body = f"""
     <!DOCTYPE html>
@@ -588,7 +681,7 @@ def _send_bod_receipt_table_email(
           </tr>
           <tr>
             <td class="footer-pad" bgcolor="#f8fafc" style="padding: 16px 28px; background-color: #f8fafc; border-top: 1px solid #e5e7eb; font-size: 12px; color: #64748b; text-align: right;">
-              Generated automatically by <strong>S4Carlisle Inkflow Automated System</strong>
+              Generated automatically by <strong>S4Carlisle Automated System</strong>
             </td>
           </tr>
         </table>
@@ -671,10 +764,7 @@ def _send_bod_receipt_table_email(
                 cell.font = data_font
                 if key in ("eisbn", "isbn"):
                     cell.number_format = "@"
-                cell_align = (
-                    "center" if key in ("rec_date", "pages", "version", "file_size_kb")
-                    else ("right" if key in ("s_no", "eisbn", "isbn") else "left")
-                )
+                cell_align = "left" if key == "title" else "center"
                 cell.alignment = Alignment(horizontal=cell_align, vertical="center")
                 cell.border = Border(
                     left=med_black if col_num == 1 else thin_black,
@@ -705,7 +795,7 @@ def _send_bod_receipt_table_email(
     except Exception as exc:
         logger.error(f"Failed to generate Excel attachment for {header_title}: {exc}")
 
-    send_email(manager_email, subject, text_body, html_body, cc_emails=_bod_cc_emails(), attachments=attachments)
+    send_email(manager_email, _format_bod_subject(subject), text_body, html_body, cc_emails=_bod_cc_emails(), attachments=attachments)
 
 
 def send_bod_daily_receipt_summary_email(
@@ -733,7 +823,7 @@ def send_bod_daily_receipt_summary_email(
         summary_rows=summary_rows,
         subject=f"Books on Demand \u2013 Job Receipt Summary ({iso_date_label})",
         header_title="Books on Demand \u2013 Job Receipt Summary",
-        header_subtitle=f"Daily job receipt summary ({iso_date_label}) matched with received book and cover files",
+        header_subtitle=f"Daily job receipt summary ({iso_date_label})",
         sheet_title="Job Receipt Summary",
         excel_filename=f"Books_on_Demand_Job_Receipt_Summary_{iso_date_label}.xlsx",
         excel_banner_title=f"BOD JOB RECEIPT SUMMARY - {banner_date}",
@@ -771,7 +861,7 @@ def send_bod_csv_fetch_acknowledgement_email(
         summary_rows=summary_rows,
         subject=title_text,
         header_title="Books on Demand \u2013 Job Receipt Acknowledgement Summary",
-        header_subtitle=f"Job receipt acknowledgement summary ({csv_filename}) matched with received book and cover files",
+        header_subtitle=f"Manifest: {csv_filename}",
         sheet_title="Job Receipt Acknowledgement",
         excel_filename=f"Books_on_Demand_Job_Receipt_Acknowledgement_Summary_{ack_date_label}.xlsx",
         excel_banner_title=title_text,
@@ -785,7 +875,7 @@ def send_bod_customer_queries_email(customer_email: str, project_name: str, quer
     Email the customer the queries for a BOD job. Each item has 'query_reason' (the check) and 'finding'
     (the team's finding). Returns True if the send succeeded.
     """
-    subject = f"Books on Demand - Queries for your review [{project_name}]"
+    subject = _format_bod_subject(f"Books on Demand - Queries for your review [{project_name}]")
     blocks = []
     for idx, q in enumerate(queries, start=1):
         query_text = str(q.get("query_reason") or "")
@@ -799,7 +889,7 @@ def send_bod_customer_queries_email(customer_email: str, project_name: str, quer
         "Please review the following queries for your Books on Demand project and reply to each one in Inkflow.\n\n"
         f"Project: {project_name}\n\n"
         + "\n\n".join(blocks)
-        + "\n\nBest regards,\nS4Carlisle Inkflow Automated System\n"
+        + "\n\nBest regards,\nS4Carlisle Automated System\n"
     )
 
     def _esc(value: str) -> str:
@@ -823,7 +913,7 @@ def send_bod_customer_queries_email(customer_email: str, project_name: str, quer
             <ol style="margin: 0; padding-left: 20px;">{items_html}</ol>
         </div>
         <hr style="border: none; border-top: 1px solid #eaeaea; margin: 30px 0 20px 0;">
-        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Inkflow Automated System</strong></p>
+        <p style="font-size: 12px; color: #777; margin: 0;">Best regards,<br><strong>S4Carlisle Automated System</strong></p>
       </body>
     </html>
     """

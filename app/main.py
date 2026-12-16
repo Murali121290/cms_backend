@@ -47,6 +47,12 @@ from app.routers import file_naming
 app.include_router(file_naming.router, prefix="/api/v2", tags=["File Naming Formats"])
 from app.routers import ma_inputs
 app.include_router(ma_inputs.router, prefix="/api/v2", tags=["MA Inputs"])
+from app.routers import stage_import as stage_import_router
+app.include_router(stage_import_router.router, prefix="/api/v2", tags=["Stage Import"])
+from app.routers import reports_ops
+app.include_router(reports_ops.router, prefix="/api/v2")  # /api/v2/reports/ops — role-scoped Operations report
+from app.routers import project_tracks
+app.include_router(project_tracks.router, prefix="/api/v2")  # samples, trial projects, stage edits after approval
 
 
 @app.on_event("startup")
@@ -155,6 +161,12 @@ def init_data():
             db.execute(text("SELECT pg_advisory_xact_lock(424242);"))
             
         # Dynamically add columns if they don't exist
+        try:
+            db.execute(text("ALTER TABLE bod_jobs ADD COLUMN IF NOT EXISTS complexity VARCHAR(50);"))
+            db.commit()
+        except Exception:
+            db.rollback()
+
         try:
             db.execute(text("ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS priority INTEGER DEFAULT 0 NOT NULL;"))
             db.commit()
@@ -291,6 +303,13 @@ def init_data():
                 "ALTER TABLE files ADD COLUMN IF NOT EXISTS page_count INTEGER",
                 # Stage owner per client {client_code: username} (alembic 0089)
                 "ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS client_owners JSON NOT NULL DEFAULT '{}'",
+                # Stage TAT rules (alembic 0091)
+                "ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS tat_rule JSON",
+                "ALTER TABLE stage_master ADD COLUMN IF NOT EXISTS client_tat JSON NOT NULL DEFAULT '{}'",
+                "ALTER TABLE chapter_details ADD COLUMN IF NOT EXISTS tat_counts JSON",
+                # Project intake: path + note the PM gave the MA team (alembic 0092)
+                "ALTER TABLE chapter_details ADD COLUMN IF NOT EXISTS input_path TEXT",
+                "ALTER TABLE chapter_details ADD COLUMN IF NOT EXISTS input_note TEXT",
             ]:
                 try:
                     db.execute(text(stmt))
@@ -357,7 +376,10 @@ def init_data():
             {"role_name": "admin", "team": "Admin Team", "description": "Full system access — all modules and settings"},
             {"role_name": "viewer", "team": "General", "description": "Read-only access across all permitted modules"},
             {"role_name": "manager", "team": "General", "description": "General management access"},
-            {"role_name": "copyeditor", "team": "Copyediting Team", "description": "Language and style editing of manuscript content"}
+            {"role_name": "copyeditor", "team": "Copyediting Team", "description": "Language and style editing of manuscript content"},
+            # Estimation Team: create projects without inputs and hand them to the PM.
+            {"role_name": "Estimation Manager", "team": "Estimation Team", "description": "Creates projects and sends them to the PM; edits any Estimation Team project until hand-off"},
+            {"role_name": "Estimation Operator", "team": "Estimation Team", "description": "Creates projects and sends them to the PM; edits own projects until hand-off"},
         ]
         
         for r_data in roles:

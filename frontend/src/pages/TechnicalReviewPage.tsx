@@ -27,6 +27,7 @@ import {
   useEditorSave,
   CommentsPanel,
   ReviewStageProvider,
+  humanAuthor,
   type Occurrence,
   type OnlyOfficeEditorHandle,
 } from "@/features/editor";
@@ -184,7 +185,7 @@ export function TechnicalReviewPage() {
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
 
   const viewer = useSessionStore((s) => s.viewer);
-  const currentUser = viewer?.username;
+  const currentUser = humanAuthor(viewer);
   const editorRef = useRef<any>(null);
   const [showNoStylesheetWarning, setShowNoStylesheetWarning] = useState(false);
   const [applyWarning, setApplyWarning] = useState<string | null>(null);

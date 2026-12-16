@@ -634,6 +634,7 @@ def _project_token_values(project: Any, row: dict[str, Any]) -> dict[str, str]:
         row.get("author_last")
         or row.get("author")
         or _get_attr(project, "author")
+        or _get_attr(project, "author_name")
         or fd.get("author")
         or fd.get("author_name")
         or ""
@@ -712,15 +713,56 @@ def render_job_folder(rule: Optional[dict[str, Any]], project: Any, row: Optiona
     return rendered or str(_get_attr(project, "project_code") or _get_attr(project, "code") or "Inputs").strip()
 
 
+# Label used when a format has no pattern of its own for a part.
+_PART_FALLBACK_LABEL = {
+    "PT": "PT{nn}",
+    "Appendix": "App{letter}",
+    "TOC": "TOC",
+    "Complete Book": "Complete Book",
+    "Spread sheet": "Spread sheet",
+    "Index": "Index",
+    "Reference": "Reference",
+    "FM": "FM",
+    "BM": "BM",
+}
+
+
+def _fallback_part_template(rule: dict[str, Any], part: str) -> str:
+    """Build a pattern for a part the format doesn't define, from the format's own BM/FM pattern.
+
+    e.g. BEP ``{author_last:first3}{isbn:last5}_BM`` gives ``…_TOC`` / ``…_AppA``; LWW ``…-bm`` gives ``…-toc``.
+    """
+    parts = rule.get("parts") or {}
+    label = _PART_FALLBACK_LABEL.get(part) or part
+    for key in ("BM", "FM", "Index", "Reference", *parts.keys()):
+        tpl = str(parts.get(key) or "")
+        if not tpl:
+            continue
+        # Swap the key's text outside {tokens}, keeping its case style (BM / bm).
+        pieces = re.split(r"(\{[^}]*\})", tpl)
+        for i in range(len(pieces) - 1, -1, -1):
+            piece = pieces[i]
+            if piece.startswith("{"):
+                continue
+            for variant, repl in ((key, label), (key.lower(), label.lower()), (key.upper(), label.upper())):
+                pos = piece.rfind(variant)
+                if pos >= 0:
+                    # keep {tokens} inside the label (e.g. {nn}) as tokens, not lower/upper-cased text
+                    repl = re.sub(r"\{[^}]*\}", lambda m: m.group(0).lower(), repl)
+                    pieces[i] = piece[:pos] + repl + piece[pos + len(variant):]
+                    return "".join(pieces)
+    return ""
+
+
 def _base_stem(rule: dict[str, Any], project: Any, row: dict[str, Any]) -> str:
     vals = _project_token_values(project, row)
     part = str(row.get("part") or "").strip()
+    parts = rule.get("parts") or {}
     if part.upper() == "PT":
-        tpl = rule.get("part") or rule.get("chapter") or ""
+        tpl = rule.get("part") or parts.get("PT") or _fallback_part_template(rule, "PT") or rule.get("chapter") or ""
     elif part.upper() == "CH" or not part:
         tpl = rule.get("chapter") or ""
     else:
-        parts = rule.get("parts") or {}
         tpl = parts.get(part) or ""
         if not tpl:
             # case-insensitive fallback in parts dict
@@ -728,8 +770,31 @@ def _base_stem(rule: dict[str, Any], project: Any, row: dict[str, Any]) -> str:
                 if pk.lower() == part.lower():
                     tpl = pv
                     break
+        if not tpl:
+            tpl = _fallback_part_template(rule, part)
     stem = _render_template(tpl, vals)
     return _apply_case(stem, rule.get("case", "keep"))
+
+
+_SAMPLE_WORD_RE = re.compile(r"(?:^|[^a-z])sample(?:[^a-z]|$)")
+
+
+def sample_chapter_label(row: dict[str, Any]) -> str:
+    """Chapter name of a Sample row: CH nn -> "Ch NN - Sample", FM / BM -> "FM - Sample" / "BM - Sample",
+    Book / Complete Book -> "Book - Sample". Raises ValueError for anything else."""
+    from app.domains.workflow import stage_service
+
+    part = str(row.get("part") or "CH").strip()
+    nn = str(row.get("nn") or "").strip()
+    if part.upper() == "CH":
+        if not nn.isdigit() or int(nn) <= 0:
+            raise ValueError("Sample: give the chapter number (CH nn), or choose FM, BM or Book.")
+        return stage_service.sample_label(nn)
+    if part.upper() in {"FM", "BM"}:
+        return stage_service.sample_label(part.upper())
+    if part.lower() in {"book", "complete book"}:
+        return stage_service.sample_label("Book")
+    raise ValueError(f"Sample: {part} can't be a sample — choose CH nn, FM, BM or Book.")
 
 
 def suggest_name(
@@ -743,6 +808,12 @@ def suggest_name(
     orig_name = str(row.get("filename") or row.get("original_filename") or "").strip()
     ext = os.path.splitext(orig_name)[1]
     row_type = str(row.get("type") or "Manuscript").strip()
+    if row_type == "Sample":
+        # A sample is named after the sample chapter ("Ch 03 - Sample.docx"), whatever the client's format.
+        try:
+            return f"{sample_chapter_label(row)}{ext}"
+        except ValueError:
+            return ""
     if row_type in {"Design", "Other"}:
         return os.path.basename(orig_name)
     if not rule:
@@ -924,18 +995,36 @@ def classify_input(filename: str, rel_path: str = "") -> dict[str, Any]:
         if nn and nn.isdigit():
             nn = f"{int(nn):02d}"
 
+    # A manuscript file named "…sample…" (e.g. Blakey_Ch3_sample.docx) defaults to a Sample: CH nn / FM / BM / Book.
+    if ftype == "Manuscript" and _SAMPLE_WORD_RE.search(stem):
+        ftype = "Sample"
+        letter = ""
+        if part == "Complete Book":
+            part, nn = "Book", ""
+        elif part not in {"CH", "FM", "BM"}:
+            part = "CH"
+
     return {"type": ftype, "part": part, "nn": nn, "letter": letter, "fig": fig}
 
 
-def validate(rows: Iterable[dict[str, Any]], existing_chapters: Optional[set[str]] = None) -> dict[str, Any]:
-    """Validate naming rows: returns {errors: [...], warnings: [...], row_issues: {key: [...]}}."""
+def validate(
+    rows: Iterable[dict[str, Any]],
+    existing_chapters: Optional[set[str]] = None,
+    existing_samples: Optional[set[str]] = None,
+) -> dict[str, Any]:
+    """Validate naming rows: returns {errors: [...], warnings: [...], row_issues: {key: [...]}}.
+
+    ``existing_samples``: sample chapters already on the project (not made by this batch) — a Sample row with the
+    same name is an error."""
     errors: list[str] = []
     warnings: list[str] = []
     row_issues: dict[Any, list[str]] = {}
     seen_names: dict[str, list[Any]] = {}
     seen_ms_chapters: dict[str, list[Any]] = {}
+    seen_samples: dict[str, list[Any]] = {}
     numbered: list[int] = []
     existing_norm = {(c or "").strip().lower() for c in (existing_chapters or set()) if c}
+    existing_samples_norm = {(c or "").strip().lower() for c in (existing_samples or set()) if c}
 
     for idx, row in enumerate(rows):
         if row.get("not_needed"):
@@ -960,6 +1049,10 @@ def validate(rows: Iterable[dict[str, Any]], existing_chapters: Optional[set[str
             part = (row.get("part") or "CH").strip()
             nn = (row.get("nn") or "").strip()
             ch_label = nn.zfill(2) if (part == "CH" and nn.isdigit()) else part
+            if part == "Appendix":  # App A and App B are different chapters
+                ch_label = f"App{(row.get('letter') or 'A').strip().upper()}"
+            elif part == "PT" and nn:
+                ch_label = f"PT{nn.zfill(2) if nn.isdigit() else nn}"
             if part == "CH" and nn.isdigit():
                 numbered.append(int(nn))
             if ch_label:
@@ -968,6 +1061,19 @@ def validate(rows: Iterable[dict[str, Any]], existing_chapters: Optional[set[str
                     errors.append(msg)
                     row_issues.setdefault(key, []).append(msg)
                 seen_ms_chapters.setdefault(ch_label.lower(), []).append((key, ch_label))
+        elif row_type == "Sample":
+            try:
+                s_label = sample_chapter_label(row)
+            except ValueError as exc:
+                msg = str(exc)
+                errors.append(msg)
+                row_issues.setdefault(key, []).append(msg)
+            else:
+                if s_label.lower() in existing_samples_norm:
+                    msg = f"⚠ sample {s_label} already exists"
+                    errors.append(msg)
+                    row_issues.setdefault(key, []).append(msg)
+                seen_samples.setdefault(s_label.lower(), []).append((key, s_label))
 
     for low_name, keys in seen_names.items():
         if len(keys) > 1:
@@ -979,6 +1085,13 @@ def validate(rows: Iterable[dict[str, Any]], existing_chapters: Optional[set[str
     for _low_ch, items in seen_ms_chapters.items():
         if len(items) > 1:
             msg = f"Duplicate chapter number: {items[0][1]}"
+            errors.append(msg)
+            for k, _ in items:
+                row_issues.setdefault(k, []).append(msg)
+
+    for _low_s, items in seen_samples.items():
+        if len(items) > 1:
+            msg = f"Duplicate sample: {items[0][1]}"
             errors.append(msg)
             for k, _ in items:
                 row_issues.setdefault(k, []).append(msg)

@@ -1,8 +1,19 @@
 import json
 import os
+import re
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill
 from datetime import datetime
+
+
+_ILLEGAL_EXCEL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _sanitize_excel_value(value):
+    """Strip characters that openpyxl rejects in worksheet cells."""
+    if not isinstance(value, str):
+        return value
+    return _ILLEGAL_EXCEL_CHARS_RE.sub("", value)
 
 def generate_gwp_report(
     validation_result: dict, 
@@ -141,7 +152,12 @@ def generate_gwp_report(
                     ws.cell(row=current_row, column=col).font = Font(bold=True)
             else:
                 status, notes = evaluate_criteria(criteria)
-                ws.append([name, status, notes, resources])
+                ws.append([
+                    _sanitize_excel_value(name),
+                    _sanitize_excel_value(status),
+                    _sanitize_excel_value(notes),
+                    _sanitize_excel_value(resources),
+                ])
                 
                 # Apply colors based on status
                 status_cell = ws.cell(row=current_row, column=2)

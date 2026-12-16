@@ -1,4 +1,6 @@
 import { pmCandidates } from '@/utils/pmRoles'
+import { canEditProjectInfo } from '@/utils/projectEdit'
+import { IntakeChip } from '@/components/intake/IntakeChip'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
@@ -25,6 +27,18 @@ import { ProjectBookMapModal } from './ProjectBookMapModal'
 import { useUsersStore } from '@/stores/usersStore'
 import { formatDate, formatDateTime } from '@/utils/dateUtils'
 import { uiPaths } from '@/utils/appPaths'
+import { isSampleChapter } from '@/utils/chapterTrack'
+import { NewTrialDialog } from '@/features/projects/tracks/NewTrialDialog'
+
+function TrialChip({ project, className = '' }: { project: Project; className?: string }) {
+  if (project.kind !== 'trial') return null
+  return (
+    <span title="Trial project: sample work before the book is awarded (not in production reports)"
+      className={`text-[10px] font-semibold rounded px-1.5 py-0.5 bg-amber-500/10 text-amber-700 border border-amber-500/30 ${className}`}>
+      Trial
+    </span>
+  )
+}
 import {
   ChapterStatusBlock, PageChips, ExtraTableCells, EXTRA_TABLE_HEADERS, RowLink,
   HISTORY_TOOLTIP, PAGES_TOOLTIP, blockedByPlanning,
@@ -269,8 +283,9 @@ interface ProjectCardProps {
 }
 
 function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo, onOpenWorkflow, onOpenPlanning, onOpenBookMap, onOpenHistory, onDelete }: ProjectCardProps) {
-  const { canAccess } = useRBAC()
-  const canEdit = canAccess(['admin', 'manager'])
+  const { canAccess, viewer, roles } = useRBAC()
+  // Edit project information: the project's PM / Hybrid PM, an Estimation Manager or an Admin.
+  const canEdit = canEditProjectInfo(project, { username: viewer?.username, isAdmin: canAccess(['admin']), roles })
   const isFastTrack = project.priority === 'Fast Track'
 
   const [chapters, setChapters] = useState<Chapter[]>([])
@@ -322,6 +337,8 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
       const lowerCh = chName.toLowerCase()
       // Skip Design if not relevant or treat as art / separate
       if (lowerCh === 'design') return
+      // Samples run their own sample workflow; keep them out of the production delay summary
+      if (isSampleChapter(chName)) return
       const isArt = lowerCh.includes('art')
 
       const sorted = [...items].sort((a, b) => (a.id || 0) - (b.id || 0))
@@ -517,6 +534,8 @@ function ProjectCard({ project, pmUsers, onProjectUpdate, onViewInfo, onEditInfo
           {project.status && (
             <Badge variant={statusV} className="flex-shrink-0">{project.status}</Badge>
           )}
+          <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
+          <TrialChip project={project} className="flex-shrink-0" />
         </div>
 
         {/* Fast Track toggle + workflow */}
@@ -755,6 +774,8 @@ export function ClientProjects() {
   const [filterWorkflow, setFilterWorkflow] = useState('')
   const [filterStatus, setFilterStatus] = useState('')
   const [filterPriority, setFilterPriority] = useState('')
+  const [filterKind, setFilterKind] = useState<'' | 'production' | 'trial'>('')
+  const [newTrialOpen, setNewTrialOpen] = useState(false)
   const [projectToDelete, setProjectToDelete] = useState<number | null>(null)
 
   const handleDeleteProject = async () => {
@@ -822,12 +843,14 @@ export function ClientProjects() {
           return false
         }
         if (filterPriority && p.priority !== filterPriority) return false
+        if (filterKind && (p.kind === 'trial' ? 'trial' : 'production') !== filterKind) return false
         return true
       })
       .sort((a, b) =>
         (a.project_code ?? '').localeCompare(b.project_code ?? '')
       )
-  }, [projects, search, filterWorkflow, filterStatus, filterPriority])
+  }, [projects, search, filterWorkflow, filterStatus, filterPriority, filterKind])
+  const hasTrials = projects.some(p => p.kind === 'trial')
 
   if (loading) return <FullPageSpinner />
 
@@ -857,10 +880,24 @@ export function ClientProjects() {
             </div>
           </div>
         </div>
-        <Button onClick={() => navigate(`/clients/${clientId}/projects/new`)} leftIcon={<Plus size={15} />}>
-          Create Project
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" onClick={() => setNewTrialOpen(true)} leftIcon={<Plus size={15} />}
+            title="Sample work for this client before the book is awarded">
+            New trial project
+          </Button>
+          <Button onClick={() => navigate(`/clients/${clientId}/projects/new`)} leftIcon={<Plus size={15} />}>
+            Create Project
+          </Button>
+        </div>
       </div>
+      <NewTrialDialog
+        open={newTrialOpen}
+        onClose={() => setNewTrialOpen(false)}
+        clientId={id}
+        clientLabel={client ? clientDisplayName(client) : `Client #${id}`}
+        pmOptions={pmUsers.map(u => ({ value: u.user_name, label: getUserDisplayName(u.user_name, pmUsers) }))}
+        onCreated={pid => navigate(`/clients/${clientId}/projects/${pid}`)}
+      />
 
       {/* Summary widgets */}
       <div className="flex gap-3">
@@ -895,9 +932,22 @@ export function ClientProjects() {
           </select>
         )}
 
-        {(search || filterWorkflow || filterStatus || filterPriority) && (
+        {hasTrials && (
+          <select
+            aria-label="Kind"
+            value={filterKind}
+            onChange={e => setFilterKind(e.target.value as '' | 'production' | 'trial')}
+            className="px-3 py-2 text-sm bg-surface border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30"
+          >
+            <option value="">All kinds</option>
+            <option value="production">Production</option>
+            <option value="trial">Trial</option>
+          </select>
+        )}
+
+        {(search || filterWorkflow || filterStatus || filterPriority || filterKind) && (
           <button
-            onClick={() => { setSearch(''); setFilterWorkflow(''); setFilterStatus(''); setFilterPriority('') }}
+            onClick={() => { setSearch(''); setFilterWorkflow(''); setFilterStatus(''); setFilterPriority(''); setFilterKind('') }}
             className="text-xs text-muted hover:text-text transition-colors"
           >
             Clear filters
@@ -1059,6 +1109,8 @@ export function ClientProjects() {
                         <p className="text-sm font-semibold text-text truncate leading-snug"><RowLink to={uiPaths.clientProject(clientId, project.id)} title={projectLabel(project)}>{projectLabel(project)}</RowLink></p>
                       </div>
                       {project.status && <Badge variant={statusV} className="flex-shrink-0 text-[10px]">{project.status}</Badge>}
+                      <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
+                      <TrialChip project={project} className="flex-shrink-0" />
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {project.project_type && (
@@ -1118,6 +1170,8 @@ export function ClientProjects() {
                       </div>
                     </div>
                     {project.status && <Badge variant={statusV} className="flex-shrink-0">{project.status}</Badge>}
+                    <IntakeChip fileDetails={project.file_details} className="flex-shrink-0" />
+                    <TrialChip project={project} className="flex-shrink-0" />
                     <div className="flex items-center gap-4 text-xs text-muted flex-shrink-0">
                       {project.project_manager && <span>PM: {useUsersStore.getState().getUserDisplayNameByUsername(project.project_manager)}</span>}
                       {project.due_date && (

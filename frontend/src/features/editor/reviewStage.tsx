@@ -40,6 +40,23 @@ export function stageAuthor(stage: ReviewStage | null | undefined): string | nul
   return stage ? STAGE_AUTHOR[stage] : null;
 }
 
+/** Word author name for human/manual edits: "S4c_<first_name>" (fallback: username). */
+export function humanAuthor(
+  viewer?: { first_name?: string | null; username?: string | null } | null,
+  fallback = "S4c_User",
+): string {
+  if (!viewer) return fallback;
+  const raw = (viewer.first_name ?? "").trim() || (viewer.username ?? "").trim();
+  if (!raw) return fallback;
+  const clean = raw.replace(/\s+/g, "_");
+  return clean.toLowerCase().startsWith("s4c_") ? clean : `S4c_${clean}`;
+}
+
+/** True when the author string is one of the automated/tool stage names (S4c_TE, S4c_LE, etc.). */
+export function isToolAuthor(author: string | null | undefined): boolean {
+  return stageOfAuthor(author) !== null;
+}
+
 /** "S4c_TE" -> "te"; null for the manuscript author or anyone else. */
 export function stageOfAuthor(author: string | null | undefined): ReviewStage | null {
   const a = (author ?? "").trim().toLowerCase();

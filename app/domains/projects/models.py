@@ -24,6 +24,7 @@ class Project(Base):
     sales_person     = Column(String(255), nullable=True)
     priority         = Column(String(50),  nullable=True)
     project_title    = Column(Text,        nullable=True)
+    author_name      = Column(String(500), nullable=True)   # also mirrored in file_details["author_name"]
     edition          = Column(String(50),  nullable=True)
     color            = Column(String(100), nullable=True)
     trim_size        = Column(String(50),  nullable=True)
@@ -33,6 +34,7 @@ class Project(Base):
     actual_pages     = Column(Integer,     nullable=False, default=0)
     chapter_count    = Column(Integer,     nullable=True)
     isbn_no          = Column(String(20),  nullable=True)
+    eisbn_no         = Column(String(30),  nullable=True)   # E-ISBN (e-book); filled from the PO's ebook_isbn. alembic 0097
     billing_location = Column(String(255), nullable=True)
     billing_type     = Column(String(50),  nullable=True)
     project_type     = Column(String(100), nullable=True)
@@ -45,6 +47,8 @@ class Project(Base):
     created_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
     is_deleted       = Column(Boolean, default=False, nullable=False)
+    # "production" (a real book) | "trial" (a sample job before the book is awarded). alembic 0095
+    kind             = Column(String(20),  nullable=False, default="production", server_default="production")
 
 
     # ORM Relationships (references by string string to prevent circular imports)

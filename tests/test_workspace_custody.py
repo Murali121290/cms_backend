@@ -102,6 +102,8 @@ def test_full_lifecycle_assign_handback_approve_move(world, as_user, mails):
     assert "pm_marcus@example.com" in cc
     assert p["late_days"] >= 2
 
+    ts_plan = (world["db"].get(StageDetail, world["ts"].id).planned_start_date,
+               world["db"].get(StageDetail, world["ts"].id).planned_end_date)
     mails.clear()
     r = lead.post(f"/api/v2/workspace/tasks/{t}/move-next", json={"expected_custody_status": "qa_approved"})
     assert r.status_code == 200, r.text
@@ -114,7 +116,8 @@ def test_full_lifecycle_assign_handback_approve_move(world, as_user, mails):
     ts = db.get(StageDetail, world["ts"].id)
     assert ts.custody_status == "unassigned"          # arrives in the next owner's Inbound
     assert ts.assignee_name == "ts_lead"              # legacy: owner holds it
-    assert ts.planned_end_date.date() >= (datetime.now(timezone.utc) + timedelta(days=5)).date()  # cascade shift (+2)
+    # a delay stays a delay: the next stage keeps its approved dates
+    assert (ts.planned_start_date, ts.planned_end_date) == ts_plan
     assert db.query(ChapterInfo).filter_by(project="P1", chapters="Ch01").one().stage_name == "Typesetting"
 
     acts = lead.get(f"/api/v2/workspace/tasks/{t}/activity").json()["events"]
@@ -766,6 +769,10 @@ def test_dashboard_handles_user_without_role(world, as_user):
     db.commit()
     r = as_user(mgr).get("/api/v2/dashboard/workspaces")
     assert r.status_code == 200, r.text
+    # Only Admin gets the all-users board now; a Senior PM with nothing mapped sees their own tasks.
+    assert r.json()["role"] == "user" and r.json()["no_mapped_stages"] is True
+    r = as_user(world["admin"]).get("/api/v2/dashboard/workspaces")
+    assert r.status_code == 200, r.text
     assert r.json()["role"] == "manager"
     assert any(m["username"] == "no_role_user" and m["role"] is None for m in r.json()["manager_workspace"]["members"])
 
@@ -946,7 +953,7 @@ def test_pm_owned_stage_is_owned_by_each_projects_pm(world, as_user):
     info = next(s for s in data["stages"] if s["stage_name"] == "Job Initiation")
     assert info["owner_per_project"] is True and info["owner_username"] is None and "per project" in info["owner_name"]
     can = {i["project"]: i["can_manage"] for i in data["items"] if i["stage_name"] == "Job Initiation"}
-    assert can == {"P1": False, "P2": True, "P3": False}
+    assert can == {"P2": True}     # Workspace shows a PM only their own projects' rows of a "Project's PM" stage
 
     pm_ann = as_user(ann)
     r = pm_ann.post(f"/api/v2/workspace/tasks/{rows['P1'].id}/assign", json={"assignee": "ma_op", "qa_assignee": "pm_lead"})

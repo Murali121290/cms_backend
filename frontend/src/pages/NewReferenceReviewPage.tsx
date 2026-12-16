@@ -1,7 +1,7 @@
 import { useRef } from "react";
 
 import { Button } from "@/components/ui/Button";
-import { WysiwygEditor, useEditorSaveRuns, type WysiwygEditorHandle } from "@/features/editor";
+import { WysiwygEditor, useEditorSaveRuns, humanAuthor, type WysiwygEditorHandle } from "@/features/editor";
 import { LeftReferenceSidebarTable } from "@/features/referenceReview/components/LeftReferenceSidebarTable";
 import { useFileXhtmlRunsQuery } from "@/features/technicalReview/useFileXhtmlRunsQuery";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -28,7 +28,7 @@ export function NewReferenceReviewPage({ fileId, onComplete }: NewReferenceRevie
   const editorRef = useRef<WysiwygEditorHandle>(null);
   const xhtmlQuery = useFileXhtmlRunsQuery(fileId);
   const editorSave = useEditorSaveRuns(fileId);
-  const currentUser = useSessionStore((s) => s.viewer)?.username;
+  const currentUser = humanAuthor(useSessionStore((s) => s.viewer));
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -54,6 +54,7 @@ export function NewReferenceReviewPage({ fileId, onComplete }: NewReferenceRevie
               saveLabel="Save & Convert to DOCX"
               height="100%"
               currentUser={currentUser}
+              stage="reference"
               fileId={fileId.toString()}
             />
           )}

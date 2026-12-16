@@ -10,7 +10,9 @@ import re
 import os
 import fitz  # PyMuPDF
 import logging
+from app.domains.post_prod.web_pdf_processor.services.section_headings import numbered_notes_alternation, endnote_heading_alternation
 from collections import defaultdict
+from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +21,8 @@ logger = logging.getLogger(__name__)
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_details: list = None) -> dict:
+def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_details: list = None,
+                         body_pages_override: list | None = None, ref_pages_override: list | None = None) -> dict:
     """
     Scan PDF for superscript note references and chapter-based endnotes/references.
 
@@ -40,71 +43,86 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
     # ------------------------------------------------------------------
     # Step 1 – Locate notes/references section and chapter boundaries
     # ------------------------------------------------------------------
-    toc = doc.get_toc()
-
-    # Detect all endnote / references TOC entries (e.g. Chapter References / Endnotes)
-    ref_toc_entries = []
-    for lvl, title, page_1based in toc:
-        if re.search(r'^(?:Notes?|Endnotes?|References?)(?:\s*[:\-–—].*)?$', title.strip(), re.IGNORECASE):
-            ref_toc_entries.append((lvl, page_1based - 1))
-
-    chapter_page_ranges = _get_chapter_ranges_from_toc(doc)
-
-    # Check for in-text end-of-chapter Notes/References sections if TOC has no sub-entries
-    in_text_notes_pages = []
-    if not ref_toc_entries and chapter_page_ranges:
-        for p_idx in range(len(doc)):
-            page_text = doc[p_idx].get_text()
-            if re.search(r'^(?:Notes?|Endnotes?|References?)\s*$', page_text, re.MULTILINE):
-                for m in re.finditer(r'^(?:Notes?|Endnotes?|References?)\s*$', page_text, re.MULTILINE):
-                    after = page_text[m.end():m.end()+250]
-                    if re.search(r'^\s*(?:\[\d+\]|\d+[\.\)\t])', after, re.MULTILINE):
-                        in_text_notes_pages.append((2, p_idx))
-                        break
-
-    all_ref_entries = ref_toc_entries or in_text_notes_pages
-    is_chapter_based = len(all_ref_entries) > 1 or any(lvl > 1 for lvl, _ in all_ref_entries)
-
-    ref_pages_set = set()
-    if is_chapter_based:
-        # Each chapter has its own references section page(s)
-        for _, p_idx in all_ref_entries:
-            ref_pages_set.add(p_idx)
-        # Expand to all consecutive continuation pages of each References/Notes section
-        chapter_starts = {cr[1] for cr in chapter_page_ranges}
-        non_ref_toc_starts = {
-            p_1 - 1 for _lvl, title, p_1 in toc
-            if not re.search(r'^(?:Notes?|Endnotes?|References?)\b', title.strip(), re.IGNORECASE)
-        }
-        queue = sorted(ref_pages_set)
-        while queue:
-            cur_p = queue.pop(0)
-            nxt = cur_p + 1
-            if nxt < len(doc) and nxt not in ref_pages_set and nxt not in chapter_starts and nxt not in non_ref_toc_starts:
-                t_sample = doc[nxt].get_text()[:1500]
-                if re.search(r'^\s*(?:\[\d{1,4}\]|\(\d{1,4}\)|\d{1,4}[\.\)])(?:\s|$)', t_sample, re.MULTILINE):
-                    ref_pages_set.add(nxt)
-                    queue.append(nxt)
-        body_pages = [p for p in range(len(doc)) if p not in ref_pages_set]
-        ref_pages = sorted(ref_pages_set)
-    else:
-        notes_section_start = _find_notes_section_start(doc, chapter_page_ranges)
-        if notes_section_start is None:
-            logger.debug("No notes/references section found in PDF")
+    scoped = body_pages_override is not None and ref_pages_override is not None
+    if scoped:
+        # Scoped mode (Scoped Section Linker): the user told us where the citations are
+        # (field range) and where the numbered reference list is (target range).
+        # Skip auto-detection and treat the scope as one chapter: superscript N <-> entry N.
+        n_pages = len(doc)
+        ref_pages = sorted({p for p in ref_pages_override if 0 <= p < n_pages})
+        ref_pages_set = set(ref_pages)
+        body_pages = sorted({p for p in body_pages_override if 0 <= p < n_pages and p not in ref_pages_set})
+        chapter_page_ranges = []
+        is_chapter_based = False
+        if not ref_pages:
             doc.close()
             return {"total_notes": 0, "linked": 0, "not_linked": 0, "details": []}
+    else:
+        toc = doc.get_toc()
 
-        notes_section_end = len(doc)
-        for _lvl, title, page_1based in toc:
-            if re.search(r'^(?:Index|Bibliography|References|Works\s+Cited|Back\s+Cover)\b', title.strip(), re.IGNORECASE):
-                p_idx = page_1based - 1
-                if p_idx > notes_section_start:
-                    notes_section_end = min(notes_section_end, p_idx)
+        # Detect all endnote / references TOC entries (e.g. Chapter References / Endnotes)
+        ref_toc_entries = []
+        for lvl, title, page_1based in toc:
+            if re.search(r'^' + endnote_heading_alternation() + r'(?:\s*[:\-–—].*)?$', title.strip(), re.IGNORECASE):
+                ref_toc_entries.append((lvl, page_1based - 1))
 
-        first_body_page = chapter_page_ranges[0][1] if chapter_page_ranges else 0
-        body_pages = list(range(first_body_page, notes_section_start))
-        ref_pages = list(range(notes_section_start, notes_section_end))
-        ref_pages_set = set(ref_pages)
+        chapter_page_ranges = _get_chapter_ranges_from_toc(doc)
+
+        # Check for in-text end-of-chapter Notes/References sections if TOC has no sub-entries
+        in_text_notes_pages = []
+        if not ref_toc_entries and chapter_page_ranges:
+            for p_idx in range(len(doc)):
+                page_text = doc[p_idx].get_text()
+                if re.search(r'^' + endnote_heading_alternation() + r'\s*$', page_text, re.MULTILINE | re.IGNORECASE):
+                    for m in re.finditer(r'^' + endnote_heading_alternation() + r'\s*$', page_text, re.MULTILINE | re.IGNORECASE):
+                        after = page_text[m.end():m.end()+250]
+                        if re.search(r'^\s*(?:\[\d+\]|\d+[\.\)\t])', after, re.MULTILINE):
+                            in_text_notes_pages.append((2, p_idx))
+                            break
+
+        all_ref_entries = ref_toc_entries or in_text_notes_pages
+        is_chapter_based = len(all_ref_entries) > 1 or any(lvl > 1 for lvl, _ in all_ref_entries)
+
+        ref_pages_set = set()
+        if is_chapter_based:
+            # Each chapter has its own references section page(s)
+            for _, p_idx in all_ref_entries:
+                ref_pages_set.add(p_idx)
+            # Expand to all consecutive continuation pages of each References/Notes section
+            chapter_starts = {cr[1] for cr in chapter_page_ranges}
+            non_ref_toc_starts = {
+                p_1 - 1 for _lvl, title, p_1 in toc
+                if not re.search(r'^' + endnote_heading_alternation() + r'\b', title.strip(), re.IGNORECASE)
+            }
+            queue = sorted(ref_pages_set)
+            while queue:
+                cur_p = queue.pop(0)
+                nxt = cur_p + 1
+                if nxt < len(doc) and nxt not in ref_pages_set and nxt not in chapter_starts and nxt not in non_ref_toc_starts:
+                    t_sample = doc[nxt].get_text()[:1500]
+                    if re.search(r'^\s*(?:\[\d{1,4}\]|\(\d{1,4}\)|\d{1,4}[\.\)])(?:\s|$)', t_sample, re.MULTILINE):
+                        ref_pages_set.add(nxt)
+                        queue.append(nxt)
+            body_pages = [p for p in range(len(doc)) if p not in ref_pages_set]
+            ref_pages = sorted(ref_pages_set)
+        else:
+            notes_section_start = _find_notes_section_start(doc, chapter_page_ranges)
+            if notes_section_start is None:
+                logger.debug("No notes/references section found in PDF")
+                doc.close()
+                return {"total_notes": 0, "linked": 0, "not_linked": 0, "details": []}
+
+            notes_section_end = len(doc)
+            for _lvl, title, page_1based in toc:
+                if re.search(r'^(?:Index|Bibliography|References|Works\s+Cited|Back\s+Cover)\b', title.strip(), re.IGNORECASE):
+                    p_idx = page_1based - 1
+                    if p_idx > notes_section_start:
+                        notes_section_end = min(notes_section_end, p_idx)
+
+            first_body_page = chapter_page_ranges[0][1] if chapter_page_ranges else 0
+            body_pages = list(range(first_body_page, notes_section_start))
+            ref_pages = list(range(notes_section_start, notes_section_end))
+            ref_pages_set = set(ref_pages)
 
     # Detect if any ref_page starts mid-page with a Notes/References heading
     # so body text above that heading is still scanned for citations.
@@ -120,7 +138,7 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                 if ly < 45 or ly > p_h - 40:
                     continue
                 lt = "".join(s.get("text", "") for s in l.get("spans", [])).strip()
-                if re.match(r'^(?:Notes?|Endnotes?|References?)(?:\s*[:\-–—].*)?$', lt, re.IGNORECASE):
+                if re.match(r'^' + endnote_heading_alternation() + r'(?:\s*[:\-–—].*)?$', lt, re.IGNORECASE):
                     if p_idx not in ref_section_start_y or ly < ref_section_start_y[p_idx]:
                         ref_section_start_y[p_idx] = ly
 
@@ -138,11 +156,18 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
         chapter_num = _page_to_chapter(page_idx, chapter_page_ranges)
         ref_y_limit = ref_section_start_y.get(page_idx)
 
-        fig_rects = [fitz.Rect(img["bbox"]) for img in page.get_image_info(xrefs=False) if img.get("bbox")]
+        # Figure areas (images / vector graphics) where superscript-looking digits are ignored.
+        # Skip page-sized shapes (crop/bleed marks, page frames, background boxes): they cover
+        # the whole text area and would otherwise suppress every citation on the page.
+        page_area = max(1.0, page.rect.get_area())
+        fig_rects = [
+            fitz.Rect(img["bbox"]) for img in page.get_image_info(xrefs=False)
+            if img.get("bbox") and fitz.Rect(img["bbox"]).get_area() < page_area * 0.6
+        ]
         try:
             for d in page.get_drawings():
                 dr = fitz.Rect(d["rect"])
-                if dr.width > 40 and dr.height > 40:
+                if dr.width > 40 and dr.height > 40 and dr.get_area() < page_area * 0.6:
                     fig_rects.append(dr)
         except Exception:
             pass
@@ -152,6 +177,9 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
             if block["type"] != 0:
                 continue
             for line in block.get("lines", []):
+                dir_vec = line.get("dir", (1.0, 0.0))
+                if dir_vec[0] < 0.9 or abs(dir_vec[1]) > 0.1:
+                    continue
                 if ref_y_limit is not None and line.get("bbox", [0, 0, 0, 0])[1] >= ref_y_limit:
                     continue
                 line_normal_y0s = [s["bbox"][1] for s in line.get("spans", []) if s.get("size", 10.0) >= 8.0 and s.get("text", "").strip()]
@@ -160,9 +188,9 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                 for span in line.get("spans", []):
                     flags = span.get("flags", 0)
                     text = span.get("text", "").strip()
-                    is_superscript = bool(flags & 1) or (span.get("size", 10.0) < 7.0 and re.match(r'^\d+(?:[,\-–]\d+)*$', text))
+                    is_superscript = bool(flags & 1) or (span.get("size", 10.0) < 7.0 and re.match(r'^\d+(?:[,\-–;]\s*\d+)*[,\-–;]?$', text))
 
-                    if is_superscript and re.match(r'^\d+(?:[,\-–;]\d+)*$', text):
+                    if is_superscript and re.match(r'^\d+(?:[,\-–;]\s*\d+)*[,\-–;]?$', text):
                         r = fitz.Rect(span["bbox"])
                         # Skip numbers inside images/vector figures or subscripts (e.g. S_10, S_11)
                         if any((r & fr).get_area() > 0 for fr in fig_rects):
@@ -170,6 +198,24 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                         if line_top_y0 is not None and not (flags & 1) and r.y0 > line_top_y0 + 2.0:
                             continue
                         span_len = max(1, len(text))
+                        # Ranges like "6-8" / "58–63": also cite the numbers in between,
+                        # each clickable on its own slice of the dash.
+                        for rng in re.finditer(r'(\d+)\s*[\-–]\s*(\d+)', text):
+                            lo, hi = int(rng.group(1)), int(rng.group(2))
+                            if not (0 < hi - lo <= 15) or hi >= 1900:
+                                continue
+                            g0 = r.x0 + r.width * (rng.end(1) / span_len)
+                            g1 = r.x0 + r.width * (rng.start(2) / span_len)
+                            mids = list(range(lo + 1, hi))
+                            w = (g1 - g0) / max(1, len(mids))
+                            for k, mid_num in enumerate(mids):
+                                mr = fitz.Rect(g0 + k * w, r.y0 - 1.5, g0 + (k + 1) * w, r.y1 + 1.5)
+                                note_references[(chapter_num, mid_num)].append({
+                                    "page_idx": page_idx,
+                                    "page": page_idx + 1,
+                                    "rect": mr,
+                                    "chapter_num": chapter_num,
+                                })
                         for num_m in re.finditer(r'\d+', text):
                             note_num = int(num_m.group(0))
                             if note_num <= 0 or note_num >= 1900:
@@ -220,6 +266,7 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                             "page": page_idx + 1,
                             "rect": r_click,
                             "chapter_num": chapter_num,
+                            "src": "bracket",
                         })
                         continue
 
@@ -303,6 +350,7 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                                         "page": page_idx + 1,
                                         "rect": c_box,
                                         "chapter_num": chapter_num,
+                                        "src": "bracket",
                                     })
                                 item_idx += 2
                                 continue
@@ -313,8 +361,21 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
                             "page": page_idx + 1,
                             "rect": r_click,
                             "chapter_num": chapter_num,
+                            "src": "bracket",
                         })
                         item_idx += 1
+
+    # Books that cite with superscripts use "(1)", "(2)" for in-text lists, not citations.
+    # Keep bracketed callouts only when they are the book's main citation style.
+    n_bracket = sum(1 for v in note_references.values() for r in v if r.get("src") == "bracket")
+    n_super = sum(1 for v in note_references.values() for r in v if r.get("src") != "bracket")
+    if n_super > n_bracket:
+        for key in list(note_references):
+            kept = [r for r in note_references[key] if r.get("src") != "bracket"]
+            if kept:
+                note_references[key] = kept
+            else:
+                del note_references[key]
 
     logger.debug(f"Found {sum(len(v) for v in note_references.values())} note refs "
                  f"across {len(note_references)} (chapter, num) keys")
@@ -509,6 +570,12 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
             nn = d.get("note_number")
             if rp is not None and nn is not None:
                 active_ref_pairs.add((rp, nn))
+        # An empty or stale list (e.g. from a scan before the PDF's pages changed)
+        # would filter out every citation. Only honour it if it still matches
+        # citations actually found in this PDF.
+        found_pairs = {(r["page"], num) for (_c, num), refs in note_references.items() for r in refs}
+        if not active_ref_pairs or not (active_ref_pairs & found_pairs):
+            active_ref_pairs = None
 
     all_keys = set(note_references.keys()) | set(
         (chap, num) for chap, num in note_definitions.keys())
@@ -602,6 +669,18 @@ def find_endnotes_in_pdf(pdf_path: str, analyze_only: bool = True, custom_detail
 
     # If numeric endnotes found genuine definitions (e.g. at least 5 or > 20% matched), it is a numeric book!
     # Otherwise, check for Author-Year (APA/Harvard) citations.
+    try:
+        with fitz.open(pdf_path) as _lbl_doc:
+            for item in note_entries:
+                rp = item.get("reference_page")
+                dp = item.get("definition_page")
+                if rp and 1 <= rp <= len(_lbl_doc):
+                    item["reference_label"] = _lbl_doc[rp - 1].get_label() or str(rp)
+                if dp and 1 <= dp <= len(_lbl_doc):
+                    item["definition_label"] = _lbl_doc[dp - 1].get_label() or str(dp)
+    except Exception:
+        pass
+
     matched_cites_count = sum(1 for n in note_entries if n.get("reference_page") is not None and n.get("definition_page") is not None)
     if matched_cites_count >= 5 or (len(note_entries) > 0 and matched_cites_count / len(note_entries) > 0.2):
         return {
@@ -735,7 +814,7 @@ def _find_notes_section_start(doc, chapter_page_ranges: list) -> int | None:
     try:
         toc = doc.get_toc()
         keywords = re.compile(
-            r'^(?:Notes?|Endnotes?|References?|Bibliography|Works\s+Cited)(?:\s*[:\-–—].*)?$',
+            r'^' + numbered_notes_alternation() + r'(?:\s*[:\-–—].*)?$',
             re.IGNORECASE)
         for item in toc:
             _lvl, title, page_1based = item
@@ -749,7 +828,7 @@ def _find_notes_section_start(doc, chapter_page_ranges: list) -> int | None:
 
     # 2. Text-scan fallback
     keywords_re = re.compile(
-        r'^(?:Notes?|Endnotes?|Notes?\s+and\s+References?|Bibliography|Works\s+Cited)\s*$',
+        r'^' + numbered_notes_alternation() + r'\s*$',
         re.IGNORECASE)
     for page_idx in range(len(doc)):
         page = doc[page_idx]
@@ -783,7 +862,7 @@ def _get_chapter_ranges_from_toc(doc) -> list:
             lvl, title, page_1based = item
             p_idx = page_1based - 1
             t = title.strip()
-            m_num = re.search(r'\b(?:Chapter|CHAPTER)\s+(\d+)\b', t, re.IGNORECASE) or re.search(r'^(\d+)\s+[\w\W]', t)
+            m_num = re.search(r'\b(?:Chapter|CHAPTER)\s+(\d+)\b', t, re.IGNORECASE) or (re.search(r'^(\d+)\.?\s+[\w\W]', t) if lvl == 1 else None)
             if m_num and (lvl == 1 or m_num.group(1)):
                 chap_num = int(m_num.group(1))
                 sections.append((chap_num, p_idx))
@@ -869,7 +948,7 @@ def _create_endnote_link(doc, ref_page_idx: int, ref_rect,
                 lr = l.get("from")
                 if lr and _rects_significantly_overlap(fitz.Rect(lr), r):
                     page.delete_link(l)
-        page.insert_link({
+        _insert_link_replacing(page, {
             "kind": fitz.LINK_GOTO,
             "from": r,
             "page": def_page_idx,
@@ -890,7 +969,7 @@ def _create_reference_link(doc, def_page_idx: int, def_rect,
                 lr = l.get("from")
                 if lr and _rects_significantly_overlap(fitz.Rect(lr), r):
                     page.delete_link(l)
-        page.insert_link({
+        _insert_link_replacing(page, {
             "kind": fitz.LINK_GOTO,
             "from": r,
             "page": ref_page_idx,

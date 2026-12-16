@@ -19,6 +19,8 @@ export interface TinyMceEditorProps {
   onAddStyle?: (newStyle: string) => void;
   onSelectionUpdate?: (props: { editor: any }) => void;
   customCss?: string;
+  /** Preserve original <?xml?>, <html> attrs, and <head> (<style>, <link>, <meta>) when saving/serializing. Defaults to true. */
+  preserveDocumentEnvelope?: boolean;
   leftViewMode?: 'pdf' | 'xml';
   onToggleLeftViewMode?: () => void;
   onShowUpdatedXml?: () => void;
@@ -96,11 +98,352 @@ function convertStructuralSpansToDivs(containerNode: Element, doc: Document) {
   });
 }
 
+export interface XhtmlEnvelope {
+  hasEnvelope: boolean;
+  xmlDeclaration: string;
+  doctype: string;
+  htmlOpenTag: string;
+  headRawXml: string;
+  embeddedCss: string;
+  linkedCssHrefs: string[];
+}
+
+/**
+ * Extracts <?xml?>, <!DOCTYPE>, <html> attributes, <head> (including in-built <style>,
+ * <link rel="stylesheet">, <title>, <meta>), and <body> inner HTML from a full XHTML document.
+ */
+export function extractXhtmlEnvelope(rawXhtml: string): {
+  envelope: XhtmlEnvelope;
+  bodyHtml: string;
+} {
+  if (!rawXhtml) {
+    return {
+      envelope: {
+        hasEnvelope: false,
+        xmlDeclaration: '<?xml version="1.0" encoding="UTF-8"?>',
+        doctype: "",
+        htmlOpenTag: '<html xmlns="http://www.w3.org/1999/xhtml">',
+        headRawXml: "",
+        embeddedCss: "",
+        linkedCssHrefs: [],
+      },
+      bodyHtml: "",
+    };
+  }
+
+  const xmlDeclMatch = rawXhtml.match(/^\s*(<\?xml\b[^?]*\?>)/i);
+  const doctypeMatch = rawXhtml.match(/(<!DOCTYPE\b[^>]*>)/i);
+  const htmlMatch = rawXhtml.match(/(<html\b[^>]*>)/i);
+  const headMatch = rawXhtml.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
+  const bodyMatch = rawXhtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+
+  const headInner = headMatch ? headMatch[1] : "";
+  const styleBlocks = Array.from(
+    headInner.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi),
+    (m) => m[1].trim()
+  ).filter(Boolean);
+
+  const linkedCssHrefs: string[] = [];
+  for (const linkMatch of headInner.matchAll(/<link\b([^>]*)>/gi)) {
+    const attrs = linkMatch[1] || "";
+    const relMatch = attrs.match(/\brel=["']([^"']+)["']/i);
+    const hrefMatch = attrs.match(/\bhref=["']([^"']+)["']/i);
+    if (relMatch && /\bstylesheet\b/i.test(relMatch[1]) && hrefMatch?.[1]) {
+      linkedCssHrefs.push(hrefMatch[1].trim());
+    }
+  }
+
+  return {
+    envelope: {
+      hasEnvelope: Boolean(htmlMatch && bodyMatch),
+      xmlDeclaration: xmlDeclMatch ? xmlDeclMatch[1] : '<?xml version="1.0" encoding="UTF-8"?>',
+      doctype: doctypeMatch ? doctypeMatch[1] : "",
+      htmlOpenTag: htmlMatch ? htmlMatch[1] : '<html xmlns="http://www.w3.org/1999/xhtml">',
+      headRawXml: headMatch ? headMatch[0] : "",
+      embeddedCss: styleBlocks.join("\n\n"),
+      linkedCssHrefs,
+    },
+    bodyHtml: bodyMatch ? bodyMatch[1] : rawXhtml,
+  };
+}
+
+/**
+ * Reassembles a cleaned XHTML body back into its original document envelope,
+ * keeping <html data-revision="...">, <style>, <link>, <title>, and <meta> intact.
+ */
+export function reassembleXhtmlDocument(bodyXhtml: string, env: XhtmlEnvelope | null): string {
+  if (!env || !env.hasEnvelope) return bodyXhtml;
+  return [
+    env.xmlDeclaration,
+    env.doctype,
+    env.htmlOpenTag,
+    env.headRawXml,
+    `<body>\n${bodyXhtml}\n</body>`,
+    "</html>",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function prepareEditorCss(rawCss: string): string {
+  if (!rawCss) return "";
+  return rawCss
+    .replace(/(^|[}\s,])html\s*\{/gi, "$1body.mce-content-body {")
+    .replace(/(^|[}\s,])body\s*\{/gi, "$1body.mce-content-body {");
+}
+
+type InlineFormatFlags = {
+  bold?: boolean;
+  italic?: boolean;
+  sup?: boolean;
+  sub?: boolean;
+};
+
+const COMBINED_FORMAT_TABLE: Array<{
+  key: string;
+  flags: Required<InlineFormatFlags>;
+}> = [
+  { key: "bolditalicsuperscript", flags: { bold: true, italic: true, sup: true, sub: false } },
+  { key: "bolditalicsubscript", flags: { bold: true, italic: true, sup: false, sub: true } },
+  { key: "boldsuperscript", flags: { bold: true, italic: false, sup: true, sub: false } },
+  { key: "boldsubscript", flags: { bold: true, italic: false, sup: false, sub: true } },
+  { key: "italicsuperscript", flags: { bold: false, italic: true, sup: true, sub: false } },
+  { key: "italicsubscript", flags: { bold: false, italic: true, sup: false, sub: true } },
+  { key: "bolditalic", flags: { bold: true, italic: true, sup: false, sub: false } },
+];
+
+const INLINE_FORMAT_KEYS = new Map<string, InlineFormatFlags>([
+  ["bold", { bold: true }],
+  ["italic", { italic: true }],
+  ["sup", { sup: true }],
+  ["superscript", { sup: true }],
+  ["sub", { sub: true }],
+  ["subscript", { sub: true }],
+  ["bolditalic", { bold: true, italic: true }],
+  ["bolditalics", { bold: true, italic: true }],
+  ["boldsuperscript", { bold: true, sup: true }],
+  ["boldsubscript", { bold: true, sub: true }],
+  ["italicsuperscript", { italic: true, sup: true }],
+  ["italicsubscript", { italic: true, sub: true }],
+  ["bolditalicsuperscript", { bold: true, italic: true, sup: true }],
+  ["bolditalicsubscript", { bold: true, italic: true, sub: true }],
+]);
+
+const PROTECTED_OR_SPECIAL_ATTRS = ["data-run", "data-protected", "data-marker", "data-comment-id", "data-replacement"];
+const ALLOWED_FORMAT_SPAN_ATTRS = new Set(["class", "data-xml-tag", "data-name", "data-mce-style"]);
+
+function getPureInlineFormatFlags(el: Element): InlineFormatFlags | null {
+  const tag = el.tagName.toLowerCase();
+  if (PROTECTED_OR_SPECIAL_ATTRS.some((a) => el.hasAttribute(a))) return null;
+  if (el.classList.contains("tc-insert") || el.classList.contains("tc-delete") || el.classList.contains("doc-comment") || el.classList.contains("aq-target")) {
+    return null;
+  }
+
+  const inD2idRun = Boolean(el.closest("[data-run], [data-protected]"));
+  if (!inD2idRun) {
+    if (tag === "strong" || tag === "b") return el.attributes.length === 0 ? { bold: true } : null;
+    if (tag === "em" || tag === "i") return el.attributes.length === 0 ? { italic: true } : null;
+    if (tag === "sup") return el.attributes.length === 0 ? { sup: true } : null;
+    if (tag === "sub") return el.attributes.length === 0 ? { sub: true } : null;
+  }
+  if (tag !== "span") return null;
+
+  for (const attr of Array.from(el.attributes)) {
+    if (!ALLOWED_FORMAT_SPAN_ATTRS.has(attr.name.toLowerCase())) {
+      return null;
+    }
+  }
+
+  const classes = (el.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+  const xmlTag = (el.getAttribute("data-xml-tag") || "").toLowerCase();
+  const dataName = (el.getAttribute("data-name") || "").toLowerCase();
+
+  let matched: InlineFormatFlags | null = null;
+  for (const cls of classes) {
+    const f = INLINE_FORMAT_KEYS.get(cls.toLowerCase());
+    if (!f) return null;
+    matched = { ...(matched || {}), ...f };
+  }
+  if (xmlTag) {
+    const f = INLINE_FORMAT_KEYS.get(xmlTag);
+    if (!f) return null;
+    matched = { ...(matched || {}), ...f };
+  }
+  if (dataName) {
+    const f = INLINE_FORMAT_KEYS.get(dataName);
+    if (!f) return null;
+    matched = { ...(matched || {}), ...f };
+  }
+  return matched;
+}
+
+function formatSpecForFlags(flags: InlineFormatFlags): { cls: string; xmlTag: string; dataName: string } | null {
+  const b = Boolean(flags.bold);
+  const i = Boolean(flags.italic);
+  const sup = Boolean(flags.sup);
+  const sub = Boolean(flags.sub);
+  if (!b && !i && !sup && !sub) return null;
+
+  for (const entry of COMBINED_FORMAT_TABLE) {
+    if (entry.flags.bold === b && entry.flags.italic === i && entry.flags.sup === sup && entry.flags.sub === sub) {
+      return { cls: entry.key, xmlTag: entry.key, dataName: entry.key };
+    }
+  }
+  if (b) return { cls: "bold", xmlTag: "bold", dataName: "bold" };
+  if (i) return { cls: "italic", xmlTag: "italic", dataName: "italic" };
+  if (sup) return { cls: "sup", xmlTag: "sup", dataName: "superscript" };
+  return { cls: "sub", xmlTag: "sub", dataName: "subscript" };
+}
+
+function flagsEqual(a: InlineFormatFlags, b: InlineFormatFlags): boolean {
+  return Boolean(a.bold) === Boolean(b.bold) &&
+    Boolean(a.italic) === Boolean(b.italic) &&
+    Boolean(a.sup) === Boolean(b.sup) &&
+    Boolean(a.sub) === Boolean(b.sub);
+}
+
+function createStyledSpan(doc: Document, spec: { cls: string; xmlTag: string; dataName: string }): Element {
+  const ns = doc.documentElement?.namespaceURI;
+  const span = ns ? doc.createElementNS(ns, "span") : doc.createElement("span");
+  span.setAttribute("class", spec.cls);
+  span.setAttribute("data-xml-tag", spec.xmlTag);
+  span.setAttribute("data-name", spec.dataName);
+  return span;
+}
+
+function collapseCombinedInlineFormats(container: Element, doc: Document): void {
+  const processChildren = (parent: Element) => {
+    const children = Array.from(parent.childNodes);
+    for (const child of children) {
+      if (child.nodeType !== 1) continue;
+      const el = child as Element;
+      const pureFlags = getPureInlineFormatFlags(el);
+      if (!pureFlags) {
+        processChildren(el);
+        continue;
+      }
+
+      // Collect leaf nodes inside this pure format root along with their effective merged flags
+      const segments: Array<{ node: Node; flags: InlineFormatFlags }> = [];
+      const collect = (node: Node, inherited: InlineFormatFlags) => {
+        if (node.nodeType === 1) {
+          const childEl = node as Element;
+          const childFlags = getPureInlineFormatFlags(childEl);
+          if (childFlags) {
+            const nextFlags: InlineFormatFlags = {
+              bold: Boolean(inherited.bold || childFlags.bold),
+              italic: Boolean(inherited.italic || childFlags.italic),
+              sup: childFlags.sub ? false : Boolean(inherited.sup || childFlags.sup),
+              sub: childFlags.sup ? false : Boolean(inherited.sub || childFlags.sub),
+            };
+            Array.from(childEl.childNodes).forEach((gc) => collect(gc, nextFlags));
+            return;
+          }
+          // Non-pure child element (e.g. tc-insert, mark): recursively normalize its internals, keep it atomic here
+          processChildren(childEl);
+        }
+        segments.push({ node, flags: inherited });
+      };
+
+      collect(el, {});
+
+      if (segments.length === 0) {
+        parent.removeChild(el);
+        continue;
+      }
+
+      const frag = doc.createDocumentFragment();
+      let currentFlags: InlineFormatFlags | null = null;
+      let currentWrapper: Element | null = null;
+
+      for (const seg of segments) {
+        const spec = formatSpecForFlags(seg.flags);
+        if (!spec) {
+          currentFlags = null;
+          currentWrapper = null;
+          frag.appendChild(seg.node);
+          continue;
+        }
+        if (!currentWrapper || !currentFlags || !flagsEqual(currentFlags, seg.flags)) {
+          currentWrapper = createStyledSpan(doc, spec);
+          currentFlags = seg.flags;
+          frag.appendChild(currentWrapper);
+        }
+        currentWrapper.appendChild(seg.node);
+      }
+
+      parent.replaceChild(frag, el);
+    }
+  };
+
+  processChildren(container);
+}
+
+function expandCombinedInlineFormats(container: Element, doc: Document): void {
+  const spans = Array.from(container.querySelectorAll("span"));
+  for (const span of spans) {
+    const flags = getPureInlineFormatFlags(span);
+    if (!flags) continue;
+
+    const activeSpecs: Array<{ cls: string; xmlTag: string; dataName: string }> = [];
+    if (flags.bold) activeSpecs.push({ cls: "bold", xmlTag: "bold", dataName: "bold" });
+    if (flags.italic) activeSpecs.push({ cls: "italic", xmlTag: "italic", dataName: "italic" });
+    if (flags.sup) activeSpecs.push({ cls: "sup", xmlTag: "sup", dataName: "superscript" });
+    if (flags.sub) activeSpecs.push({ cls: "sub", xmlTag: "sub", dataName: "subscript" });
+
+    if (activeSpecs.length <= 1) {
+      // Ensure single span also carries canonical class + data-xml-tag + data-name
+      if (activeSpecs.length === 1) {
+        span.setAttribute("class", activeSpecs[0].cls);
+        span.setAttribute("data-xml-tag", activeSpecs[0].xmlTag);
+        span.setAttribute("data-name", activeSpecs[0].dataName);
+      }
+      continue;
+    }
+
+    // Build nested wrappers so TinyMCE toolbar buttons toggle each style independently
+    const outer = createStyledSpan(doc, activeSpecs[0]);
+    let innerMost: Element = outer;
+    for (let idx = 1; idx < activeSpecs.length; idx++) {
+      const next = createStyledSpan(doc, activeSpecs[idx]);
+      innerMost.appendChild(next);
+      innerMost = next;
+    }
+    while (span.firstChild) {
+      innerMost.appendChild(span.firstChild);
+    }
+    if (span.parentNode) {
+      span.parentNode.replaceChild(outer, span);
+    }
+  }
+}
+
+function normalizeInlineFormatsInHtml(html: string, mode: "collapse" | "expand"): string {
+  if (!html) return html;
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    if (!doc.body) return html;
+    if (mode === "collapse") {
+      collapseCombinedInlineFormats(doc.body, doc);
+    } else {
+      expandCombinedInlineFormats(doc.body, doc);
+    }
+    return doc.body.innerHTML;
+  } catch {
+    return html;
+  }
+}
+
 export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string): string {
   if (!rawHtml) return rawHtml;
 
+  // Extract <body> first when a full XHTML document is passed, so DOM parsing focuses cleanly on body nodes
+  const { bodyHtml } = extractXhtmlEnvelope(rawHtml);
+  let workingHtml = bodyHtml || rawHtml;
+
   // Clean raw MS Word HYPERLINK bookmark field instruction codes (e.g., HYPERLINK \l "ref_4")
-  rawHtml = rawHtml.replace(/HYPERLINK\s+(?:\\[a-zA-Z0-9_-]+\s*)*(?:"[^"]*"|'[^']*'|[^\s<>()]+)\s*/gi, "");
+  workingHtml = workingHtml.replace(/HYPERLINK\s+(?:\\[a-zA-Z0-9_-]+\s*)*(?:"[^"]*"|'[^']*'|[^\s<>()]+)\s*/gi, "");
 
   try {
     const parser = new DOMParser();
@@ -108,7 +451,10 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
 
     // Try XML parsing first to preserve inline span wrappers around block elements without parser splitting
     try {
-      const xmlDoc = parser.parseFromString(rawHtml, "text/xml");
+      const wrappedForXml = workingHtml.trim().startsWith("<")
+        ? `<div xmlns="http://www.w3.org/1999/xhtml">${workingHtml}</div>`
+        : `<div>${workingHtml}</div>`;
+      const xmlDoc = parser.parseFromString(wrappedForXml, "text/xml");
       if (!xmlDoc.querySelector("parsererror")) {
         doc = xmlDoc;
       }
@@ -118,7 +464,7 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
 
     if (!doc) {
       // String-level pre-replacement fallback for structural XML spans before text/html parsing
-      let preprocessedHtml = rawHtml;
+      let preprocessedHtml = workingHtml;
       STRUCTURAL_BLOCK_XML_TAGS.forEach((tag) => {
         const regexOpen = new RegExp(`<span(\\s+[^>]*\\bdata-xml-tag="${tag}"[^>]*)>`, "gi");
         preprocessedHtml = preprocessedHtml.replace(regexOpen, `<div data-original-tag="span"$1>`);
@@ -130,6 +476,7 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
       const root = doc.body || doc.documentElement;
       if (root) {
         convertStructuralSpansToDivs(root, doc);
+        expandCombinedInlineFormats(root, doc);
       }
     }
 
@@ -207,7 +554,11 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
     });
 
     let counter = 1;
-    let htmlStr = doc.body ? doc.body.innerHTML : rawHtml;
+    let htmlStr = doc.body
+      ? doc.body.innerHTML
+      : doc.documentElement && doc.documentElement.tagName.toLowerCase() === "div"
+      ? doc.documentElement.innerHTML
+      : workingHtml;
 
     // Pattern 1: Highlight + Query pairs
     htmlStr = htmlStr.replace(
@@ -252,7 +603,7 @@ export function serializeEditorHtmlToXhtml(editorHtml: string): string {
 
   let xhtml = editorHtml;
 
-  // Revert <div data-original-tag="span"...> elements back to <span data-xml-tag="...">
+  // Revert <div data-original-tag="span"...> elements back to <span data-xml-tag="..."> and combine nested inline formats
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(xhtml, "text/html");
@@ -274,6 +625,7 @@ export function serializeEditorHtmlToXhtml(editorHtml: string): string {
     });
 
     if (doc.body) {
+      collapseCombinedInlineFormats(doc.body, doc);
       xhtml = doc.body.innerHTML;
     }
   } catch (err) {
@@ -424,6 +776,7 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
       currentUser = "Compositor",
       fileId,
       customCss = "",
+      preserveDocumentEnvelope = true,
       leftViewMode,
       onToggleLeftViewMode,
       onShowUpdatedXml,
@@ -433,6 +786,10 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
     }: TinyMceEditorProps,
     ref
   ) {
+    const initialExtracted = extractXhtmlEnvelope(initialContent || "");
+    const envelopeRef = useRef<XhtmlEnvelope>(initialExtracted.envelope);
+    const preserveEnvelopeRef = useRef<boolean>(preserveDocumentEnvelope);
+    const [embeddedCss, setEmbeddedCss] = useState<string>(() => initialExtracted.envelope.embeddedCss);
     const [content, setContent] = useState(() => parseAuthorQueriesToEditorHtml(initialContent || "", fileId));
     const [tcEnabled, setTcEnabled] = useState(trackChangesEnabled);
     const [isDirty, setIsDirty] = useState(false);
@@ -450,7 +807,27 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
     const editorRef = useRef<any>(null);
     const tcEnabledRef = useRef(tcEnabled);
     const currentUserRef = useRef(currentUser);
-    const customCssRef = useRef(customCss);
+    const combinedCss = [prepareEditorCss(customCss), prepareEditorCss(embeddedCss)]
+      .filter(Boolean)
+      .join("\n\n");
+    const customCssRef = useRef(combinedCss);
+
+    const injectCustomCssIntoEditor = (editor: any, cssText: string) => {
+      if (!editor || !editor.getDoc) return;
+      try {
+        const doc = editor.getDoc();
+        if (!doc || !doc.head) return;
+        let styleEl = doc.getElementById("indesign-custom-css");
+        if (!styleEl) {
+          styleEl = doc.createElement("style");
+          styleEl.id = "indesign-custom-css";
+          doc.head.appendChild(styleEl);
+        }
+        styleEl.textContent = cssText || "";
+      } catch (err) {
+        console.error("Failed to inject customCss into TinyMCE iframe:", err);
+      }
+    };
 
     // Sync refs to prevent stale closure issues in TinyMCE event listeners
     useEffect(() => {
@@ -461,27 +838,15 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
       currentUserRef.current = currentUser;
     }, [currentUser]);
 
-    // Dynamically inject/update customCss inside TinyMCE iframe document whenever customCss changes
     useEffect(() => {
-      customCssRef.current = customCss;
-      const editor = editorRef.current;
-      if (!editor || !editor.getDoc) return;
+      preserveEnvelopeRef.current = preserveDocumentEnvelope;
+    }, [preserveDocumentEnvelope]);
 
-      try {
-        const doc = editor.getDoc();
-        if (!doc || !doc.head) return;
-
-        let styleEl = doc.getElementById("indesign-custom-css");
-        if (!styleEl) {
-          styleEl = doc.createElement("style");
-          styleEl.id = "indesign-custom-css";
-          doc.head.appendChild(styleEl);
-        }
-        styleEl.textContent = customCss || "";
-      } catch (err) {
-        console.error("Failed to inject customCss into TinyMCE iframe:", err);
-      }
-    }, [customCss]);
+    // Dynamically inject/update combined external + in-built CSS inside TinyMCE iframe whenever it changes
+    useEffect(() => {
+      customCssRef.current = combinedCss;
+      injectCustomCssIntoEditor(editorRef.current, combinedCss);
+    }, [combinedCss]);
 
     // Keep contentRef up to date for useImperativeHandle
     useEffect(() => {
@@ -490,6 +855,9 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
 
     // Handle initialContent and fileId changes
     useEffect(() => {
+      const extracted = extractXhtmlEnvelope(initialContent || "");
+      envelopeRef.current = extracted.envelope;
+      setEmbeddedCss(extracted.envelope.embeddedCss);
       const processed = parseAuthorQueriesToEditorHtml(initialContent || "", fileId);
       setContent(processed);
       setIsDirty(false);
@@ -529,7 +897,10 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
         editor: {
           getHTML: () => {
             const raw = editorRef.current ? editorRef.current.getContent() : contentRef.current;
-            return serializeEditorHtmlToXhtml(raw);
+            const cleanedBody = serializeEditorHtmlToXhtml(raw);
+            return preserveEnvelopeRef.current
+              ? reassembleXhtmlDocument(cleanedBody, envelopeRef.current)
+              : cleanedBody;
           },
         },
         triggerCommentDialog: () => {
@@ -542,7 +913,10 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
     const handleSaveClick = async () => {
       if (readOnly) return;
       const rawHtml = editorRef.current ? editorRef.current.getContent() : content;
-      const cleanHtml = serializeEditorHtmlToXhtml(rawHtml);
+      const cleanedBody = serializeEditorHtmlToXhtml(rawHtml);
+      const cleanHtml = preserveEnvelopeRef.current
+        ? reassembleXhtmlDocument(cleanedBody, envelopeRef.current)
+        : cleanedBody;
       await onSave(cleanHtml);
       setIsDirty(false);
       setSavedAt(new Date());
@@ -928,10 +1302,14 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
         margin-right: 0.4rem !important;
       }
       /* Visual styling for character formatting tags & classes */
-      b, strong, .bold, .Bold, [data-xml-tag="bold"], [data-xml-tag="Bold"], span.bold {
+      b, strong, .bold, .Bold, [data-xml-tag="bold"], [data-xml-tag="Bold"], span.bold,
+      .bolditalic, .bolditalics, .boldsuperscript, .boldsubscript, .bolditalicsuperscript, .bolditalicsubscript,
+      [data-name="bolditalic"], [data-name="bolditalics"], [data-name="boldsuperscript"], [data-name="boldsubscript"], [data-name="bolditalicsuperscript"], [data-name="bolditalicsubscript"] {
         font-weight: 700 !important;
       }
-      i, em, .italic, .Italic, [data-xml-tag="italic"], [data-xml-tag="Italic"], span.italic {
+      i, em, .italic, .Italic, [data-xml-tag="italic"], [data-xml-tag="Italic"], span.italic,
+      .bolditalic, .bolditalics, .italicsuperscript, .italicsubscript, .bolditalicsuperscript, .bolditalicsubscript,
+      [data-name="bolditalic"], [data-name="bolditalics"], [data-name="italicsuperscript"], [data-name="italicsubscript"], [data-name="bolditalicsuperscript"], [data-name="bolditalicsubscript"] {
         font-style: italic !important;
       }
       u, .underline, .Underline, [data-xml-tag="underline"], [data-xml-tag="Underline"], span.underline {
@@ -940,11 +1318,15 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
       s, strike, .strikethrough, [data-xml-tag="strikethrough"], span.strikethrough {
         text-decoration: line-through !important;
       }
-      sub, .sub, [data-xml-tag="sub"], span.sub {
+      sub, .sub, [data-xml-tag="sub"], [data-name="subscript"], span.sub,
+      .boldsubscript, .italicsubscript, .bolditalicsubscript,
+      [data-name="boldsubscript"], [data-name="italicsubscript"], [data-name="bolditalicsubscript"] {
         vertical-align: sub !important;
         font-size: 0.75em !important;
       }
-      sup, .sup, [data-xml-tag="sup"], span.sup {
+      sup, .sup, [data-xml-tag="sup"], [data-name="superscript"], span.sup,
+      .boldsuperscript, .italicsuperscript, .bolditalicsuperscript,
+      [data-name="boldsuperscript"], [data-name="italicsuperscript"], [data-name="bolditalicsuperscript"] {
         vertical-align: super !important;
         font-size: 0.75em !important;
       }
@@ -1049,8 +1431,6 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
         font-weight: 700 !important;
       }
 
-      ${customCss}
-
       /* Force single-column block flow for non-table elements inside TinyMCE body */
       body.mce-content-body,
       body.mce-content-body * {
@@ -1062,7 +1442,6 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
       body.mce-content-body section,
       body.mce-content-body article,
       body.mce-content-body main,
-      body.mce-content-body p,
       body.mce-content-body [class*="_idGen"]:not(table):not(tr):not(td):not(th):not(span),
       body.mce-content-body [class*="Object"]:not(table):not(tr):not(td):not(th):not(span),
       body.mce-content-body [class*="Basic-Text-Frame"] {
@@ -1075,6 +1454,13 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
         box-sizing: border-box !important;
         margin-left: 0 !important;
         margin-right: 0 !important;
+      }
+      body.mce-content-body p {
+        display: block;
+        max-width: 100%;
+        float: none !important;
+        position: static !important;
+        box-sizing: border-box;
       }
     `;
 
@@ -1201,7 +1587,7 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
             {/* Save Button */}
             <Button
               onClick={handleSaveClick}
-              disabled={isSaving}
+              disabled={isSaving || readOnly}
               size="sm"
               className="bg-blue-600 hover:bg-blue-500 text-white font-bold flex items-center gap-1.5 px-3"
             >
@@ -1227,22 +1613,9 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
             <Editor
               tinymceScriptSrc="https://cdn.jsdelivr.net/npm/tinymce@6/tinymce.min.js"
               disabled={readOnly}
-              onInit={(evt, editor) => {
+              onInit={(_evt, editor) => {
                 editorRef.current = editor;
-                try {
-                  const doc = editor.getDoc();
-                  if (doc && doc.head && customCssRef.current) {
-                    let styleEl = doc.getElementById("indesign-custom-css");
-                    if (!styleEl) {
-                      styleEl = doc.createElement("style");
-                      styleEl.id = "indesign-custom-css";
-                      doc.head.appendChild(styleEl);
-                    }
-                    styleEl.textContent = customCssRef.current;
-                  }
-                } catch (err) {
-                  console.error("Failed to inject customCss onInit:", err);
-                }
+                injectCustomCssIntoEditor(editor, customCssRef.current);
               }}
               value={content}
               onEditorChange={(newVal) => {
@@ -1294,6 +1667,30 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
                         }
                         p.removeAttribute("align");
                       });
+
+                      // Normalize pasted <b>, <strong>, <i>, <em>, <sup>, <sub> into standardized format spans
+                      const pasteTagMap: Record<string, { cls: string; xmlTag: string; dataName: string }> = {
+                        b: { cls: "bold", xmlTag: "bold", dataName: "bold" },
+                        strong: { cls: "bold", xmlTag: "bold", dataName: "bold" },
+                        i: { cls: "italic", xmlTag: "italic", dataName: "italic" },
+                        em: { cls: "italic", xmlTag: "italic", dataName: "italic" },
+                        sup: { cls: "sup", xmlTag: "sup", dataName: "superscript" },
+                        sub: { cls: "sub", xmlTag: "sub", dataName: "subscript" },
+                      };
+                      const rawInlineNodes = Array.from(args.node.querySelectorAll("b, strong, i, em, sup, sub"));
+                      rawInlineNodes.forEach((el: any) => {
+                        if (el.getAttribute?.("data-xml-tag") || el.getAttribute?.("data-run")) return;
+                        const spec = pasteTagMap[el.tagName.toLowerCase()];
+                        if (!spec || !el.parentNode) return;
+                        const span = args.node.ownerDocument.createElement("span");
+                        span.setAttribute("class", spec.cls);
+                        span.setAttribute("data-xml-tag", spec.xmlTag);
+                        span.setAttribute("data-name", spec.dataName);
+                        while (el.firstChild) {
+                          span.appendChild(el.firstChild);
+                        }
+                        el.parentNode.replaceChild(span, el);
+                      });
                     } catch (err) {
                       console.error("Error in paste_postprocess:", err);
                     }
@@ -1302,12 +1699,12 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
                 allow_conditional_comments: true,
                 entity_encoding: "raw",
                 formats: {
-                  bold: { inline: "span", classes: "bold", attributes: { "data-xml-tag": "bold" }, remove: "all" },
-                  italic: { inline: "span", classes: "italic", attributes: { "data-xml-tag": "italic" }, remove: "all" },
-                  underline: { inline: "span", classes: "underline", attributes: { "data-xml-tag": "underline" }, remove: "all" },
-                  strikethrough: { inline: "span", classes: "strikethrough", attributes: { "data-xml-tag": "strikethrough" }, remove: "all" },
-                  subscript: { inline: "span", classes: "sub", attributes: { "data-xml-tag": "sub" }, remove: "all" },
-                  superscript: { inline: "span", classes: "sup", attributes: { "data-xml-tag": "sup" }, remove: "all" },
+                  bold: { inline: "span", classes: "bold", attributes: { "data-xml-tag": "bold", "data-name": "bold" }, exact: true },
+                  italic: { inline: "span", classes: "italic", attributes: { "data-xml-tag": "italic", "data-name": "italic" }, exact: true },
+                  underline: { inline: "span", classes: "underline", attributes: { "data-xml-tag": "underline" }, exact: true },
+                  strikethrough: { inline: "span", classes: "strikethrough", attributes: { "data-xml-tag": "strikethrough" }, exact: true },
+                  subscript: { inline: "span", classes: "sub", attributes: { "data-xml-tag": "sub", "data-name": "subscript" }, exact: true },
+                  superscript: { inline: "span", classes: "sup", attributes: { "data-xml-tag": "sup", "data-name": "superscript" }, exact: true },
                 },
                 style_formats: [
                   {
@@ -1330,10 +1727,17 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
                   {
                     title: "Character Styles",
                     items: [
-                      { title: "Bold", inline: "span", classes: "bold", attributes: { "data-xml-tag": "bold" } },
-                      { title: "Italic", inline: "span", classes: "italic", attributes: { "data-xml-tag": "italic" } },
-                      { title: "Subscript", inline: "span", classes: "sub", attributes: { "data-xml-tag": "sub" } },
-                      { title: "Superscript", inline: "span", classes: "sup", attributes: { "data-xml-tag": "sup" } },
+                      { title: "Bold", inline: "span", classes: "bold", attributes: { "data-xml-tag": "bold", "data-name": "bold" } },
+                      { title: "Italic", inline: "span", classes: "italic", attributes: { "data-xml-tag": "italic", "data-name": "italic" } },
+                      { title: "Bold Italic", inline: "span", classes: "bolditalic", attributes: { "data-xml-tag": "bolditalic", "data-name": "bolditalic" } },
+                      { title: "Subscript", inline: "span", classes: "sub", attributes: { "data-xml-tag": "sub", "data-name": "subscript" } },
+                      { title: "Superscript", inline: "span", classes: "sup", attributes: { "data-xml-tag": "sup", "data-name": "superscript" } },
+                      { title: "Bold Superscript", inline: "span", classes: "boldsuperscript", attributes: { "data-xml-tag": "boldsuperscript", "data-name": "boldsuperscript" } },
+                      { title: "Bold Subscript", inline: "span", classes: "boldsubscript", attributes: { "data-xml-tag": "boldsubscript", "data-name": "boldsubscript" } },
+                      { title: "Italic Superscript", inline: "span", classes: "italicsuperscript", attributes: { "data-xml-tag": "italicsuperscript", "data-name": "italicsuperscript" } },
+                      { title: "Italic Subscript", inline: "span", classes: "italicsubscript", attributes: { "data-xml-tag": "italicsubscript", "data-name": "italicsubscript" } },
+                      { title: "Bold Italic Superscript", inline: "span", classes: "bolditalicsuperscript", attributes: { "data-xml-tag": "bolditalicsuperscript", "data-name": "bolditalicsuperscript" } },
+                      { title: "Bold Italic Subscript", inline: "span", classes: "bolditalicsubscript", attributes: { "data-xml-tag": "bolditalicsubscript", "data-name": "bolditalicsubscript" } },
                       { title: "Small Caps", inline: "span", classes: "smallcaps", attributes: { "data-xml-tag": "smallcaps" } },
                       { title: "Emphasis", inline: "span", classes: "emphasis", attributes: { "data-xml-tag": "emphasis" } },
                       { title: "Cross Ref (xref)", inline: "span", classes: "xref", attributes: { "data-xml-tag": "xref" } },
@@ -1354,19 +1758,19 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
                 setup: (editor) => {
                   // Inject customCss upon editor initialization
                   editor.on("init", () => {
-                    try {
-                      const doc = editor.getDoc();
-                      if (doc && doc.head && customCssRef.current) {
-                        let styleEl = doc.getElementById("indesign-custom-css");
-                        if (!styleEl) {
-                          styleEl = doc.createElement("style");
-                          styleEl.id = "indesign-custom-css";
-                          doc.head.appendChild(styleEl);
-                        }
-                        styleEl.textContent = customCssRef.current;
-                      }
-                    } catch (e) {
-                      console.error("Failed to inject customCss on editor init:", e);
+                    injectCustomCssIntoEditor(editor, customCssRef.current);
+                  });
+
+                  // Collapse nested bold/italic/sup/sub spans when opening TinyMCE Source Code (<>) view,
+                  // and expand them back when applying Source Code edits into the live editor.
+                  editor.on("GetContent", (e: any) => {
+                    if (e?.source_view && typeof e.content === "string") {
+                      e.content = normalizeInlineFormatsInHtml(e.content, "collapse");
+                    }
+                  });
+                  editor.on("BeforeSetContent", (e: any) => {
+                    if (e?.source_view && typeof e.content === "string") {
+                      e.content = normalizeInlineFormatsInHtml(e.content, "expand");
                     }
                   });
 

@@ -22,6 +22,7 @@ class BodJob(Base):
     pdf_page_count = Column(Integer, nullable=True)
     pdf_type = Column(String(50), nullable=True)
     pdf_language = Column(String(50), nullable=True)
+    complexity = Column(String(50), nullable=True)
     epub_filename = Column(String(255), nullable=True)
     epub_filepath = Column(String(1024), nullable=True)
     ace_report_filepath = Column(String(1024), nullable=True)

@@ -838,7 +838,7 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
     except Exception:
         return {"issues_count": 0, "issues": []}
 
-    # 1. Resolve expected ISBN from post_prod_ev_projects table
+    # 1. Resolve expected eISBN from post_prod_ev_projects table
     expected_isbn = None
     folder_name = file_details.get("folder_name", "")
     detected_lang = (file_details.get("language") or "").strip().lower()
@@ -851,8 +851,8 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
             try:
                 proj = db.query(EvProject).filter(EvProject.folder_name == folder_name).first()
                 if proj:
-                    if getattr(proj, "isbn", None):
-                        expected_isbn = str(proj.isbn).strip()
+                    if getattr(proj, "eisbn", None):
+                        expected_isbn = str(proj.eisbn).strip()
                     if not detected_lang and proj.language:
                         detected_lang = proj.language.strip().lower()
             finally:
@@ -873,8 +873,8 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
 
     if not expected_digits:
         issues.append({
-            "type": "isbn_not_configured_in_db",
-            "message": "ISBN value not given. Please update in BoD dashboard.",
+            "type": "eisbn_not_configured_in_db",
+            "message": "eISBN value not given. Please update in BoD dashboard.",
             "category": "Warning",
             "file_path": rel_path,
             "line_number": 1,
@@ -888,10 +888,10 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
     # All other languages: strictly unhyphenated 13 digits "ISBN: XXXXXXXXXXXXX" (no hyphens allowed)
     if is_swedish:
         isbn_pattern = re.compile(r'\bISBN\s*:\s*(\d+-\d+-\d+-\d+-\d+)\b', re.IGNORECASE)
-        expected_format_desc = "hyphenated ISBN (e.g. 'ISBN: 978-XX-XXXX-XXX-X')"
+        expected_format_desc = "hyphenated eISBN (e.g. 'ISBN: 978-XX-XXXX-XXX-X')"
     else:
         isbn_pattern = re.compile(r'\bISBN\s*:\s*(\d{13})\b', re.IGNORECASE)
-        expected_format_desc = f"unhyphenated 13-digit ISBN 'ISBN: {expected_digits}'"
+        expected_format_desc = f"unhyphenated 13-digit eISBN 'ISBN: {expected_digits}'"
 
     found_isbns = []
     matched_exact = False
@@ -941,25 +941,25 @@ def validate_copyright_isbn_from_db(file_details, rule_config=None):
     if not matched_exact:
         extract_token = None
         if is_swedish and found_unhyphenated_for_swedish:
-            msg = f"Swedish copyright requires hyphenated ISBN format (e.g. 'ISBN: 978-XX-XXXX-XXX-X'). Found unhyphenated: 'ISBN: {expected_digits}'"
+            msg = f"Swedish copyright requires hyphenated eISBN format (e.g. 'ISBN: 978-XX-XXXX-XXX-X'). Found unhyphenated: 'ISBN: {expected_digits}'"
             snippet = f"Found: ISBN: {expected_digits}"
             extract_token = expected_digits
         elif not is_swedish and found_hyphenated_for_others:
-            msg = f"Copyright ISBN must be 13 digits without hyphens ('ISBN: {expected_digits}'). Hyphens are only allowed for Swedish."
+            msg = f"Copyright eISBN must be 13 digits without hyphens ('ISBN: {expected_digits}'). Hyphens are only allowed for Swedish."
             snippet = f"Expected: ISBN: {expected_digits}"
             extract_token = expected_digits
         elif found_isbns:
             found_str = ", ".join(f"'{f[1]}'" for f in found_isbns)
-            msg = f"Copyright page ISBN does not match the expected ISBN '{expected_digits}'. Found: {found_str}"
+            msg = f"Copyright page eISBN does not match the expected eISBN '{expected_digits}'. Found: {found_str}"
             snippet = found_isbns[0][2]
             extract_token = found_isbns[0][1]
         else:
             msg = f"Copyright page is missing the expected {expected_format_desc}"
             snippet = f"Expected: ISBN: {expected_digits}"
-            extract_token = f"Expected ISBN: {expected_digits}"
+            extract_token = f"Expected eISBN: {expected_digits}"
 
         issues.append({
-            "type": "copyright_isbn_mismatch",
+            "type": "copyright_eisbn_mismatch",
             "message": msg,
             "category": "Error",
             "file_path": rel_path,

@@ -45,6 +45,7 @@ import { Button } from '@/components/ui/Button';
 import { Card, CardBody } from '@/components/ui/Card';
 import { toast } from '@/store/useToastStore';
 import { useSessionStore } from '@/stores/sessionStore';
+import { useUsersStore } from '@/stores/usersStore';
 import api from '@/api/client';
 import {
   getFiles,
@@ -188,7 +189,7 @@ export function PostProdEpubValidatorFiles() {
     }
 
     if (assigned && myUsername && assigned !== myUsername) {
-      toast.error(`This project is assigned to ${project.assignee}. You cannot access it.`);
+      toast.error(`This project is assigned to ${useUsersStore.getState().firstNameOf(project.assignee)}. You cannot access it.`);
       navigate('/post-production/epub-validator');
     }
   }, [project, projects, isLoadingProjects, isSessionLoading, viewer, navigate]);

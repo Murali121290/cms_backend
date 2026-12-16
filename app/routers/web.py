@@ -509,6 +509,7 @@ async def save_folder_file(
         
     os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
+    backup_path = None
     if file_record and os.path.exists(file_path):
         try:
             import shutil
@@ -523,30 +524,28 @@ async def save_folder_file(
 
             shutil.copy2(file_path, backup_path)
 
+            from app.domains.files.version_service import archived_by
             new_version = models.FileVersion(
                 file_id=file_record.id,
                 version_num=(file_record.version or 1),
                 path=backup_path,
-                uploaded_by_id=user.id,
+                **archived_by(file_record),
             )
             db.add(new_version)
             file_record.version = version_num
+            file_record.uploaded_by_id = user.id
+            file_record.uploaded_at = datetime.now(timezone.utc)
             db.commit()
         except Exception as exc:
             pass
 
     content_to_write = body.content
-    if file_name.lower().endswith((".xhtml", ".html")) and "<body" not in content_to_write.lower():
-        content_to_write = (
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink">\n'
-            '  <head>\n'
-            '    <link rel="stylesheet" type="text/css" href="idGeneratedStyles.css"/>\n'
-            '  </head>\n'
-            '  <body>\n'
-            f'{content_to_write}\n'
-            '  </body>\n'
-            '</html>'
+    if file_name.lower().endswith((".xhtml", ".html")):
+        from app.utils.xhtml_utils import merge_xhtml_body_preserving_head
+        content_to_write = merge_xhtml_body_preserving_head(
+            content_to_write,
+            existing_path=file_path,
+            backup_path=backup_path,
         )
 
     with open(file_path, "w", encoding="utf-8") as f:
@@ -733,17 +732,11 @@ async def convert_xhtml_to_xml_endpoint(
     # Save body content if provided
     if body and body.content:
         content_to_write = body.content
-        if file_name.lower().endswith((".xhtml", ".html")) and "<body" not in content_to_write.lower():
-            content_to_write = (
-                '<?xml version="1.0" encoding="UTF-8"?>\n'
-                '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink">\n'
-                '  <head>\n'
-                '    <link rel="stylesheet" type="text/css" href="idGeneratedStyles.css"/>\n'
-                '  </head>\n'
-                '  <body>\n'
-                f'{content_to_write}\n'
-                '  </body>\n'
-                '</html>'
+        if file_name.lower().endswith((".xhtml", ".html")):
+            from app.utils.xhtml_utils import merge_xhtml_body_preserving_head
+            content_to_write = merge_xhtml_body_preserving_head(
+                content_to_write,
+                existing_path=file_path,
             )
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
         with open(file_path, "w", encoding="utf-8") as f:
@@ -807,7 +800,10 @@ async def convert_xhtml_to_xml_endpoint(
                 # Version archiving and DB record updating for all matching XML records
                 import shutil
                 if matching_xml_records:
+                    from app.domains.files.version_service import archived_by
                     for rec in matching_xml_records:
+                        # The archived row keeps the old version's own uploader/time (read before overwriting).
+                        prev_upload = archived_by(rec)
                         rec.uploaded_at = datetime.now(timezone.utc)
                         if user:
                             rec.uploaded_by_id = user.id
@@ -825,7 +821,7 @@ async def convert_xhtml_to_xml_endpoint(
                                     file_id=rec.id,
                                     version_num=(rec.version or 1),
                                     path=backup_path,
-                                    uploaded_by_id=user.id if user else None,
+                                    **prev_upload,
                                 )
                                 db.add(new_version)
                                 rec.version = version_num

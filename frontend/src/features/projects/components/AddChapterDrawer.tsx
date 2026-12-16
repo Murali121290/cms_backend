@@ -14,7 +14,7 @@ import { showPlanEmailDrafts } from "@/features/projects/usePlanEmailApproval";
 import { getApiErrorMessage } from "@/api/client";
 import type { ChapterSummary } from "@/types/api";
 
-// â”€â”€â”€ Schema â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Schema ───────────────────────────────────────────────────────────────────
 
 const schema = z.object({
   number: z.string().min(1, "Chapter number is required"),
@@ -23,7 +23,7 @@ const schema = z.object({
 
 type FormValues = z.infer<typeof schema>;
 
-// â”€â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function nextChapterNumber(chapters: ChapterSummary[]): string {
   if (chapters.length === 0) return "1";
@@ -34,7 +34,7 @@ function nextChapterNumber(chapters: ChapterSummary[]): string {
   return String(Math.max(...nums) + 1);
 }
 
-// â”€â”€â”€ Shared field styles â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Shared field styles ──────────────────────────────────────────────────────
 
 const labelClass =
   "block text-[11px] font-medium uppercase tracking-wide text-[#6B6560] mb-1.5";
@@ -46,7 +46,7 @@ const inputClass =
 
 const errorClass = "mt-1 text-xs text-danger";
 
-// â”€â”€â”€ Component â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Component ────────────────────────────────────────────────────────────────
 
 export interface AddChapterDrawerProps {
   isOpen: boolean;
@@ -208,7 +208,7 @@ export function AddChapterDrawer({
           )}
         </div>
 
-        {/* File upload â€” only shown in create mode */}
+        {/* File upload — only shown in create mode */}
         {!isEditing && (
           <div>
             <p className={labelClass}>Initial File (Optional)</p>
@@ -242,7 +242,7 @@ export function AddChapterDrawer({
         )}
       </form>
 
-      {/* Sticky footer â€” negative margins cancel SlideDrawer's px-6 py-5 padding */}
+      {/* Sticky footer — negative margins cancel SlideDrawer's px-6 py-5 padding */}
       <div className="sticky bottom-0 -mx-6 -mb-5 mt-6 px-6 py-4 bg-white border-t border-border">
         {submitError && (
           <div className="mb-3 px-3 py-2.5 text-sm text-danger bg-danger/5 border border-danger/30 rounded-md">

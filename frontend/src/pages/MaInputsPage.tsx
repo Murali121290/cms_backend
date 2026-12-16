@@ -24,9 +24,24 @@ import { getApiErrorMessage } from '@/api/client'
 import { toast } from '@/store/useToastStore'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
+import { useFirstName } from '@/stores/usersStore'
+import { MaArtPlanCard } from '@/components/intake/MaArtPlanCard'
+import { sampleLabel } from '@/utils/chapterTrack'
 
-const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Other']
+const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Sample', 'Other']
 const PART_OPTIONS = ['CH', 'FM', 'BM', 'Index', 'Reference', 'Appendix', 'TOC', 'Complete Book', 'PT', 'Spread sheet']
+// A client sample is a chapter (CH nn), front / back matter or the whole book: "Ch 03 - Sample", "FM - Sample", …
+const SAMPLE_PART_OPTIONS = ['CH', 'FM', 'BM', 'Book']
+const hasPartNo = (type: MaInputFileRow['type']) => type === 'Manuscript' || type === 'Art' || type === 'Sample'
+
+/** Chapter a Sample row becomes ("Ch 03 - Sample"), or '' while the number is missing. */
+function sampleRowLabel(row: Pick<MaInputFileRow, 'part' | 'nn'>): string {
+  const part = (row.part || 'CH').toUpperCase()
+  if (part === 'CH') return /^\d+$/.test((row.nn || '').trim()) && Number(row.nn) > 0 ? sampleLabel(row.nn) : ''
+  if (part === 'FM' || part === 'BM') return sampleLabel(part)
+  if (part === 'BOOK' || part === 'COMPLETE BOOK') return sampleLabel('Book')
+  return ''
+}
 
 export function MaInputsPage() {
   const { projectId, clientId } = useParams<{ projectId: string; clientId?: string }>()
@@ -47,6 +62,12 @@ export function MaInputsPage() {
   const [resolutions, setResolutions] = useState<Record<string, { action: 'new' | 'replace'; file_id?: number }>>({})
   const [dirty, setDirty] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const firstName = useFirstName()
+  const rowsRef = useRef<MaInputFileRow[]>([])
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const previewSeq = useRef(0)
+
+  useEffect(() => () => { if (previewTimer.current) clearTimeout(previewTimer.current) }, [])
 
   const projectBackUrl = clientId ? `/clients/${clientId}/projects/${id}` : `/projects/${id}`
 
@@ -60,7 +81,9 @@ export function MaInputsPage() {
         inputsApi.listAssignable(id).catch(() => ({ people: [] })),
       ])
       setPayload(inp)
-      setRows(inp.files || [])
+      previewSeq.current++ // a fresh load wins over any preview still in flight
+      rowsRef.current = inp.files || []
+      setRows(rowsRef.current)
       setAssignablePeople(assignRes?.people || [])
       setDirty(false)
 
@@ -91,6 +114,14 @@ export function MaInputsPage() {
   const prevBatchName = batchLabel(blockedByBatch)
   const isJournal = payload?.format?.kind === 'journal'
   const createdChapters = payload?.created_chapters ?? []
+  // An art-only batch can be completed once its art rows are saved (the art chapters are made on Complete).
+  const hasBatchArt = payload?.art_plan_mode === 'batch' && (payload?.art_plan?.rows?.length ?? 0) > 0
+  // Standard parts plus any extra ones the client's format defines (e.g. BEP: BCC, Keyword).
+  const partOptions = useMemo(() => {
+    const extra = Object.keys(payload?.rule?.parts ?? {})
+      .filter(k => !PART_OPTIONS.some(p => p.toLowerCase() === k.toLowerCase()))
+    return [...PART_OPTIONS, ...extra]
+  }, [payload?.rule])
 
   async function handleAssignBatch(nextAssignee: string) {
     setAssigning(true)
@@ -109,11 +140,12 @@ export function MaInputsPage() {
     return sourceRows.map(r => ({
       file_id: r.file_id,
       type: r.type,
-      part: r.part || (r.type === 'Manuscript' || r.type === 'Art' ? 'CH' : ''),
+      part: r.part || (hasPartNo(r.type) ? 'CH' : ''),
       nn: r.nn || '',
       letter: r.letter || '',
       fig: r.fig || '',
-      new_name: r.new_name || '',
+      // Only a name the user typed is kept; otherwise the server suggests one from type/part/number.
+      new_name: r.edited ? (r.new_name || '') : '',
       not_needed: Boolean(r.not_needed),
       article_author: r.article_author || '',
       article_type: r.article_type || '',
@@ -122,8 +154,38 @@ export function MaInputsPage() {
   }
 
   function updateRow(fileId: number, patch: Partial<MaInputFileRow>) {
-    setRows(prev => prev.map(r => (r.file_id === fileId ? { ...r, ...patch } : r)))
+    const next = rowsRef.current.map(r => (r.file_id === fileId ? { ...r, ...patch } : r))
+    rowsRef.current = next
+    setRows(next)
     setDirty(true)
+    schedulePreview()
+  }
+
+  // Re-suggest target names and re-check duplicates as soon as Type/Part/No. change (nothing is saved).
+  function schedulePreview() {
+    if (previewTimer.current) clearTimeout(previewTimer.current)
+    previewTimer.current = setTimeout(() => {
+      const seq = ++previewSeq.current
+      inputsApi.preview(id, toDraftPayloads(rowsRef.current), batch)
+        .then(res => {
+          if (seq !== previewSeq.current) return
+          const byId = new Map((res.files || []).map(f => [f.file_id, f]))
+          const merged = rowsRef.current.map(r => {
+            const s = byId.get(r.file_id)
+            if (!s) return r
+            return {
+              ...r,
+              suggested: s.suggested,
+              new_name: r.edited ? r.new_name : s.suggested,
+              warnings: s.warnings,
+            }
+          })
+          rowsRef.current = merged
+          setRows(merged)
+          setPayload(p => (p ? { ...p, errors: res.errors, warnings: res.warnings } : p))
+        })
+        .catch(() => { /* keep the edits; Save Draft still validates */ })
+    }, 300)
   }
 
   async function handleUploadUpdated(filesList: FileList | null) {
@@ -131,10 +193,14 @@ export function MaInputsPage() {
     setBusy(true)
     try {
       const res = await inputsApi.uploadUpdated(id, Array.from(filesList), batch)
-      toast.success(
-        `${res.matched.length} file${res.matched.length === 1 ? '' : 's'} matched & versioned` +
-        (res.unmatched.length ? `; ${res.unmatched.length} unmatched need review` : ''),
-      )
+      if (res.added != null) {
+        toast.success(`${res.added} file${res.added === 1 ? '' : 's'} added to the Inputs folder`)
+      } else {
+        toast.success(
+          `${res.matched.length} file${res.matched.length === 1 ? '' : 's'} matched & versioned` +
+          (res.unmatched.length ? `; ${res.unmatched.length} unmatched need review` : ''),
+        )
+      }
       if (res.unmatched.length > 0) {
         setUnmatched(res.unmatched)
         const initRes: Record<string, { action: 'new' | 'replace'; file_id?: number }> = {}
@@ -389,7 +455,7 @@ export function MaInputsPage() {
                 ) : null}
                 {b.assignee && (
                   <span className={`text-[10px] ${isActive ? 'opacity-85' : 'text-muted'}`}>
-                    · {b.assignee}
+                    · {firstName(b.assignee)}
                   </span>
                 )}
               </button>
@@ -465,6 +531,33 @@ export function MaInputsPage() {
         })}
       </div>
 
+      {/* Where the PM said the files are ("Give path"): instructions only, the folder starts empty */}
+      {payload.source_path && (
+        <div className="bg-sky-50/70 border border-sky-200 rounded-2xl px-5 py-3 text-xs space-y-1.5" data-testid="ma-source-path">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-sky-900">Files are at:</span>
+            <code className="font-mono text-text bg-card border border-border rounded px-2 py-0.5 break-all">{payload.source_path}</code>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                navigator.clipboard?.writeText(payload.source_path || '')
+                  .then(() => toast.success('Path copied'))
+                  .catch(() => toast.error('Could not copy the path'))
+              }}
+            >
+              Copy
+            </Button>
+          </div>
+          {payload.note && <div className="text-sky-900">Note from {payload.sent_by ? firstName(payload.sent_by) : 'the PM'}: <span className="text-text">{payload.note}</span></div>}
+          {payload.files.length === 0 && !isDone && (
+            <div className="font-semibold text-amber-800">
+              Folder is empty — copy the files from this path and add them with Upload Files below.
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Step ① Toolbar & Unmatched Resolution */}
       {step === 'analysis' && (
         <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-4">
@@ -493,7 +586,7 @@ export function MaInputsPage() {
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload size={13} className="mr-1.5" />
-                Upload Updated Files
+                {payload.files.length === 0 ? 'Upload Files' : 'Upload Updated Files'}
               </Button>
               <Button
                 size="sm"
@@ -610,12 +703,12 @@ export function MaInputsPage() {
               </Button>
               <Button
                 size="sm"
-                disabled={busy || isLockedByPrev || createdChapters.length === 0}
+                disabled={busy || isLockedByPrev || (createdChapters.length === 0 && !hasBatchArt)}
                 title={
                   isLockedByPrev
                     ? `Complete ${prevBatchName} first`
-                    : createdChapters.length === 0
-                      ? 'Create chapters first before completing MA'
+                    : createdChapters.length === 0 && !hasBatchArt
+                      ? 'Create chapters (or save the art for this batch) before completing MA'
                       : undefined
                 }
                 onClick={handleComplete}
@@ -675,21 +768,31 @@ export function MaInputsPage() {
                           <select
                             disabled={isDone || row.not_needed}
                             value={row.type}
-                            onChange={e => updateRow(row.file_id, { type: e.target.value as MaInputFileRow['type'] })}
+                            onChange={e => {
+                              const type = e.target.value as MaInputFileRow['type']
+                              const patch: Partial<MaInputFileRow> = { type }
+                              // Keep Part valid for the new type (a sample is CH nn / FM / BM / Book).
+                              if (type === 'Sample' && !SAMPLE_PART_OPTIONS.includes(row.part || 'CH')) {
+                                patch.part = row.part === 'Complete Book' ? 'Book' : 'CH'
+                              } else if (type !== 'Sample' && row.part === 'Book') {
+                                patch.part = 'Complete Book'
+                              }
+                              updateRow(row.file_id, patch)
+                            }}
                             className="rounded border border-border bg-card px-2 py-1 text-xs"
                           >
                             {TYPE_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
                           </select>
                         </td>
                         <td className="px-3 py-2.5">
-                          {row.type === 'Manuscript' || row.type === 'Art' ? (
+                          {hasPartNo(row.type) ? (
                             <select
                               disabled={isDone || row.not_needed}
                               value={row.part || 'CH'}
                               onChange={e => updateRow(row.file_id, { part: e.target.value })}
                               className="rounded border border-border bg-card px-2 py-1 text-xs"
                             >
-                              {PART_OPTIONS.map(p => <option key={p} value={p}>{p}</option>)}
+                              {(row.type === 'Sample' ? SAMPLE_PART_OPTIONS : partOptions).map(p => <option key={p} value={p}>{p}</option>)}
                             </select>
                           ) : (
                             <span className="text-muted">—</span>
@@ -697,7 +800,7 @@ export function MaInputsPage() {
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex items-center gap-1.5">
-                            {(row.part === 'CH' || row.part === 'PT' || !row.part) && (row.type === 'Manuscript' || row.type === 'Art') && (
+                            {(row.part === 'CH' || row.part === 'PT' || !row.part) && hasPartNo(row.type) && (
                               <input
                                 type="text"
                                 disabled={isDone || row.not_needed}
@@ -761,13 +864,22 @@ export function MaInputsPage() {
                                 type="text"
                                 disabled={isDone}
                                 value={row.new_name}
-                                onChange={e => updateRow(row.file_id, { new_name: e.target.value })}
+                                onChange={e => updateRow(row.file_id, { new_name: e.target.value, edited: e.target.value.trim() !== '' })}
                                 className={`flex-1 rounded border px-2 py-1 text-xs font-mono ${hasIssue ? 'border-red-400 bg-red-50' : 'border-border bg-card'}`}
                               />
+                              {row.type === 'Sample' && sampleRowLabel(row) && (
+                                <span
+                                  data-testid={`sample-chip-${row.file_id}`}
+                                  title="Sample chapter this file creates"
+                                  className="whitespace-nowrap rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700"
+                                >
+                                  {sampleRowLabel(row)}
+                                </span>
+                              )}
                               {row.suggested && row.new_name !== row.suggested && !isDone && (
                                 <button
                                   type="button"
-                                  onClick={() => updateRow(row.file_id, { new_name: row.suggested })}
+                                  onClick={() => updateRow(row.file_id, { new_name: row.suggested, edited: false })}
                                   title={`Reset to suggested: ${row.suggested}`}
                                   className="p-1 rounded hover:bg-surface text-muted hover:text-primary"
                                 >
@@ -796,6 +908,21 @@ export function MaInputsPage() {
           </table>
         </div>
       </div>
+
+      {/* Art plan for the PM (project-wide): filled into Planning Step A → Art track */}
+      {(step !== 'analysis' || payload.art_plan_mode === 'batch') && (
+        <MaArtPlanCard
+          projectId={id}
+          plan={payload.art_plan}
+          locked={Boolean(payload.art_plan_locked)}
+          onSaved={plan => setPayload(prev => (prev ? { ...prev, art_plan: plan } : prev))}
+          mode={payload.art_plan_mode ?? 'plan'}
+          batch={batch}
+          batchName={batchName}
+          batchChapters={payload.batch_chapters ?? []}
+          existingArt={payload.existing_art_chapters ?? []}
+        />
+      )}
 
       {/* Created Chapters Summary */}
       {createdChapters.length > 0 && (

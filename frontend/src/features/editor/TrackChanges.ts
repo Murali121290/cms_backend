@@ -59,7 +59,9 @@ export const Ins = Mark.create({
     ];
   },
   renderHTML({ HTMLAttributes }) {
-    return ["ins", mergeAttributes(HTMLAttributes, { class: "tc-insert" }), 0];
+    const author = HTMLAttributes["data-author"];
+    const title = author ? `Inserted by ${author}` : undefined;
+    return ["ins", mergeAttributes(HTMLAttributes, { class: "tc-insert", ...(title ? { title } : {}) }), 0];
   },
 });
 
@@ -105,7 +107,9 @@ export const Del = Mark.create({
     ];
   },
   renderHTML({ HTMLAttributes }) {
-    return ["del", mergeAttributes(HTMLAttributes, { class: "tc-delete" }), 0];
+    const author = HTMLAttributes["data-author"];
+    const title = author ? `Deleted by ${author}` : undefined;
+    return ["del", mergeAttributes(HTMLAttributes, { class: "tc-delete", ...(title ? { title } : {}) }), 0];
   },
 });
 

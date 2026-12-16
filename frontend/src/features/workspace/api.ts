@@ -10,6 +10,7 @@ import type {
   MoveNextPreview,
   MoveNextRequest,
   ProjectTasks,
+  ReplanPreview,
   ReviewRequest,
   ScheduleResponse,
   WorkspaceDashboardResponse,
@@ -38,6 +39,13 @@ export const workspaceApi = {
 
   moveNextPreview: (id: number) =>
     api.get<MoveNextPreview>(`${task(id)}/move-next/preview`).then((r) => r.data),
+
+  /** current=true: changing the count of the Corrections stage the chapter is in now. */
+  replanPreview: (id: number, corrections: number, current = false) =>
+    api.get<ReplanPreview>(`${task(id)}/move-next/replan`, { params: { corrections, ...(current ? { current } : {}) } }).then((r) => r.data),
+
+  changeCorrections: (id: number, corrections: number) =>
+    api.post<ReplanPreview>(`${task(id)}/corrections`, { corrections }).then((r) => r.data),
 
   moveNext: (id: number, body: MoveNextRequest) =>
     api.post<WorkspaceItem>(`${task(id)}/move-next`, body).then((r) => r.data),

@@ -159,8 +159,8 @@ BOD_FASTRACK_ROLES: list[str] = ["accessibilityspecialistmanager", "teamleadacce
 BOD_AUTO_QUERY_STAGE = "Job Analysis"
 BOD_AUTO_QUERY_TYPE = "Query"
 BOD_AUTO_QUERIES: list[tuple[str, str]] = [
-    ("Q2", "Check whether the PDF file is corrupted or fails to open."),
-    ("Q7", "Check whether the PDF is a text-based PDF."),
+    ("Q2", "Is the PDF file corrupted or unable to open?"),
+    ("Q7", "Does the PDF contain non-selectable text? (Text or Image PDF)"),
     ("Q8", "Check whether programming code that may require special handling in the EPUB is present. "
            "(Flag the title for special review and record affected pages / examples.)"),
     ("Q9", "Verify whether interactive content is available."),

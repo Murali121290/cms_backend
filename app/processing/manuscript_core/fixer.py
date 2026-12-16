@@ -47,7 +47,7 @@ def _get_para_text(p_element) -> str:
     return "".join(parts)
 
 
-def _fix_paragraph(p_element, fixes, para_mask: list[bool] | None = None):
+def _fix_paragraph(p_element, fixes, para_mask: list[bool] | None = None, author: str = "S4c_TE"):
     """
     Applies a list of dicts: {"pattern": re.Pattern, "replacement": str}
     to the runs in a paragraph using Track Changes.
@@ -140,7 +140,7 @@ def _fix_paragraph(p_element, fixes, para_mask: list[bool] | None = None):
             # 2. Deletion
             del_node = etree.Element(qn('w:del'))
             del_node.set(qn('w:id'), str(_rev_id_counter))
-            del_node.set(qn('w:author'), 'AI Consistency Checker')
+            del_node.set(qn('w:author'), author)
             del_node.set(qn('w:date'), _get_time_str())
             _rev_id_counter += 1
 
@@ -158,7 +158,7 @@ def _fix_paragraph(p_element, fixes, para_mask: list[bool] | None = None):
             # 3. Insertion
             ins_node = etree.Element(qn('w:ins'))
             ins_node.set(qn('w:id'), str(_rev_id_counter))
-            ins_node.set(qn('w:author'), 'AI Consistency Checker')
+            ins_node.set(qn('w:author'), author)
             ins_node.set(qn('w:date'), _get_time_str())
             _rev_id_counter += 1
 
@@ -197,7 +197,7 @@ def make_surface_pattern(surface: str) -> str:
     return prefix + re.escape(surface) + suffix
 
 
-def _fix_paragraph_targeted(p_element, fix: dict, allowed_start: int):
+def _fix_paragraph_targeted(p_element, fix: dict, allowed_start: int, author: str = "S4c_TE"):
     """Apply a single fix only at or near char offset `allowed_start` within the paragraph.
 
     Only operates on w:r elements that are DIRECT children of p_element to avoid
@@ -276,7 +276,7 @@ def _fix_paragraph_targeted(p_element, fix: dict, allowed_start: int):
 
     del_node = etree.Element(qn('w:del'))
     del_node.set(qn('w:id'), str(_rev_id_counter))
-    del_node.set(qn('w:author'), 'AI Consistency Checker')
+    del_node.set(qn('w:author'), author)
     del_node.set(qn('w:date'), _get_time_str())
     _rev_id_counter += 1
     del_r = etree.Element(qn('w:r'))
@@ -291,7 +291,7 @@ def _fix_paragraph_targeted(p_element, fix: dict, allowed_start: int):
 
     ins_node = etree.Element(qn('w:ins'))
     ins_node.set(qn('w:id'), str(_rev_id_counter))
-    ins_node.set(qn('w:author'), 'AI Consistency Checker')
+    ins_node.set(qn('w:author'), author)
     ins_node.set(qn('w:date'), _get_time_str())
     _rev_id_counter += 1
     ins_r = etree.Element(qn('w:r'))
@@ -315,7 +315,7 @@ def _fix_paragraph_targeted(p_element, fix: dict, allowed_start: int):
     return
 
 
-def _apply_targeted_fixes_to_notes(root, part_name: str, targeted_fixes: list[dict]) -> int:
+def _apply_targeted_fixes_to_notes(root, part_name: str, targeted_fixes: list[dict], author: str = "S4c_TE") -> int:
     """Apply per-occurrence fixes inside footnotes.xml / endnotes.xml.
 
     The extractor gives each note one segment: its paragraphs joined by "\\n" and stripped
@@ -354,12 +354,12 @@ def _apply_targeted_fixes_to_notes(root, part_name: str, targeted_fixes: list[di
             if not pat_str or (surface and (not surface[0].isalnum() or not surface[-1].isalnum())):
                 pat_str = make_surface_pattern(surface)
             _fix_paragraph_targeted(paras[idx], {"pattern": re.compile(pat_str), "replacement": tf["replacement"]},
-                                    pos - starts[idx])
+                                    pos - starts[idx], author=author)
             applied += 1
     return applied
 
 
-def apply_fixes_targeted(input_docx: Path, output_docx: Path, targeted_fixes: list[dict]):
+def apply_fixes_targeted(input_docx: Path, output_docx: Path, targeted_fixes: list[dict], author: str = "S4c_TE"):
     """Apply fixes only at specific paragraph + char-offset locations (editor per-occurrence mode).
 
     Each entry in targeted_fixes:
@@ -388,7 +388,7 @@ def apply_fixes_targeted(input_docx: Path, output_docx: Path, targeted_fixes: li
             # note id, source "footnote" / "endnote") with an offset in the note's text;
             # body paragraph indexes never apply here.
             if xml_file.name in ("footnotes.xml", "endnotes.xml"):
-                _apply_targeted_fixes_to_notes(root, xml_file.name, targeted_fixes)
+                _apply_targeted_fixes_to_notes(root, xml_file.name, targeted_fixes, author=author)
                 tree.write(str(xml_file), xml_declaration=True, encoding="UTF-8", standalone="yes")
                 continue
 
@@ -423,7 +423,7 @@ def apply_fixes_targeted(input_docx: Path, output_docx: Path, targeted_fixes: li
                             "pattern": re.compile(pat_str),
                             "replacement": tf["replacement"],
                         }
-                        _fix_paragraph_targeted(p, fix, tf["match_start"])
+                        _fix_paragraph_targeted(p, fix, tf["match_start"], author=author)
 
                 para_counter += 1
 
@@ -478,7 +478,7 @@ def enable_track_revisions(docx_path: Path):
         shutil.rmtree(temp_dir)
 
 
-def apply_fixes_to_docx(input_docx: Path, output_docx: Path, fixes: list[dict], selected_rule_ids: list[str] | None = None):
+def apply_fixes_to_docx(input_docx: Path, output_docx: Path, fixes: list[dict], selected_rule_ids: list[str] | None = None, author: str = "S4c_TE"):
     """
     Unzips the docx, parses document.xml, footnotes.xml, endnotes.xml,
     applies track changes, and rezips it.
@@ -569,7 +569,7 @@ def apply_fixes_to_docx(input_docx: Path, output_docx: Path, fixes: list[dict], 
                     continue
 
                 para_mask = mask_quotes(para_text)
-                _fix_paragraph(p, applicable_fixes, para_mask=para_mask)
+                _fix_paragraph(p, applicable_fixes, para_mask=para_mask, author=author)
 
             tree.write(str(xml_file), xml_declaration=True, encoding="UTF-8", standalone="yes")
 

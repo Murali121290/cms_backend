@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 from fastapi import Depends, HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.domains.auth.models import User
@@ -73,7 +74,8 @@ def is_admin(user: Optional[User]) -> bool:
 
 
 def is_manager_level(user: Optional[User]) -> bool:
-    return bool(user) and get_user_access_level(user) in ("Admin", "Manager")
+    # "Estimation Manager" reads as Manager level but manages no stages.
+    return bool(user) and get_user_access_level(user) in ("Admin", "Manager") and not is_estimation_user(user)
 
 
 @dataclass
@@ -331,6 +333,81 @@ def owned_scope(db: Session, user: User, stages: Optional[list[StageMaster]] = N
     return scope
 
 
+def pm_project_codes(db: Session, user: Optional[User]) -> set[str]:
+    """Projects where the user is the PM or the Hybrid PM."""
+    if not user or not user.username:
+        return set()
+    from app.domains.projects.models import Project
+    rows = db.query(Project.project_code).filter(or_(Project.project_manager == user.username,
+                                                     Project.hybrid_project_manager == user.username)).all()
+    return {code for (code,) in rows if code}
+
+
+def _default_owner_is(stage: StageMaster, user: User) -> bool:
+    """The stage's default owner is this user: the named owner in Stage Management, or (none named) the Stage Master
+    owner role — the same rule the owner_username backfill uses. PM-role stages are per project, not per person."""
+    named = (getattr(stage, "owner_username", None) or "").strip()
+    if named:
+        return named == user.username
+    return stage_owner_matches(stage, user) and not owner_is_project_pm(stage)
+
+
+class WorkspaceVisibility:
+    """What a non-Admin sees in the Workspace: the stages mapped to them (named owner, "Owner by client", or the
+    owner role when no owner is named) for the rows they own, every stage of the projects they are PM / Hybrid PM of,
+    and anything assigned to them (as worker or QA)."""
+
+    def __init__(self, db: Session, user: User, stages: Optional[list[StageMaster]] = None):
+        self.db, self.user = db, user
+        stages = stages if stages is not None else active_stages(db)
+        self.stages = {s.stage_name: s for s in stages}
+        self.pm_projects = pm_project_codes(db, user)
+        self.named: set[str] = set()
+        for st in stages:
+            per_client = stage_client_owners(st)
+            if _default_owner_is(st, user) or user.username in per_client.values():
+                self.named.add(st.stage_name)
+            elif owner_per_project(st) and self.pm_projects:
+                self.named.add(st.stage_name)   # "Project's PM" stage: theirs on their own projects
+        self._cache: dict[tuple, bool] = {}
+
+    @property
+    def has_scope(self) -> bool:
+        return bool(self.named or self.pm_projects)
+
+    def owns_row(self, stage_name: Optional[str], project: Optional[str], client: Optional[str] = None) -> bool:
+        if not stage_name or stage_name not in self.named:
+            return False
+        key = (stage_name, project, client)
+        if key not in self._cache:
+            st = self.stages.get(stage_name) or get_stage(self.db, stage_name)
+            ok = False
+            if st is not None:
+                code = project_client_code(self.db, project, client) if stage_client_owners(st) else None
+                named = stage_owner_username(st, code)
+                if named == PROJECT_PM_OWNER or (not named and owner_is_project_pm(st)):
+                    ok = project in self.pm_projects
+                elif named:
+                    ok = named == self.user.username
+                else:
+                    ok = stage_owner_matches(st, self.user)
+            self._cache[key] = ok
+        return self._cache[key]
+
+    def row_visible(self, sd) -> bool:
+        uname = self.user.username
+        if sd.assignee_name == uname or (getattr(sd, "qa_assignee", None) and sd.qa_assignee == uname):
+            return True
+        if sd.project in self.pm_projects:
+            return True
+        return self.owns_row(sd.stage_name, sd.project, getattr(sd, "client", None))
+
+
+def sees_whole_workspace(user: Optional[User]) -> bool:
+    """Only Admin sees every stage and project in the Workspace."""
+    return bool(user) and _is_admin_role(user)
+
+
 def teamlead_scope(db: Session, user: User, stages: Optional[list[StageMaster]] = None) -> StageScope:
     """Same rules the team-lead dashboard has always used:
     1. stages whose StageMaster.roles list the lead's role (+ stages where they are the owner designation);
@@ -490,6 +567,9 @@ def ensure_can_write_chapter(db: Session, user: Optional[User], chapter) -> None
     if not can_write_chapter(db, user, chapter):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail={"code": "CHAPTER_READ_ONLY", "message": write_denied_message(db, chapter)})
+    # On hold (chapter or whole project): the chapter's files are frozen, except for the project's PM and Admin.
+    from app.services import chapter_hold
+    chapter_hold.ensure_not_frozen(db, chapter, user)
 
 
 def ensure_can_write_file(db: Session, user: Optional[User], file_record) -> None:
@@ -536,3 +616,45 @@ def ensure_can_manage(db: Session, user: User, stage_names: Iterable[str]) -> No
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"You don't manage the stage{'s' if len(denied) > 1 else ''}: {', '.join(denied)}.",
         )
+
+
+# ── Project intake (Estimation Team) ────────────────────────────────────────────────────────────────────────────
+
+def is_estimation_user(user: Optional[User]) -> bool:
+    from app.services import project_intake
+    return project_intake.is_estimation_user(user)
+
+
+def can_edit_estimation_project(user: Optional[User], project) -> bool:
+    """Estimation Manager: any Estimation Team project; Operator: own projects; both only until the PM sends the
+    manuscript to MA. Admins always."""
+    from app.services import project_intake
+    return project_intake.can_edit_estimation_project(user, project)
+
+
+def can_send_inputs(db: Session, user: Optional[User], project) -> bool:
+    """Send the manuscript to MA / plan: the project's PM, an Admin, or a PM-level manager. Never the Estimation Team."""
+    if not user or is_estimation_user(user):
+        return False
+    if is_admin(user) or is_user_project_pm(db, user, project.project_code):
+        return True
+    return primary_role(user) in MANAGER_ROLES
+
+
+def can_edit_project_info(db: Session, user: Optional[User], project) -> bool:
+    """Edit project information (everything except project code and client): the project's PM / Hybrid PM,
+    any Estimation Manager, or an Admin. An Estimation Operator: their own project until hand-off."""
+    from app.services import project_intake
+    if not user:
+        return False
+    if is_admin(user) or project_intake.is_estimation_manager(user):
+        return True
+    if project_intake.is_estimation_user(user):
+        return project_intake.can_edit_estimation_project(user, project)
+    return is_user_project_pm(db, user, project.project_code)
+
+
+def ensure_not_estimation(user: Optional[User], action: str = "do this") -> None:
+    if is_estimation_user(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"The Estimation Team can't {action}; the project's PM does.")

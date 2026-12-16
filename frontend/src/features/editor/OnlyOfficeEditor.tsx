@@ -24,7 +24,7 @@ export const OnlyOfficeEditor = forwardRef<OnlyOfficeEditorHandle, OnlyOfficeEdi
 
     // Surface the live connector to the parent. The connector is created
     // asynchronously (onDocumentReady), so a ref read during render is always
-    // stale â€” this effect pushes it up whenever it changes.
+    // stale — this effect pushes it up whenever it changes.
     useEffect(() => {
       onConnectorReady?.(connector);
     }, [connector, onConnectorReady]);

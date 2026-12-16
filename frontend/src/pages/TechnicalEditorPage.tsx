@@ -30,7 +30,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { useTechnicalReviewQuery } from "@/features/technicalReview/useTechnicalReviewQuery";
-import { WysiwygEditor, useEditorSave, type WysiwygEditorHandle } from "@/features/editor";
+import { WysiwygEditor, useEditorSave, humanAuthor, type WysiwygEditorHandle } from "@/features/editor";
+import { useSessionStore } from "@/stores/sessionStore";
 import { useFileXhtmlQuery } from "@/features/technicalReview/useFileXhtmlQuery";
 import { StylesPanel } from "@/features/structuringReview/components/EditorStylesPanel";
 import { VersionHistoryPanel } from "@/features/structuringReview/components/VersionHistoryPanel";
@@ -64,7 +65,8 @@ export function TechnicalEditorPage() {
 
   const reviewQuery = useTechnicalReviewQuery(normalizedFileId, activeStylesheet?.id);
   const xhtmlQuery = useFileXhtmlQuery(normalizedFileId);
-  const editorSave = useEditorSave(normalizedFileId);
+  const editorSave = useEditorSave(normalizedFileId, "te");
+  const currentUser = humanAuthor(useSessionStore((s) => s.viewer));
   const stylesQuery = useParagraphStyles();
   const [selectedFindingIndex, setSelectedFindingIndex] = useState(-1);
 
@@ -84,8 +86,8 @@ export function TechnicalEditorPage() {
 
   useDocumentTitle(
     normalizedFileId === null
-      ? "Technical Editor â€” S4 Carlisle CMS"
-      : `Technical Editor #${normalizedFileId} â€” S4 Carlisle CMS`,
+      ? "Technical Editor — S4 Carlisle CMS"
+      : `Technical Editor #${normalizedFileId} — S4 Carlisle CMS`,
   );
 
   // Map technical-review findings to Occurrence objects for editor highlighting.
@@ -103,7 +105,7 @@ export function TechnicalEditorPage() {
     [reviewFindings]
   );
 
-  // â”€â”€ Invalid params â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Invalid params ────────────────────────────────────────────────────────
   if (normalizedProjectId === null || normalizedChapterId === null || normalizedFileId === null) {
     return (
       <main className="page-enter min-h-screen bg-background p-6 flex items-center justify-center">
@@ -120,7 +122,7 @@ export function TechnicalEditorPage() {
     );
   }
 
-  // â”€â”€ Loading â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Loading ───────────────────────────────────────────────────────────────
   if (reviewQuery.isPending || stylesheetsQuery.isPending) {
     return (
       <main className="page-enter min-h-screen bg-background p-6">
@@ -277,10 +279,10 @@ export function TechnicalEditorPage() {
 
       {/* Content area */}
       <div className="flex-1 overflow-y-auto bg-background">
-        {/* â”€â”€ TAB 1: OVERVIEW â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── TAB 1: OVERVIEW ──────────────────────────────────────────── */}
         {(activeTab === "overview" || isFullscreen) && !isFullscreen && (
           <div className="page-enter px-6 py-8 max-w-6xl mx-auto space-y-6">
-            {/* â”€â”€ Hero: Document summary â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+            {/* ── Hero: Document summary ──────────────────────────────── */}
             <section className="bg-white rounded-xl shadow-card border border-border overflow-hidden">
               <div className="p-6 flex items-start gap-5">
                 <div className="shrink-0 w-14 h-14 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center">
@@ -343,7 +345,7 @@ export function TechnicalEditorPage() {
               </dl>
             </section>
 
-            {/* â”€â”€ Two-column: Stylesheet + Quick Actions â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+            {/* ── Two-column: Stylesheet + Quick Actions ──────────────────── */}
             <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
               {/* Stylesheet Selection card */}
               <section className="lg:col-span-3 bg-white rounded-xl shadow-card border border-border p-6">
@@ -419,7 +421,7 @@ export function TechnicalEditorPage() {
               </section>
             </div>
 
-            {/* â”€â”€ Info tip â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+            {/* ── Info tip ─────────────────────────────────────────── */}
             <div className="flex items-start gap-3 rounded-xl border border-border bg-white px-5 py-4">
               <Info className="w-4 h-4 text-muted shrink-0 mt-0.5" />
               <p className="text-xs text-muted leading-relaxed">
@@ -430,7 +432,7 @@ export function TechnicalEditorPage() {
           </div>
         )}
 
-        {/* â”€â”€ TAB 2: WYSIWYG EDITOR â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── TAB 2: WYSIWYG EDITOR ─────────────────────────────────────── */}
         {(activeTab === "editor" || isFullscreen) && activeTab !== "collabora" && (
           <div className="flex-1 flex flex-col min-h-0 page-enter bg-white">
             <LockBanner lock={editLock} fileId={normalizedFileId} filename={review.file.filename} />
@@ -452,6 +454,8 @@ export function TechnicalEditorPage() {
               saveLabel="Save & Convert to DOCX"
               hideSaveButton
               documentTitle={review.file.filename}
+              currentUser={currentUser}
+              stage="te"
               height={isFullscreen ? "calc(100vh - 20px)" : "calc(100vh - 260px)"}
               styles={allStyles}
               onAddStyle={handleAddStyle}
@@ -548,7 +552,7 @@ export function TechnicalEditorPage() {
           </div>
         )}
 
-        {/* â”€â”€ TAB 3: COLLABORA EDITOR â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── TAB 3: COLLABORA EDITOR ──────────────────────────────────── */}
         {activeTab === "collabora" && collabora_url && (
           <div className="flex-1 flex flex-col min-h-0 page-enter bg-white">
             {/* Collabora Toolbar */}

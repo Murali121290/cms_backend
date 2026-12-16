@@ -1055,6 +1055,7 @@ def save_xhtml_and_convert(
     file_id: int,
     html_content: str,
     username: str = "WYSIWYG Editor",
+    uploaded_by_id: Optional[int] = None,
     logger,
 ) -> Dict[str, Any]:
     """
@@ -1084,8 +1085,10 @@ def save_xhtml_and_convert(
 
     # Get user id for archiving
     from app.domains.auth.models import User
-    user_record = db.query(User).filter(User.username == username).first()
-    user_id = user_record.id if user_record else None
+    user_id = uploaded_by_id
+    if user_id is None:
+        user_record = db.query(User).filter(User.username == username).first()
+        user_id = user_record.id if user_record else None
 
     # 1. Archive the existing/old file before modifying it on disk
     from app.domains.files import version_service
@@ -1353,6 +1356,7 @@ def save_xhtml_delta_and_convert(
     file_id: int,
     html_content: str,
     username: str = "WYSIWYG Editor",
+    uploaded_by_id: Optional[int] = None,
     logger,
 ) -> Dict[str, Any]:
     """
@@ -1398,8 +1402,10 @@ def save_xhtml_delta_and_convert(
     # Get user id for archiving
     _t = _time.perf_counter()
     from app.domains.auth.models import User
-    user_record = db.query(User).filter(User.username == username).first()
-    user_id = user_record.id if user_record else None
+    user_id = uploaded_by_id
+    if user_id is None:
+        user_record = db.query(User).filter(User.username == username).first()
+        user_id = user_record.id if user_record else None
     _phase("lookup_user", _t)
 
     # 1. Archive the existing/old file before modifying it on disk

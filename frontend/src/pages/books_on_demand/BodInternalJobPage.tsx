@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, Download, Upload, ArrowRight, User, CheckCircle2, Clock, Layers, Calendar, XCircle, CheckCircle, Loader2, FileText, Edit3, Check, Send, ExternalLink, Zap, Eye, FileSpreadsheet, X, Image as ImageIcon, PauseCircle, HelpCircle, AlertTriangle, RotateCcw, Paperclip, File } from 'lucide-react'
+import { ArrowLeft, Download, Upload, ArrowRight, User, CheckCircle2, Clock, Layers, Calendar, XCircle, CheckCircle, Loader2, FileText, Edit3, Check, Send, ExternalLink, Zap, Eye, FileSpreadsheet, X, Image as ImageIcon, PauseCircle, HelpCircle, AlertTriangle, RotateCcw, Paperclip, File, Info } from 'lucide-react'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useRBAC } from '@/hooks/useRBAC'
 import { usersApi } from '@/api/users'
@@ -99,6 +99,44 @@ export function BodInternalJobPage() {
   const [reopenFiles, setReopenFiles] = useState<File[]>([])
   const [isSubmittingReopen, setIsSubmittingReopen] = useState(false)
 
+  // Suspend Modal State
+  const [showSuspendModal, setShowSuspendModal] = useState(false)
+  const [suspendReason, setSuspendReason] = useState('')
+  const [isSuspending, setIsSuspending] = useState(false)
+
+  const handleRevokeSuspend = async () => {
+    setIsSuspending(true)
+    try {
+      await api.post(`/bod/jobs/${job.id}/revoke-suspend`)
+      toast.success('Suspension revoked — job is back to Job Analysis')
+      navigate('/bod/internal')
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to revoke suspension'))
+    } finally {
+      setIsSuspending(false)
+    }
+  }
+
+  const handleConfirmSuspend = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!suspendReason.trim()) {
+      toast.error('Please enter a reason for suspending this job')
+      return
+    }
+    setIsSuspending(true)
+    try {
+      await api.post(`/bod/jobs/${job.id}/suspend`, { reason: suspendReason.trim() })
+      toast.success('Job marked as Suspended')
+      setShowSuspendModal(false)
+      setSuspendReason('')
+      navigate('/bod/internal')
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to suspend job'))
+    } finally {
+      setIsSuspending(false)
+    }
+  }
+
   // Hold / Support Modal State
   const [showHoldSupportModal, setShowHoldSupportModal] = useState(false)
   const [holdSupportType, setHoldSupportType] = useState<'Hold' | 'Support' | 'Active'>('Hold')
@@ -193,6 +231,44 @@ export function BodInternalJobPage() {
   }
 
   const [isDispatching, setIsDispatching] = useState(false)
+  const [isManualDispatching, setIsManualDispatching] = useState(false)
+  const [showCsvInfoModal, setShowCsvInfoModal] = useState(false)
+  const [showIgnoredErrorsModal, setShowIgnoredErrorsModal] = useState(false)
+  const [ignoredErrorsItems, setIgnoredErrorsItems] = useState<any[]>([])
+  const [loadingIgnoredErrors, setLoadingIgnoredErrors] = useState(false)
+
+  const openIgnoredErrorsModal = async () => {
+    setShowIgnoredErrorsModal(true)
+    setLoadingIgnoredErrors(true)
+    try {
+      const { data } = await api.get(`/bod/jobs/${jobId}/ignored-issues`)
+      setIgnoredErrorsItems(data?.items || [])
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, "Failed to load ignored errors"))
+    } finally {
+      setLoadingIgnoredErrors(false)
+    }
+  }
+
+  const downloadSourceCsv = async () => {
+    if (!job) return
+    try {
+      const response = await api.get(`/bod/jobs/${jobId}/download-source-csv`, { responseType: 'blob' })
+      const disposition = response.headers?.['content-disposition'] as string | undefined
+      const match = disposition?.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/)
+      const filename = match?.[1]?.replace(/['"]/g, '') || job.source_csv_filename || `${job.isbn || job.project_name || `job_${jobId}`}.csv`
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', filename)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, "Failed to download source CSV"))
+    }
+  }
 
   const dispatchJob = async () => {
     if (!job) return
@@ -207,6 +283,37 @@ export function BodInternalJobPage() {
       toast.error(getApiErrorMessage(err, "Failed to dispatch job to FTP"))
     } finally {
       setIsDispatching(false)
+    }
+  }
+
+  const manualDispatchJob = async () => {
+    if (!job) return
+    setIsManualDispatching(true)
+    try {
+      const response = await api.post(
+        `/bod/jobs/${jobId}/manual-dispatch`,
+        { dispatched_by: viewer?.username || undefined },
+        { responseType: 'blob' }
+      )
+      const disposition = response.headers?.['content-disposition'] as string | undefined
+      const match = disposition?.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/)
+      const filename = match?.[1]?.replace(/['"]/g, '') || `${job.isbn || job.project_name || `job_${jobId}`}_dispatch.zip`
+
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', filename)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+
+      toast.success("Manual dispatch completed! Dispatch package downloaded.")
+      fetchJob()
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, "Failed to complete manual dispatch"))
+    } finally {
+      setIsManualDispatching(false)
     }
   }
 
@@ -277,6 +384,7 @@ export function BodInternalJobPage() {
   const [analysisTitle, setAnalysisTitle] = useState<string>('')
   const [analysisType, setAnalysisType] = useState<string>('Text PDF')
   const [analysisLanguage, setAnalysisLanguage] = useState<string>('English')
+  const [analysisComplexity, setAnalysisComplexity] = useState<string>('')
   const [analysisDueDate, setAnalysisDueDate] = useState<string>('')
   const [analysisReason, setAnalysisReason] = useState<string>('')
 
@@ -291,6 +399,7 @@ export function BodInternalJobPage() {
     setAnalysisTitle(job.title || '')
     setAnalysisType(job.pdf_type || 'Text PDF')
     setAnalysisLanguage(job.pdf_language || 'English')
+    setAnalysisComplexity(job.complexity || '')
     const dStr = job.due_date ? formatLocalYmd(job.due_date) : ''
     setAnalysisDueDate(dStr)
     setAnalysisReason('')
@@ -310,6 +419,7 @@ export function BodInternalJobPage() {
 
       await api.put(`/bod/jobs/${job.id}/analysis`, {
         pdf_page_count: isNaN(pageCountNum as any) ? null : pageCountNum,
+        complexity: analysisComplexity || null,
         eisbn: analysisEisbn.trim() || null,
         title: analysisTitle.trim() || null,
         pdf_type: analysisType,
@@ -634,7 +744,7 @@ export function BodInternalJobPage() {
     try {
       setIsResolvingQuery(true)
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/ask-customer`)
-      toast.success('Query sent to customer. Job is on Hold.')
+      // toast.success('Query sent to customer. Job is on Hold.')
       await fetchJob()
     } catch (err: any) {
       console.error('Failed to send query to customer:', err)
@@ -649,7 +759,7 @@ export function BodInternalJobPage() {
     try {
       setIsResolvingQuery(true)
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/resolve`, new FormData())
-      toast.success(`${record.query_key} closed`)
+      // toast.success(`${record.query_key} closed`)
       await fetchJob()
     } catch (err: any) {
       console.error('Failed to resolve query:', err)
@@ -700,7 +810,7 @@ export function BodInternalJobPage() {
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/resolve`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
-      toast.success(`${record.query_key} closed`)
+      // toast.success(`${record.query_key} closed`)
       setResolveReplyQueryId(null)
       setResolveReplyText('')
       await fetchJob()
@@ -717,7 +827,7 @@ export function BodInternalJobPage() {
     try {
       setIsResolvingQuery(true)
       await api.put(`/bod/jobs/${job.id}/queries/${record.id}/unresolve`, new FormData())
-      toast.success(`${record.query_key} reopened`)
+      // toast.success(`${record.query_key} reopened`)
       await fetchJob()
     } catch (err: any) {
       console.error('Failed to unresolve query:', err)
@@ -819,10 +929,20 @@ export function BodInternalJobPage() {
       {/* Header / Breadcrumb */}
       <div className="flex items-center gap-3 text-muted">
         <button
-          onClick={() => navigate('/bod/internal')}
+          onClick={() => {
+            const from = new URLSearchParams(window.location.search).get('from')
+            if (from === 'suspended') navigate('/bod/suspended')
+            else if (from === 'dispatched') navigate('/bod/dispatched')
+            else navigate('/bod/internal')
+          }}
           className="hover:text-primary transition-colors flex items-center gap-1 text-sm font-semibold"
         >
-          <ArrowLeft size={16} /> Back to Jobs
+          <ArrowLeft size={16} />{' '}
+          {new URLSearchParams(window.location.search).get('from') === 'suspended'
+            ? 'Back to Suspended'
+            : new URLSearchParams(window.location.search).get('from') === 'dispatched'
+            ? 'Back to Dispatched'
+            : 'Back to Jobs'}
         </button>
       </div>
 
@@ -887,11 +1007,38 @@ export function BodInternalJobPage() {
             </Button>
           )}
 
+          {(job.csv_extra_data || job.source_csv_filename) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowCsvInfoModal(true)}
+              title="View CSV Metadata & Download Source CSV"
+              className="border-border text-text hover:bg-accent h-9 px-3"
+              leftIcon={<Info size={14} />}
+            >
+              Metadata
+            </Button>
+          )}
+
+          {(['Production', 'QC', 'Ready to Dispatch', 'Archive'].includes(job.current_stage_name) || isCompleted) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={openIgnoredErrorsModal}
+              title="View Ignored Errors"
+              className="border-border text-text hover:bg-accent h-9 px-3"
+              leftIcon={<Eye size={14} />}
+            >
+              Ignored Errors
+            </Button>
+          )}
+
           {!isCompleted && (
             <Button
               variant="outline"
               size="sm"
               onClick={openHoldSupportModal}
+              disabled={job.status === 'Suspended'}
               className={`h-9 px-3.5 font-semibold ${job.status === 'Hold' || job.status === 'Support'
                 ? "border-emerald-500/50 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
                 : "border-border text-text hover:bg-accent"
@@ -923,25 +1070,75 @@ export function BodInternalJobPage() {
             <button
               type="button"
               onClick={() => setShowQueriesModal(true)}
-              title="View and resolve the auto queries"
-              className="h-9 px-3.5 text-xs font-semibold rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap"
+              disabled={job.status === 'Suspended'}
+              title={job.status === 'Suspended' ? 'Revoke suspension first' : 'View and resolve the auto queries'}
+              className="h-9 px-3.5 text-xs font-semibold rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Preflight · {summaryCounts.hold} on Hold
             </button>
           )}
 
-          {!isCompleted && job.current_stage_name === 'Job Analysis' && (
+          {!isCompleted && job.status === 'Suspended' && (
             <Button
-              variant="primary"
+              variant="outline"
               size="sm"
-              onClick={proceedToProduction}
-              disabled={isAdvancing || openAutoQueryCount > 0}
-              title={openAutoQueryCount > 0 ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first` : undefined}
-              className="h-9 px-3.5 font-semibold"
-              rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
+              onClick={handleRevokeSuspend}
+              disabled={isSuspending}
+              className="h-9 px-3.5 font-semibold border-emerald-500/50 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
             >
-              {isAdvancing ? 'Proceeding...' : 'Proceed to Production'}
+              <RotateCcw size={14} className="mr-1.5" />
+              {isSuspending ? 'Revoking...' : 'Revoke Suspension'}
             </Button>
+          )}
+
+          {!isCompleted && job.current_stage_name === 'Job Analysis' && (
+            <>
+              {job.status !== 'Suspended' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSuspendReason('')
+                    setShowSuspendModal(true)
+                  }}
+                  className="h-9 px-3.5 font-semibold border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                >
+                  <XCircle size={14} className="mr-1.5" />
+                  Suspended
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={proceedToProduction}
+                disabled={
+                  isAdvancing ||
+                  openAutoQueryCount > 0 ||
+                  job.status === 'Suspended' ||
+                  !job.eisbn?.trim() ||
+                  !job.title?.trim() ||
+                  !job.pdf_page_count ||
+                  !job.pdf_type?.trim() ||
+                  !job.pdf_language?.trim() ||
+                  job.pdf_language === 'None' ||
+                  !job.complexity?.trim() ||
+                  !job.due_date
+                }
+                title={
+                  job.status === 'Suspended'
+                    ? 'Job is Suspended and cannot proceed further'
+                    : (!job.eisbn?.trim() || !job.title?.trim() || !job.pdf_page_count || !job.pdf_type?.trim() || !job.pdf_language?.trim() || job.pdf_language === 'None' || !job.complexity?.trim() || !job.due_date)
+                      ? 'All Job Analysis fields (eISBN, Title, Pages, PDF Type, Language, Complexity, Due Date) are mandatory before proceeding'
+                      : openAutoQueryCount > 0
+                        ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first`
+                        : undefined
+                }
+                className="h-9 px-3.5 font-semibold"
+                rightIcon={!isAdvancing ? <ArrowRight size={14} /> : undefined}
+              >
+                {isAdvancing ? 'Proceeding...' : 'Proceed to Production'}
+              </Button>
+            </>
           )}
 
 
@@ -971,16 +1168,28 @@ export function BodInternalJobPage() {
           )}
 
           {!isCompleted && job.current_stage_name === 'Ready to Dispatch' && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={dispatchJob}
-              disabled={isDispatching}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold h-9 px-3.5"
-              leftIcon={isDispatching ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-            >
-              {isDispatching ? 'Dispatching to FTP...' : 'Dispatch'}
-            </Button>
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={dispatchJob}
+                disabled={isDispatching || isManualDispatching}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold h-9 px-3.5"
+                leftIcon={isDispatching ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+              >
+                {isDispatching ? 'Dispatching to FTP...' : 'Dispatch to FTP'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={manualDispatchJob}
+                disabled={isDispatching || isManualDispatching}
+                className="font-semibold h-9 px-3.5"
+                leftIcon={isManualDispatching ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              >
+                {isManualDispatching ? 'Downloading Package...' : 'Dispatch'}
+              </Button>
+            </>
           )}
 
           {canUploadEpub && (
@@ -1177,14 +1386,14 @@ export function BodInternalJobPage() {
                   </span>
                 </div>
                 <p className="text-xs text-muted m-0 mt-0.5">
-                  Review and update document specifications (eISBN, Title, Pages, Type, Language, Due Date). Due date is computed from the date moved to Job Analysis.
+                  Review and update document specifications (eISBN, Title, Pages, Type, Language, Complexity, Due Date). Due date is computed from the date moved to Job Analysis{job.stage_history?.['Job Analysis']?.start_time ? ` (${formatDate(job.stage_history['Job Analysis'].start_time)})` : ''}, excluding weekends.
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
               {!isEditingAnalysis ? (
-                <Button size="sm" variant="outline" onClick={startEditingAnalysis} leftIcon={<Edit3 size={13} />}>
+                <Button size="sm" variant="outline" onClick={startEditingAnalysis} disabled={job.status === 'Suspended'} leftIcon={<Edit3 size={13} />}>
                   Edit Analysis
                 </Button>
               ) : (
@@ -1201,65 +1410,94 @@ export function BodInternalJobPage() {
           </div>
 
           {!isEditingAnalysis ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 pt-4">
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</span>
-                <p className="text-base font-bold text-text mt-1 m-0 truncate" title={job.eisbn || ''}>
-                  {job.eisbn || <span className="text-muted font-normal italic">Not set</span>}
-                </p>
-              </div>
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 pt-4">
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</span>
+                  <p className="text-base font-bold text-text mt-1 m-0 truncate" title={job.eisbn || ''}>
+                    {job.eisbn || <span className="text-muted font-normal italic">Not set</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3 col-span-2 sm:col-span-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Title</span>
-                <p className="text-base font-bold text-text mt-1 m-0 line-clamp-2" title={job.title || ''}>
-                  {job.title || <span className="text-muted font-normal italic">Not set</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3 col-span-2 sm:col-span-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Title</span>
+                  <p className="text-base font-bold text-text mt-1 m-0 line-clamp-2" title={job.title || ''}>
+                    {job.title || <span className="text-muted font-normal italic">Not set</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Pages</span>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.pdf_page_count ? `${job.pdf_page_count} pages` : <span className="text-muted font-normal italic">Not analyzed</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Pages</span>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.pdf_page_count ? `${job.pdf_page_count} pages` : <span className="text-muted font-normal italic">Not analyzed</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">PDF Type</span>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.pdf_type || <span className="text-muted font-normal italic">Not analyzed</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">PDF Type</span>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.pdf_type || <span className="text-muted font-normal italic">Not analyzed</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Language</span>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.pdf_language || <span className="text-muted font-normal italic">Not analyzed</span>}
-                </p>
-              </div>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Language</span>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.pdf_language || <span className="text-muted font-normal italic">Not analyzed</span>}
+                  </p>
+                </div>
 
-              <div className="bg-background/70 border border-border/60 rounded-lg p-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Due Date</span>
-                  {job.is_fastrack && (
-                    <span className="text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.2 rounded flex items-center gap-0.5">
-                      <Zap size={9} className="fill-amber-500" />
-                      Fastrack
-                    </span>
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Complexity</span>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.complexity || <span className="text-muted font-normal italic">Not set</span>}
+                  </p>
+                </div>
+
+                <div className="bg-background/70 border border-border/60 rounded-lg p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Due Date</span>
+                    {job.is_fastrack && (
+                      <span className="text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.2 rounded flex items-center gap-0.5">
+                        <Zap size={9} className="fill-amber-500" />
+                        Fastrack
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-base font-bold text-text mt-1 m-0">
+                    {job.due_date ? formatDate(job.due_date) : <span className="text-muted font-normal italic">No date set</span>}
+                  </p>
+                  {job.is_fastrack && job.fastrack_requested_date && (
+                    <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1 m-0 flex items-center gap-1">
+                      <Clock size={11} className="shrink-0" />
+                      Target: {formatDate(job.fastrack_requested_date)}
+                    </p>
                   )}
                 </div>
-                <p className="text-base font-bold text-text mt-1 m-0">
-                  {job.due_date ? formatDate(job.due_date) : <span className="text-muted font-normal italic">No date set</span>}
-                </p>
-                {job.is_fastrack && job.fastrack_requested_date && (
-                  <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1 m-0 flex items-center gap-1">
-                    <Clock size={11} className="shrink-0" />
-                    Target: {formatDate(job.fastrack_requested_date)}
-                  </p>
-                )}
               </div>
-            </div>
+              {(() => {
+                const missing: string[] = []
+                if (!job.eisbn?.trim()) missing.push('eISBN')
+                if (!job.title?.trim()) missing.push('Title')
+                if (!job.pdf_page_count) missing.push('Pages')
+                if (!job.pdf_type?.trim()) missing.push('PDF Type')
+                if (!job.pdf_language?.trim() || job.pdf_language === 'None') missing.push('Language')
+                if (!job.complexity?.trim()) missing.push('Complexity')
+                if (!job.due_date) missing.push('Due Date')
+                if (missing.length === 0) return null
+                return (
+                  <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                    <AlertTriangle size={14} className="shrink-0" />
+                    <span>
+                      Complete required field{missing.length > 1 ? 's' : ''} via <strong>Edit Analysis</strong> before proceeding to Production:{' '}
+                      <strong>{missing.join(', ')}</strong>
+                    </span>
+                  </div>
+                )
+              })()}
+            </>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 pt-4">
               <div className="space-y-1">
                 <label className="text-[10px] font-bold uppercase tracking-wider text-muted">eISBN</label>
                 <input
@@ -1331,6 +1569,23 @@ export function BodInternalJobPage() {
               </div>
 
               <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-muted">Complexity</label>
+                <Dropdown
+                  options={[
+                    { value: '', label: 'Select...' },
+                    { value: 'Simple', label: 'Simple' },
+                    { value: 'Medium', label: 'Medium' },
+                    { value: 'Complex', label: 'Complex' },
+                    { value: 'Very Complex', label: 'Very Complex' },
+                  ]}
+                  value={analysisComplexity}
+                  onChange={(val) => setAnalysisComplexity(val)}
+                  className="w-full h-[34px] px-3 py-1.5 text-xs bg-background border border-border rounded-lg shadow-none"
+                  dropdownClassName="text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <label className="text-[10px] font-bold uppercase tracking-wider text-muted">Due Date</label>
                   <button
@@ -1379,7 +1634,7 @@ export function BodInternalJobPage() {
               size="sm"
               variant="outline"
               onClick={handleDownloadSourceZip}
-              disabled={isDownloadingSourceZip}
+              disabled={isDownloadingSourceZip || job.status === 'Suspended'}
               leftIcon={isDownloadingSourceZip ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
               title={`Download PDF & Cover as ${resolveBodJobEisbn(job) || `job_${job.id}`}.zip`}
             >
@@ -1674,6 +1929,28 @@ export function BodInternalJobPage() {
                               <CheckCircle2 size={12} /> Completed: {formatDateTime(event.endTime)}
                             </div>
                           )}
+
+                          {Array.isArray(job.stage_history?.[event.stageName]?.suspensions) &&
+                            job.stage_history[event.stageName].suspensions.map((s: any, sIdx: number) => (
+                              <div
+                                key={sIdx}
+                                className="mt-1.5 rounded border border-rose-500/30 bg-rose-500/5 px-2.5 py-1.5 text-[11px] space-y-0.5"
+                              >
+                                <div className="font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                                  <XCircle size={11} />
+                                  Suspended: {s.reason}
+                                </div>
+                                <div className="text-[10px] text-muted">
+                                  Suspended by <strong className="text-text/90">{s.suspended_by || 'Unknown'}</strong>
+                                  {s.suspended_at ? ` • ${formatDateTime(s.suspended_at)}` : ''}
+                                </div>
+                                {s.revoked_at && (
+                                  <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                                    Revoked by <strong>{s.revoked_by || 'Unknown'}</strong> • {formatDateTime(s.revoked_at)}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
                         </div>
                       </div>
                     </div>
@@ -1841,7 +2118,7 @@ export function BodInternalJobPage() {
                           </p>
                         )}
                         <p className="text-[10px] text-muted m-0 mt-1">
-                          Stage: <span className="font-semibold text-text/90">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text/90">{fItem.user || 'Unknown'}</span>
+                          Stage: <span className="font-semibold text-text/90">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text/90">{fItem.user ? useUsersStore.getState().firstNameOf(fItem.user) : 'Unknown'}</span>
                         </p>
                       </div>
                     </div>
@@ -1947,8 +2224,8 @@ export function BodInternalJobPage() {
                               ? isQuery
                                 ? 'border-amber-400 ring-1 ring-amber-300/40'
                                 : isHold
-                                ? 'border-sky-400 ring-1 ring-sky-300/40'
-                                : 'border-blue-400 ring-1 ring-blue-300/40'
+                                  ? 'border-sky-400 ring-1 ring-sky-300/40'
+                                  : 'border-blue-400 ring-1 ring-blue-300/40'
                               : 'border-border'
                               }`}
                           >
@@ -1958,10 +2235,10 @@ export function BodInternalJobPage() {
                                 <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isQuery
                                   ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-200'
                                   : isHold
-                                  ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
-                                  : isSupport
-                                    ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
-                                    : 'bg-accent border-border text-text'
+                                    ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
+                                    : isSupport
+                                      ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
+                                      : 'bg-accent border-border text-text'
                                   }`}>
                                   {record.type}
                                 </span>
@@ -1983,11 +2260,33 @@ export function BodInternalJobPage() {
                               <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
                                 {record.query_reason}
                               </p>
-                              {record.customer_question && (
+                              {Array.isArray(record.conversation) && record.conversation.length > 0 ? (
+                                <div className="space-y-1.5">
+                                  {record.conversation.map((entry: any, cIdx: number) => (
+                                    <div
+                                      key={cIdx}
+                                      className={`text-xs text-text leading-relaxed p-2.5 rounded border m-0 break-words font-sans ${entry.role === 'customer'
+                                        ? 'bg-emerald-500/10 border-emerald-400/40'
+                                        : 'bg-sky-500/10 border-sky-400/40'
+                                        }`}
+                                    >
+                                      <div>
+                                        <strong className={entry.role === 'customer' ? 'text-emerald-700 dark:text-emerald-300' : 'text-sky-800 dark:text-sky-300'}>
+                                          {entry.role === 'customer' ? 'Customer Reply:' : 'Query:'}
+                                        </strong>{' '}
+                                        {entry.message}
+                                      </div>
+                                      <div className="text-[10px] text-muted mt-1">
+                                        {entry.by || 'Unknown'}{entry.at ? ` • ${formatDateTime(entry.at)}` : ''}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : record.customer_question ? (
                                 <p className="text-xs text-text leading-relaxed bg-sky-500/10 p-2.5 rounded border border-sky-400/40 m-0 break-words font-sans">
                                   <strong className="text-sky-800 dark:text-sky-300">Query:</strong> {record.customer_question}
                                 </p>
-                              )}
+                              ) : null}
                               <p className="text-[10px] text-muted m-0 pt-0.5">
                                 Reported by <strong className="text-text/90">{record.created_by || 'Unknown'}</strong> at stage "{record.stage_at_hold || job.current_stage_name}" • {formatDateTime(record.created_at)}
                               </p>
@@ -2129,9 +2428,22 @@ export function BodInternalJobPage() {
                             {/* Resolution Details */}
                             {record.status === 'Resolved' && (
                               <div className="space-y-1 bg-emerald-500/5 p-2.5 rounded border border-emerald-500/20">
-                                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
-                                  <CheckCircle size={12} /> Resolution Notes
-                                </p>
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
+                                    <CheckCircle size={12} /> Resolution Notes
+                                  </p>
+                                  {record.query_key && (
+                                    <button
+                                      type="button"
+                                      onClick={() => unresolveQuery(record)}
+                                      disabled={isResolvingQuery}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-50"
+                                      title="Reopen this query"
+                                    >
+                                      <RotateCcw size={10} /> Reopen
+                                    </button>
+                                  )}
+                                </div>
                                 <p className="text-xs text-text leading-relaxed m-0 break-words font-sans">
                                   {record.resolution_notes || <span className="text-muted italic">No resolution notes recorded</span>}
                                 </p>
@@ -2756,7 +3068,7 @@ export function BodInternalJobPage() {
           { key: 'all', label: 'All queries', hint: 'Everything on this job', count: queryRows.length, idle: 'bg-background border-border text-text hover:bg-accent', active: 'bg-slate-700 text-white border-slate-700' },
           { key: 'notSent', label: 'Open', hint: 'Open, not yet sent to the customer', count: popupCounts.notSent, idle: 'bg-background border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40', active: 'bg-amber-600 text-white border-amber-600' },
           { key: 'waiting', label: 'Waiting on customer', hint: 'Sent and still open. Blocks the job', count: popupCounts.waiting, idle: 'bg-background border-sky-400 text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-950/40', active: 'bg-sky-600 text-white border-sky-600' },
-          { key: 'resolved', label: 'Closed', hint: 'Closed, with notes', count: popupCounts.resolved, idle: 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40', active: 'bg-emerald-600 text-white border-emerald-600' },
+          { key: 'resolved', label: 'Not Present', hint: 'Closed, with notes', count: popupCounts.resolved, idle: 'bg-background border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40', active: 'bg-emerald-600 text-white border-emerald-600' },
         ]
         const busy = isResolvingQuery || isSubmittingAskCustomer
         // Titles and default customer messages come from the backend query catalog (config.BOD_QUERY_CATALOG)
@@ -2864,7 +3176,7 @@ export function BodInternalJobPage() {
                                     title={hasResolutionNotes(record) ? 'Show the resolution notes' : 'No resolution notes'}
                                     className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 inline-flex items-center gap-1"
                                   >
-                                    ✓ Closed {expandedResolvedQueryId === record.id ? '▴' : '▾'}
+                                    ✓ Not Present {expandedResolvedQueryId === record.id ? '▴' : '▾'}
                                   </button>
                                   <div>
                                     <button
@@ -2914,7 +3226,7 @@ export function BodInternalJobPage() {
                                     onClick={() => quickResolveQuery(record)}
                                     className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 disabled:opacity-50"
                                   >
-                                    <CheckCircle size={13} /> Close
+                                    <CheckCircle size={13} /> Not Present
                                   </button>
                                 </div>
                               )}
@@ -3207,6 +3519,162 @@ export function BodInternalJobPage() {
               >
                 {isDownloadingSourceZip ? 'Downloading...' : 'Download Anyway'}
               </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showSuspendModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => !isSuspending && setShowSuspendModal(false)} />
+          <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-md border border-border overflow-hidden">
+            <div className="px-5 py-4 border-b border-border flex justify-between items-center">
+              <h3 className="text-base font-bold text-rose-600 dark:text-rose-400 flex items-center gap-2 m-0">
+                <XCircle size={18} />
+                Suspend Job
+              </h3>
+              <button
+                type="button"
+                onClick={() => !isSuspending && setShowSuspendModal(false)}
+                className="text-muted hover:text-text p-1 rounded-md"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmSuspend} className="p-5 space-y-4">
+              <p className="text-xs text-muted m-0">
+                Suspending this job will stop it from proceeding further. Please provide a reason:
+              </p>
+              <textarea
+                value={suspendReason}
+                onChange={(e) => setSuspendReason(e.target.value)}
+                rows={3}
+                required
+                placeholder="Enter reason for suspending..."
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-text placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-rose-500 focus:border-rose-500"
+              />
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowSuspendModal(false)}
+                  disabled={isSuspending}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={isSuspending || !suspendReason.trim()}
+                  className="bg-rose-600 hover:bg-rose-700 text-white"
+                >
+                  {isSuspending ? 'Suspending...' : 'Confirm Suspend'}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {showIgnoredErrorsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-text m-0">Ignored Errors</h3>
+                <p className="text-xs text-muted m-0 mt-0.5">{job?.title || job?.project_name || job?.isbn}</p>
+              </div>
+              <button
+                onClick={() => setShowIgnoredErrorsModal(false)}
+                className="text-muted hover:text-text p-1 rounded"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-4 overflow-auto">
+              {loadingIgnoredErrors ? (
+                <div className="text-xs text-muted py-8 text-center">Loading ignored errors...</div>
+              ) : ignoredErrorsItems.length === 0 ? (
+                <div className="text-xs text-muted py-8 text-center">No ignored errors recorded for this job.</div>
+              ) : (
+                <table className="w-full text-xs border-collapse border border-border">
+                  <thead>
+                    <tr className="bg-muted/30">
+                      <th className="px-2.5 py-2 text-left border border-border">Stage</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Rule ID</th>
+                      <th className="px-2.5 py-2 text-left border border-border">File</th>
+                      <th className="px-2.5 py-2 text-center border border-border">Line</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Snippet</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ignoredErrorsItems.map((item, idx) => (
+                      <tr key={idx} className="border-b border-border/60">
+                        <td className="px-2.5 py-1.5 border border-border whitespace-nowrap">{item.stage || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border font-mono whitespace-nowrap">{item.rule_id || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[180px] truncate" title={item.file_name || ''}>{item.file_name || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border text-center">{item.line_number ?? '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[180px] truncate font-mono" title={item.snippet || ''}>{item.snippet || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border">{item.reason || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCsvInfoModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-text m-0">CSV Metadata</h3>
+                {job?.source_csv_filename && (
+                  <p className="text-xs text-muted m-0 mt-0.5">Source: {job.source_csv_filename}</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={downloadSourceCsv}
+                  leftIcon={<Download size={13} />}
+                >
+                  Download CSV
+                </Button>
+                <button
+                  onClick={() => setShowCsvInfoModal(false)}
+                  className="text-muted hover:text-text p-1 rounded"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 overflow-y-auto">
+              {job?.csv_extra_data && Object.keys(job.csv_extra_data).length > 0 ? (
+                <table className="w-full text-xs border-collapse border border-border">
+                  <thead>
+                    <tr className="bg-muted/30">
+                      <th className="px-3 py-2 text-left border border-border font-semibold text-text">Field</th>
+                      <th className="px-3 py-2 text-left border border-border font-semibold text-text">Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(job.csv_extra_data).map(([k, v]) => (
+                      <tr key={k} className="border-b border-border/60">
+                        <td className="px-3 py-1.5 border border-border font-medium text-muted">{k}</td>
+                        <td className="px-3 py-1.5 border border-border text-text break-all">{v !== null && v !== undefined && String(v) !== '' ? String(v) : '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p className="text-xs text-muted m-0">No extra CSV metadata recorded.</p>
+              )}
             </div>
           </div>
         </div>

@@ -59,6 +59,40 @@ function EditorialRedirect({ tab }: { tab: string }) {
   const { projectId } = useParams()
   return <Navigate to={`/projects/${projectId}/editorial?tab=${tab}`} replace />
 }
+import { ImageReviewPage } from '@/features/imageReview/ImageReviewPage'
+import { ActiveLocksPage } from '@/features/fileLocks/ActiveLocksPage'
+import { ReportsPage } from '@/pages/ReportsPage'
+import ScheduleReport from '@/Reports/ScheduleReport'
+import TodaySchedule from '@/Reports/TodaySchedule'
+import ProjectSchedule from '@/Reports/ProjectSchedule'
+import MyWorkReport from '@/Reports/MyWorkReport'
+import { PostProduction } from '@/pages/PostProduction'
+import { PostProdWordConversion } from '@/pages/PostProdWordConversion'
+import { PostProdChaptersPage } from '@/pages/PostProdChaptersPage'
+import { PostProdCssMatcher } from '@/pages/PostProdCssMatcher'
+import { PostProdEocValidator } from '@/pages/PostProdEocValidator'
+import { PostProdEocBuilder } from '@/pages/PostProdEocBuilder'
+import { PostProdEpubValidator } from '@/pages/PostProdEpubValidator'
+import { PostProdEpubValidatorFiles } from '@/pages/PostProdEpubValidatorFiles'
+import { PostProdSlideFormatter } from '@/pages/PostProdSlideFormatter'
+import { PostProdXmlConversion } from '@/pages/PostProdXmlConversion'
+import { PostProdXmlConversionEditor } from '@/pages/PostProdXmlConversionEditor'
+import { JournalArticleEditorPage } from '@/pages/JournalArticleEditorPage'
+import { JournalClientsPage } from '@/pages/journals/JournalClientsPage'
+import { JournalClientPage } from '@/pages/journals/JournalClientPage'
+import { CreateJournalPage } from '@/pages/journals/CreateJournalPage'
+import { JournalArticlesPage } from '@/pages/journals/JournalArticlesPage'
+import { JournalArticleFilesPage } from '@/pages/journals/JournalArticleFilesPage'
+import { JournalSettingsPage } from '@/pages/journals/JournalSettingsPage'
+import { BodInternalPage } from '@/pages/books_on_demand/BodInternalPage'
+import { BodDispatchedPage } from '@/pages/books_on_demand/BodDispatchedPage'
+import { BodSuspendedPage } from '@/pages/books_on_demand/BodSuspendedPage'
+import { BodInternalJobPage } from '@/pages/books_on_demand/BodInternalJobPage'
+import { BodCustomerReportPage } from '@/pages/books_on_demand/BodCustomerReportPage'
+import { BodIgnoreAnalysisReportPage } from '@/pages/books_on_demand/BodIgnoreAnalysisReportPage'
+import { PostProdWebPdfProcessor } from '@/pages/PostProdWebPdfProcessor'
+import { ROLE_PERMISSIONS } from '@/config/rbacConfig'
+import { useRBAC } from '@/hooks/useRBAC'
 const ImageReviewPage = lazyPage(() => import('@/features/imageReview/ImageReviewPage'), 'ImageReviewPage')
 const ActiveLocksPage = lazyPage(() => import('@/features/fileLocks/ActiveLocksPage'), 'ActiveLocksPage')
 const ReportsPage = lazyPage(() => import('@/pages/ReportsPage'), 'ReportsPage')
@@ -66,6 +100,7 @@ const ScheduleReport = lazy(() => import('@/Reports/ScheduleReport'))
 const TodaySchedule = lazy(() => import('@/Reports/TodaySchedule'))
 const ProjectSchedule = lazy(() => import('@/Reports/ProjectSchedule'))
 const MyWorkReport = lazy(() => import('@/Reports/MyWorkReport'))
+const OperationsPage = lazy(() => import('@/Reports/Operations/OperationsPage'))
 const PostProduction = lazyPage(() => import('@/pages/PostProduction'), 'PostProduction')
 const PostProdWordConversion = lazyPage(() => import('@/pages/PostProdWordConversion'), 'PostProdWordConversion')
 const PostProdChaptersPage = lazyPage(() => import('@/pages/PostProdChaptersPage'), 'PostProdChaptersPage')
@@ -174,6 +209,14 @@ export const router = createBrowserRouter([
         element: <MaInputsPage />,
       },
       {
+        path: 'clients/:clientId/projects/:id/mapping',
+        element: <FileMappingPage />,
+      },
+      {
+        path: 'clients/:clientId/projects/:projectId/planning',
+        element: <ProjectPlanningPage />,
+      },
+      {
         path: 'clients/:clientId/projects/:projectId/chapters/:chapterId',
         element: <ChapterDetailPage />,
       },
@@ -236,8 +279,11 @@ export const router = createBrowserRouter([
       { path: 'journal-article-editor', element: <JournalArticleEditorPage /> },
       { path: 'journal-article-editor/:articleId', element: <JournalArticleEditorPage /> },
       { path: 'bod/internal', element: <BodInternalPage /> },
+      { path: 'bod/dispatched', element: <BodDispatchedPage /> },
+      { path: 'bod/suspended', element: <BodSuspendedPage /> },
       { path: 'bod/internal/:jobId', element: <BodInternalJobPage /> },
       { path: 'bod/report', element: <BodCustomerReportPage /> },
+      { path: 'bod/ignore-analysis-report', element: <BodIgnoreAnalysisReportPage /> },
       { path: 'post-production/web-pdf-processor', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },
       { path: 'post-production/web-pdf-processor/:projectId', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },
       { path: 'reports', element: <ReportsPage /> },
@@ -245,6 +291,7 @@ export const router = createBrowserRouter([
       { path: 'reports/today-schedule', element: <TodaySchedule /> },
       { path: 'reports/project-schedule', element: <ProjectSchedule /> },
       { path: 'reports/my-work', element: <MyWorkReport /> },
+      { path: 'reports/operations', element: <OperationsPage /> },
 
       // ── Review pages without fileId (legacy patterns) ───────────────────────
       { path: 'projects/:projectId/chapters/:chapterId/technical-review', element: <TechnicalReviewPage /> },

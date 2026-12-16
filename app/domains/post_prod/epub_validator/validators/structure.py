@@ -6,6 +6,19 @@ from bs4 import BeautifulSoup
 from ..engine.registry import rule
 
 
+@rule("BOD-STRUCT-001")
+def validate_ibooks_display_options(file_details):
+    """Validate META-INF/com.apple.ibooks.display-options.xml exists."""
+    full_path = file_details.get("full_path") or ""
+    if not full_path or not os.path.isfile(full_path):
+        return {"issues_count": 1, "issues": [{
+            "type": "missing_ibooks_display_options",
+            "message": "Required file 'META-INF/com.apple.ibooks.display-options.xml' is missing.",
+            "category": "Error",
+        }]}
+    return {"issues_count": 0, "issues": []}
+
+
 @rule("STRUCT001")
 def validate_epub_layout(book_details):
     """Root of extracted EPUB must contain META-INF/, OEBPS/, and a mimetype file
@@ -412,16 +425,19 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
     if not epub or not os.path.isdir(epub):
         return {"issues_count": 0, "issues": []}
 
-    # Helper to convert title string into underscore-separated ASCII slug (1-to-1 character replacement)
+    # Helper to convert title string into underscore-separated ASCII slug
     def title_to_slug(title_str: str) -> str:
+        import unicodedata
         chars = []
         for c in title_str:
             if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9'):
                 chars.append(c)
+            elif unicodedata.category(c).startswith('P'):
+                continue
             else:
                 chars.append('_')
-        # Do not collapse consecutive underscores: e.g. 'ß ' -> '__'
-        slug = ''.join(chars).strip('_')
+        # Collapse consecutive underscores into a single '_'
+        slug = re.sub(r'_+', '_', ''.join(chars)).strip('_')
         return slug
 
     # Read front matter titles dynamically from rule_config
@@ -671,10 +687,17 @@ def validate_xhtml_naming_convention(book_details, rule_config=None):
 
             # 2. Title matching check
             if expected_slug:
+                # Allow stripping leading chapter number, number+dot, or Roman numeral (e.g. '1 ', '1. ', 'I ', 'II ')
+                stripped_title = re.sub(r"^(?:\d+\.?|[IVXLCDM]+\.?)\s+", "", doc_title.strip(), flags=re.IGNORECASE)
+                stripped_slug = title_to_slug(stripped_title) if stripped_title else ""
                 # If title slug doesn't match name_part
                 # Allow fallback pattern e.g. chapter01 or ch01
                 fallback_ch_names = {f"chapter{num_str}", f"chap{num_str}", f"kapitel{num_str}", f"ch{num_str}", "xx"}
-                if name_part.lower() != expected_slug.lower() and name_part.lower() not in fallback_ch_names:
+                if (
+                    name_part.lower() != expected_slug.lower()
+                    and (not stripped_slug or name_part.lower() != stripped_slug.lower())
+                    and name_part.lower() not in fallback_ch_names
+                ):
                     issues.append({
                         "rule_name": "HTML file naming convention",
                         "type": "chapter_title_mismatch",

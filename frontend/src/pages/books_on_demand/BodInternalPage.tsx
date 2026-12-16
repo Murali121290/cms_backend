@@ -4,6 +4,7 @@ import { Plus, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, XCi
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useRBAC } from '@/hooks/useRBAC'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useUsersStore } from '@/stores/usersStore'
 import { usersApi } from '@/api/users'
 import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
@@ -20,8 +21,9 @@ import {
 
 export function BodInternalPage() {
   useDocumentTitle('Books on Demand — S4Carlisle CMS')
+  useUsersStore(s => s.usersByUsername) // re-render once names load ("Uploaded By")
   const navigate = useNavigate()
-  const { isAdmin, isManager } = useRBAC()
+  const { isAdmin, isManager, hasRole } = useRBAC()
   // What this user may do on the BOD page; the server decides (roles are set in config.py)
   const [bodPerms, setBodPerms] = useState<{ can_delete: boolean; can_fastrack: boolean }>({ can_delete: false, can_fastrack: false })
   const canDeleteBodJob = bodPerms.can_delete
@@ -47,6 +49,7 @@ export function BodInternalPage() {
   // Selection states for bulk dispatch
   const [selectedJobIds, setSelectedJobIds] = useState<number[]>([])
   const [isBulkDispatching, setIsBulkDispatching] = useState(false)
+  const [isBulkManualDispatching, setIsBulkManualDispatching] = useState(false)
   const [dispatchingJobId, setDispatchingJobId] = useState<number | null>(null)
 
   // Form states
@@ -58,7 +61,7 @@ export function BodInternalPage() {
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('')
-  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
+  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'suspended' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
   const [assigneeFilter, setAssigneeFilter] = useState('all')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list')
@@ -130,10 +133,56 @@ export function BodInternalPage() {
   // Dispatch Confirmation Modal states
   const [confirmDispatchModal, setConfirmDispatchModal] = useState<{
     type: 'single' | 'bulk';
+    mode?: 'ftp' | 'manual';
     jobId?: number;
     jobName?: string;
     jobIds?: number[];
   } | null>(null)
+  const [manualSendEmail, setManualSendEmail] = useState(false)
+  const [manualToEmail, setManualToEmail] = useState('')
+  const [manualCcEmails, setManualCcEmails] = useState('')
+  const [manualCustomerContact, setManualCustomerContact] = useState('Customer')
+  const [manualDeliveryPath, setManualDeliveryPath] = useState('')
+
+  // Admin-only Ignore Analysis modal states
+  const [showIgnoreAnalysisModal, setShowIgnoreAnalysisModal] = useState(false)
+  const [ignoreStartDate, setIgnoreStartDate] = useState('')
+  const [ignoreEndDate, setIgnoreEndDate] = useState('')
+  const [ignoreReportItems, setIgnoreReportItems] = useState<any[]>([])
+  const [loadingIgnoreReport, setLoadingIgnoreReport] = useState(false)
+
+  const fetchIgnoreAnalysisReport = async (start = ignoreStartDate, end = ignoreEndDate) => {
+    setLoadingIgnoreReport(true)
+    try {
+      const { data } = await api.get('/bod/ignored-issues-report', {
+        params: { start_date: start || undefined, end_date: end || undefined }
+      })
+      setIgnoreReportItems(data?.items || [])
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to load ignore analysis report'))
+    } finally {
+      setLoadingIgnoreReport(false)
+    }
+  }
+
+  const downloadIgnoreAnalysisCsv = async (start = ignoreStartDate, end = ignoreEndDate) => {
+    try {
+      const response = await api.get('/bod/ignored-issues-report', {
+        params: { format: 'csv', start_date: start || undefined, end_date: end || undefined },
+        responseType: 'blob'
+      })
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', `bod_ignored_issues_${start || 'all'}_to_${end || 'all'}.csv`)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to download ignore analysis CSV'))
+    }
+  }
 
   // Edit Due Date Modal states
   const [showEditDueDateModal, setShowEditDueDateModal] = useState<any>(null)
@@ -636,7 +685,7 @@ export function BodInternalPage() {
   }
 
   // Fastrack, Hold, Support, and Reopen counts derived from date/search-filtered baseJobs
-  const fastrackJobsCount = baseJobs.filter(j => !isJobCompleted(j) && Boolean(j.is_fastrack)).length
+  const fastrackJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Suspended' && Boolean(j.is_fastrack)).length
 
   // Hold & Support counts: active jobs on Hold or Support
   const holdJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status === 'Hold').length
@@ -656,13 +705,14 @@ export function BodInternalPage() {
   const completedDelay = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Delay').length
 
   // Add job stage (FTP fetched, awaiting CSV match)
-  const addJobStageJobs = activeJobs.filter(j => j.current_stage_name === 'Add job')
+  const addJobStageJobs = activeJobs.filter(j => j.current_stage_name === 'Add job' && j.status !== 'Hold')
   const addJobPdfOnlyCount = addJobStageJobs.length          // PDF received, no CSV row matched
   const addJobCsvOnlyCount = csvPendingItems.length          // CSV row received, no PDF yet
   const addJobTotal = addJobPdfOnlyCount + addJobCsvOnlyCount
 
-  // Job Analysis stage (CSV matched or manually advanced)
-  const analysisAllJobs = activeJobs.filter(j => j.current_stage_name === 'Job Analysis')
+  // Job Analysis stage (CSV matched or manually advanced, excluding Suspended)
+  const analysisAllJobs = activeJobs.filter(j => j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && j.status !== 'Hold')
+  const suspendedJobsCount = activeJobs.filter(j => j.status === 'Suspended').length
   const analysisTotal = analysisAllJobs.length
   const analysisTodayJobs = analysisAllJobs.filter(j => isCreatedToday(j.created_at)).length
   const analysisPreviousJobs = analysisAllJobs.filter(j => !isCreatedToday(j.created_at)).length
@@ -672,19 +722,19 @@ export function BodInternalPage() {
   const freshTotal = analysisTotal + addJobTotal
 
   // Production: sub divided into YTS (pending PDF download) and In Progress (PDF downloaded)
-  const prodJobs = activeJobs.filter(j => j.current_stage_name === 'Production')
+  const prodJobs = activeJobs.filter(j => j.current_stage_name === 'Production' && j.status !== 'Hold')
   const prodTotal = prodJobs.length
   const prodInProgressJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)).length
   const prodYtsJobs = prodJobs.filter(j => !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded).length
 
-  // QC: sub divided into YTS (unassigned) and In Progress (assigned)
-  const qcJobs = activeJobs.filter(j => j.current_stage_name === 'QC')
+  // QC: sub divided into YTS (not started in validator) and In Progress (started in validator)
+  const qcJobs = activeJobs.filter(j => j.current_stage_name === 'QC' && j.status !== 'Hold')
   const qcTotal = qcJobs.length
-  const qcYtsJobs = qcJobs.filter(j => !j.current_assignee).length
-  const qcInProgressJobs = qcJobs.filter(j => Boolean(j.current_assignee)).length
+  const qcYtsJobs = qcJobs.filter(j => !j.stage_history?.QC?.qc_started).length
+  const qcInProgressJobs = qcJobs.filter(j => Boolean(j.stage_history?.QC?.qc_started)).length
 
   // Ready to Dispatch: QC finished, awaiting FTP upload
-  const dispatchJobs = activeJobs.filter(j => j.current_stage_name === 'Ready to Dispatch')
+  const dispatchJobs = activeJobs.filter(j => j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold')
   const dispatchTotal = dispatchJobs.length
 
   // Determine the effective reference date for Overdue based on active date filter:
@@ -725,20 +775,27 @@ export function BodInternalPage() {
   // Overdue: crossed due date before selected date window (active jobs only); Today Due: all jobs due in selected date filter (active + completed); Tomorrow Due: due tomorrow
   let overdueJobs = 0
   let todayDueJobs = 0
+  let todayDueTotalJobs = 0
+  let todayDueCompletedJobs = 0
   let dueSoonJobs = 0
   const activePreset = datePreset === 'all' ? 'today' : datePreset
 
   activeJobs.forEach(job => {
     if (job.due_date) {
-      if (overdueRefDate && job.status !== 'Hold' && !isJobRevised(job) && isOverdue(job.due_date, overdueRefDate)) overdueJobs++
+      if (overdueRefDate && job.status !== 'Hold' && job.status !== 'Suspended' && !isJobRevised(job) && isOverdue(job.due_date, overdueRefDate)) overdueJobs++
       if (isDueTomorrow(job.due_date)) dueSoonJobs++
     }
   })
 
-  // Option A: Count ALL jobs due in the active preset/date range (including completed jobs)
+  // Count completed vs total (non-suspended) jobs due in the active preset/date range
   baseJobs.forEach(job => {
-    if (job.due_date && isDateInPreset(job.due_date, activePreset)) {
-      todayDueJobs++
+    if (job.status !== 'Suspended' && job.due_date && isDateInPreset(job.due_date, activePreset)) {
+      todayDueTotalJobs++
+      if (isJobCompleted(job)) {
+        todayDueCompletedJobs++
+      } else {
+        todayDueJobs++
+      }
     }
   })
 
@@ -895,6 +952,16 @@ export function BodInternalPage() {
       }
     }
 
+    if (job.status === 'Suspended') {
+      return {
+        label: 'Suspended',
+        badgeClass: 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400 font-bold',
+        sublabel: 'Withdrawn',
+        isOverdue: false,
+        isTomorrow: false,
+      }
+    }
+
     if (job.current_stage_name === 'Add job') {
       return {
         label: 'Awaiting CSV',
@@ -921,9 +988,12 @@ export function BodInternalPage() {
     if (job.current_stage_name === 'Production') {
       const isDownloaded = Boolean(job.pdf_downloaded || job.stage_history?.Production?.pdf_downloaded)
       if (isDownloaded) {
+        const hasEpub = Boolean(job.epub_filename)
         return {
-          label: 'In-Progress',
-          badgeClass: 'bg-purple-500/10 border-purple-500/20 text-purple-600 dark:text-purple-400',
+          label: hasEpub ? 'In-Progress (Accessibility)' : 'In-Progress (In-Form)',
+          badgeClass: hasEpub
+            ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600 dark:text-indigo-400'
+            : 'bg-purple-500/10 border-purple-500/20 text-purple-600 dark:text-purple-400',
           isOverdue: isOverdueJob,
           isTomorrow: isTomorrowJob,
         }
@@ -938,7 +1008,7 @@ export function BodInternalPage() {
     }
 
     if (job.current_stage_name === 'QC') {
-      if (job.current_assignee) {
+      if (job.stage_history?.QC?.qc_started) {
         return {
           label: 'In-Progress',
           badgeClass: 'bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400',
@@ -987,6 +1057,7 @@ export function BodInternalPage() {
 
   const filteredJobs = baseJobs.filter(j => {
     const jobCompleted = isJobCompleted(j)
+    if (jobCompleted || j.status === 'Suspended') return false
 
     let matchesFilter = true
     if (cardFilter === 'total_all' || cardFilter === 'all') {
@@ -1011,26 +1082,28 @@ export function BodInternalPage() {
     } else if (cardFilter === 'add_job_awaiting_pdf') {
       // CSV received, no PDF yet: the table shows only the CSV-only rows
       matchesFilter = false
+    } else if (cardFilter === 'suspended') {
+      matchesFilter = !jobCompleted && j.status === 'Suspended'
     } else if (cardFilter === 'analysis_all' || cardFilter === 'fresh_all' || (cardFilter as any) === 'fresh') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && j.status !== 'Hold'
     } else if (cardFilter === 'analysis_today' || cardFilter === 'fresh_today') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && isCreatedToday(j.created_at)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && j.status !== 'Hold' && isCreatedToday(j.created_at)
     } else if (cardFilter === 'analysis_previous' || cardFilter === 'fresh_previous') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && !isCreatedToday(j.created_at)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Job Analysis' && j.status !== 'Suspended' && j.status !== 'Hold' && !isCreatedToday(j.created_at)
     } else if (cardFilter === 'prod_all') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Production'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold'
     } else if (cardFilter === 'prod_yts') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded
     } else if (cardFilter === 'prod_in_progress') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)
     } else if (cardFilter === 'qc_all') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'QC'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold'
     } else if (cardFilter === 'qc_yts') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && !j.current_assignee
+      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold' && !j.stage_history?.QC?.qc_started
     } else if (cardFilter === 'qc_in_progress') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && Boolean(j.current_assignee)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold' && Boolean(j.stage_history?.QC?.qc_started)
     } else if (cardFilter === 'ready_to_dispatch') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch'
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold'
     } else if (cardFilter === 'overdue') {
       matchesFilter = Boolean(overdueRefDate && !jobCompleted && j.status !== 'Hold' && !isJobRevised(j) && isOverdue(j.due_date, overdueRefDate))
     } else if (cardFilter === 'today_due') {
@@ -1123,13 +1196,19 @@ export function BodInternalPage() {
       } else if (colFilters.status === 'yts') {
         if (jobCompleted) return false
         const isYts = (j.current_stage_name === 'Production' && !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded) ||
-          (j.current_stage_name === 'QC' && !j.current_assignee)
+          (j.current_stage_name === 'QC' && !j.stage_history?.QC?.qc_started)
         if (!isYts) return false
       } else if (colFilters.status === 'in_progress') {
         if (jobCompleted) return false
         const isInProgress = (j.current_stage_name === 'Production' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)) ||
-          (j.current_stage_name === 'QC' && Boolean(j.current_assignee))
+          (j.current_stage_name === 'QC' && Boolean(j.stage_history?.QC?.qc_started))
         if (!isInProgress) return false
+      } else if (colFilters.status === 'in_progress_inform') {
+        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || j.epub_filename) return false
+      } else if (colFilters.status === 'in_progress_accessibility') {
+        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || !j.epub_filename) return false
+      } else if (colFilters.status === 'suspended') {
+        if (jobCompleted || j.status !== 'Suspended') return false
       } else if (colFilters.status === 'ready_to_dispatch') {
         if (jobCompleted || j.current_stage_name !== 'Ready to Dispatch') return false
       } else if (colFilters.status === 'hold') {
@@ -1239,6 +1318,11 @@ export function BodInternalPage() {
     const bIsCompleted = isJobCompleted(b)
     if (aIsCompleted && !bIsCompleted) return 1
     if (!aIsCompleted && bIsCompleted) return -1
+
+    const aIsSuspended = a.status === 'Suspended'
+    const bIsSuspended = b.status === 'Suspended'
+    if (aIsSuspended && !bIsSuspended) return 1
+    if (!aIsSuspended && bIsSuspended) return -1
 
     // Both active
     if (!aIsCompleted && !bIsCompleted) {
@@ -1372,10 +1456,79 @@ export function BodInternalPage() {
 
   const handleBulkDispatch = async () => {
     if (selectedJobIds.length === 0) return
+    setManualSendEmail(false)
+    try {
+      const { data } = await api.get('/bod/jobs/dispatch-email-defaults')
+      setManualToEmail(data?.to_email || '')
+      setManualCcEmails(data?.cc_emails || '')
+      setManualCustomerContact(data?.customer_contact || 'Customer')
+      setManualDeliveryPath(data?.delivery_path || '')
+    } catch {
+      // Fallback to empty defaults if endpoint is unavailable
+    }
     setConfirmDispatchModal({
       type: 'bulk',
+      mode: 'ftp',
       jobIds: [...selectedJobIds]
     })
+  }
+
+  const handleBulkManualDispatch = async () => {
+    if (selectedJobIds.length === 0) return
+    setManualSendEmail(false)
+    try {
+      const { data } = await api.get('/bod/jobs/dispatch-email-defaults')
+      setManualToEmail(data?.to_email || '')
+      setManualCcEmails(data?.cc_emails || '')
+      setManualCustomerContact(data?.customer_contact || 'Customer')
+      setManualDeliveryPath(data?.delivery_path || '')
+    } catch {
+      // Fallback to empty defaults if endpoint is unavailable
+    }
+    setConfirmDispatchModal({
+      type: 'bulk',
+      mode: 'manual',
+      jobIds: selectedJobIds
+    })
+  }
+
+  const executeBulkManualDispatch = async (jobIds: number[]) => {
+    if (jobIds.length === 0) return
+    setConfirmDispatchModal(null)
+    setIsBulkManualDispatching(true)
+    try {
+      const response = await api.post(
+        '/bod/jobs/bulk-manual-dispatch',
+        {
+          job_ids: jobIds,
+          dispatched_by: viewer?.username || undefined,
+          send_email: manualSendEmail,
+          to_email: manualToEmail,
+          cc_emails: manualCcEmails,
+        },
+        { responseType: 'blob' }
+      )
+      const disposition = response.headers?.['content-disposition'] as string | undefined
+      const match = disposition?.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/)
+      const filename = match?.[1]?.replace(/['"]/g, '') || `bod_manual_dispatch.zip`
+
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', filename)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+
+      toast.success(`Manual dispatch completed for ${jobIds.length} job(s)!`)
+      setSelectedJobIds([])
+      fetchJobs(true)
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to complete bulk manual dispatch'))
+    } finally {
+      setIsBulkManualDispatching(false)
+    }
   }
 
   const executeBulkDispatch = async (jobIds: number[]) => {
@@ -1384,7 +1537,10 @@ export function BodInternalPage() {
     try {
       const { data } = await api.post('/bod/jobs/bulk-dispatch', {
         job_ids: jobIds,
-        dispatched_by: viewer?.username || undefined
+        dispatched_by: viewer?.username || undefined,
+        send_email: manualSendEmail,
+        to_email: manualToEmail,
+        cc_emails: manualCcEmails,
       })
       if (data.failed_count === 0) {
         toast.success(`All ${data.success_count} job(s) dispatched successfully to FTP!`)
@@ -1419,12 +1575,15 @@ export function BodInternalPage() {
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <button
-            onClick={() => navigate('/bod/report')}
-            className="p-1.5 text-muted hover:text-text hover:bg-white/5 rounded-md transition-colors"
-          >
-            <ArrowLeft size={18} />
-          </button>
+
+          {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
+            <button
+              onClick={() => navigate('/bod/report')}
+              className="p-1.5 text-muted hover:text-text hover:bg-white/5 rounded-md transition-colors"
+            >
+              <ArrowLeft size={18} />
+            </button>
+          )}
           <div className="flex items-center gap-3">
             <div className="p-2 bg-accent rounded-lg">
               <FolderOpen size={20} className="text-primary" />
@@ -1455,9 +1614,19 @@ export function BodInternalPage() {
             </button>
           </div>
 
-          <Button onClick={() => setShowAddJobModal(true)} leftIcon={<Plus size={15} />}>
-            Create Job
+          <Button
+            variant="outline"
+            onClick={() => navigate('/bod/ignore-analysis-report')}
+            leftIcon={<AlertCircle size={15} />}
+          >
+            Ignored Errors Report
           </Button>
+
+          {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
+            <Button onClick={() => setShowAddJobModal(true)} leftIcon={<Plus size={15} />}>
+              Create Job
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1534,9 +1703,9 @@ export function BodInternalPage() {
                 </div>
               </div>
               <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-bold text-[#92400E] dark:text-[#FEF3C7] leading-none">{todayDueJobs}</span>
+                <span className="text-lg font-bold text-[#92400E] dark:text-[#FEF3C7] leading-none">{todayDueTotalJobs}</span>
                 <span className="text-[8px] text-[#B45309]/80 dark:text-[#FDE68A]/80 truncate">
-                  {datePreset === 'today' || datePreset === 'all'
+                  {/* {datePreset === 'today' || datePreset === 'all'
                     ? 'Due today'
                     : datePreset === 'tomorrow'
                       ? 'Due tomorrow'
@@ -1544,7 +1713,8 @@ export function BodInternalPage() {
                         ? 'Due yesterday'
                         : datePreset === 'month'
                           ? `1–${getMonthEndDay(selectedMonth, selectedYear, new Date())} ${MONTH_NAMES[selectedMonth]}`
-                          : 'Due in range'}
+                          : 'Due in range'} */}
+                  Dispatched {todayDueCompletedJobs}
                 </span>
               </div>
             </div>
@@ -1646,8 +1816,8 @@ export function BodInternalPage() {
                             type="button"
                             onClick={() => setMonthMenuOpen((o) => !o)}
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-semibold transition-all border cursor-pointer ${isMonthActive
-                                ? 'bg-primary text-primary-foreground border-primary shadow-xs'
-                                : 'bg-background/60 border-border/60 text-muted hover:text-text hover:bg-accent/50'
+                              ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                              : 'bg-background/60 border-border/60 text-muted hover:text-text hover:bg-accent/50'
                               }`}
                             title="Filter by month & year (current month counts from day 1 up to today)"
                           >
@@ -1756,8 +1926,8 @@ export function BodInternalPage() {
                                         setMonthMenuOpen(false)
                                       }}
                                       className={`flex flex-col items-start px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${isSelected
-                                          ? 'bg-primary text-primary-foreground border-primary shadow-xs'
-                                          : 'bg-background/60 border-border/50 text-text hover:bg-accent/60 hover:border-primary/40'
+                                        ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                                        : 'bg-background/60 border-border/50 text-text hover:bg-accent/60 hover:border-primary/40'
                                         }`}
                                     >
                                       <div className="flex items-center justify-between w-full">
@@ -2091,7 +2261,7 @@ export function BodInternalPage() {
             >
               <div className="flex items-center justify-between pb-1 border-b border-border/50">
                 <div
-                  onClick={() => setCardFilter(cardFilter === 'completed' || cardFilter === 'completed_all' ? 'all' : 'completed')}
+                  onClick={() => navigate('/bod/dispatched')}
                   className="flex items-center gap-1 cursor-pointer select-none group/title"
                   title="Show all Completed jobs"
                 >
@@ -2102,7 +2272,7 @@ export function BodInternalPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setCardFilter(cardFilter === 'completed' || cardFilter === 'completed_all' ? 'all' : 'completed')}
+                  onClick={() => navigate('/bod/dispatched')}
                   className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors ${(cardFilter === 'completed' || cardFilter === 'completed_all') ? 'bg-emerald-600 text-white' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'}`}
                   title="Show all Completed jobs"
                 >
@@ -2113,7 +2283,7 @@ export function BodInternalPage() {
               <div className="grid grid-cols-3 gap-1 pt-1">
                 <button
                   type="button"
-                  onClick={() => setCardFilter(cardFilter === 'completed_ahead' ? 'all' : 'completed_ahead')}
+                  onClick={() => navigate('/bod/dispatched?timing=ahead')}
                   className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'completed_ahead' ? 'bg-emerald-500/10 border-emerald-500/40 ring-1 ring-emerald-500/30' : 'bg-background/60 border-border/60 hover:border-emerald-500/30 hover:bg-accent/40'}`}
                   title="Completed ahead of schedule"
                 >
@@ -2128,7 +2298,7 @@ export function BodInternalPage() {
 
                 <button
                   type="button"
-                  onClick={() => setCardFilter(cardFilter === 'completed_ontime' ? 'all' : 'completed_ontime')}
+                  onClick={() => navigate('/bod/dispatched?timing=ontime')}
                   className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'completed_ontime' ? 'bg-blue-500/10 border-blue-500/40 ring-1 ring-blue-500/30' : 'bg-background/60 border-border/60 hover:border-blue-500/30 hover:bg-accent/40'}`}
                   title="Completed on time"
                 >
@@ -2143,7 +2313,7 @@ export function BodInternalPage() {
 
                 <button
                   type="button"
-                  onClick={() => setCardFilter(cardFilter === 'completed_delay' ? 'all' : 'completed_delay')}
+                  onClick={() => navigate('/bod/dispatched?timing=delay')}
                   className={`px-1.5 py-1 rounded text-left transition-all border ${cardFilter === 'completed_delay' ? 'bg-rose-500/10 border-rose-500/40 ring-1 ring-rose-500/30' : 'bg-background/60 border-border/60 hover:border-rose-500/30 hover:bg-accent/40'}`}
                   title="Completed with delay"
                 >
@@ -2168,7 +2338,7 @@ export function BodInternalPage() {
               Special Attention & Status
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             {/* 1. Hold */}
             <div
               onClick={() => setCardFilter(cardFilter === 'hold' ? 'all' : 'hold')}
@@ -2231,6 +2401,27 @@ export function BodInternalPage() {
                 <span className="text-[9px] text-[#C2410C]/80 dark:text-[#FDBA74]/80 block mt-0.5">Active</span>
               </div>
             </div>
+
+            {/* 5. Suspended */}
+            <div
+              onClick={() => navigate('/bod/suspended')}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'suspended' ? 'border-rose-500/60 ring-2 ring-rose-500/20 bg-rose-500/5' : 'border-border/80 hover:border-rose-500/40'}`}
+              title="Click to view all suspended jobs"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-lg">
+                  <XCircle size={16} />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider block">Suspended</span>
+                  <span className="text-[9px] text-muted">Withdrawn</span>
+                </div>
+              </div>
+              <div className="text-right">
+                <span className="text-xl font-bold text-rose-600 dark:text-rose-400 leading-none">{suspendedJobsCount}</span>
+                <span className="text-[9px] text-rose-500/80 block mt-0.5">Suspended</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -2255,15 +2446,25 @@ export function BodInternalPage() {
             <Button
               size="sm"
               onClick={handleBulkDispatch}
-              disabled={isBulkDispatching}
+              disabled={isBulkDispatching || isBulkManualDispatching}
               className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-7 px-3 flex items-center gap-1.5"
               leftIcon={isBulkDispatching ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
             >
-              {isBulkDispatching ? 'Dispatching to FTP...' : `Dispatch Selected (${selectedJobIds.length})`}
+              {isBulkDispatching ? 'Dispatching to FTP...' : `Dispatch to FTP Selected (${selectedJobIds.length})`}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleBulkManualDispatch}
+              disabled={isBulkDispatching || isBulkManualDispatching}
+              className="text-xs h-7 px-3 flex items-center gap-1.5"
+              leftIcon={isBulkManualDispatching ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+            >
+              {isBulkManualDispatching ? 'Downloading...' : `Dispatch (${selectedJobIds.length})`}
             </Button>
             <button
               onClick={() => setSelectedJobIds([])}
-              disabled={isBulkDispatching}
+              disabled={isBulkDispatching || isBulkManualDispatching}
               className="text-xs text-muted hover:text-text px-2 py-1 transition-colors font-medium"
             >
               Cancel
@@ -2612,16 +2813,17 @@ export function BodInternalPage() {
                           { value: 'all', label: 'All Status' },
                           { value: 'hold', label: 'Hold' },
                           { value: 'support', label: 'Support' },
-                          { value: 'fresh', label: 'Fresh' },
                           { value: 'yts', label: 'YTS' },
                           { value: 'in_progress', label: 'In-Progress' },
+                          { value: 'in_progress_inform', label: 'In-Progress (In-Form)' },
+                          { value: 'in_progress_accessibility', label: 'In-Progress (Accessibility)' },
+                          { value: 'suspended', label: 'Suspended' },
                           { value: 'ready_to_dispatch', label: 'Ready to Dispatch' },
                           { value: 'overdue', label: 'Overdue' },
-                          { value: 'tomorrow_due', label: 'Due Soon' },
-                          { value: 'completed', label: 'Completed (All)' },
-                          { value: 'completed_ahead', label: 'Completed (Ahead)' },
-                          { value: 'completed_ontime', label: 'Completed (On-time)' },
-                          { value: 'completed_delay', label: 'Completed (Delay)' },
+                          { value: 'completed', label: 'Dispatched (All)' },
+                          { value: 'completed_ahead', label: 'Dispatched (Ahead)' },
+                          { value: 'completed_ontime', label: 'Dispatched (On-time)' },
+                          { value: 'completed_delay', label: 'Dispatched (Delay)' },
                         ]}
                         value={colFilters.status}
                         onChange={(val) => setColFilters(prev => ({ ...prev, status: val }))}
@@ -3423,8 +3625,14 @@ export function BodInternalPage() {
                     <Send size={18} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-text m-0">Confirm FTP Dispatch</h3>
-                    <p className="text-[11px] text-muted m-0 mt-0.5">Package deliverables and upload to FTP server</p>
+                    <h3 className="text-sm font-bold text-text m-0">
+                      {confirmDispatchModal.mode === 'manual' ? 'Confirm Manual Dispatch' : 'Confirm FTP Dispatch'}
+                    </h3>
+                    <p className="text-[11px] text-muted m-0 mt-0.5">
+                      {confirmDispatchModal.mode === 'manual'
+                        ? 'Skip FTP upload and download dispatch package'
+                        : 'Package deliverables and upload to FTP server'}
+                    </p>
                   </div>
                 </div>
                 <button
@@ -3441,9 +3649,109 @@ export function BodInternalPage() {
                     Are you sure you want to dispatch <span className="font-bold text-foreground">{confirmDispatchModal.jobName}</span> to the Books on Demand FTP server?
                   </p>
                 ) : (
-                  <p>
-                    Are you sure you want to dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> to the Books on Demand FTP server?
-                  </p>
+                  <div className="space-y-3">
+                    {confirmDispatchModal.mode === 'manual' ? (
+                      <p>
+                        Are you sure you want to manually dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> (skip FTP upload and download ZIP)?
+                      </p>
+                    ) : (
+                      <p>
+                        Are you sure you want to dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> to the Books on Demand FTP server?
+                      </p>
+                    )}
+
+                    <div className="p-2.5 rounded-lg border border-border bg-background/60 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-text">Send Dispatch Summary Email?</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setManualSendEmail(true)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${manualSendEmail ? 'bg-emerald-600 text-white' : 'bg-card border border-border text-muted hover:text-text'}`}
+                          >
+                            Yes
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setManualSendEmail(false)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${!manualSendEmail ? 'bg-slate-600 text-white' : 'bg-card border border-border text-muted hover:text-text'}`}
+                          >
+                            No
+                          </button>
+                        </div>
+                      </div>
+
+                      {manualSendEmail && (
+                        <div className="space-y-2 pt-1 border-t border-border/60">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-muted mb-0.5">To</label>
+                            <input
+                              type="email"
+                              value={manualToEmail}
+                              onChange={(e) => setManualToEmail(e.target.value)}
+                              placeholder="customer@example.com"
+                              className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-muted mb-0.5">CC (comma-separated)</label>
+                            <input
+                              type="text"
+                              value={manualCcEmails}
+                              onChange={(e) => setManualCcEmails(e.target.value)}
+                              placeholder="manager@example.com, team@example.com"
+                              className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            />
+                          </div>
+
+                          <div className="rounded border border-border bg-card overflow-hidden">
+                            <div className="bg-[#1e3a8a] text-white px-3 py-2 flex items-center justify-between">
+                              <div>
+                                <div className="text-xs font-bold">Books on Demand – Dispatch Summary</div>
+                                {manualDeliveryPath && (
+                                  <div className="text-[10px] text-blue-100">
+                                    FTP Path: {manualDeliveryPath}
+                                  </div>
+                                )}
+                              </div>
+                              <span className="text-[10px] font-bold bg-[#3b5998] px-2 py-0.5 rounded">
+                                Date: {new Date().toLocaleDateString('en-US')}
+                              </span>
+                            </div>
+                            <div className="p-2.5 space-y-1.5 text-[11px] text-text">
+                              <div>Dear {manualCustomerContact},</div>
+                              <div>
+                                The following {(confirmDispatchModal.jobIds?.length ?? 0) === 1 ? 'title has' : 'titles have'} been dispatched via FTP:
+                              </div>
+                              <div className="max-h-28 overflow-y-auto border border-border rounded">
+                                <table className="w-full text-[10px] border-collapse">
+                                  <thead className="bg-muted/30">
+                                    <tr>
+                                      <th className="px-2 py-1 text-left border-b border-border">ISBN</th>
+                                      <th className="px-2 py-1 text-left border-b border-border">Title</th>
+                                      <th className="px-2 py-1 text-center border-b border-border">Pages</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {(confirmDispatchModal.jobIds || []).map((jid) => {
+                                      const j = jobs.find(item => item.id === jid)
+                                      return (
+                                        <tr key={jid} className="border-b border-border/50 last:border-b-0">
+                                          <td className="px-2 py-1 text-left">{j?.isbn || '-'}</td>
+                                          <td className="px-2 py-1 text-left truncate max-w-[160px]">{j?.title || j?.project_name || '-'}</td>
+                                          <td className="px-2 py-1 text-center">{j?.pdf_page_count ?? '-'}</td>
+                                        </tr>
+                                      )
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {(() => {
@@ -3523,13 +3831,17 @@ export function BodInternalPage() {
                       if (confirmDispatchModal.type === 'single' && confirmDispatchModal.jobId) {
                         executeSingleDispatch(confirmDispatchModal.jobId)
                       } else if (confirmDispatchModal.type === 'bulk' && confirmDispatchModal.jobIds) {
-                        executeBulkDispatch(confirmDispatchModal.jobIds)
+                        if (confirmDispatchModal.mode === 'manual') {
+                          executeBulkManualDispatch(confirmDispatchModal.jobIds)
+                        } else {
+                          executeBulkDispatch(confirmDispatchModal.jobIds)
+                        }
                       }
                     }}
                     className="px-4 py-1.5 bg-emerald-600 text-white font-bold rounded-lg hover:bg-emerald-700 transition-colors flex items-center gap-1.5 text-xs shadow-xs"
                   >
-                    <Send size={13} />
-                    Yes, Dispatch to FTP
+                    {confirmDispatchModal.mode === 'manual' ? <Download size={13} /> : <Send size={13} />}
+                    {confirmDispatchModal.mode === 'manual' ? 'Yes, Manual Dispatch' : 'Yes, Dispatch to FTP'}
                   </button>
                 </div>
               </div>
@@ -4156,7 +4468,7 @@ export function BodInternalPage() {
                         </p>
                       )}
                       <p className="text-[10px] text-muted m-0 pt-1">
-                        Stage: <span className="font-semibold text-text">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text">{fItem.user || 'Unknown'}</span>
+                        Stage: <span className="font-semibold text-text">{fItem.stage || 'QC'}</span> • Uploaded By: <span className="font-medium text-text">{fItem.user ? useUsersStore.getState().firstNameOf(fItem.user) : 'Unknown'}</span>
                       </p>
                     </div>
                   ))}
@@ -4493,6 +4805,107 @@ export function BodInternalPage() {
                     </div>
                   )}
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {showIgnoreAnalysisModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-5xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-text m-0">Ignore Analysis — Consolidated Report</h3>
+                <p className="text-xs text-muted m-0 mt-0.5">Ignored epub_validator messages for dispatched jobs by dispatch date</p>
+              </div>
+              <button
+                onClick={() => setShowIgnoreAnalysisModal(false)}
+                className="text-muted hover:text-text p-1 rounded"
+              >
+                <XCircle size={18} />
+              </button>
+            </div>
+            <div className="px-5 py-3 border-b border-border bg-background/50 flex flex-wrap items-end gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-muted mb-1">Dispatch Start Date</label>
+                <input
+                  type="date"
+                  value={ignoreStartDate}
+                  onChange={(e) => setIgnoreStartDate(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-muted mb-1">Dispatch End Date</label>
+                <input
+                  type="date"
+                  value={ignoreEndDate}
+                  onChange={(e) => setIgnoreEndDate(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs rounded border border-border bg-card text-text"
+                />
+              </div>
+              <Button
+                size="sm"
+                onClick={() => fetchIgnoreAnalysisReport(ignoreStartDate, ignoreEndDate)}
+                disabled={loadingIgnoreReport}
+              >
+                {loadingIgnoreReport ? 'Loading...' : 'Load Report'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setIgnoreStartDate('')
+                  setIgnoreEndDate('')
+                  fetchIgnoreAnalysisReport('', '')
+                }}
+                disabled={loadingIgnoreReport}
+              >
+                Show All
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => downloadIgnoreAnalysisCsv(ignoreStartDate, ignoreEndDate)}
+                leftIcon={<Download size={13} />}
+              >
+                Download CSV
+              </Button>
+            </div>
+            <div className="p-4 overflow-auto flex-1">
+              {loadingIgnoreReport ? (
+                <div className="text-xs text-muted py-8 text-center">Loading ignored issues...</div>
+              ) : ignoreReportItems.length === 0 ? (
+                <div className="text-xs text-muted py-8 text-center">No ignored issues found for the selected dispatch date range.</div>
+              ) : (
+                <table className="w-full text-xs border-collapse border border-border">
+                  <thead>
+                    <tr className="bg-muted/30">
+                      <th className="px-2.5 py-2 text-left border border-border">ISBN</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Title</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Stage</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Rule ID</th>
+                      <th className="px-2.5 py-2 text-left border border-border">File</th>
+                      <th className="px-2.5 py-2 text-center border border-border">Line</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Snippet</th>
+                      <th className="px-2.5 py-2 text-left border border-border">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ignoreReportItems.map((item, idx) => (
+                      <tr key={idx} className="border-b border-border/60">
+                        <td className="px-2.5 py-1.5 border border-border whitespace-nowrap">{item.isbn || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[180px] truncate" title={item.title || ''}>{item.title || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border whitespace-nowrap">{item.stage || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border font-mono whitespace-nowrap">{item.rule_id || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[160px] truncate" title={item.file_name || ''}>{item.file_name || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border text-center">{item.line_number ?? '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border max-w-[160px] truncate font-mono" title={item.snippet || ''}>{item.snippet || '-'}</td>
+                        <td className="px-2.5 py-1.5 border border-border">{item.reason || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
             </div>
           </div>

@@ -85,8 +85,8 @@ export function EmptyBox({ children }: { children: ReactNode }) {
 
 export function StatePanel({ title, body, action }: { title: string; body: string; action?: ReactNode }) {
   return (
-    <div className="rounded-2xl border border-border bg-card px-5 py-10 text-center">
-      <h2 className="text-lg font-semibold text-text">{title}</h2>
+    <div className="rounded-2xl border border-border bg-card px-5 py-10 text-center shadow-sm">
+      <h2 className="font-serif text-xl font-bold text-text">{title}</h2>
       <p className="mx-auto mt-1 mb-4 max-w-md text-sm text-muted">{body}</p>
       {action}
     </div>
@@ -97,7 +97,7 @@ export function ErrorPanel({ message, onRetry }: { message: string; onRetry: () 
   return (
     <div role="alert" className="rounded-2xl border border-border bg-card px-5 py-10 text-center">
       <AlertTriangle className="mx-auto mb-2 size-6 text-red-500" aria-hidden="true" />
-      <h2 className="text-lg font-semibold text-text">We couldn&apos;t load your workspace</h2>
+      <h2 className="font-serif text-xl font-bold text-text">We couldn&apos;t load your workspace</h2>
       <p className="mx-auto mt-1 mb-4 max-w-md text-sm text-muted">{message} Nothing was changed.</p>
       <Button onClick={onRetry} leftIcon={<RefreshCw className="size-4" />}>Try again</Button>
     </div>
@@ -111,12 +111,15 @@ export function Skeleton({ className }: { className?: string }) {
 export function WorkspaceSkeleton() {
   return (
     <div aria-busy="true" aria-label="Loading workspace" className="space-y-4">
-      <div className="flex items-center justify-between gap-4">
-        <div className="space-y-2"><Skeleton className="h-7 w-64" /><Skeleton className="h-4 w-80" /></div>
-        <Skeleton className="h-20 w-52" />
+      {/* Same shapes as the loaded page: title + KRA, stage panel, stat cards, tabs, table rows. */}
+      <div className="mt-2 flex items-center justify-between gap-4">
+        <div className="space-y-2"><Skeleton className="h-9 w-72" /><Skeleton className="h-4 w-96 max-w-full" /></div>
+        <Skeleton className="h-20 w-56 rounded-2xl" />
       </div>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">{Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-20" />)}</div>
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-4">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-72" />)}</div>
+      <Skeleton className="h-20 rounded-2xl" />
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}</div>
+      <div className="flex gap-3 border-b border-border pb-2">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-6 w-40" />)}</div>
+      <div className="space-y-2 rounded-2xl border border-border bg-card p-3">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-9" />)}</div>
     </div>
   );
 }

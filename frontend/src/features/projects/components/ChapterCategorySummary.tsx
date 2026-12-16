@@ -1,5 +1,5 @@
 ﻿/**
- * ChapterCategorySummary â€” re-exported for backward compat.
+ * ChapterCategorySummary — re-exported for backward compat.
  * The new primary exports are CHAPTER_SECTIONS and ChapterSectionCards.
  */
 import type { ComponentType } from "react";
@@ -9,11 +9,11 @@ import { FileText, Palette, Layout, Eye, Code2, FolderOpen } from "lucide-react"
 import type { ChapterCategoryCounts } from "@/types/api";
 import { cn } from "@/utils/cn";
 
-// â”€â”€â”€ ChapterSection type (used by ChapterFilesTable) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── ChapterSection type (used by ChapterFilesTable) ────────────────────────
 
 export type ChapterSection = "Overview" | keyof ChapterCategoryCounts;
 
-// â”€â”€â”€ Section config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Section config ──────────────────────────────────────────────────────────
 
 export interface SectionDef {
   key: keyof ChapterCategoryCounts;
@@ -87,7 +87,7 @@ export const SECTION_BY_KEY: Record<keyof ChapterCategoryCounts, SectionDef> =
     SectionDef
   >;
 
-// â”€â”€â”€ 5-card grid (overview) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── 5-card grid (overview) ──────────────────────────────────────────────────
 
 interface ChapterSectionCardsProps {
   counts: ChapterCategoryCounts;
@@ -140,7 +140,7 @@ export function ChapterSectionCards({ counts, onSelect }: ChapterSectionCardsPro
   );
 }
 
-// â”€â”€â”€ Backward-compat stub (no longer rendered) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Backward-compat stub (no longer rendered) ───────────────────────────────
 
 /** @deprecated Use ChapterSectionCards instead */
 export function ChapterCategorySummary(_props: {

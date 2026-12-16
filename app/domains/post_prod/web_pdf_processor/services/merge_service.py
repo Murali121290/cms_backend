@@ -91,6 +91,7 @@ def merge_pdfs(input_files: List[dict], output_path: str) -> dict:
     seen_text_label = False
 
     first_metadata = None
+    tag_sources = []  # (pdf path, page offset) for copying accessibility tags
 
     for cat, filepath in zip(categories, ordered_files):
         try:
@@ -203,7 +204,15 @@ def merge_pdfs(input_files: List[dict], output_path: str) -> dict:
                 page_labels.append({'startpage': current_page_offset, 'prefix': 'BackCover', 'firstpagenum': 1})
 
             # Insert the PDF
-            final_doc.insert_pdf(doc, links=True, annots=True)
+            if len(ordered_files) == 1 and not filepath.lower().endswith(('.jpg', '.jpeg', '.png')):
+                # Single PDF: work on the original file itself, so tags, XMP,
+                # output intents and everything else stay exactly as uploaded.
+                final_doc.close()
+                final_doc = fitz.open(filepath)
+            else:
+                final_doc.insert_pdf(doc, links=True, annots=True)
+                if not filepath.lower().endswith(('.jpg', '.jpeg', '.png')):
+                    tag_sources.append((filepath, current_page_offset))
 
             current_page_offset += len(doc)
             doc.close()
@@ -213,7 +222,8 @@ def merge_pdfs(input_files: List[dict], output_path: str) -> dict:
             return {'success': False, 'total_pages': 0, 'error': str(e)}
 
     # Apply combined TOC, Page Labels, and Metadata
-    final_doc.set_toc(global_toc)
+    from app.domains.post_prod.web_pdf_processor.services.toc_service import set_toc_fit_page
+    set_toc_fit_page(final_doc, global_toc)
     if page_labels:
         final_doc.set_page_labels(page_labels)
     if first_metadata:
@@ -238,6 +248,20 @@ def merge_pdfs(input_files: List[dict], output_path: str) -> dict:
             print(f"Applied OCProperties to merged PDF ({len(ocgs)} layers, {len(off_list)} hidden guides/grids).")
     except Exception as ocg_err:
         print(f"Warning: Failed to configure OCG layer properties: {ocg_err}")
+
+    # Keep accessibility tags: insert_pdf() drops the structure tree.
+    try:
+        from app.domains.post_prod.web_pdf_processor.services.tag_preserve import copy_struct_trees, fix_tags, _struct_root
+        if tag_sources:
+            opened = [(fitz.open(p), off) for p, off in tag_sources]
+            copy_struct_trees(final_doc, opened)
+            for d, _ in opened:
+                d.close()
+            print("Accessibility tags kept.")
+        elif _struct_root(final_doc):
+            fix_tags(final_doc)
+    except Exception as tag_err:
+        print(f"Warning: could not keep accessibility tags: {tag_err}")
 
     # Save final book
     total_pages = len(final_doc)

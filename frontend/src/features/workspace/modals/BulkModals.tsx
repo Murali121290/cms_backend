@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/Button";
-import { Modal } from "@/components/ui/Modal";
+import { WsModal as Modal } from "../components/WsModal";
 import { cn } from "@/utils/cn";
 
 import type { PickerPerson } from "../components/AssigneePicker";

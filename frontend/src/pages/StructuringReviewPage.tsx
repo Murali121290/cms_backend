@@ -28,7 +28,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { useStructuringReviewQuery } from "@/features/structuringReview/useStructuringReviewQuery";
-import { WysiwygEditor, useEditorSaveRuns, type WysiwygEditorHandle, OnlyOfficeEditor, OnlyOfficeSidePanel, type OnlyOfficeEditorHandle, CollaboraSidePanel, ChangesReviewPanel, ReviewStageProvider } from "@/features/editor";
+import { WysiwygEditor, useEditorSaveRuns, type WysiwygEditorHandle, OnlyOfficeEditor, OnlyOfficeSidePanel, type OnlyOfficeEditorHandle, CollaboraSidePanel, ChangesReviewPanel, ReviewStageProvider, humanAuthor } from "@/features/editor";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useFileXhtmlRunsQuery } from "@/features/technicalReview/useFileXhtmlRunsQuery";
 import { LeftStructuringSidebar } from "@/features/structuringReview/components/LeftStructuringSidebar";
@@ -288,7 +288,7 @@ export function StructuringReviewPage() {
   const xsltContent = (location.state as { xsltContent?: string } | null)?.xsltContent;
 
   const viewer = useSessionStore((s) => s.viewer);
-  const currentUser = viewer?.username;
+  const currentUser = humanAuthor(viewer);
   const [customStyles, setCustomStyles] = useState<string[]>(getPersistedCustomStyles);
   const onlyofficeRef = useRef<OnlyOfficeEditorHandle>(null);
   const [ooConnector, setOoConnector] = useState<any>(null);

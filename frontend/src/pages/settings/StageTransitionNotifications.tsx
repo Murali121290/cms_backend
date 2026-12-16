@@ -66,6 +66,10 @@ const EVENT_TEMPLATE_DESCRIPTIONS: Record<string, string> = {
   'Chapter Batch Planned': 'Email sent when a new chapter batch is added and the plan updated (manuscript workflow owners).',
   'Art Batch Planned': 'Email sent when new Art is added and the Art schedule planned (Art workflow owners).',
   'Plan Updated': 'Email sent when the plan is re-approved with date changes only.',
+  'Chapter On Hold': "Email to the chapter's workflow stage owners when the PM puts chapters on hold (sent after the PM approves it).",
+  'Chapter Resumed': "Email to the chapter's workflow stage owners when the PM resumes a chapter, with its new dates.",
+  'Project On Hold': 'Email to the stage owners of all three workflows when the PM puts the project on hold.',
+  'Project Resumed': 'Email to the stage owners of all three workflows when the PM resumes the project, with the new dates.',
 }
 
 export function StageTransitionNotifications() {
@@ -241,7 +245,8 @@ export function StageTransitionNotifications() {
         } else {
           setSelectedStage('')
         }
-        setHasUnsavedChanges(false)
+        // Stages of the chosen workflow not configured yet are listed automatically: Save stores them.
+        setHasUnsavedChanges((res.auto_added?.length ?? 0) > 0)
       } catch (err: any) {
         toast.error(`Failed to load config for ${selectedClientCode}`)
       } finally {
@@ -1097,6 +1102,16 @@ export function StageTransitionNotifications() {
       </div>
 
       {/* ── Stages Table ────────────────────────────────────────────────────── */}
+      {!configLoading && (clientConfig?.auto_added?.length ?? 0) > 0 && (
+        <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 flex items-center gap-2" data-testid="auto-added-banner">
+          <Info size={14} className="shrink-0" />
+          <span>
+            <b>{clientConfig!.auto_added!.length} stage{clientConfig!.auto_added!.length === 1 ? '' : 's'} of {selectedWorkflowName}</b> added automatically:
+            mail goes to the next stage's owner + group mail (CC PM and this stage's owner), from Stage Management.
+            Press <b>Save</b> to turn them on.
+          </span>
+        </div>
+      )}
       <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
         {configLoading ? (
           <div className="p-16 flex flex-col items-center justify-center min-h-[360px]">

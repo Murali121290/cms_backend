@@ -117,7 +117,8 @@ class TechnicalEngine:
 
             # Apply fixes targeted first
             if selected_findings:
-                apply_fixes_targeted(Path(file_path), Path(output_path), selected_findings)
+                from app.core.review_stages import stage_author
+                apply_fixes_targeted(Path(file_path), Path(output_path), selected_findings, author=stage_author("te") or "S4c_TE")
             else:
                 shutil.copy2(file_path, output_path)
 

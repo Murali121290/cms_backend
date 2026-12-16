@@ -27,6 +27,7 @@ import {
 import api from "@/api/client";
 import { projectsApi } from "@/api/projects";
 import { uiPaths } from "@/utils/appPaths";
+import { formatReportChapterHeading } from "@/Reports/chapterDisplay";
 
 /** Name links sit inside clickable cards/rows: follow the link only, don't also select / open the modal. */
 const stopRowClick = (e: { stopPropagation: () => void }) => e.stopPropagation();
@@ -1274,9 +1275,7 @@ export default function MyWorkReport() {
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="font-bold text-xs text-text">
                                     {(() => {
-                                      const label = item.trackType === "chapter" && !item.chapter.startsWith("Ch ")
-                                        ? `Chapter ${item.chapter}`
-                                        : item.chapter;
+                                      const label = formatReportChapterHeading(item.chapter, item.trackType === "chapter");
                                       return item.chapterId
                                         ? <Link to={uiPaths.clientChapter(selectedProject.client_id, selectedProject.id, item.chapterId)} onClick={stopRowClick} className="hover:underline">{label}</Link>
                                         : label;
@@ -1392,11 +1391,10 @@ export default function MyWorkReport() {
         <Modal
           isOpen={Boolean(activeModalChapter)}
           onClose={() => setActiveModalChapter(null)}
-          title={`Stage Progression: ${
-            activeModalChapter.trackType === "chapter" && !activeModalChapter.chapter.startsWith("Ch ")
-              ? `Chapter ${activeModalChapter.chapter}`
-              : activeModalChapter.chapter
-          }`}
+          title={`Stage Progression: ${formatReportChapterHeading(
+            activeModalChapter.chapter,
+            activeModalChapter.trackType === "chapter"
+          )}`}
           size="xl"
         >
           <div className="space-y-4">
@@ -1405,9 +1403,10 @@ export default function MyWorkReport() {
               <div>
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-sm text-text">
-                    {activeModalChapter.trackType === "chapter" && !activeModalChapter.chapter.startsWith("Ch ")
-                      ? `Chapter ${activeModalChapter.chapter}`
-                      : activeModalChapter.chapter}
+                    {formatReportChapterHeading(
+                      activeModalChapter.chapter,
+                      activeModalChapter.trackType === "chapter"
+                    )}
                   </span>
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary border border-primary/20">
                     {activeModalChapter.trackType.toUpperCase()}

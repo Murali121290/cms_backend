@@ -17,19 +17,23 @@ import {
   Users,
   ShieldCheck,
   ChevronDown,
+  PauseCircle,
 } from "lucide-react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import * as XLSX from "xlsx";
 
 import api from "@/api/client";
+import { rolesApi, type RolesMaster } from "@/api/workflow";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useRBAC } from "@/hooks/useRBAC";
 import { Spinner } from "@/components/ui/Spinner";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { downloadStyledXlsx, type ExcelRowTone, type StyledExcelRow } from "@/utils/styledExcelExport";
+import { formatReportChapterLabel } from "@/Reports/chapterDisplay";
+import { chapterTrack, type ChapterTrack } from "@/utils/chapterTrack";
 
-type CategoryTab = "all" | "delay" | "delayYts" | "inProgress" | "yts" | "todayPlanned" | "upcomingPlanned";
+type CategoryTab = "all" | "delay" | "delayYts" | "hold" | "inProgress" | "yts" | "todayPlanned" | "upcomingPlanned";
 
 export interface StageDetailRecord {
   id: number;
@@ -57,6 +61,7 @@ export interface StageMasterRecord {
   id: number;
   stage_name: string;
   description?: string;
+  owner_designation?: string | null;
   roles: string[];
 }
 
@@ -90,10 +95,13 @@ export interface OperationalRow {
   projectCode: string;
   projectTitle: string;
   chapter: string;
+  rawChapter: string;
   receivedDate: string;
   dueDate: string;
   mssCount: number | string;
+  workflow: string;
   stage: string;
+  teams: string[];
   assignee: string;
   projectManager: string;
   plannedStartDate: string;
@@ -105,6 +113,7 @@ export interface OperationalRow {
   // Category flags
   isDelay: boolean;
   isDelayYts: boolean;
+  isHold: boolean;
   isInProgress: boolean;
   isYTS: boolean;
   isTodayPlanned: boolean;
@@ -112,6 +121,10 @@ export interface OperationalRow {
   isCompleted: boolean;
   stageRoles: string[];
   sortPriority: number;
+  /** Chapter track from the chapter name (manuscript / art / design / sample / support / intake). */
+  track: ChapterTrack;
+  /** The project is a trial (sample job before the book is awarded). */
+  trial: boolean;
 }
 
 const getTodayDateString = () => {
@@ -129,7 +142,24 @@ const formatDateOnly = (dateStr: string | null | undefined): string => {
   return dateStr;
 };
 
+const formatDateDDMMYYYY = (isoDate: string | null | undefined): string => {
+  if (!isoDate || isoDate === "—") return "—";
+  const clean = formatDateOnly(isoDate);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean.trim());
+  if (!m) return clean;
+  return `${m[3]}-${m[2]}-${m[1]}`;
+};
+
 const PAGE_BATCH_SIZE = 25;
+/** All signed-in users see every project / client / stage on this report (admins can still pick a team scope). */
+const SHOW_ALL_DATA = true;
+/** Excel column (0-based) of "Planned End Date" — the only cell coloured for Delay / Hold rows. */
+const PLANNED_END_COL = 10;
+/** A filter value made safe for a file name: "Springer Publishing Company" -> "Springer-Publishing-Company". */
+const fileNamePart = (v: string) => v.replace(/[\\/:*?"<>|]+/g, " ").trim().replace(/\s+/g, "-").slice(0, 40);
+/** Track filter choices; none picked = production view (every track except Sample). */
+const TRACK_CHOICES: [ChapterTrack, string][] = [["manuscript", "Manuscript"], ["art", "Art"], ["design", "Design"], ["sample", "Sample"]];
+const trackLabel = (t: ChapterTrack) => t.charAt(0).toUpperCase() + t.slice(1);
 
 const ScheduleReport = () => {
   const navigate = useNavigate();
@@ -140,19 +170,27 @@ const ScheduleReport = () => {
   const [loading, setLoading] = useState(true);
   const [stageDetails, setStageDetails] = useState<StageDetailRecord[]>([]);
   const [stagesMaster, setStagesMaster] = useState<StageMasterRecord[]>([]);
+  const [rolesMaster, setRolesMaster] = useState<RolesMaster[]>([]);
   const [chapterInfos, setChapterInfos] = useState<ChapterInfoRecord[]>([]);
   const [projectsList, setProjectsList] = useState<any[]>([]);
+  const [clientsList, setClientsList] = useState<any[]>([]);
   const [usersLookup, setUsersLookup] = useState<UserLookupItem[]>([]);
 
   // Filtering states
   const [activeTab, setActiveTab] = useState<CategoryTab>("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [clientFilter, setClientFilter] = useState("--ALL--");
+  const [projectFilter, setProjectFilter] = useState("--ALL--");
+  const [workflowFilter, setWorkflowFilter] = useState("--ALL--");
   const [stageFilter, setStageFilter] = useState("--ALL--");
+  const [teamFilter, setTeamFilter] = useState("--ALL--");
   const [statusFilter, setStatusFilter] = useState("--ALL--");
   const [receivedFrom, setReceivedFrom] = useState("");
   const [receivedTo, setReceivedTo] = useState("");
   const [dueAsOn, setDueAsOn] = useState("");
+  // Track / trial: by default samples and trial projects are hidden (production view)
+  const [trackFilter, setTrackFilter] = useState<ChapterTrack[]>([]);
+  const [includeTrial, setIncludeTrial] = useState(false);
   const [showFilters, setShowFilters] = useState(true);
 
   // Lazy loading state: number of items currently rendered
@@ -166,18 +204,22 @@ const ScheduleReport = () => {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const [detailsRes, stagesRes, chaptersRes, projectsRes, usersRes] = await Promise.all([
-        api.get<StageDetailRecord[]>("/api/v1/stage-details?limit=1000000").then((r) => r.data).catch(() => []),
+      const [detailsRes, stagesRes, rolesRes, chaptersRes, projectsRes, clientsRes, usersRes] = await Promise.all([
+        api.get<StageDetailRecord[]>("/api/v1/stage-details?limit=1000000&all_data=true").then((r) => r.data).catch(() => []),
         api.get<StageMasterRecord[]>("/api/v1/stages?limit=100000").then((r) => r.data).catch(() => []),
+        rolesApi.listActive().catch(() => [] as RolesMaster[]),
         api.get<ChapterInfoRecord[]>("/api/v1/chapter-infos?skip=0&limit=10000").then((r) => r.data).catch(() => []),
-        api.get<any>("/projects?limit=100000").then((r) => r.data?.projects || r.data || []).catch(() => []),
+        api.get<any>("/projects?limit=100000&all_data=true").then((r) => r.data?.projects || r.data || []).catch(() => []),
+        api.get<any[]>("/clients?limit=500").then((r) => r.data).catch(() => []),
         api.get<UserLookupItem[]>("/api/v1/users-lookup").then((r) => r.data).catch(() => []),
       ]);
 
       setStageDetails(detailsRes || []);
       setStagesMaster(stagesRes || []);
+      setRolesMaster(Array.isArray(rolesRes) ? rolesRes : []);
       setChapterInfos(chaptersRes || []);
       setProjectsList(Array.isArray(projectsRes) ? projectsRes : []);
+      setClientsList(Array.isArray(clientsRes) ? clientsRes : []);
       setUsersLookup(usersRes || []);
     } catch (err) {
       console.error("Failed to load Schedules Report data:", err);
@@ -266,16 +308,39 @@ const ScheduleReport = () => {
     return map;
   }, [stagesMaster]);
 
-  // Project code to title mapping
-  const projectTitleMap = useMemo(() => {
-    const map = new Map<string, string>();
+  // Project code → { title, clientName, status } and client code → company name lookup
+  const { projectTitleMap, projectMetaMap, clientCodeToNameMap } = useMemo(() => {
+    const titleMap = new Map<string, string>();
+    const metaMap = new Map<string, { clientName: string; status: string }>();
+    const codeMap = new Map<string, string>();
+
+    for (const c of clientsList) {
+      const company = (c?.company || c?.name_company || "").trim();
+      const division = (c?.division || "").trim().toLowerCase();
+      if (company && division) {
+        codeMap.set(division, company);
+      }
+    }
+
     for (const p of projectsList) {
       const code = p.code || p.project_code || "";
       const title = p.title || p.project_title || "";
-      if (code) map.set(code, title);
+      const clientName = (p.client_name || p.client?.company || "").trim();
+      const divCode = (p.division_code || p.client?.division || "").trim().toLowerCase();
+      if (clientName && divCode && !codeMap.has(divCode)) {
+        codeMap.set(divCode, clientName);
+      }
+      if (code) {
+        titleMap.set(code, title);
+        metaMap.set(code, {
+          clientName,
+          status: (p.status || "").trim(),
+        });
+      }
     }
-    return map;
-  }, [projectsList]);
+
+    return { projectTitleMap: titleMap, projectMetaMap: metaMap, clientCodeToNameMap: codeMap };
+  }, [projectsList, clientsList]);
 
   // Project code → { id, client_id } for row links
   const projectRefMap = useMemo(() => {
@@ -285,6 +350,16 @@ const ScheduleReport = () => {
       if (code && p.id != null) map.set(code, { id: p.id, client_id: p.client_id ?? null });
     }
     return map;
+  }, [projectsList]);
+
+  // Codes of trial projects (project.kind === "trial")
+  const trialProjectCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of projectsList) {
+      const code = p.code || p.project_code || "";
+      if (code && p.kind === "trial") set.add(code);
+    }
+    return set;
   }, [projectsList]);
 
   // Chapter details mapping keyed by project:::chapters
@@ -297,7 +372,7 @@ const ScheduleReport = () => {
     return map;
   }, [chapterInfos]);
 
-  // Team to stages mapping (for team scope dropdown for admin)
+  // Team to stages mapping (fallback when RolesMaster / StageMaster lacks a team mapping)
   const teamStageMapping: Record<string, string[]> = useMemo(
     () => ({
       "Job Initiation": ["Job Initiation"],
@@ -311,6 +386,51 @@ const ScheduleReport = () => {
     }),
     []
   );
+
+  // Dynamic Stage -> Teams mapping derived from RolesMaster + StageMaster (with fallback)
+  const stageTeamsMap = useMemo(() => {
+    const normKey = (v: string | null | undefined) =>
+      (v || "").toLowerCase().replace(/[\s_-]+/g, " ").trim();
+
+    const roleToTeam = new Map<string, string>();
+    for (const r of rolesMaster) {
+      const rn = normKey(r.role_name);
+      const tm = (r.team || "").trim();
+      if (rn && tm) roleToTeam.set(rn, tm);
+    }
+
+    const map = new Map<string, string[]>();
+    for (const sm of stagesMaster) {
+      if (!sm.stage_name) continue;
+      const stageRoles = [
+        ...(sm.roles || []),
+        ...(sm.owner_designation ? [sm.owner_designation] : []),
+      ];
+      const teams = new Set<string>();
+      for (const sr of stageRoles) {
+        const tm = roleToTeam.get(normKey(sr));
+        if (tm) teams.add(tm);
+      }
+      if (teams.size > 0) {
+        map.set(sm.stage_name.toLowerCase().trim(), Array.from(teams).sort());
+      }
+    }
+
+    // Fallback from teamStageMapping for any stage not mapped via RolesMaster
+    for (const [teamName, stageList] of Object.entries(teamStageMapping)) {
+      for (const st of stageList) {
+        const key = st.toLowerCase().trim();
+        if (!map.has(key) || map.get(key)!.length === 0) {
+          const cur = map.get(key) || [];
+          if (!cur.includes(teamName)) {
+            map.set(key, [...cur, teamName].sort());
+          }
+        }
+      }
+    }
+
+    return map;
+  }, [rolesMaster, stagesMaster, teamStageMapping]);
 
   // Check if a stage matches the user's role strictly
   const matchesUserTeamRole = useMemo(() => {
@@ -329,6 +449,9 @@ const ScheduleReport = () => {
         }
         return true;
       }
+
+      // Every user sees all data on this report (no role / team narrowing for non-admins).
+      if (SHOW_ALL_DATA) return true;
 
       // Check direct assignment
       if (
@@ -363,6 +486,13 @@ const ScheduleReport = () => {
   // Construct operational rows
   const allRows: OperationalRow[] = useMemo(() => {
     const todayStr = getTodayDateString();
+    const isDoneStatus = (s: string | null | undefined) => ["completed", "complete"].includes((s || "").toLowerCase().trim());
+    const stageKey = (project: string, chapter: string, stage: string | null | undefined) =>
+      `${project}:::${chapter}:::${(stage || "").toLowerCase().trim()}`;
+    // Stage rows that are finished, to tell when a chapter's *current* stage is done.
+    const completedStageKeys = new Set(
+      stageDetails.filter((d) => isDoneStatus(d.stage_status)).map((d) => stageKey(d.project, d.chapters, d.stage_name))
+    );
 
     return stageDetails.map((detail) => {
       const sStart = formatDateOnly(detail.planned_start_date);
@@ -371,40 +501,55 @@ const ScheduleReport = () => {
       const aEnd = formatDateOnly(detail.actual_end_date);
 
       const statusLow = (detail.stage_status || "").toLowerCase().trim();
-      const isCompleted = statusLow === "completed" || statusLow === "complete";
 
-      // Match chapter info
+      // Match chapter info & project metadata
       const chKey = `${detail.project}:::${detail.chapters}`;
       const chInfo = chapterDetailsMap.get(chKey);
+      const projMeta = projectMetaMap.get(detail.project);
+
+      // A track whose current stage is completed (and was never moved on) counts as completed: its later,
+      // never-started stages show "Completed" instead of Delay / Delay YTS.
+      const currentStage = chInfo?.stage_name || "";
+      const trackFinished =
+        !!currentStage &&
+        stageKey(detail.project, detail.chapters, currentStage) !== stageKey(detail.project, detail.chapters, detail.stage_name) &&
+        completedStageKeys.has(stageKey(detail.project, detail.chapters, currentStage)) &&
+        aStart === "—";
+      const isCompleted = isDoneStatus(detail.stage_status) || trackFinished;
 
       const receivedDate = chInfo ? formatDateOnly(chInfo.created_at) : "—";
       const dueDate = chInfo ? formatDateOnly(chInfo.due_date) : "—";
       const mssCount = chInfo?.manuscript_pages != null ? chInfo.manuscript_pages : "—";
 
+      const stageIsHold = statusLow.includes("hold");
+      const chapterIsHold = (chInfo?.status || "").toLowerCase().includes("hold");
+      const projectIsHold = (projMeta?.status || "").toLowerCase().includes("hold");
+      const isHold = !isCompleted && (stageIsHold || chapterIsHold || projectIsHold);
+
       // Operational categorization:
-      // 1. Delay: planned_end < today && actual_start is set && !isCompleted
-      const isDelay = sEnd !== "—" && sEnd < todayStr && aStart !== "—" && !isCompleted;
+      // 1. Delay: planned_end < today && actual_start is set && !isCompleted && !isHold
+      const isDelay = !isHold && sEnd !== "—" && sEnd < todayStr && aStart !== "—" && !isCompleted;
 
-      // 2. Delay YTS: planned_end < today && actual_start is NOT set && !isCompleted
-      const isDelayYts = sEnd !== "—" && sEnd < todayStr && aStart === "—" && !isCompleted;
+      // 2. Delay YTS: planned_end < today && actual_start is NOT set && !isCompleted && !isHold
+      const isDelayYts = !isHold && sEnd !== "—" && sEnd < todayStr && aStart === "—" && !isCompleted;
 
-      // 3. In-Progress: planned_end >= today && actual_start is set && !isCompleted
-      const isInProgress = (sEnd === "—" || sEnd >= todayStr) && aStart !== "—" && !isCompleted;
+      // 3. In-Progress: planned_end >= today && actual_start is set && !isCompleted && !isHold
+      const isInProgress = !isHold && (sEnd === "—" || sEnd >= todayStr) && aStart !== "—" && !isCompleted;
 
-      // 4. Today Planned: planned_start === today
-      const isTodayPlanned = sStart !== "—" && sStart === todayStr;
+      // 4. Today Planned: planned_start === today && !isHold
+      const isTodayPlanned = !isHold && !isCompleted && sStart !== "—" && sStart === todayStr;
 
-      // 5. Upcoming Planned: planned_start > today && actual_start is NOT set && !isCompleted
-      const isUpcomingPlanned = sStart !== "—" && sStart > todayStr && aStart === "—" && !isCompleted;
+      // 5. Upcoming Planned: planned_start > today && actual_start is NOT set && !isCompleted && !isHold
+      const isUpcomingPlanned = !isHold && sStart !== "—" && sStart > todayStr && aStart === "—" && !isCompleted;
 
-      // 6. YTS (Yet To Start): not started, not completed, deadline is not passed (sEnd >= today), but planned_start < today
-      const isYTS = !isCompleted && !isDelay && !isDelayYts && aStart === "—" && (sEnd === "—" || sEnd >= todayStr) && sStart !== "—" && sStart < todayStr;
+      // 6. YTS (Yet To Start): not started, not completed, not on hold, deadline is not passed (sEnd >= today), but planned_start < today
+      const isYTS = !isHold && !isCompleted && !isDelay && !isDelayYts && aStart === "—" && (sEnd === "—" || sEnd >= todayStr) && sStart !== "—" && sStart < todayStr;
 
       // Operational Status string & sort priority:
-      // Requested Priority order: Delay (1) -> Delay YTS (2) -> In-Progress (3) -> YTS (4) -> Today Planned (5) -> Upcoming Planned (6) -> Completed (7)
+      // Priority order: Delay (1) -> Delay YTS (2) -> Hold (3) -> In-Progress (4) -> YTS (5) -> Today Planned (6) -> Upcoming Planned (7) -> Completed (8)
       let displayStatus = "Planned";
       let delayDays = detail.delay_days || 0;
-      let sortPriority = 6;
+      let sortPriority = 7;
 
       if (isDelay) {
         sortPriority = 1;
@@ -420,29 +565,38 @@ const ScheduleReport = () => {
           delayDays = Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
         }
         displayStatus = `Delay YTS (${delayDays}d)`;
-      } else if (isInProgress) {
+      } else if (isHold) {
         sortPriority = 3;
+        displayStatus = "Hold";
+      } else if (isInProgress) {
+        sortPriority = 4;
         displayStatus = "In-Progress";
       } else if (isYTS) {
-        sortPriority = 4;
+        sortPriority = 5;
         displayStatus = "YTS";
       } else if (isTodayPlanned) {
-        sortPriority = 5;
+        sortPriority = 6;
         displayStatus = "Today Planned";
       } else if (isUpcomingPlanned) {
-        sortPriority = 6;
+        sortPriority = 7;
         displayStatus = "Upcoming Planned";
       } else if (isCompleted) {
-        sortPriority = 7;
+        sortPriority = 8;
         displayStatus = "Completed";
       } else if (aStart === "—" && (sEnd === "—" || sEnd >= todayStr)) {
-        sortPriority = 4;
+        sortPriority = 5;
         displayStatus = "YTS";
       }
 
       const lowStage = (detail.stage_name || "").toLowerCase().trim();
       const roles = stageRolesMap.get(lowStage) || [];
       const projectTitle = projectTitleMap.get(detail.project) || "—";
+      const rawClient = (detail.client || "").trim();
+      const resolvedClient =
+        projMeta?.clientName ||
+        clientCodeToNameMap.get(rawClient.toLowerCase()) ||
+        rawClient ||
+        "—";
 
       // Formatted user names (Ann Mary Francis, Muthukumar S, etc.)
       const assigneeFormatted = detail.assignee_name
@@ -454,14 +608,17 @@ const ScheduleReport = () => {
 
       return {
         id: detail.id,
-        client: detail.client || "—",
+        client: resolvedClient,
         projectCode: detail.project,
         projectTitle,
-        chapter: detail.chapters || "—",
+        chapter: formatReportChapterLabel(detail.chapters),
+        rawChapter: detail.chapters || "—",
         receivedDate,
         dueDate,
         mssCount,
+        workflow: (detail.workflow || "").trim() || "—",
         stage: detail.stage_name,
+        teams: stageTeamsMap.get(lowStage) || [],
         assignee: assigneeFormatted,
         projectManager: pmFormatted,
         plannedStartDate: sStart,
@@ -472,6 +629,7 @@ const ScheduleReport = () => {
         delayDays,
         isDelay,
         isDelayYts,
+        isHold,
         isInProgress,
         isYTS,
         isTodayPlanned,
@@ -479,25 +637,25 @@ const ScheduleReport = () => {
         isCompleted,
         stageRoles: roles,
         sortPriority,
+        track: chapterTrack(detail.chapters),
+        trial: trialProjectCodes.has(detail.project),
       };
     });
-  }, [stageDetails, chapterDetailsMap, projectTitleMap, stageRolesMap, getUserDisplayName]);
+  }, [stageDetails, chapterDetailsMap, projectTitleMap, projectMetaMap, clientCodeToNameMap, stageRolesMap, stageTeamsMap, getUserDisplayName, trialProjectCodes]);
 
-  // Filter rows by user's mapped roles (or admin team scope)
+  // Filter rows by user's mapped roles (or admin team scope), then by track / trial:
+  // no track picked = every track except Sample; trial projects only when "Include trial projects" is on.
+  // Applied here so KPI cards, cascading lists, table and Excel all follow it.
   const scopedRows = useMemo(() => {
-    return allRows.filter((row) => matchesUserTeamRole(row.stage, row.assignee));
-  }, [allRows, matchesUserTeamRole]);
+    return allRows.filter((row) => {
+      if (!matchesUserTeamRole(row.stage, row.assignee)) return false;
+      if (trackFilter.length ? !trackFilter.includes(row.track) : row.track === "sample") return false;
+      if (row.trial && !includeTrial) return false;
+      return true;
+    });
+  }, [allRows, matchesUserTeamRole, trackFilter, includeTrial]);
 
-  // Role-scoped stage options for dropdown
-  const stageOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of scopedRows) {
-      if (r.stage) set.add(r.stage);
-    }
-    return ["--ALL--", ...Array.from(set).sort()];
-  }, [scopedRows]);
-
-  // Client options based on scoped rows
+  // ── Cascading Filter Options: Client -> Project Code -> Workflow -> Stage -> Team ──
   const clientOptions = useMemo(() => {
     const set = new Set<string>();
     for (const r of scopedRows) {
@@ -506,12 +664,92 @@ const ScheduleReport = () => {
     return ["--ALL--", ...Array.from(set).sort()];
   }, [scopedRows]);
 
+  const rowsAfterClient = useMemo(() => {
+    if (clientFilter === "--ALL--") return scopedRows;
+    return scopedRows.filter((r) => r.client === clientFilter);
+  }, [scopedRows, clientFilter]);
+
+  const projectOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rowsAfterClient) {
+      if (r.projectCode) set.add(r.projectCode);
+    }
+    return ["--ALL--", ...Array.from(set).sort()];
+  }, [rowsAfterClient]);
+
+  const rowsAfterProject = useMemo(() => {
+    if (projectFilter === "--ALL--") return rowsAfterClient;
+    return rowsAfterClient.filter((r) => r.projectCode === projectFilter);
+  }, [rowsAfterClient, projectFilter]);
+
+  const workflowOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rowsAfterProject) {
+      if (r.workflow && r.workflow !== "—") set.add(r.workflow);
+    }
+    return ["--ALL--", ...Array.from(set).sort()];
+  }, [rowsAfterProject]);
+
+  const rowsAfterWorkflow = useMemo(() => {
+    if (workflowFilter === "--ALL--") return rowsAfterProject;
+    return rowsAfterProject.filter((r) => r.workflow === workflowFilter);
+  }, [rowsAfterProject, workflowFilter]);
+
+  const stageOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rowsAfterWorkflow) {
+      if (r.stage) set.add(r.stage);
+    }
+    return ["--ALL--", ...Array.from(set).sort()];
+  }, [rowsAfterWorkflow]);
+
+  const rowsAfterStage = useMemo(() => {
+    if (stageFilter === "--ALL--") return rowsAfterWorkflow;
+    return rowsAfterWorkflow.filter((r) => r.stage === stageFilter);
+  }, [rowsAfterWorkflow, stageFilter]);
+
+  const teamOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rowsAfterStage) {
+      for (const tm of r.teams) {
+        if (tm) set.add(tm);
+      }
+    }
+    return ["--ALL--", ...Array.from(set).sort()];
+  }, [rowsAfterStage]);
+
+  // Auto-reset downstream selections if no longer valid under upstream filter
+  useEffect(() => {
+    if (projectFilter !== "--ALL--" && !projectOptions.includes(projectFilter)) {
+      setProjectFilter("--ALL--");
+    }
+  }, [projectFilter, projectOptions]);
+
+  useEffect(() => {
+    if (workflowFilter !== "--ALL--" && !workflowOptions.includes(workflowFilter)) {
+      setWorkflowFilter("--ALL--");
+    }
+  }, [workflowFilter, workflowOptions]);
+
+  useEffect(() => {
+    if (stageFilter !== "--ALL--" && !stageOptions.includes(stageFilter)) {
+      setStageFilter("--ALL--");
+    }
+  }, [stageFilter, stageOptions]);
+
+  useEffect(() => {
+    if (teamFilter !== "--ALL--" && !teamOptions.includes(teamFilter)) {
+      setTeamFilter("--ALL--");
+    }
+  }, [teamFilter, teamOptions]);
+
   // Status options
   const statusOptions = useMemo(() => {
     return [
       "--ALL--",
       "Delay",
       "Delay YTS",
+      "Hold",
       "In-Progress",
       "YTS",
       "Today Planned",
@@ -524,6 +762,7 @@ const ScheduleReport = () => {
   const categoryCounts = useMemo(() => {
     let delay = 0;
     let delayYts = 0;
+    let hold = 0;
     let inProgress = 0;
     let yts = 0;
     let todayPlanned = 0;
@@ -532,6 +771,7 @@ const ScheduleReport = () => {
     for (const r of scopedRows) {
       if (r.isDelay) delay++;
       if (r.isDelayYts) delayYts++;
+      if (r.isHold) hold++;
       if (r.isInProgress) inProgress++;
       if (r.isYTS) yts++;
       if (r.isTodayPlanned) todayPlanned++;
@@ -542,6 +782,7 @@ const ScheduleReport = () => {
       all: scopedRows.length,
       delay,
       delayYts,
+      hold,
       inProgress,
       yts,
       todayPlanned,
@@ -550,12 +791,13 @@ const ScheduleReport = () => {
   }, [scopedRows]);
 
   // Filter by active tab, dropdowns, dates, and search;
-  // Always sorted strictly by: Delay -> Delay YTS -> In-Progress -> Today Planned -> Upcoming Planned -> YTS -> Completed
+  // Always sorted strictly by: Delay -> Delay YTS -> Hold -> In-Progress -> YTS -> Today Planned -> Upcoming Planned -> Completed
   const filteredRows = useMemo(() => {
     const rows = scopedRows.filter((row) => {
       // 1. Tab filter
       if (activeTab === "delay" && !row.isDelay) return false;
       if (activeTab === "delayYts" && !row.isDelayYts) return false;
+      if (activeTab === "hold" && !row.isHold) return false;
       if (activeTab === "inProgress" && !row.isInProgress) return false;
       if (activeTab === "yts" && !row.isYTS) return false;
       if (activeTab === "todayPlanned" && !row.isTodayPlanned) return false;
@@ -564,13 +806,23 @@ const ScheduleReport = () => {
       // 2. Client filter
       if (clientFilter !== "--ALL--" && row.client !== clientFilter) return false;
 
-      // 3. Stage filter
+      // 3. Project Code filter
+      if (projectFilter !== "--ALL--" && row.projectCode !== projectFilter) return false;
+
+      // 4. Workflow filter
+      if (workflowFilter !== "--ALL--" && row.workflow !== workflowFilter) return false;
+
+      // 5. Stage filter
       if (stageFilter !== "--ALL--" && row.stage !== stageFilter) return false;
 
-      // 4. Status filter
+      // 6. Team filter
+      if (teamFilter !== "--ALL--" && !row.teams.includes(teamFilter)) return false;
+
+      // 7. Status filter
       if (statusFilter !== "--ALL--") {
         if (statusFilter === "Delay" && !row.isDelay) return false;
         if (statusFilter === "Delay YTS" && !row.isDelayYts) return false;
+        if (statusFilter === "Hold" && !row.isHold) return false;
         if (statusFilter === "In-Progress" && !row.isInProgress) return false;
         if (statusFilter === "YTS" && !row.isYTS) return false;
         if (statusFilter === "Today Planned" && !row.isTodayPlanned) return false;
@@ -597,12 +849,15 @@ const ScheduleReport = () => {
         const matches =
           row.client.toLowerCase().includes(query) ||
           row.projectCode.toLowerCase().includes(query) ||
-          row.projectTitle.toLowerCase().includes(query) ||
           row.chapter.toLowerCase().includes(query) ||
           row.stage.toLowerCase().includes(query) ||
           row.assignee.toLowerCase().includes(query) ||
           row.projectManager.toLowerCase().includes(query) ||
-          row.status.toLowerCase().includes(query);
+          row.status.toLowerCase().includes(query) ||
+          formatDateDDMMYYYY(row.receivedDate).includes(query) ||
+          formatDateDDMMYYYY(row.dueDate).includes(query) ||
+          formatDateDDMMYYYY(row.plannedStartDate).includes(query) ||
+          formatDateDDMMYYYY(row.plannedEndDate).includes(query);
         if (!matches) return false;
       }
 
@@ -624,12 +879,12 @@ const ScheduleReport = () => {
       if (endA && endB && endA !== endB) return endA.localeCompare(endB);
       return a.id - b.id;
     });
-  }, [scopedRows, activeTab, clientFilter, stageFilter, statusFilter, receivedFrom, receivedTo, dueAsOn, searchTerm]);
+  }, [scopedRows, activeTab, clientFilter, projectFilter, workflowFilter, stageFilter, teamFilter, statusFilter, receivedFrom, receivedTo, dueAsOn, searchTerm]);
 
   // Reset visibleCount whenever the active tab, filters, or search term change
   useEffect(() => {
     setVisibleCount(PAGE_BATCH_SIZE);
-  }, [activeTab, clientFilter, stageFilter, statusFilter, receivedFrom, receivedTo, dueAsOn, searchTerm]);
+  }, [activeTab, clientFilter, projectFilter, workflowFilter, stageFilter, teamFilter, statusFilter, receivedFrom, receivedTo, dueAsOn, searchTerm, trackFilter, includeTrial]);
 
   // Displayed rows per lazy-loaded window
   const displayedRows = useMemo(() => {
@@ -663,14 +918,28 @@ const ScheduleReport = () => {
   const resetFilters = () => {
     setActiveTab("all");
     setClientFilter("--ALL--");
+    setProjectFilter("--ALL--");
+    setWorkflowFilter("--ALL--");
     setStageFilter("--ALL--");
+    setTeamFilter("--ALL--");
     setStatusFilter("--ALL--");
     setReceivedFrom("");
     setReceivedTo("");
     setDueAsOn("");
     setSearchTerm("");
+    setTrackFilter([]);
+    setIncludeTrial(false);
     setVisibleCount(PAGE_BATCH_SIZE);
   };
+
+  // "Samples only": the Sample track, trial projects included
+  const showSamplesOnly = () => {
+    setTrackFilter(["sample"]);
+    setIncludeTrial(true);
+  };
+  const toggleTrack = (t: ChapterTrack, on: boolean) =>
+    setTrackFilter((cur) => (on ? (cur.includes(t) ? cur : [...cur, t]) : cur.filter((x) => x !== t)));
+  const trackCell = (row: OperationalRow) => `${trackLabel(row.track)}${row.trial ? " · Trial" : ""}`;
 
   // Status Badge styling
   const renderStatusBadge = (row: OperationalRow) => {
@@ -692,6 +961,13 @@ const ScheduleReport = () => {
       return (
         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 ring-1 ring-rose-200">
           <AlertTriangle size={11} /> Delay YTS {row.delayDays > 0 ? `(${row.delayDays}d)` : ""}
+        </span>
+      );
+    }
+    if (row.isHold) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-100 text-blue-700 ring-1 ring-blue-300">
+          <PauseCircle size={11} /> Hold
         </span>
       );
     }
@@ -723,44 +999,82 @@ const ScheduleReport = () => {
     );
   };
 
-  // Excel Export
+  // Excel Export:
+  // - Exclude Completed and Upcoming Planned rows unless that status (or tab) is explicitly chosen
+  // - Only the Planned End Date cell is coloured: red for Delay / Delay YTS, blue for Hold (as on screen)
+  // - File name carries the active filters (client, project, workflow, stage, team, status)
   const handleExportToExcel = () => {
-    const exportData = filteredRows.map((row) => ({
-      Client: row.client,
-      Project: row.projectCode,
-      "Project Title": row.projectTitle,
-      Chapter: row.chapter,
-      "Received Date": row.receivedDate,
-      "Due Date": row.dueDate,
-      "MSS Count": row.mssCount,
-      Stage: row.stage,
-      Assignee: row.assignee,
-      PM: row.projectManager,
-      "Planned Start Date": row.plannedStartDate,
-      "Planned End Date": row.plannedEndDate,
-      "Actual Start Date": row.actualStartDate,
-      "Actual End Date": row.actualEndDate,
-      Status: row.status,
-    }));
+    const wantUpcoming = statusFilter === "Upcoming Planned" || activeTab === "upcomingPlanned";
+    const exportSource =
+      statusFilter === "Completed"
+        ? filteredRows.filter((row) => row.isCompleted)
+        : filteredRows.filter((row) => !row.isCompleted && (wantUpcoming || !row.isUpcomingPlanned));
 
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Schedules Report");
+    const headers = [
+      "Client",
+      "Project",
+      "Chapter",
+      "Received Date",
+      "Due Date",
+      "MSS Count",
+      "Stage",
+      "Assignee",
+      "PM",
+      "Planned Start Date",
+      "Planned End Date",
+      "Actual Start Date",
+      "Actual End Date",
+      "Status",
+      "Track",
+    ];
 
-    const today = getTodayDateString();
-    XLSX.writeFile(workbook, `Schedules_Report_${today}.xlsx`);
+    const styledRows: StyledExcelRow[] = exportSource.map((row) => {
+      const tone: ExcelRowTone =
+        row.isDelay || row.isDelayYts ? "delay" : row.isHold ? "hold" : "default";
+      return {
+        tone,
+        toneColumns: [PLANNED_END_COL],
+        values: [
+          row.client,
+          row.projectCode,
+          row.chapter,
+          formatDateDDMMYYYY(row.receivedDate),
+          formatDateDDMMYYYY(row.dueDate),
+          row.mssCount,
+          row.stage,
+          row.assignee,
+          row.projectManager,
+          formatDateDDMMYYYY(row.plannedStartDate),
+          formatDateDDMMYYYY(row.plannedEndDate),
+          formatDateDDMMYYYY(row.actualStartDate),
+          formatDateDDMMYYYY(row.actualEndDate),
+          row.status,
+          trackCell(row),
+        ],
+      };
+    });
+
+    const today = formatDateDDMMYYYY(getTodayDateString());
+    const trackPart = trackFilter.length ? TRACK_CHOICES.filter(([t]) => trackFilter.includes(t)).map(([, l]) => l).join("-") : "";
+    const filterParts = [clientFilter, projectFilter, workflowFilter, stageFilter, teamFilter, statusFilter, trackPart]
+      .filter((v) => v && v !== "--ALL--" && v !== "All Statuses")
+      .map(fileNamePart)
+      .filter(Boolean);
+    const name = ["Schedules_Report", ...filterParts, today].join("_").slice(0, 180);
+    downloadStyledXlsx(`${name}.xlsx`, headers, styledRows, "Schedules Report");
   };
 
   // PDF Export
   const handleExportPDF = () => {
     const doc = new jsPDF("l", "mm", "a4");
+    const todayFormatted = formatDateDDMMYYYY(getTodayDateString());
 
     doc.setFontSize(16);
     doc.text("Schedules Report & Exporter", 14, 15);
 
     doc.setFontSize(10);
     doc.text(`User: ${userInfo.name} (${userInfo.team}) | Role: ${userInfo.roles.join(", ") || "User"}`, 14, 22);
-    doc.text(`Generated Date: ${getTodayDateString()} | Total Records: ${filteredRows.length}`, 14, 27);
+    doc.text(`Generated Date: ${todayFormatted} | Total Records: ${filteredRows.length}`, 14, 27);
 
     const tableColumn = [
       "Client",
@@ -783,16 +1097,16 @@ const ScheduleReport = () => {
       row.client,
       row.projectCode,
       row.chapter,
-      row.receivedDate,
-      row.dueDate,
+      formatDateDDMMYYYY(row.receivedDate),
+      formatDateDDMMYYYY(row.dueDate),
       String(row.mssCount),
       row.stage,
       row.assignee,
       row.projectManager,
-      row.plannedStartDate,
-      row.plannedEndDate,
-      row.actualStartDate,
-      row.actualEndDate,
+      formatDateDDMMYYYY(row.plannedStartDate),
+      formatDateDDMMYYYY(row.plannedEndDate),
+      formatDateDDMMYYYY(row.actualStartDate),
+      formatDateDDMMYYYY(row.actualEndDate),
       row.status,
     ]);
 
@@ -813,7 +1127,7 @@ const ScheduleReport = () => {
       margin: { top: 20, left: 10, right: 10, bottom: 10 },
     });
 
-    doc.save(`Schedules_Report_${getTodayDateString()}.pdf`);
+    doc.save(`Schedules_Report_${todayFormatted}.pdf`);
   };
 
   return (
@@ -835,7 +1149,7 @@ const ScheduleReport = () => {
                   Schedules Report & Exporter
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
-                  <Calendar size={12} /> Today: {getTodayDateString()}
+                  <Calendar size={12} /> Today: {formatDateDDMMYYYY(getTodayDateString())}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -1054,6 +1368,15 @@ const ScheduleReport = () => {
             Delay YTS ({categoryCounts.delayYts})
           </button>
           <button
+            onClick={() => setActiveTab("hold")}
+            className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-all ${activeTab === "hold"
+                ? "bg-blue-600 text-white shadow-sm"
+                : "bg-blue-50 text-blue-700 hover:bg-blue-100/70"
+              }`}
+          >
+            Hold ({categoryCounts.hold})
+          </button>
+          <button
             onClick={() => setActiveTab("inProgress")}
             className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-all ${activeTab === "inProgress"
                 ? "bg-indigo-600 text-white shadow-sm"
@@ -1097,7 +1420,7 @@ const ScheduleReport = () => {
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Search code, title, stage, PM, Assignee..."
+              placeholder="Search client, code, stage, PM, Assignee..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-1.5 pl-8 pr-3 text-xs outline-none placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100 transition-all"
@@ -1116,27 +1439,78 @@ const ScheduleReport = () => {
         </div>
       </div>
 
-      {/* Advanced Filter Bar with Modern Dropdowns */}
+      {/* Advanced Filter Bar with Cascading Dropdowns */}
       {showFilters && (
         <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm animate-in fade-in duration-200">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 items-end">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 items-end">
             {/* Client Filter */}
             <div>
               <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 Client
               </label>
               <Dropdown
+                searchable
+                searchPlaceholder="Search client..."
                 options={clientOptions.map((c) => ({
                   value: c,
                   label: c === "--ALL--" ? "All Clients" : c,
                 }))}
                 value={clientFilter}
-                onChange={(val) => setClientFilter(val)}
+                onChange={(val) => {
+                  setClientFilter(val);
+                  setProjectFilter("--ALL--");
+                  setWorkflowFilter("--ALL--");
+                  setStageFilter("--ALL--");
+                  setTeamFilter("--ALL--");
+                }}
                 className="w-full text-xs"
               />
             </div>
 
-            {/* Role-Mapped Stage Filter */}
+            {/* Project Code Filter */}
+            <div>
+              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Project Code
+              </label>
+              <Dropdown
+                searchable
+                searchPlaceholder="Search project code..."
+                options={projectOptions.map((p) => ({
+                  value: p,
+                  label: p === "--ALL--" ? "All Projects" : p,
+                }))}
+                value={projectFilter}
+                onChange={(val) => {
+                  setProjectFilter(val);
+                  setWorkflowFilter("--ALL--");
+                  setStageFilter("--ALL--");
+                  setTeamFilter("--ALL--");
+                }}
+                className="w-full text-xs"
+              />
+            </div>
+
+            {/* Workflow Filter (Filtered by Client / Project) */}
+            <div>
+              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Workflow
+              </label>
+              <Dropdown
+                options={workflowOptions.map((w) => ({
+                  value: w,
+                  label: w === "--ALL--" ? "All Workflows" : w,
+                }))}
+                value={workflowFilter}
+                onChange={(val) => {
+                  setWorkflowFilter(val);
+                  setStageFilter("--ALL--");
+                  setTeamFilter("--ALL--");
+                }}
+                className="w-full text-xs"
+              />
+            </div>
+
+            {/* Stage Filter (Filtered by Client / Project / Workflow) */}
             <div>
               <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 Stage
@@ -1147,7 +1521,26 @@ const ScheduleReport = () => {
                   label: s === "--ALL--" ? "All Stages" : s,
                 }))}
                 value={stageFilter}
-                onChange={(val) => setStageFilter(val)}
+                onChange={(val) => {
+                  setStageFilter(val);
+                  setTeamFilter("--ALL--");
+                }}
+                className="w-full text-xs"
+              />
+            </div>
+
+            {/* Team Filter (Filtered by Client / Project / Workflow / Stage) */}
+            <div>
+              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Team
+              </label>
+              <Dropdown
+                options={teamOptions.map((t) => ({
+                  value: t,
+                  label: t === "--ALL--" ? "All Teams" : t,
+                }))}
+                value={teamFilter}
+                onChange={(val) => setTeamFilter(val)}
                 className="w-full text-xs"
               />
             </div>
@@ -1215,6 +1608,46 @@ const ScheduleReport = () => {
                 <RefreshCw size={14} />
               </button>
             </div>
+
+            {/* Track / Trial Filter (default: production view — samples and trial projects hidden) */}
+            <div className="sm:col-span-2 md:col-span-3 lg:col-span-5">
+              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Track
+              </label>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-700">
+                {TRACK_CHOICES.map(([t, l]) => (
+                  <label key={t} className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={trackFilter.includes(t)}
+                      onChange={(e) => toggleTrack(t, e.target.checked)}
+                      className="accent-indigo-600"
+                    />
+                    {l}
+                  </label>
+                ))}
+                <span className="text-slate-300">|</span>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={includeTrial}
+                    onChange={(e) => setIncludeTrial(e.target.checked)}
+                    className="accent-amber-600"
+                  />
+                  Include trial projects
+                </label>
+                <button
+                  type="button"
+                  onClick={showSamplesOnly}
+                  className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700 hover:bg-violet-100 transition-all"
+                >
+                  Samples only
+                </button>
+                {!trackFilter.length && !includeTrial && (
+                  <span className="text-[11px] text-slate-400">Production view — samples and trial projects hidden</span>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1266,6 +1699,7 @@ const ScheduleReport = () => {
                   <th className="px-3.5 py-3">Actual Start Date</th>
                   <th className="px-3.5 py-3">Actual End Date</th>
                   <th className="px-3.5 py-3 text-center">Status</th>
+                  <th className="px-3.5 py-3">Track</th>
                 </tr>
               </thead>
 
@@ -1278,7 +1712,9 @@ const ScheduleReport = () => {
                         ? "bg-red-50/30"
                         : row.isDelayYts
                           ? "bg-rose-50/30"
-                          : ""
+                          : row.isHold
+                            ? "bg-blue-50/40"
+                            : ""
                         }`}
                     >
                       {/* 1. Client */}
@@ -1290,22 +1726,17 @@ const ScheduleReport = () => {
                           {(() => {
                             const ref = projectRefMap.get(row.projectCode);
                             return ref
-                              ? <Link to={uiPaths.clientProject(ref.client_id, ref.id)} className="hover:underline" title={row.projectTitle !== "—" ? row.projectTitle : row.projectCode}>{row.projectCode}</Link>
+                              ? <Link to={uiPaths.clientProject(ref.client_id, ref.id)} className="hover:underline">{row.projectCode}</Link>
                               : row.projectCode;
                           })()}
                         </span>
-                        {row.projectTitle !== "—" && (
-                          <div className="text-[10px] text-slate-400 truncate max-w-[140px]" title={row.projectTitle}>
-                            {row.projectTitle}
-                          </div>
-                        )}
                       </td>
 
                       {/* 3. Chapter */}
                       <td className="px-3.5 py-2.5 font-medium text-slate-800">
                         {(() => {
                           const ref = projectRefMap.get(row.projectCode);
-                          const ch = chapterDetailsMap.get(`${row.projectCode}:::${row.chapter}`);
+                          const ch = chapterDetailsMap.get(`${row.projectCode}:::${row.rawChapter}`);
                           return ref && ch
                             ? <Link to={uiPaths.clientChapter(ref.client_id, ref.id, ch.id)} className="hover:underline">{row.chapter}</Link>
                             : row.chapter;
@@ -1314,12 +1745,12 @@ const ScheduleReport = () => {
 
                       {/* 4. Received Date */}
                       <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
-                        {row.receivedDate}
+                        {formatDateDDMMYYYY(row.receivedDate)}
                       </td>
 
                       {/* 5. Due Date */}
                       <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
-                        {row.dueDate}
+                        {formatDateDDMMYYYY(row.dueDate)}
                       </td>
 
                       {/* 6. MSS Count */}
@@ -1350,20 +1781,20 @@ const ScheduleReport = () => {
 
                       {/* 10. Planned Start Date */}
                       <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-600">
-                        {row.plannedStartDate}
+                        {formatDateDDMMYYYY(row.plannedStartDate)}
                       </td>
 
                       {/* 11. Planned End Date */}
                       <td
-                        className={`px-3.5 py-2.5 font-mono text-[11px] font-medium ${row.isDelay ? "text-red-600 font-bold" : row.isDelayYts ? "text-rose-600 font-bold" : "text-slate-600"
+                        className={`px-3.5 py-2.5 font-mono text-[11px] font-medium ${row.isDelay ? "text-red-600 font-bold" : row.isDelayYts ? "text-rose-600 font-bold" : row.isHold ? "text-blue-700 font-bold" : "text-slate-600"
                           }`}
                       >
-                        {row.plannedEndDate}
+                        {formatDateDDMMYYYY(row.plannedEndDate)}
                       </td>
 
                       {/* 12. Actual Start Date */}
                       <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-600">
-                        {row.actualStartDate}
+                        {formatDateDDMMYYYY(row.actualStartDate)}
                       </td>
 
                       {/* 13. Actual End Date */}
@@ -1371,18 +1802,37 @@ const ScheduleReport = () => {
                         className={`px-3.5 py-2.5 font-mono text-[11px] ${row.actualEndDate !== "—" ? "text-emerald-700 font-semibold" : "text-slate-400"
                           }`}
                       >
-                        {row.actualEndDate}
+                        {formatDateDDMMYYYY(row.actualEndDate)}
                       </td>
 
                       {/* 14. Status */}
                       <td className="px-3.5 py-2.5 text-center">
                         {renderStatusBadge(row)}
                       </td>
+
+                      {/* 15. Track (Sample in violet, amber Trial badge for trial projects) */}
+                      <td className="px-3.5 py-2.5">
+                        <span className="inline-flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${row.track === "sample"
+                              ? "bg-violet-100 text-violet-700 ring-1 ring-violet-200"
+                              : "bg-slate-100 text-slate-700"
+                              }`}
+                          >
+                            {trackLabel(row.track)}
+                          </span>
+                          {row.trial && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-700 ring-1 ring-amber-200">
+                              Trial
+                            </span>
+                          )}
+                        </span>
+                      </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={14} className="px-4 py-16 text-center">
+                    <td colSpan={15} className="px-4 py-16 text-center">
                       <div className="flex flex-col items-center justify-center gap-2 text-slate-400">
                         <Building2 size={32} className="text-slate-300" />
                         <p className="text-sm font-semibold text-slate-700">No matching schedules found</p>

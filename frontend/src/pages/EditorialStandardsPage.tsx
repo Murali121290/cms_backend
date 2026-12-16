@@ -19,6 +19,7 @@ import { useProjectDetailQuery } from "@/features/projects/useProjectDetailQuery
 import { useStylesheetsQuery } from "@/features/stylesheets/useStylesheetsQuery";
 import { projectsApi } from "@/api/projects";
 import { uiPaths } from "@/utils/appPaths";
+import { useFirstName } from "@/stores/usersStore";
 
 import { StylesheetsPage } from "./StylesheetsPage";
 import { ProjectRulesPage } from "./ProjectRulesPage";
@@ -49,6 +50,7 @@ export function EditorialStandardsPage() {
   });
 
   const project = projectQuery.data?.project;
+  const firstName = useFirstName();
   const stylesheets = stylesheetsQuery.data?.stylesheets || [];
   const activeStylesheet = stylesheetsQuery.data?.active_stylesheet;
   const ceSupportFilesCount = ceSupportQuery.data?.files.length ?? 0;
@@ -120,7 +122,7 @@ export function EditorialStandardsPage() {
                     <span className="text-slate-300">•</span>
                   ) : null}
                   {project?.project_manager ? (
-                    <span>PM: <strong>{project.project_manager}</strong></span>
+                    <span>PM: <strong>{firstName(project.project_manager)}</strong></span>
                   ) : null}
                 </div>
               </div>

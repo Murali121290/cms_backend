@@ -63,6 +63,9 @@ export interface Project extends ProjectSummary {
   estimated_pages?: number | null
   actual_pages?: number
   isbn_no?: string | null
+  eisbn_no?: string | null
+  /** production (a real book) | trial (a sample job before the book is awarded) */
+  kind?: 'production' | 'trial' | string | null
   billing_location?: string | null
   billing_type?: string | null
   project_type?: string | null
@@ -79,6 +82,9 @@ export interface Project extends ProjectSummary {
     timestamp?: string | null
   }> | null
   file_details?: Record<string, unknown> | null
+  author_name?: string | null
+  /** Server: the viewer may edit project information (PM / Hybrid PM of the project, Estimation Manager, Admin). */
+  can_edit_info?: boolean | null
   created_at?: string
   updated_at?: string
 }
@@ -109,6 +115,7 @@ export interface ProjectCreate {
   actual_pages?: number
   chapter_count?: number | null
   isbn_no?: string | null
+  eisbn_no?: string | null
   billing_location?: string | null
   billing_type?: string | null
   project_type?: string | null
@@ -145,6 +152,7 @@ export interface ProjectUpdate {
   actual_pages?: number
   manuscript_pages?: number | null
   isbn_no?: string | null
+  eisbn_no?: string | null
   billing_location?: string | null
   billing_type?: string | null
   project_type?: string | null
@@ -153,6 +161,16 @@ export interface ProjectUpdate {
   due_date?: string | null
   reason?: string | null
   skipped_stages?: Record<string, string[]> | null
+  // Project information (PM / Hybrid PM of the project, Estimation Manager, Admin)
+  project_title?: string | null
+  author_name?: string | null
+  sample_chapter?: string | null
+  xml_standard?: string | null
+  category?: string | null
+  division_code?: string | null
+  customer_contact?: string | null
+  sales_person?: string | null
+  chapter_count?: number | null
 }
 
 export interface Chapter extends ChapterSummary {
@@ -174,8 +192,9 @@ export interface ChapterFile extends FileRecord {
 }
 
 export const projectsApi = {
-  list: (offset = 0, limit = 100) =>
-    api.get<ProjectsListResponse>('/projects', { params: { offset, limit } }).then(r => r.data),
+  /** opts.allData: company-wide reports — every non-deleted project, for any signed-in user. */
+  list: (offset = 0, limit = 100, opts?: { allData?: boolean }) =>
+    api.get<ProjectsListResponse>('/projects', { params: { offset, limit, ...(opts?.allData ? { all_data: true } : {}) } }).then(r => r.data),
 
   getByClient: (clientId: number) =>
     api.get<Project[]>(`/projects/client/${clientId}`).then(r => r.data),
@@ -204,6 +223,10 @@ export const projectsApi = {
     data: {
       tracks: { design?: string | null; manuscript?: string | null; art?: string | null }
       skipped_stages?: Record<string, string[]>
+      /** Art chapters the PM planned: chapter no → "Ch NN - Art" (00 → "Book 00 - Art") + art count + where the
+       *  files are. Omit for one per manuscript chapter. */
+      art_rows?: { part?: string; no: string; art: number | null; path?: string }[]
+      design_title?: string
     },
   ) =>
     api.post<ProjectSummary>(`/projects/${id}/apply-workflows`, data).then(r => r.data),
@@ -295,8 +318,8 @@ export const projectsApi = {
     return r.data
   },
 
-  getBookmap: async (projectId: number): Promise<{ project_id: number; project_code: string; bookmap: any }> => {
-    const r = await api.get<{ project_id: number; project_code: string; bookmap: any }>(`/projects/${projectId}/bookmap`)
+  getBookmap: async (projectId: number): Promise<BookmapResponse> => {
+    const r = await api.get<BookmapResponse>(`/projects/${projectId}/bookmap`)
     return r.data
   },
 
@@ -372,6 +395,16 @@ export const previewZip = projectsApi.previewZip
 export const resumeMapping = projectsApi.resumeMapping
 export const finalizeMapping = projectsApi.finalizeMapping
 export const getProjectDocuments = projectsApi.getDocuments
+export interface BookmapResponse {
+  project_id: number
+  project_code: string
+  bookmap: any
+  /** Art files the Art team uploaded per manuscript chapter ("01" → n), from the "Ch NN - Art" chapters. */
+  art_uploaded?: Record<string, number>
+  /** Art count the PM planned per manuscript chapter. */
+  art_planned?: Record<string, number>
+}
+
 export const getBookmap = projectsApi.getBookmap
 export const updateBookmap = projectsApi.updateBookmap
 export const getBulkFilesSummary = projectsApi.getBulkFilesSummary

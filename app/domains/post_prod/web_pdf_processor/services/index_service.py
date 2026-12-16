@@ -3,6 +3,7 @@ import re
 import os
 import logging
 from .toc_service import build_page_map, get_toc_page_indices, roman_to_int
+from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +38,8 @@ def find_index_pages(doc) -> list:
         toc = doc.get_toc(False)
         for item in toc:
             title = item[1].strip()
-            # Match 'Index', 'Author Index', 'Subject Index', etc.
-            if re.match(r'^(index|author\s+index|subject\s+index)$', title, re.IGNORECASE):
+            # Match 'Index', 'Author Index', 'Subject Index', 'Quick Emergency Index', etc.
+            if re.match(r'^(?:.*\b)?index\*?$', title, re.IGNORECASE):
                 start_p = max(0, item[2] - 1)
                 # Include pages from start_p to end of document, or until next major non-index section
                 for p_idx in range(start_p, len(doc)):
@@ -63,7 +64,7 @@ def find_index_pages(doc) -> list:
     for p_idx in range(scan_start, len(doc)):
         text = doc[p_idx].get_text()
         first_lines = [l.strip().lower() for l in text.split('\n')[:5] if l.strip()]
-        if any(re.match(r'^(index|author\s+index|subject\s+index)$', l) for l in first_lines):
+        if any(re.match(r'^(?:.*\b)?index\*?$', l) for l in first_lines):
             found_start = p_idx
             break
             
@@ -199,7 +200,7 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
             else:
                 not_linked_count += 1
                 if not analyze_only:
-                    page.insert_link({
+                    _insert_link_replacing(page, {
                         "kind": fitz.LINK_GOTO,
                         "from": word_rect,
                         "page": target_p_idx,
@@ -217,6 +218,14 @@ def find_index_links_in_pdf(pdf_path: str, analyze_only: bool = True) -> dict:
                 "is_linked": already_linked,
                 "rect": [word_rect.x0, word_rect.y0, word_rect.x1, word_rect.y1]
             })
+
+    for item in details:
+        sp = item.get("source_page")
+        tp = item.get("target_page")
+        if sp and 1 <= sp <= len(doc):
+            item["source_label"] = doc[sp - 1].get_label() or str(sp)
+        if tp and 1 <= tp <= len(doc):
+            item["target_label"] = doc[tp - 1].get_label() or str(tp)
 
     if not analyze_only and (not_linked_count > 0 or links_modified):
         temp_path = pdf_path.replace('.pdf', '_temp.pdf')

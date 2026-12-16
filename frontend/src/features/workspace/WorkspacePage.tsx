@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 
 import { getApiErrorMessage } from "@/api/client";
@@ -6,6 +6,7 @@ import { useUsersStore } from "@/stores/usersStore";
 import { getUserDisplayName } from "@/utils/userUtils";
 
 import { BulkActionBar } from "./components/BulkActionBar";
+import { VisibleSelectableContext } from "./components/SelectionTools";
 import { Freshness } from "./components/Header";
 import { rankPeople } from "./components/AssigneePicker";
 import { ErrorPanel, StatePanel, WorkspaceSkeleton } from "./components/Primitives";
@@ -54,6 +55,19 @@ export function WorkspacePage() {
   const todayKey = toDayKey(new Date(nowMs));
   const [dialog, setDialog] = useState<Dialog>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // Chapters the shown table/board lets you tick (for the bar's "Select all N"); display only. Kept in a ref so
+  // reporting them never re-renders the page on its own — only while a selection (and so the bar) is showing.
+  const visibleRef = useRef<number[]>([]);
+  const selectedSize = useRef(0);
+  selectedSize.current = selected.size;
+  const [, refreshBar] = useReducer((n: number) => n + 1, 0);
+  const reportVisible = useCallback((ids: number[]) => {
+    const prev = visibleRef.current;
+    if (prev.length === ids.length && prev.every((x, i) => x === ids[i])) return;
+    visibleRef.current = ids;
+    if (selectedSize.current > 0) refreshBar();
+  }, []);
+  const visibleIds = visibleRef.current;
 
   const usersByUsername = useUsersStore((s) => s.usersByUsername);
   const fetchUsers = useUsersStore((s) => s.fetchUsers);
@@ -159,8 +173,14 @@ export function WorkspacePage() {
   const isLead = Boolean(data?.pipeline && (data.role === "teamlead" || data.role === "manager"));
   const stageInfo = useMemo(() => {
     if (!stages.length) return null;
-    return stages.find((s) => s.stage_name === url.stage) ?? stages.find((s) => s.can_manage) ?? stages[0];
-  }, [stages, url.stage]);
+    // Opens on the first stage you manage that has open chapters (owners of many "Project's PM" stages would
+    // otherwise land on an empty one); a stage in the URL always wins.
+    const withWork = new Set((data?.pipeline?.items ?? []).filter(isOpen).map((i) => i.stage_name));
+    return stages.find((s) => s.stage_name === url.stage)
+      ?? stages.find((s) => s.can_manage && withWork.has(s.stage_name))
+      ?? stages.find((s) => s.can_manage)
+      ?? stages[0];
+  }, [stages, url.stage, data]);
 
   useShortcuts(
     {
@@ -313,10 +333,10 @@ export function WorkspacePage() {
           <MoveNextModal
             item={dialog.item}
             onClose={close}
-            onConfirm={async () => {
+            onConfirm={async (corrections) => {
               const item = dialog.item;
               close();
-              const r = await actions.moveNext(item, { notify: true });
+              const r = await actions.moveNext(item, { notify: true, ...(corrections != null ? { corrections } : {}) });
               if (r) toast.success(item.next_stage ? `${chapterOf(item)} moved to ${item.next_stage}. The next stage was emailed.` : `${chapterOf(item)} marked complete.`);
             }}
           />
@@ -417,7 +437,15 @@ export function WorkspacePage() {
     body = <StatePanel title="No stages to show" body="None of your roles is mapped to a stage in Stage Master yet. Ask an admin to map your role to the stages you manage." />;
   } else if (data.role === "user" && data.user_workspace) {
     const v = data.viewer;
-    body = <EmployeeView data={data.user_workspace} viewerName={nameOf(viewer)} subtitle={[v.role || v.designation, v.team].filter(Boolean).join(" · ") || "My work"} />;
+    const view = <EmployeeView data={data.user_workspace} viewerName={nameOf(viewer)} subtitle={[v.role || v.designation, v.team].filter(Boolean).join(" · ") || "My work"} />;
+    body = data.no_mapped_stages ? (
+      <>
+        <p className="mb-2 mt-3 text-xs text-muted" data-testid="no-mapped-stages">
+          No stage is mapped to you in Stage Management — showing your own tasks.
+        </p>
+        {view}
+      </>
+    ) : view;
   } else {
     body = <StatePanel title="No workspace for your role" body="Your account doesn't have a workspace view yet. Contact an administrator if you think this is wrong." />;
   }
@@ -429,9 +457,24 @@ export function WorkspacePage() {
         <span className="text-sm font-semibold text-text">My Workspace</span>
         {data && <Freshness updatedAt={query.dataUpdatedAt} nowMs={nowMs} fetching={query.isFetching} onRefresh={() => void query.refetch()} onHelp={() => setDialog({ kind: "help" })} />}
       </div>
-      {ui ? <WorkspaceUiContext.Provider value={ui}>{body}{renderDialog()}
+      {ui ? <WorkspaceUiContext.Provider value={ui}><VisibleSelectableContext.Provider value={reportVisible}>{body}</VisibleSelectableContext.Provider>{renderDialog()}
         {isLead && (url.tab === "queue" || url.tab === "board") && (
-          <BulkActionBar selected={selectedItems} onClear={() => setSelected(new Set())} onAction={onBulkAction} />
+          <BulkActionBar
+            selected={selectedItems}
+            onClear={() => setSelected(new Set())}
+            onAction={onBulkAction}
+            selectAll={visibleIds.some((id) => !selected.has(id))
+              ? { count: visibleIds.length, run: () => setSelected((prev) => new Set([...prev, ...visibleIds])) }
+              : undefined}
+            onExport={() => {
+              try {
+                exportQueueToExcel(selectedItems, nameOf, false, "selected");
+                toast.info(`Exported ${selectedItems.length} selected chapter${selectedItems.length === 1 ? "" : "s"}.`);
+              } catch (err) {
+                toast.error(getApiErrorMessage(err, "Export failed."));
+              }
+            }}
+          />
         )}
       </WorkspaceUiContext.Provider> : body}
     </div>

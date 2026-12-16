@@ -235,11 +235,50 @@ def _validate_stage_client_owners(db: Session, value: Optional[dict],
     return out
 
 
+def _validate_stage_tat(db: Session, data, fields_set: Optional[set] = None) -> None:
+    """tat_rule / client_tat: each rule cleaned by app.services.tat.normalize_rule (422 on a bad rule);
+    client_tat keys must be existing client codes (stored canonical, like client_owners)."""
+    from app.domains.clients.models import Client
+    from app.domains.workflow.access import client_code_key
+    from app.services import tat
+    if fields_set is None or "tat_rule" in fields_set:
+        try:
+            data.tat_rule = tat.normalize_rule(data.tat_rule)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=f"TAT: {e}")
+    if (fields_set is None or "client_tat" in fields_set) and data.client_tat is not None:
+        canonical = {client_code_key(d): d.strip()
+                     for (d,) in db.query(Client.division).filter(Client.division.isnot(None)).all()}
+        out: dict = {}
+        for code, rule in (data.client_tat or {}).items():
+            real = canonical.get(client_code_key(code))
+            if not real:
+                raise HTTPException(status_code=422, detail=f"Client '{code}' does not exist.")
+            try:
+                clean = tat.normalize_rule(rule)
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=f"TAT for {real}: {e}")
+            if clean:
+                out[real] = clean
+        data.client_tat = out
+
+
+def _sync_stage_legacy_sla(db: Session, stage: StageMaster) -> StageMaster:
+    """Keep sla_level*/pages_level* in step with tat_rule for code that still reads them."""
+    from app.services import tat
+    if stage is not None and stage.tat_rule:
+        tat.sync_legacy_fields(stage, stage.tat_rule)
+        db.commit()
+        db.refresh(stage)
+    return stage
+
+
 @router.post("/stages", response_model=StageMasterResponse, status_code=status.HTTP_201_CREATED)
 def create_stage(data: StageMasterCreate, db: Session = Depends(get_db)):
     _validate_stage_owner_username(db, data.owner_username)
     data.client_owners = _validate_stage_client_owners(db, data.client_owners)
-    return crud.create_stage(db, data)
+    _validate_stage_tat(db, data)
+    return _sync_stage_legacy_sla(db, crud.create_stage(db, data))
 
 
 @router.get("/stages", response_model=List[StageMasterResponse])
@@ -353,7 +392,10 @@ def update_stage(stage_id_or_name: str, data: StageMasterUpdate, db: Session = D
         _validate_stage_owner_username(db, data.owner_username)
     if "client_owners" in data.model_fields_set:
         data.client_owners = _validate_stage_client_owners(db, data.client_owners, stage.client_owners)
-    updated =crud.update_stage(db, stage.id, data)
+    _validate_stage_tat(db, data, data.model_fields_set)
+    updated = crud.update_stage(db, stage.id, data)
+    if "tat_rule" in data.model_fields_set:
+        _sync_stage_legacy_sla(db, updated)
     return updated
 
 
@@ -426,8 +468,10 @@ def _filter_stage_details_for_viewer(
     viewer,
     skip: int = 0,
     limit: int = 500,
+    all_clients: bool = False,
 ) -> List[StageDetail]:
-    """Scope stage details cleanly by deleted status and logged-in user's customer_access."""
+    """Scope stage details cleanly by deleted status and logged-in user's customer_access
+    (all_clients=True skips the customer_access part, as for an admin)."""
     from sqlalchemy import false, func, or_, select
     from app.domains.clients.models import Client
     from app.domains.projects.models import Project
@@ -461,7 +505,7 @@ def _filter_stage_details_for_viewer(
         _attach_link_ids(db, rows, codes)
         return rows
 
-    if is_admin_viewer:
+    if is_admin_viewer or all_clients:
         return _attach_titles(list(db.execute(stmt.offset(skip).limit(limit)).scalars().all()))
 
     allowed_raw = [
@@ -519,11 +563,16 @@ def _filter_stage_details_for_viewer(
 def list_stage_details(
     skip: int = 0,
     limit: int = 500,
+    all_data: bool = False,
     db: Session = Depends(get_db),
     viewer=Depends(get_current_user_from_cookie),
 ):
     if viewer is None:
         return crud.get_stage_details(db, skip=skip, limit=limit)
+    if all_data:
+        # Company-wide reports (Schedules Report, Project Info & Timeline): every signed-in user sees all clients.
+        # Same rows an admin gets; non-deleted projects only.
+        return _filter_stage_details_for_viewer(db, viewer, skip=skip, limit=limit, all_clients=True)
     return _filter_stage_details_for_viewer(db, viewer, skip=skip, limit=limit)
 
 
@@ -900,6 +949,7 @@ def _build_project_info_tables(project, pm_name: Optional[str], extra_fields: Op
             ("alt_text", "Alt Text", _cap(project.alt_text)),
             ("accessibility", "Accessibility", _cap(project.accessibility)),
             ("isbn_no", "ISBN No", project.isbn_no),
+            ("eisbn_no", "E-ISBN", getattr(project, "eisbn_no", None)),
             *(extra_fields or []),
         ]),
         ("Publication Details", [
@@ -1020,6 +1070,11 @@ def send_project_created_email(project_id: int, dry_run: bool = False):
         final_to, final_cc = _resolve_event_recipients(
             tpl.get("to") or ["{workflow_stage_owners}"], tpl.get("cc") or ["{project_manager_email}"],
             owner_emails, pm_email, hybrid_pm_email)
+        from app.services import project_intake
+        if not final_to and pm_email and project_intake.ms_state(project) == project_intake.AWAITING_PM:
+            # Created without inputs (no workflow, so no stage owners yet): the PM is the one who acts next.
+            final_to = [pm_email]
+            final_cc = [e for e in (final_cc or []) if e != pm_email]
         if not final_to:
             logger.warning("[send_project_created_email] No recipients resolved for project %s.", project.project_code)
             return None
@@ -1088,6 +1143,19 @@ def queue_project_created_email(background_tasks: Optional[BackgroundTasks], pro
         logging.getLogger(__name__).warning("Could not queue project-created email for %s: %s", project_id, e)
 
 
+def _first_name_of(db, ident: Optional[str]) -> Optional[str]:
+    """Callers pass the login (viewer.username, e.g. "2149"); MA mails show the person's first name.
+    Falls back to the login when the user has no first name."""
+    if not ident or db is None:
+        return ident
+    from sqlalchemy import or_ as _or
+    from app.domains.auth.models import User
+    u = db.query(User).filter(_or(User.username == ident, User.email == ident)).first()
+    if u is not None and (u.first_name or "").strip():
+        return u.first_name.strip()
+    return ident
+
+
 def send_ma_triggered_email(
     project_id: int,
     *,
@@ -1153,13 +1221,24 @@ def send_ma_triggered_email(
             b_entry = batches.get(str(batch_no)) if isinstance(batches, dict) else None
             ma_due = (b_entry or {}).get("due") if isinstance(b_entry, dict) else ma_meta.get("due")
 
+        trigger_name = _first_name_of(db, triggered_by)
+
         effective_batch = max(1, int(batch_no or 1))
         batch_name = stage_service.batch_display(effective_batch)
-        summary_line = (
-            f"{batch_name} uploaded to Project Input/{batch_folder}/ with {file_count} file(s)."
-            if effective_batch > 1
-            else f"Project created with {file_count} input file(s) in Project Input/{batch_folder}/."
-        )
+        # Path + note the PM gave for this batch (the "Give path" option: the folder starts empty).
+        _batches = ma_meta.get("batches") if isinstance(ma_meta, dict) and isinstance(ma_meta.get("batches"), dict) else {}
+        _b = _batches.get(str(effective_batch)) if isinstance(_batches.get(str(effective_batch)), dict) else {}
+        source_path = (_b.get("source_path") or "").strip()
+        pm_note = (_b.get("note") or "").strip()
+        if source_path and not file_count:
+            summary_line = (f"{batch_name}: the manuscript is at the path below. Copy the files into "
+                            f"Project Input/{batch_folder}/ (empty for now), then analyse and create the chapters.")
+        else:
+            summary_line = (
+                f"{batch_name} uploaded to Project Input/{batch_folder}/ with {file_count} file(s)."
+                if effective_batch > 1
+                else f"Project created with {file_count} input file(s) in Project Input/{batch_folder}/."
+            )
         inline = {
             "{client_name}": client_name or "",
             "{project_code}": code or "",
@@ -1170,7 +1249,7 @@ def send_ma_triggered_email(
             "{ma_due_date}": _fmt_email_date(ma_due, default="As per SLA") or "As per SLA",
             "{ma_owner}": ma_owner_name,
             "{file_count}": str(file_count),
-            "{pm_name}": triggered_by or pm_name or "Project Manager",
+            "{pm_name}": trigger_name or pm_name or "Project Manager",
             "{summary_line}": summary_line,
         }
         subj = entry.get("subject") or PLAN_EVENT_DEFAULT_ENTRIES[MA_TRIGGERED_KEY]["subject"]
@@ -1184,6 +1263,10 @@ def send_ma_triggered_email(
             ("Files Uploaded", str(file_count)),
             ("Triggered by (PM)", inline["{pm_name}"]),
         ]
+        if source_path:
+            detail_rows.insert(1, ("Input path", source_path))
+        if pm_note:
+            detail_rows.append(("Note from PM", pm_note))
         body_text, body_html = _render_event_body(
             raw_body, inline, {"{ma_details_table}": _details_table(detail_rows)}
         )
@@ -1316,6 +1399,21 @@ def send_ma_completed_email(
             if effective_batch > 1
             else f"Chapters have been created from Project Input/{batch_folder}/ (source copies kept) and are awaiting planning."
         )
+    # The MA team's art plan (Inputs page → Art plan for PM), one line, only when there is one.
+    # A batch's own art (Batch 2+, or after approval) wins over the first plan.
+    from app.services.art_labels import art_batch_summary, art_plan_summary
+    _fd = project.file_details if isinstance(getattr(project, "file_details", None), dict) else {}
+    _ma = _fd.get("ma_first") if isinstance(_fd.get("ma_first"), dict) else {}
+    _b = ((_ma.get("batches") or {}) if isinstance(_ma.get("batches"), dict) else {}).get(str(effective_batch)) or {}
+    _batch_art = (_b.get("batch_art") or {}) if isinstance(_b, dict) and isinstance(_b.get("batch_art"), dict) else {}
+    if _batch_art.get("rows"):
+        _art_line = art_batch_summary(_batch_art.get("rows"))
+    elif effective_batch == 1:
+        _art_line = art_plan_summary(((_ma.get("art_plan") or {}) if isinstance(_ma.get("art_plan"), dict) else {}).get("rows"))
+    else:
+        _art_line = ""
+    if _art_line:
+        summary_line = f"{summary_line} {_art_line}"
 
     all_chs = [
         c for c in db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
@@ -1349,7 +1447,7 @@ def send_ma_completed_email(
         "{batch_label}": batch_label,
         "{batch_name}": batch_name,
         "{summary_line}": summary_line,
-        "{actor}": actor or "MA Team",
+        "{actor}": _first_name_of(db, actor) or "MA Team",
     }
     subj = entry.get("subject") or "{client_name} - {project_code} : {batch_label}Manuscript Analysis Completed"
     for k, v in inline.items():
@@ -1405,7 +1503,7 @@ _PLAN_KIND_TEMPLATE = {
     "plan_updated": "Plan Updated",
 }
 _PLAN_KIND_COLOR = {"launch": "#2f6f7e", "chapter_batch": "#1d4ed8", "art_batch": "#c2410c", "plan_updated": "#b45309"}
-_TRACK_LABEL = {"manuscript": "Manuscript", "design": "Design", "art": "Art"}
+_TRACK_LABEL = {"manuscript": "Manuscript", "design": "Design", "art": "Art", "sample": "Sample"}
 
 _TH = "padding:6px 8px;border:1px solid #e5e7eb;background:#f3f4f6;text-align:left;font-size:12.5px;color:#374151;"
 _TD = "padding:6px 8px;border:1px solid #e5e7eb;font-size:12.5px;color:#111827;"
@@ -1447,6 +1545,8 @@ def plan_track_workflow(db: Session, project, track: str, main_wf: Optional[str]
     wf = ((tw or {}).get(track) or "").strip() if isinstance(tw, dict) else ""
     if wf:
         return wf
+    if track == "sample":  # samples: the PM's Sample workflow only (never the book's workflow)
+        return None
     main = (main_wf or project.workflow_name or "").strip() or None
     if track != "art":
         return main
@@ -1461,6 +1561,27 @@ def plan_track_workflow(db: Session, project, track: str, main_wf: Optional[str]
         if stage_service.chapter_track(s.chapters) == "art" and cand and _workflow_exists(db, cand):
             return cand
     return None
+
+
+PLAN_TRACKS = ("manuscript", "art", "design", "sample")
+
+
+def _all_track_owner_emails(db: Session, project, main_wf: Optional[str], project_code: str) -> list[str]:
+    """{workflow_stage_owners} for the launch / plan-updated mail: owners + group emails of every stage of the
+    Manuscript, Art and Design workflows, in that order, each address once. A track without a workflow is skipped."""
+    out: list[str] = []
+    seen: set[str] = set()
+    done_wfs: set[str] = set()
+    for track in PLAN_TRACKS:
+        wf = plan_track_workflow(db, project, track, main_wf)
+        if not wf or wf in done_wfs:
+            continue
+        done_wfs.add(wf)
+        for em in _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, wf), project_code):
+            if em.lower() not in seen:
+                seen.add(em.lower())
+                out.append(em)
+    return out
 
 
 def _html_table(headers: Optional[list], rows: list, row_bg: Optional[list] = None) -> str:
@@ -1566,7 +1687,8 @@ def _render_event_body(raw_body: str, inline: dict, blocks: dict) -> tuple[str, 
 
 
 def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Optional[str] = None,
-                    operator: Optional[str] = None, workflow_name: Optional[str] = None, dry_run: bool = False):
+                    operator: Optional[str] = None, workflow_name: Optional[str] = None, dry_run: bool = False,
+                    stage_edit: bool = False):
     """Planning email of one kind: "launch" | "chapter_batch" | "art_batch" | "plan_updated".
 
     Sent only when its Transition Notifications entry ("Project Launch", "Chapter Batch Planned", "Art Batch
@@ -1625,8 +1747,28 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                 logger.warning("[send_plan_email] %s has no Art workflow; Art batch mail skipped.", code)
                 return None
         else:
-            rcpt_wf = main_wf
-        owner_emails = _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, rcpt_wf), code)
+            rcpt_wf = None
+        if kind in ("chapter_batch", "art_batch"):
+            owner_emails = _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, rcpt_wf), code)
+        else:  # launch / plan_updated: every track's workflow (Manuscript, Art, Design)
+            owner_emails = _all_track_owner_emails(db, project, main_wf, code)
+        # Stage added / removed after approval ("Edit stages"): the change lives on the project copy the moved
+        # chapters run on, and a removed stage is in no workflow any more — their owners must hear about it too.
+        last_edit = None
+        if stage_edit and kind == "plan_updated":
+            hist = (project.file_details or {}).get("stage_edits_history") if isinstance(project.file_details, dict) else None
+            last_edit = hist[-1] if isinstance(hist, list) and hist else None
+        if last_edit:
+            seen_em = {e.lower() for e in owner_emails}
+            extra: list[str] = []
+            for wf in last_edit.get("workflows") or []:
+                extra += _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, wf), code)
+            owners, group = stage_service.stage_recipients(db, last_edit.get("stage") or "", code)
+            extra += [*owners, group]
+            for em in extra:
+                if em and "@" in em and em.lower() not in seen_em:
+                    seen_em.add(em.lower())
+                    owner_emails.append(em.strip())
         pm_email, pm_name, hybrid_pm_email = _project_pm_contacts(db, project)
         final_to, final_cc = _resolve_event_recipients(
             tpl.get("to") or ["{workflow_stage_owners}"], tpl.get("cc") or ["{project_manager_email}"],
@@ -1658,7 +1800,9 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
         wf_cache: dict = {}
 
         def _track_stage_order(track: str) -> list[str]:
-            wf = plan_track_workflow(db, project, track, main_wf) or main_wf
+            wf = plan_track_workflow(db, project, track, main_wf) or (None if track == "sample" else main_wf)
+            if not wf:
+                return []
             if wf not in wf_cache:
                 wf_cache[wf] = [w.stage_name for w in _ordered_workflow_rows(db, wf)]
             skipped = set(skipped_cfg.get(track) or []) if isinstance(skipped_cfg, dict) else set()
@@ -1705,7 +1849,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
 
         def _full_schedule(rows: list, changed_by_track: Optional[dict] = None) -> tuple[str, str]:
             h_parts, t_parts = [], []
-            for track in ("manuscript", "design", "art"):
+            for track in ("manuscript", "design", "art", "sample"):
                 trs = [s for s in rows if track_of(s) == track]
                 if not trs:
                     continue
@@ -1771,6 +1915,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             ms = sorted({s.chapters for s in sds if track_of(s) == "manuscript"}, key=stage_service.chapter_sort_key)
             art = sorted({s.chapters for s in sds if track_of(s) == "art"}, key=stage_service.chapter_sort_key)
             design = {s.chapters for s in sds if track_of(s) == "design"}
+            sample_chs = sorted({s.chapters for s in sds if track_of(s) == "sample"}, key=stage_service.chapter_sort_key)
             chips_h, chips_t = [], []
 
             def _chip(text_, bg, fg):
@@ -1793,7 +1938,10 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                 _chip(f"Design · {len(design)}", "#f3e8ff", "#7e22ce")
             if art:
                 _chip(_batch_chip("art", art, "Art"), "#fff7ed", "#c2410c")
-            dues = [s.planned_end_date for s in sds if s.planned_end_date]
+            if sample_chs:
+                _chip(f"Sample · {', '.join(sample_chs)}", "#f5f3ff", "#6d28d9")
+            dues = [s.planned_end_date for s in sds if s.planned_end_date and track_of(s) != "sample"] \
+                or [s.planned_end_date for s in sds if s.planned_end_date]
             if dues:
                 final = _fmt_email_date(project.due_date, None) or _fmt_email_date(max(dues))
                 _chip(f"First due {_fmt_email_date(min(dues))} · Final {final}", "#f1f5f9", "#334155")
@@ -1898,6 +2046,30 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             blocks["{planning_schedule_table}"] = _full_schedule(sds, changed_by_track)
             header_kicker = "Plan updated"
             header_title = f"{code} : planning re-approved"
+            if last_edit:
+                added = last_edit.get("action") == "add"
+                st_name = last_edit.get("stage") or ""
+                where = f"after {last_edit.get('after')}" if added and last_edit.get("after") else ("—" if added else "removed from the schedule")
+                chs = ", ".join(_chapter_display(c) for c in (last_edit.get("chapters") or [])) or "—"
+                na = last_edit.get("not_affected") or []
+                na_txt = ", ".join(f"{_chapter_display(n.get('chapter', ''))} ({n.get('reason', '')})" for n in na) or "—"
+                word = "Stage added" if added else "Stage removed"
+                ch_rows_h = [
+                    ["Change", f"<b>{word}</b>"],
+                    ["Stage", f"<b>{html.escape(st_name)}</b>"],
+                    ["Position", html.escape(where)],
+                    ["Chapters", html.escape(chs)],
+                    ["Not affected", html.escape(na_txt)],
+                ]
+                ch_rows_t = [[k, v] for k, v in (("Change", word), ("Stage", st_name), ("Position", where),
+                                                  ("Chapters", chs), ("Not affected", na_txt))]
+                change_h = _html_table(None, ch_rows_h, [_ROW_NEW if added else _ROW_CHANGED] + [None] * 4)
+                change_t = _text_table(["", ""], ch_rows_t)
+                due_h, due_t = blocks["{plan_changes_table}"]
+                blocks["{plan_changes_table}"] = (change_h + due_h, change_t + "\n\n" + due_t)
+                header_kicker = "Schedule revised"
+                header_title = f"{code} : {word.lower()} — {st_name}"
+                approval_type = "Revised"
 
         inline = {
             "{client_name}": client_name or "",
@@ -1911,7 +2083,8 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             "{composition}": _fmt_composition(project.composition) or "Level 2",
             "{priority}": project.priority or "Normal",
             "{approval_type}": approval_type,
-            "{planning_status_label}": "Project Planning Re-approved" if kind == "plan_updated" else "Project launch",
+            "{planning_status_label}": ("Schedule revised" if last_edit else "Project Planning Re-approved")
+                                       if kind == "plan_updated" else "Project launch",
             "{adjustment_reason}": reason or "—",
             "{project_manager_email}": ", ".join(e for e in [pm_email, hybrid_pm_email] if e),
             "{project_manager_name}": pm_name or project.project_manager or "Project Manager",
@@ -1933,6 +2106,15 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
         for k in blocks:
             subj = subj.replace(k, "")
         body_text, body_html = _render_event_body(raw_body, inline, blocks)
+        if last_edit:  # a stage added / removed: say so in the subject and the opening line
+            what = f"Schedule revised - {header_title.split(' : ', 1)[-1]}"
+            what = what[0] + what[1:].replace("stage added", "Stage added").replace("stage removed", "Stage removed")
+            subj = (subj.replace("Project Planning Re-approved", what) if "Project Planning Re-approved" in subj
+                    else f"{subj} - {what}")
+            line = ("The schedule was revised: a stage was "
+                    + ("added" if last_edit.get("action") == "add" else "removed") + ". The change is shown below.")
+            body_text = body_text.replace("The plan was re-approved. Changed dates are highlighted.", line)
+            body_html = body_html.replace("The plan was re-approved. Changed dates are highlighted.", line)
         html_body = _wrap_event_html(subj, code, client_name or "", body_html,  # heading = subject line
                                      color=_PLAN_KIND_COLOR[kind], kicker=header_kicker, template_name=template_key)
 
@@ -1999,29 +2181,31 @@ def plan_due_changes(sds: list) -> dict:
 
 
 def plan_email_draft(project_code: str, kind: str, *, chapters=None, reason: Optional[str] = None,
-                     operator: Optional[str] = None, workflow_name: Optional[str] = None) -> Optional[dict]:
+                     operator: Optional[str] = None, workflow_name: Optional[str] = None,
+                     stage_edit: bool = False) -> Optional[dict]:
     """Draft of a plan email for the "approve & send" popup (nothing is sent): {kind, project_code, chapters,
     reason, subject, to, cc, html}; None when the template is disabled / missing or there are no recipients.
     Looks send_plan_email up at call time so tests can patch it."""
     import app.domains.workflow.api_v1 as _self
     chs = [c.strip() for c in (chapters or []) if c and c.strip()]
     res = _self.send_plan_email(project_code, kind, chapters=chs or None, reason=reason, operator=operator,
-                                workflow_name=workflow_name, dry_run=True)
+                                workflow_name=workflow_name, dry_run=True, **({"stage_edit": True} if stage_edit else {}))
     if not res or "error" in res:
         return None
     return {"kind": kind, "project_code": project_code, "chapters": chs, "reason": reason or None,
-            "subject": res["subject"], "to": res["to"], "cc": res["cc"], "html": res["html_body"]}
+            "subject": res["subject"], "to": res["to"], "cc": res["cc"], "html": res["html_body"],
+            **({"stage_edit": True} if stage_edit else {})}
 
 
 def plan_email_drafts(project_code: str, kinds: list, *, reason: Optional[str] = None, operator: Optional[str] = None,
-                      workflow_name: Optional[str] = None) -> list[dict]:
+                      workflow_name: Optional[str] = None, stage_edit: bool = False) -> list[dict]:
     """Drafts for [(kind, chapters), ...]; never raises."""
     import logging
     out: list[dict] = []
     for kind, chs in kinds:
         try:
             d = plan_email_draft(project_code, kind, chapters=chs, reason=reason, operator=operator,
-                                 workflow_name=workflow_name)
+                                 workflow_name=workflow_name, **({"stage_edit": True} if stage_edit else {}))
         except Exception as e:  # pragma: no cover
             logging.getLogger(__name__).warning("Plan email draft failed (%s, %s): %s", project_code, kind, e)
             d = None
@@ -2059,6 +2243,7 @@ class PlanEmailSendPayload(BaseModel):
     subject: Optional[str] = None
     to: Optional[List[str]] = None
     cc: Optional[List[str]] = None
+    stage_edit: bool = False          # the "Schedule revised" mail of a stage added / removed (Edit stages)
 
 
 @router.post("/stage-details/plan-email/send")
@@ -2076,7 +2261,7 @@ def send_plan_email_approved(payload: PlanEmailSendPayload, viewer=Depends(get_c
     operator = " ".join(p for p in ((viewer.first_name or "").strip(), (viewer.last_name or "").strip()) if p)         or viewer.username
     chs = [c.strip() for c in (payload.chapters or []) if c and c.strip()]
     res = send_plan_email(payload.project_code, payload.kind, chapters=chs or None, reason=payload.reason,
-                          operator=operator, dry_run=True)
+                          operator=operator, dry_run=True, **({"stage_edit": True} if payload.stage_edit else {}))
     if not res:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="No email to send (disabled in Transition Notifications, or no recipients).")
@@ -2433,6 +2618,7 @@ def update_workflow(workflow_name: str, data: WorkflowUpdate, db: Session = Depe
         description=data.description,
         division_codes=division_codes,
         active_status=data.active_status if data.active_status is not None else True,
+        track=(getattr(existing[0], "track", None) if data.track is None else (data.track or None)),
         stages=data.stages
     )
     return crud.create_workflow(db, new_data)

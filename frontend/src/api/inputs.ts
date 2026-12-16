@@ -1,5 +1,6 @@
 import api from './client'
 import type { FileNamingRule } from './fileNaming'
+import type { ProjectIntake } from '@/utils/intake'
 
 export type MaStep = 'analysis' | 'prepare' | 'done'
 
@@ -21,7 +22,7 @@ export interface MaInputFileRow {
   updated_by?: string | null
   updated_at?: string | null
   not_needed: boolean
-  type: 'Manuscript' | 'Art' | 'Design' | 'Other'
+  type: 'Manuscript' | 'Art' | 'Design' | 'Sample' | 'Other'
   part: string
   nn: string
   letter?: string
@@ -52,6 +53,10 @@ export interface MaBatchSummary {
   file_count?: number
   created_chapters?: string[]
   blocked_by_batch?: number | null
+  /** Where the PM said the files are (batch sent by path), with the PM's note. */
+  source_path?: string | null
+  note?: string | null
+  sent_by?: string | null
 }
 
 export interface MaAssignablePerson {
@@ -74,6 +79,10 @@ export interface MaInputsPayload {
   assignee?: string | null
   qa_assignee?: string | null
   blocked_by_batch?: number | null
+  /** Where the PM said the files are ("Give path"); instructions only, the folder starts empty. */
+  source_path?: string | null
+  note?: string | null
+  sent_by?: string | null
   batches?: MaBatchSummary[]
   ma_first?: Record<string, any>
   format?: {
@@ -86,6 +95,32 @@ export interface MaInputsPayload {
   errors: string[]
   warnings: string[]
   created_chapters?: string[]
+  /** MA team's art plan for the PM (project-wide); filled into Planning Step A → Art track. */
+  art_plan?: MaArtPlan
+  /** Read-only: plan mode once the plan is approved; batch mode once the batch is sent to the PM. */
+  art_plan_locked?: boolean
+  /** 'plan' = first plan (Planning Step A); 'batch' = art that came with this batch (created on Complete). */
+  art_plan_mode?: 'plan' | 'batch'
+  /** Batch mode: this batch's manuscript chapter numbers ("61", "62") for "+ Art for Ch NN". */
+  batch_chapters?: string[]
+  /** Batch mode: art chapters already on the project — can't be added again. */
+  existing_art_chapters?: string[]
+}
+
+export interface MaArtPlanRow {
+  /** CH | Book | FM | BM | App | PT */
+  part: string
+  /** chapter / part number, or the appendix letter */
+  no: string
+  label?: string
+  art: number | null
+  path: string
+}
+
+export interface MaArtPlan {
+  rows: MaArtPlanRow[]
+  saved_by?: string | null
+  saved_at?: string | null
 }
 
 export interface MaUploadUpdatedResponse {
@@ -96,6 +131,18 @@ export interface MaUploadUpdatedResponse {
     version: number
   }>
   unmatched: MaUnmatchedStaging[]
+  /** Set when the batch folder was empty: every upload was added as a new input. */
+  added?: number
+}
+
+export interface SendToMaResponse {
+  batch_no: number
+  folder: string
+  file_count: number
+  path: string | null
+  note: string | null
+  due: string | null
+  intake: ProjectIntake | null
 }
 
 export interface MaCreateChaptersResponse {
@@ -124,6 +171,15 @@ const q = (batch?: number) => (batch && batch > 1 ? `?batch=${batch}` : '')
 export const inputsApi = {
   get: async (projectId: number, batch?: number): Promise<MaInputsPayload> => {
     const { data } = await api.get<MaInputsPayload>(`/projects/${projectId}/inputs${q(batch)}`)
+    return data
+  },
+
+  saveArtPlan: async (
+    projectId: number,
+    rows: Array<{ part: string; no: string; art: number | null; path: string }>,
+    batch?: number,
+  ): Promise<MaArtPlan> => {
+    const { data } = await api.put<MaArtPlan>(`/projects/${projectId}/inputs/art-plan${q(batch)}`, { rows })
     return data
   },
 
@@ -177,6 +233,12 @@ export const inputsApi = {
     return data
   },
 
+  /** Suggested names + validation for unsaved edits (nothing is saved). */
+  preview: async (projectId: number, rows: MaDraftRowPayload[], batch?: number): Promise<MaInputsPayload> => {
+    const { data } = await api.post<MaInputsPayload>(`/projects/${projectId}/inputs/preview${q(batch)}`, { rows })
+    return data
+  },
+
   createChapters: async (
     projectId: number,
     rows?: MaDraftRowPayload[],
@@ -191,6 +253,22 @@ export const inputsApi = {
 
   complete: async (projectId: number, batch?: number): Promise<{ status: string; step: MaStep; batch_no?: number; chapter: string; email_sent?: boolean; notified_to?: string[] }> => {
     const { data } = await api.post(`/projects/${projectId}/inputs/complete${q(batch)}`, {})
+    return data
+  },
+
+  /** PM → MA team: upload files and/or give the path where they are. */
+  sendToMa: async (
+    projectId: number,
+    body: { files?: File[]; path?: string; note?: string; ma_due?: string },
+  ): Promise<SendToMaResponse> => {
+    const fd = new FormData()
+    ;(body.files || []).forEach(f => fd.append('files', f))
+    if (body.path) fd.append('path', body.path)
+    if (body.note) fd.append('note', body.note)
+    if (body.ma_due) fd.append('ma_due', body.ma_due)
+    const { data } = await api.post<SendToMaResponse>(`/projects/${projectId}/inputs/send`, fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
     return data
   },
 

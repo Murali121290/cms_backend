@@ -51,9 +51,42 @@ def _find_line(lines: list[str], search_str: str) -> int | None:
 
 @rule("COM-META-001")
 def validate_publisher_name(book_details, rule_config=None):
-    """<dc:publisher> must equal expected publisher from config."""
+    """<dc:publisher> must equal expected publisher from config (or bod_jobs.publisher for BOD)."""
     config_dict = (rule_config or {}).get("rule_config", {})
     expected_publisher = config_dict.get("expected_publisher")
+
+    folder_name = book_details.get("folder_name", "")
+    if config_dict.get("use_bod_db") and folder_name:
+        try:
+            from app.core.database import SessionLocal
+            from app.domains.post_prod.epub_validator.models import EvProject
+            from app.domains.books_on_demand.models import BodJob
+            db = SessionLocal()
+            try:
+                proj = db.query(EvProject).filter(EvProject.folder_name == folder_name).first()
+                bod_job = None
+                if proj and getattr(proj, "isbn", None):
+                    bod_job = db.query(BodJob).filter(
+                        BodJob.is_deleted == False,
+                        BodJob.isbn == str(proj.isbn).strip(),
+                    ).first()
+                if not bod_job and proj and getattr(proj, "eisbn", None):
+                    bod_job = db.query(BodJob).filter(
+                        BodJob.is_deleted == False,
+                        BodJob.eisbn == str(proj.eisbn).strip(),
+                    ).first()
+                if not bod_job:
+                    bod_job = db.query(BodJob).filter(
+                        BodJob.is_deleted == False,
+                        BodJob.project_name == folder_name,
+                    ).first()
+                if bod_job and getattr(bod_job, "publisher", None) and str(bod_job.publisher).strip():
+                    expected_publisher = str(bod_job.publisher).strip()
+            finally:
+                db.close()
+        except Exception:
+            pass
+
     if not expected_publisher:
         return {"issues_count": 1, "issues": [{
             "type": "configuration_error",

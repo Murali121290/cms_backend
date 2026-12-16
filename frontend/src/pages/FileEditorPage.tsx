@@ -22,7 +22,7 @@ export function FileEditorPage() {
     queryFn: () => getEditorState(fileId!),
     enabled: !!fileId,
   });
-  useDocumentTitle(query.data ? `${query.data.filename} â€” Editor` : "Editor â€” S4 Carlisle CMS");
+  useDocumentTitle(query.data ? `${query.data.filename} — Editor` : "Editor — S4 Carlisle CMS");
 
   return (
     <div className="flex flex-col h-screen bg-background">
@@ -38,7 +38,7 @@ export function FileEditorPage() {
           </Link>
         )}
         <span className="text-sm font-medium text-text truncate">
-          {query.data?.filename ?? "Loadingâ€¦"}
+          {query.data?.filename ?? "Loading…"}
         </span>
         <div className="ml-auto flex items-center gap-3">
           <div className="flex items-center gap-2">
@@ -54,7 +54,7 @@ export function FileEditorPage() {
         {query.isPending && (
           <div className="flex items-center justify-center h-full gap-2 text-muted text-sm">
             <Loader2 className="w-5 h-5 animate-spin text-primary" />
-            Loading editorâ€¦
+            Loading editor…
           </div>
         )}
         {query.isError && (

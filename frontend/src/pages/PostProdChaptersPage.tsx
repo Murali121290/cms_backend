@@ -8,6 +8,7 @@ import {
 import { Modal } from '@/components/ui/Modal'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { toast } from '@/store/useToastStore'
+import { useFirstName } from '@/stores/usersStore'
 
 interface Chapter {
   id: number
@@ -55,6 +56,7 @@ interface ChapterSourceFiles {
 export function PostProdChaptersPage() {
   const { projectId } = useParams<{ projectId: string }>()
   const navigate = useNavigate()
+  const firstName = useFirstName()
   const [project, setProject] = useState<PostProdProject | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -519,7 +521,7 @@ export function PostProdChaptersPage() {
             <div className="flex items-center gap-3 mt-1 flex-wrap text-xs text-muted">
               <span>{project.client} {project.client_code && `(${project.client_code})`}</span>
               <span className="inline-flex items-center gap-1">
-                <User size={11} /> {project.assignee || 'Unassigned'}
+                <User size={11} /> {project.assignee ? firstName(project.assignee) : 'Unassigned'}
               </span>
             </div>
           </div>

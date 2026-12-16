@@ -12,7 +12,8 @@ const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-
  * order: Client, Project code, PM, Chapter, Stage, Due date, then status/assignee/priority/pages and
  * the extra legacy export columns.
  */
-export function exportQueueToExcel(items: WorkspaceItem[], nameOf: NameOf, filtered = false): void {
+/** `kind` only changes the file name ("selected" = the ticked chapters); the sheet is the same. */
+export function exportQueueToExcel(items: WorkspaceItem[], nameOf: NameOf, filtered = false, kind?: "selected"): void {
   const rows = items.map((item) => ({
     Client: clientOf(item),
     "Project Code": item.project || "",
@@ -38,5 +39,5 @@ export function exportQueueToExcel(items: WorkspaceItem[], nameOf: NameOf, filte
   sheet["!autofilter"] = { ref: sheet["!ref"] ?? "A1" };
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, "Queue");
-  XLSX.writeFile(book, `workspace_queue${filtered ? "_filtered" : ""}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(book, `workspace_queue${kind === "selected" ? "_selected" : filtered ? "_filtered" : ""}_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }

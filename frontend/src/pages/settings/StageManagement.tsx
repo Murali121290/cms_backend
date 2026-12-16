@@ -20,6 +20,9 @@ import { useStageActionsStore } from '@/store/useStageActionsStore'
 import { ProcessingActionsManager } from './ProcessingActionsManager'
 import { HandbackChecklistEditor } from './HandbackChecklistEditor'
 import type { ChecklistItem } from '@/features/workspace/types'
+import { ClientTatEditor, TatKindChip, TatRuleEditor, emptyTatRule, tatRuleIsSet } from '@/components/stages/TatEditor'
+import { StageImportDialog } from '@/components/stages/StageImportDialog'
+import { legacyRule, tatSummary, type TatRule } from '@/utils/tat'
 
 const normRole = (s: string | null | undefined) => (s ?? '').trim().toLowerCase()
 
@@ -149,12 +152,16 @@ interface StageForm {
   processing_actions: string[]
   handback_checklist: ChecklistItem[]
   direct_move: boolean
+  /** TAT rule (replaces the SLA days / pages grids; the server keeps those columns in step). */
+  tat_rule: TatRule
+  client_tat: Record<string, TatRule>
 }
 
 const EMPTY_FORM: StageForm = {
   stage_name: '', owner_designation: '', owner_username: '', client_owners: {}, group_email: '', sla_level1: '', sla_level2: '', sla_level3: '',
   pages_level1: '', pages_level2: '', pages_level3: '',
   description: '', active_status: true, role_names: [], processing_actions: [], handback_checklist: [], direct_move: false,
+  tat_rule: emptyTatRule(), client_tat: {},
 }
 
 function StageModal({
@@ -297,9 +304,11 @@ function StageModal({
         processing_actions: initial.processing_actions ?? [],
         handback_checklist: initial.handback_checklist ?? [],
         direct_move: Boolean(initial.direct_move),
+        tat_rule: initial.tat_rule ?? legacyRule(initial) ?? emptyTatRule(),
+        client_tat: { ...(initial.client_tat ?? {}) },
       })
     } else {
-      setForm(EMPTY_FORM)
+      setForm({ ...EMPTY_FORM, tat_rule: emptyTatRule(), client_tat: {} })
     }
     setErrors({})
     setRoleSearch('')
@@ -361,6 +370,15 @@ function StageModal({
           .map(it => ({ ...it, label: it.label.trim() }))
           .filter(it => it.label),
         direct_move: form.direct_move,
+        client_tat: form.client_tat,
+      }
+      if (tatRuleIsSet(form.tat_rule)) {
+        // The server derives sla_level / pages_level from the rule.
+        payload.tat_rule = form.tat_rule
+        delete payload.sla_level1; delete payload.sla_level2; delete payload.sla_level3
+        delete payload.pages_level1; delete payload.pages_level2; delete payload.pages_level3
+      } else if (initial?.tat_rule) {
+        payload.tat_rule = null
       }
       if (initial) {
         await stagesApi.update(initial.stage_name, payload)
@@ -711,114 +729,20 @@ function StageModal({
               {errors.group_email && <p className="mt-1 text-xs text-red-600">{errors.group_email}</p>}
             </div>
 
-            {/* SLA by Level */}
+            {/* TAT (replaces SLA days + Pages by level) */}
             <div>
               <label className="block text-xs font-semibold text-text mb-1 uppercase tracking-wider">
-                SLA (Days) by Level
+                TAT (turnaround) by level
               </label>
-              <p className="text-[11px] text-muted mb-2">Turnaround time in days based on project complexity level</p>
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <span className="w-2 h-2 rounded-full bg-blue-500" />
-                    <span className="text-xs font-medium text-text">Level 1 (Simple)</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    value={form.sla_level1}
-                    onChange={e => setForm(f => ({ ...f, sla_level1: e.target.value }))}
-                    placeholder="e.g. 2"
-                    className="w-full px-3 py-1.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                  />
-                  {errors.sla_level1 && <p className="text-xs text-red-500 mt-0.5">{errors.sla_level1}</p>}
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <span className="w-2 h-2 rounded-full bg-amber-500" />
-                    <span className="text-xs font-medium text-text">Level 2 (Medium)</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    value={form.sla_level2}
-                    onChange={e => setForm(f => ({ ...f, sla_level2: e.target.value }))}
-                    placeholder="e.g. 5"
-                    className="w-full px-3 py-1.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                  />
-                  {errors.sla_level2 && <p className="text-xs text-red-500 mt-0.5">{errors.sla_level2}</p>}
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <span className="w-2 h-2 rounded-full bg-red-500" />
-                    <span className="text-xs font-medium text-text">Level 3 (Complex)</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    value={form.sla_level3}
-                    onChange={e => setForm(f => ({ ...f, sla_level3: e.target.value }))}
-                    placeholder="e.g. 10"
-                    className="w-full px-3 py-1.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                  />
-                  {errors.sla_level3 && <p className="text-xs text-red-500 mt-0.5">{errors.sla_level3}</p>}
-                </div>
-              </div>
+              <p className="text-[11px] text-muted mb-2">How this stage's days are worked out. Working days only (Sundays, 2nd/4th Saturdays and holidays are skipped).</p>
+              <TatRuleEditor value={form.tat_rule} onChange={rule => setForm(f => ({ ...f, tat_rule: rule }))} />
             </div>
 
-            {/* Pages by Level */}
+            {/* TAT by client */}
             <div>
-              <label className="block text-xs font-semibold text-text mb-1 uppercase tracking-wider">
-                Pages by Level (Throughput / Norm)
-              </label>
-              <p className="text-[11px] text-muted mb-2">Target or capacity page volume per level (e.g. Pre-editing: 120 L1, 100 L2, 80 L3)</p>
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <span className="w-2 h-2 rounded-full bg-blue-500" />
-                    <span className="text-xs font-medium text-text">Level 1 (Pages)</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    value={form.pages_level1}
-                    onChange={e => setForm(f => ({ ...f, pages_level1: e.target.value }))}
-                    placeholder="e.g. 120"
-                    className="w-full px-3 py-1.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                  />
-                  {errors.pages_level1 && <p className="text-xs text-red-500 mt-0.5">{errors.pages_level1}</p>}
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <span className="w-2 h-2 rounded-full bg-amber-500" />
-                    <span className="text-xs font-medium text-text">Level 2 (Pages)</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    value={form.pages_level2}
-                    onChange={e => setForm(f => ({ ...f, pages_level2: e.target.value }))}
-                    placeholder="e.g. 100"
-                    className="w-full px-3 py-1.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                  />
-                  {errors.pages_level2 && <p className="text-xs text-red-500 mt-0.5">{errors.pages_level2}</p>}
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <span className="w-2 h-2 rounded-full bg-red-500" />
-                    <span className="text-xs font-medium text-text">Level 3 (Pages)</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    value={form.pages_level3}
-                    onChange={e => setForm(f => ({ ...f, pages_level3: e.target.value }))}
-                    placeholder="e.g. 80"
-                    className="w-full px-3 py-1.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                  />
-                  {errors.pages_level3 && <p className="text-xs text-red-500 mt-0.5">{errors.pages_level3}</p>}
-                </div>
-              </div>
+              <p className="block text-xs font-semibold text-text uppercase tracking-wider mb-1">TAT by client</p>
+              <p className="text-[11px] text-muted mb-1.5">A client listed here uses its own TAT for this stage; every other client uses the TAT above.</p>
+              <ClientTatEditor value={form.client_tat} onChange={client_tat => setForm(f => ({ ...f, client_tat }))} clients={clients} />
             </div>
 
             {/* Description */}
@@ -1048,35 +972,19 @@ function StageModal({
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {form.sla_level1 && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-medium flex items-center gap-0.5">
-                    <Clock size={8} /> L1: {form.sla_level1}d
-                  </span>
-                )}
-                {form.sla_level2 && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-medium flex items-center gap-0.5">
-                    <Clock size={8} /> L2: {form.sla_level2}d
-                  </span>
-                )}
-                {form.sla_level3 && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-medium flex items-center gap-0.5">
-                    <Clock size={8} /> L3: {form.sla_level3}d
-                  </span>
-                )}
-                {form.pages_level1 && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-medium flex items-center gap-0.5">
-                    <FileText size={8} /> L1: {form.pages_level1}p
-                  </span>
-                )}
-                {form.pages_level2 && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-medium flex items-center gap-0.5">
-                    <FileText size={8} /> L2: {form.pages_level2}p
-                  </span>
-                )}
-                {form.pages_level3 && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-medium flex items-center gap-0.5">
-                    <FileText size={8} /> L3: {form.pages_level3}p
-                  </span>
+                {tatRuleIsSet(form.tat_rule) && (
+                  <>
+                    <TatKindChip kind={form.tat_rule.kind} />
+                    {[0, 1, 2].map(i => {
+                      const txt = tatSummary(form.tat_rule, i)
+                      const cls = ['bg-blue-50 text-blue-700 border-blue-200', 'bg-amber-50 text-amber-700 border-amber-200', 'bg-red-50 text-red-700 border-red-200'][i]
+                      return txt ? (
+                        <span key={i} className={`text-[10px] px-1.5 py-0.5 rounded border font-medium flex items-center gap-0.5 ${cls}`}>
+                          <Clock size={8} /> L{i + 1}: {txt}
+                        </span>
+                      ) : null
+                    })}
+                  </>
                 )}
                 <StatusPill active={form.active_status} />
               </div>
@@ -1294,6 +1202,7 @@ export function StageManagement() {
 
   // Modals
   const [stageModalOpen, setStageModalOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [editingStage, setEditingStage] = useState<Stage | null>(null)
   const [stageStatusLoading, setStageStatusLoading] = useState<number | null>(null)
   const [roleOptions, setRoleOptions] = useState<string[]>([])
@@ -1394,6 +1303,11 @@ export function StageManagement() {
 
         {activeTab === 'stages' && (
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => setImportOpen(true)}
+              className="flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border border-border bg-card text-text hover:bg-accent transition-colors shadow-xs">
+              <FileText size={15} /> Import stages from Excel
+            </button>
             <button
               onClick={() => { setEditingStage(null); setStageModalOpen(true) }}
               className="flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg bg-primary text-white hover:bg-primary/90 transition-colors shadow-xs">
@@ -1526,7 +1440,19 @@ export function StageManagement() {
                             </div>
                           </td>
                           <td className="px-4 py-3">
-                            {(stage.sla_level1 != null || stage.sla_level2 != null || stage.sla_level3 != null || stage.pages_level1 != null || stage.pages_level2 != null || stage.pages_level3 != null) ? (
+                            {stage.tat_rule ? (
+                              <div className="space-y-1" data-testid={`stage-tat-${stage.stage_name}`}>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <TatKindChip kind={stage.tat_rule.kind} />
+                                  <span className="text-[10.5px] text-muted">{tatSummary(stage.tat_rule)}</span>
+                                </div>
+                                {Object.keys(stage.client_tat ?? {}).length > 0 && (
+                                  <p className="text-[10px] text-muted">
+                                    {Object.entries(stage.client_tat ?? {}).map(([code, r]) => `${code}: ${tatSummary(r)}`).join(' · ')}
+                                  </p>
+                                )}
+                              </div>
+                            ) : (stage.sla_level1 != null || stage.sla_level2 != null || stage.sla_level3 != null || stage.pages_level1 != null || stage.pages_level2 != null || stage.pages_level3 != null) ? (
                               <div className="space-y-1.5">
                                 {(stage.sla_level1 != null || stage.sla_level2 != null || stage.sla_level3 != null) && (
                                   <div className="flex flex-wrap items-center gap-1">
@@ -1563,6 +1489,11 @@ export function StageManagement() {
                               </div>
                             ) : (
                               <span className="text-muted">—</span>
+                            )}
+                            {!stage.tat_rule && Object.keys(stage.client_tat ?? {}).length > 0 && (
+                              <p className="mt-1 text-[10px] text-muted">
+                                {Object.entries(stage.client_tat ?? {}).map(([code, r]) => `${code}: ${tatSummary(r)}`).join(' · ')}
+                              </p>
                             )}
                           </td>
                           {/* Owner role · Stage owner · Group email */}
@@ -1649,6 +1580,14 @@ export function StageManagement() {
       )}
 
       {/* ── Modals ── */}
+      <StageImportDialog
+        isOpen={importOpen}
+        onClose={() => setImportOpen(false)}
+        onDone={() => { void loadAll() }}
+        clients={clientOptions}
+        users={users}
+        roleOptions={roleOptions}
+      />
       <StageModal
         isOpen={stageModalOpen}
         onClose={() => setStageModalOpen(false)}

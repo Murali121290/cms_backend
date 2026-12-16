@@ -64,6 +64,21 @@ def stage_author(stage: str | None, project: Any = None, default: str | None = N
     return str(over.get(key) or STAGE_AUTHOR[key])
 
 
+def human_author(user: Any, default: str = "S4c_User") -> str:
+    """Word author name for human/manual edits: 'S4c_<first_name>' (fallback: username)."""
+    if user is None:
+        return default
+    raw = (getattr(user, "first_name", None) or "").strip()
+    if not raw:
+        raw = (getattr(user, "username", None) or "").strip()
+    if not raw:
+        return default
+    clean = "_".join(raw.split())
+    if clean.lower().startswith("s4c_"):
+        return clean
+    return f"S4c_{clean}"
+
+
 def stage_of_author(author: str | None) -> str | None:
     """'S4c_TE' -> 'te' (None for the manuscript author or anyone else)."""
     if not author:

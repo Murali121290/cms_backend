@@ -64,8 +64,23 @@ def move_next_preview(task_id: int, db: Session = Depends(database.get_db), acto
 def move_next(task_id: int, payload: schemas_v2.WorkspaceMoveNextRequest, background: BackgroundTasks,
               db: Session = Depends(database.get_db), actor: User = Depends(require_workflow_actor)):
     sd = workspace_tasks.move_next(db, actor, task_id, notify=payload.notify, expected=payload.expected_custody_status,
-                                   background=background)
+                                   background=background, corrections=payload.corrections)
     return workspace_tasks.serialize(db, sd)
+
+
+@router.get("/tasks/{task_id}/move-next/replan")
+def move_next_replan(task_id: int, corrections: int = Query(..., ge=0), current: bool = Query(False),
+                     db: Session = Depends(database.get_db), actor: User = Depends(require_workflow_actor)):
+    """Moving into a Corrections stage (or current=true: changing the count of the stage it is in now):
+    this chapter's remaining stages re-planned with `corrections`."""
+    return workspace_tasks.replan_preview(db, actor, task_id, corrections, current=current)
+
+
+@router.post("/tasks/{task_id}/corrections")
+def change_corrections(task_id: int, payload: schemas_v2.WorkspaceCorrectionsRequest,
+                       db: Session = Depends(database.get_db), actor: User = Depends(require_workflow_actor)):
+    """Fix the corrections count of the Corrections stage the chapter is in; re-plans its remaining stages."""
+    return workspace_tasks.change_corrections(db, actor, task_id, payload.corrections)
 
 
 @router.get("/tasks/{task_id}/activity", response_model=schemas_v2.WorkspaceActivityResponse)
@@ -81,6 +96,7 @@ def bulk_action(payload: schemas_v2.WorkspaceBulkRequest, background: Background
                                    checklist_confirmed=payload.checklist_confirmed, item_notes=payload.item_notes,
                                    planned_end_date=payload.planned_end_date, qa_assignee=payload.qa_assignee,
                                    email=payload.email.model_dump() if payload.email else None,
+                                   corrections=payload.corrections,
                                    checklist_by_stage=({s: [a.model_dump() for a in ans] for s, ans in payload.checklist_by_stage.items()}
                                                        if payload.checklist_by_stage is not None else None))
     return {"results": results}

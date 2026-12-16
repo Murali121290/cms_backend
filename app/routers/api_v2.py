@@ -278,6 +278,12 @@ def _get_filtered_projects_query(db: Session, user: models.User):
                 (Client.name_company.in_(allowed))
             )
 
+    from app.services import project_intake
+    if project_intake.is_estimation_user(user):
+        # Estimation Team: the Manager sees every project the team created, the Operator their own.
+        ids = [p.id for p in query.all() if project_intake.estimation_can_see(user, p)]
+        return query.filter(Project.id.in_(ids))
+
     if has_permission(user, "view_all_projects"):
         return query
 
@@ -306,6 +312,10 @@ def _serialize_project_summary(project: Project, extra: dict | None = None):
         for ch in project.chapters:
             # Exclude CE support from triggering delay
             if ch.chapters == "CE support":
+                continue
+            # Samples run their own sample workflow; a late sample doesn't make the book delayed
+            from app.domains.workflow.stage_service import is_sample_label as _is_sample
+            if _is_sample(ch.chapters):
                 continue
             if ch.status != "complete" and ch.due_date:
                 due_dt = ch.due_date
@@ -348,6 +358,9 @@ def _serialize_project_summary(project: Project, extra: dict | None = None):
         estimated_pages=getattr(project, "estimated_pages", None),
         actual_pages=getattr(project, "actual_pages", None),
         isbn_no=getattr(project, "isbn_no", None),
+        eisbn_no=getattr(project, "eisbn_no", None) or (
+            (project.file_details or {}).get("ebook_isbn") if isinstance(project.file_details, dict) else None),
+        kind=getattr(project, "kind", None) or "production",
         billing_location=getattr(project, "billing_location", None),
         billing_type=getattr(project, "billing_type", None),
         project_type=getattr(project, "project_type", None),
@@ -359,6 +372,8 @@ def _serialize_project_summary(project: Project, extra: dict | None = None):
         created_at=cat,
         updated_at=uat,
         is_delayed=is_delayed,
+        author_name=getattr(project, "author_name", None)
+        or ((project.file_details or {}).get("author_name") if isinstance(project.file_details, dict) else None),
         **(extra or {}),
     )
 
@@ -465,6 +480,17 @@ def _serialize_file_record(file_record: models.File, *, viewer: models.User, db:
         actions.append("download_with_lock")
     if file_record.category == "Manuscript":
         actions.append("structuring_review")
+    if db is not None and viewer is not None:
+        # Rename: stage owner / project PM / Admin. Same answer for every file of a chapter: work it out once.
+        cache = db.info.setdefault("can_rename_cache", {})
+        key = (viewer.id, file_record.project_id, file_record.chapter_id)
+        if key not in cache:
+            try:
+                cache[key] = file_service.can_rename_file(db, viewer, file_record)
+            except Exception:
+                cache[key] = False
+        if cache[key]:
+            actions.append("rename")
 
     size_bytes = None
     file_size = None
@@ -1107,6 +1133,7 @@ def api_v2_dashboard_workspaces(
 def api_v2_projects(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1),
+    all_data: bool = Query(False, description="Company-wide reports: every non-deleted project, for any signed-in user"),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -1118,7 +1145,11 @@ def api_v2_projects(
             message="Authentication required.",
         )
 
-    query = _get_filtered_projects_query(db, viewer)
+    if all_data:
+        from app.domains.projects.models import Project
+        query = db.query(Project).filter(Project.is_deleted != True)  # noqa: E712
+    else:
+        query = _get_filtered_projects_query(db, viewer)
     total = query.count()
     projects = query.offset(offset).limit(limit).all()
     return schemas_v2.ProjectsListResponse(
@@ -1191,7 +1222,9 @@ def api_v2_project_detail(
             message="Project not found.",
         )
 
-    project_summary = _serialize_project_summary(project)
+    from app.domains.workflow import access as _access
+    project_summary = _serialize_project_summary(
+        project, extra={"can_edit_info": _access.can_edit_project_info(db, viewer, project)})
     return schemas_v2.ProjectDetailResponse(
         project=schemas_v2.ProjectDetail(
             **project_summary.model_dump(),
@@ -2117,8 +2150,11 @@ def resolve_track_workflow(
       - 'art': "Art" in chapter_number or chapter_number.endswith(" - Art")
       - 'manuscript': numeric chapters, FM, BM, etc.
     """
+    from app.domains.workflow import stage_service as _ss_track
     track = "manuscript"
-    if chapter_number == "Design":
+    if _ss_track.is_sample_label(chapter_number):
+        track = "sample"
+    elif chapter_number == "Design":
         track = "design"
     elif "Art" in chapter_number or chapter_number.endswith(" - Art"):
         track = "art"
@@ -2131,7 +2167,13 @@ def resolve_track_workflow(
         track_wfs = {}
 
     target_wf = None
-    if requested_wf and requested_wf.strip():
+    if track == "sample":
+        # Each sample runs its own workflow (stored on the sample chapter); never the project's track default,
+        # so a second sample can't overwrite the first one's workflow.
+        from app.domains.workflow.models import ChapterInfo as _CI
+        own = db.query(_CI.workflow).filter(_CI.project == project.project_code, _CI.chapters == chapter_number).first()
+        target_wf = ((requested_wf or "").strip() or (own[0] if own and own[0] else "") or track_wfs.get("sample") or "")
+    elif requested_wf and requested_wf.strip():
         target_wf = requested_wf.strip()
         track_wfs[track] = target_wf
         file_details["track_workflows"] = track_wfs
@@ -2147,7 +2189,9 @@ def resolve_track_workflow(
         for ci in all_cis:
             if ci.chapters:
                 ci_track = "manuscript"
-                if ci.chapters == "Design":
+                if _ss_track.is_sample_label(ci.chapters):
+                    ci_track = "sample"
+                elif ci.chapters == "Design":
                     ci_track = "design"
                 elif "Art" in ci.chapters or ci.chapters.endswith(" - Art"):
                     ci_track = "art"
@@ -2209,6 +2253,7 @@ def api_v2_project_bootstrap(
     estimated_pages: int | None = Form(None),
     actual_pages: int | None = Form(None),
     isbn_no: str | None = Form(None),
+    eisbn_no: str | None = Form(None),
     billing_location: str | None = Form(None),
     billing_type: str | None = Form(None),
     project_type: str | None = Form(None),
@@ -2228,6 +2273,7 @@ def api_v2_project_bootstrap(
     ma_first: bool = Form(False),
     ma_due: str | None = Form(None),
     files: list[UploadFile] | None = FastAPIFile(None),
+    inputs_later: bool = Form(False),
     background_tasks: BackgroundTasks = None,
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
@@ -2239,6 +2285,23 @@ def api_v2_project_bootstrap(
             code="AUTH_REQUIRED",
             message="Authentication required.",
         )
+
+    # "PM adds later": no inputs, no workflows, no chapters; the PM sends the manuscript to MA from the project page.
+    # The Estimation Team always creates projects this way (it can't trigger MA or choose workflows).
+    from app.services import project_intake
+    if project_intake.is_estimation_user(viewer):
+        inputs_later = True
+    if inputs_later:
+        if not (project_manager or "").strip():
+            return _error_response(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="PROJECT_MANAGER_REQUIRED",
+                message="Choose the PM to send the project to.",
+            )
+        ma_first = True
+        files, zip_file, ma_due = None, None, None
+        workflow_name = design_workflow_name = manuscript_workflow_name = art_workflow_name = None
+        skip_planning = False
 
     # Check if a project with the same code already exists
     existing_project = db.query(Project).filter(Project.project_code == code).first()
@@ -2315,7 +2378,7 @@ def api_v2_project_bootstrap(
     for _f in ("division_code", "customer_contact", "category", "composition", "copyediting_level",
                "project_manager", "hybrid_project_manager", "client_project_manager", "sales_person", "priority", "edition", "color",
                "trim_size", "copyright_year", "manuscript_pages", "estimated_pages",
-               "actual_pages", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
+               "actual_pages", "isbn_no", "eisbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = locals().get(_f)
         if _v is not None:
             setattr(project, _f, _v)
@@ -2360,6 +2423,14 @@ def api_v2_project_bootstrap(
         parsed_po_data["po_filename"] = po_file.filename
 
     project.file_details = parsed_po_data
+    # The author has its own column (file_details keeps it too, for older readers).
+    _author = str(parsed_po_data.get("author_name") or "").strip()
+    if _author:
+        project.author_name = _author[:500]
+    # E-ISBN: the form's value, else the PO's e-book ISBN.
+    _eisbn = str(parsed_po_data.get("ebook_isbn") or "").strip()
+    if _eisbn and not (project.eisbn_no or "").strip():
+        project.eisbn_no = _eisbn[:30]
 
     if po_file is not None and po_file.filename:
         try:
@@ -2429,7 +2500,12 @@ def api_v2_project_bootstrap(
         all_ma_uploads = ([zip_file] if zip_file and zip_file.filename else []) + [
             u for u in (files or []) if u and u.filename
         ]
-        if all_ma_uploads:
+        if inputs_later:
+            # Nothing for MA yet: the PM sends the manuscript (files or a path) from the project page.
+            project_intake.start(project, viewer)
+            db.commit()
+            db.refresh(project)
+        elif all_ma_uploads:
             ma_res = ma_intake.ingest_inputs_for_ma(
                 db,
                 project,
@@ -2632,7 +2708,32 @@ def api_v2_update_project(
             message="Project not found.",
         )
 
+    from app.services import project_intake
+    from app.domains.workflow import access as _access
+    is_est = project_intake.is_estimation_user(viewer)
+    is_est_mgr = project_intake.is_estimation_manager(viewer)
+    if is_est:
+        # Estimation Manager: may edit project information at any time. Operator: only their own, until the
+        # PM sends the manuscript to MA. Neither plans (status / workflow).
+        if not is_est_mgr and not project_intake.can_edit_estimation_project(viewer, project):
+            raise HTTPException(status_code=403, detail="This project is with the PM now; the Estimation Team can only view it.")
+        if payload.status is not None or payload.workflow_name is not None:
+            raise HTTPException(status_code=403, detail="The Estimation Team can't change the project's status or workflow.")
+
+    # Project information: only the project's PM / Hybrid PM, an Estimation Manager or an Admin
+    # (Estimation Operators: their own project until hand-off, checked above).
+    sent = payload.model_dump(exclude_unset=True)
+    info_sent = [f for f in sent if f in _PROJECT_INFO_FIELDS and sent[f] is not None]
+    if info_sent and not is_est and not _access.can_edit_project_info(db, viewer, project):
+        raise HTTPException(status_code=403,
+                            detail="Only the project's PM, an Estimation Manager or an Admin can edit project information.")
+    if payload.client_id is not None and project.client_id and int(payload.client_id) != int(project.client_id):
+        raise HTTPException(status_code=409, detail="The client of a project can't be changed.")
+    info_before = {f: _info_value(project, f) for f in info_sent}
+
     if payload.status is not None:
+        if (payload.status or "").strip().lower() == "active" and project_intake.ms_state(project) == project_intake.WITH_PM:
+            project_intake.mark_planned(project, viewer.username)
         project.status = payload.status
     if payload.workflow_name is not None:
         project.workflow_name = payload.workflow_name
@@ -2645,15 +2746,55 @@ def api_v2_update_project(
 
     if payload.project_manager is not None or payload.hybrid_project_manager is not None:
         from app.domains.auth.rbac_config import has_permission
-        if not has_permission(viewer, "edit_assignee"):
+        if not is_est and not has_permission(viewer, "edit_assignee"):
             raise HTTPException(status_code=403, detail="Permission denied to edit assignee.")
 
     for _f in ("project_manager", "hybrid_project_manager", "client_project_manager", "priority", "composition", "copyediting_level", "category", "edition",
                "color", "trim_size", "copyright_year", "estimated_pages", "actual_pages", "manuscript_pages",
-               "division_code", "customer_contact", "sales_person", "isbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
+               "division_code", "customer_contact", "sales_person", "isbn_no", "eisbn_no", "billing_location", "billing_type", "project_type", "alt_text", "accessibility"):
         _v = getattr(payload, _f, None)
         if _v is not None:
             setattr(project, _f, _v)
+
+    # Newly editable information.
+    if payload.project_title is not None:
+        t = payload.project_title.strip()
+        if not t:
+            raise HTTPException(status_code=422, detail="Project title can't be empty.")
+        project.project_title = t[:2000]
+    for _f in ("xml_standard", "chapter_count"):
+        _v = getattr(payload, _f, None)
+        if _v is not None:
+            setattr(project, _f, _v)
+    if payload.author_name is not None or payload.sample_chapter is not None:
+        from sqlalchemy.orm.attributes import flag_modified as _flag
+        _fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+        if payload.author_name is not None:
+            project.author_name = payload.author_name.strip()[:500] or None
+            _fd["author_name"] = project.author_name or ""   # kept in step for older readers
+        if payload.sample_chapter is not None:
+            _fd["sample_chapter"] = payload.sample_chapter.strip()
+        project.file_details = _fd
+        _flag(project, "file_details")
+
+    # Change history of project information: who changed what (old → new) and when.
+    changes = {}
+    for f in info_sent:
+        after = _info_value(project, f)
+        before = info_before.get(f)
+        if before in (None, "") and after in (None, "", 0):
+            continue  # an empty field saved as empty / 0 is not a change
+        if after != before:
+            changes[f] = [info_before.get(f), after]
+    if changes:
+        from datetime import datetime as _dt_h, timezone as _tz_h
+        from sqlalchemy.orm.attributes import flag_modified as _flag_h
+        _fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+        hist = list(_fd.get("info_history") or [])
+        hist.append({"at": _dt_h.now(_tz_h.utc).isoformat(timespec="seconds"), "by": viewer.username, "changes": changes})
+        _fd["info_history"] = hist[-200:]
+        project.file_details = _fd
+        _flag_h(project, "file_details")
 
     if payload.due_date is not None:
         from datetime import date as _date, datetime as _datetime, timezone as _timezone
@@ -2752,12 +2893,50 @@ def api_v2_update_project(
         }, synchronize_session=False)
         db.commit()
 
-    return _serialize_project_summary(project)
+    return _serialize_project_summary(
+        project, extra={"can_edit_info": _access.can_edit_project_info(db, viewer, project)})
+
+
+# Project-information fields of PUT /projects/{id} that only the project's PM / Hybrid PM, an Estimation
+# Manager or an Admin may change. Status, workflow, skipped stages, due date, composition (sent by plan
+# approval), PM / Hybrid PM (edit_assignee permission) and priority keep their own rules.
+_PROJECT_INFO_FIELDS = {
+    "project_title", "author_name", "sample_chapter", "xml_standard", "manuscript_pages", "chapter_count",
+    "client_project_manager", "copyediting_level", "category", "edition", "color", "trim_size", "copyright_year",
+    "estimated_pages", "actual_pages", "division_code", "customer_contact", "sales_person", "isbn_no", "eisbn_no",
+    "billing_location", "billing_type", "project_type", "alt_text", "accessibility",
+}
+
+
+def _info_value(project, field: str):
+    if field == "sample_chapter":
+        fd = project.file_details if isinstance(project.file_details, dict) else {}
+        return fd.get("sample_chapter")
+    return getattr(project, field, None)
+
+
+def _art_row_label(part: str | None, no: str | None) -> tuple[str, str]:
+    """(label, title) for an art row (see app/services/art_labels.py); a bad row is a 422."""
+    from app.services import art_labels as _al
+    try:
+        return _al.art_label(part, no)
+    except _al.ArtLabelError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+
+class ArtPlanRow(BaseModel):
+    part: str = "CH"        # CH | Book | FM | BM | App | PT  (see app/services/art_labels.py)
+    no: str | None = None   # chapter / part number, or the appendix letter; CH 00 = "Book 00 - Art"
+    art: int | None = None  # planned art count (tat_counts.counts.art_planned)
+    path: str | None = None  # where this chapter's art files are (shown with Copy on the chapter)
 
 
 class ApplyWorkflowsRequest(BaseModel):
     tracks: dict[str, str | None] = {}
     skipped_stages: dict[str, list[str]] = {}
+    # Art chapters the PM planned (chapter no + art count). None = old behaviour: one per manuscript chapter.
+    art_rows: list[ArtPlanRow] | None = None
+    design_title: str | None = None
 
 
 @router.post("/projects/{project_id}/apply-workflows", response_model=schemas_v2.ProjectSummary)
@@ -2775,16 +2954,35 @@ def api_v2_apply_workflows(
     viewer = _require_cookie_user(user)
     if not viewer:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    from app.domains.workflow import access as _access
+    _access.ensure_not_estimation(viewer, "plan the project")
 
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
+    # Art rows: "Ch NN - Art" / "Book 00 - Art" → (title, planned art count, path). Validated before anything is saved.
+    art_plan: dict[str, tuple[str, int | None, str | None]] = {}
+    if payload.art_rows is not None and (payload.tracks.get("art") or "").strip():
+        for r in payload.art_rows:
+            label, title = _art_row_label(r.part, r.no)
+            if r.art is not None and r.art < 0:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"Art count for {label} can't be negative.")
+            if label in art_plan:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"{label} is listed twice in Art.")
+            path = None if r.path is None else (r.path.strip()[:1000] or "")
+            art_plan[label] = (title, r.art, path)
+        if not art_plan:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="Add at least one art chapter, or turn the Art track off.")
+
     fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
     has_batches = bool(fd.get("batches"))
     non_intake_sds = [
         sd for sd in db.query(StageDetail).filter(StageDetail.project == project.project_code).all()
-        if _ss.chapter_track(sd.chapters) != "intake"
+        if _ss.chapter_track(sd.chapters) not in ("intake", "sample")  # samples run on their own, before the plan
     ]
     if (project.status or "").strip().lower() not in ("planning", "") or has_batches or non_intake_sds:
         raise HTTPException(
@@ -2793,13 +2991,27 @@ def api_v2_apply_workflows(
         )
 
     clean_tracks: dict[str, str] = {}
-    for k in ("design", "manuscript", "art"):
+    for k in ("design", "manuscript", "art", "sample"):
         v = (payload.tracks.get(k) or "").strip()
         if v:
             clean_tracks[k] = v
 
+    # Samples come in through MA like chapters (Type = Sample); the PM must choose their workflow here.
+    from app.domains.workflow import samples as _samples
+    proj_labels = [c for (c,) in db.query(ChapterInfo.chapters).filter(ChapterInfo.project == project.project_code).all()]
+    has_samples = any(_ss.chapter_track(c) == "sample" for c in proj_labels)
+    has_ms = any(_ss.chapter_track(c) == "manuscript" for c in proj_labels)
+    sample_wf = clean_tracks.get("sample")
+    if sample_wf:
+        _samples.check_sample_workflow(db, project, sample_wf)
+    elif has_samples:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Choose the Sample workflow.",
+        )
+
     ms_wf = clean_tracks.get("manuscript")
-    if not ms_wf:
+    if not ms_wf and (has_ms or not has_samples):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Manuscript track workflow is required.",
@@ -2826,15 +3038,17 @@ def api_v2_apply_workflows(
             )
 
     clean_skipped: dict[str, list[str]] = {}
-    for k in ("design", "manuscript", "art"):
+    for k in ("design", "manuscript", "art", "sample"):
         items = [str(s).strip() for s in (payload.skipped_stages.get(k) or []) if s and str(s).strip()]
-        if k in ("manuscript", "art") and "Manuscript Analysis" not in items:
+        if k in ("manuscript", "art", "sample") and "Manuscript Analysis" not in items:
             items.append("Manuscript Analysis")
         if items:
             clean_skipped[k] = items
 
-    project.workflow_name = ms_wf
-    fd["track_workflows"] = clean_tracks
+    if ms_wf:
+        project.workflow_name = ms_wf
+    old_tw = fd.get("track_workflows") if isinstance(fd.get("track_workflows"), dict) else {}
+    fd["track_workflows"] = {**({"sample": old_tw["sample"]} if old_tw.get("sample") else {}), **clean_tracks}
     fd["skipped_stages"] = clean_skipped
 
     now_iso = _dt.now(_tz.utc).isoformat()
@@ -2887,6 +3101,8 @@ def api_v2_apply_workflows(
         else:
             design_ci.workflow = wf_name
             design_ci.stage_name = start_stage
+        if (payload.design_title or "").strip():
+            design_ci.chapter_title = payload.design_title.strip()[:200]
 
         # Copy any category="Design" files from Inputs into Design (keep original copy inside Project Input)
         inputs_ids = [
@@ -2938,7 +3154,44 @@ def api_v2_apply_workflows(
     # Art track: update existing Art chapters and ensure Ch NN - Art exist if art workflow chosen
     art_wf = clean_tracks.get("art")
     all_chapters = db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all()
-    if art_wf:
+    if art_wf and art_plan:
+        # The PM's Art rows: exactly these art chapters, each with its planned art count (drives the Art TATs).
+        wf_a, st_a = resolve_track_workflow(db, project, "Ch 01 - Art")
+        by_label = {c.chapters: c for c in all_chapters if _ss.chapter_track(c.chapters) == "art"}
+        for label, (title, art_n, path) in art_plan.items():
+            ci = by_label.get(label)
+            if ci is None:
+                ci = ChapterInfo(
+                    client=project.division_code or "",
+                    project=project_code,
+                    chapters=label,
+                    chapter_title=title,
+                    workflow=wf_a,
+                    status="Received",
+                    complexity_level=getattr(project, "composition", None) or "Medium",
+                    stage_level=1,
+                    stage_name=st_a,
+                    published_status="Draft",
+                    priority=getattr(project, "priority", None) or "Normal",
+                    project_manager_name=getattr(project, "project_manager", None),
+                )
+                db.add(ci)
+            tc = dict(ci.tat_counts or {}) if isinstance(ci.tat_counts, dict) else {}
+            counts = dict(tc.get("counts") or {})
+            if art_n is None:
+                counts.pop("art_planned", None)
+            else:
+                counts["art_planned"] = int(art_n)
+            tc["counts"] = counts
+            ci.tat_counts = tc
+            flag_modified(ci, "tat_counts")
+            if path is not None:  # sent → set or clear; not sent → keep
+                ci.input_path = path or None
+        # Art chapters the PM removed (nothing planned on them yet; keep any that already hold files).
+        for label, ci in by_label.items():
+            if label not in art_plan and db.query(models.File.id).filter(models.File.chapter_id == ci.id).first() is None:
+                db.delete(ci)
+    elif art_wf:
         existing_art_labels = {c.chapters for c in all_chapters if _ss.chapter_track(c.chapters) == "art"}
         if not existing_art_labels:
             wf_a, st_a = resolve_track_workflow(db, project, "Ch 01 - Art")
@@ -2964,8 +3217,18 @@ def api_v2_apply_workflows(
 
     # Re-resolve workflow & starting stage for every non-intake chapter
     db.flush()
+    planned_labels = {c for (c,) in db.query(StageDetail.chapters).filter(StageDetail.project == project_code).all()}
     for ch in db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all():
         trk = _ss.chapter_track(ch.chapters)
+        if trk == "sample":
+            # Unplanned samples take the chosen Sample workflow; a sample switched on its Planning row to another
+            # sample workflow (or already running) keeps its own.
+            if sample_wf and ch.chapters not in planned_labels and (
+                    not (ch.workflow or "").strip() or ch.workflow == old_tw.get("sample")):
+                first = _samples.chain(db, sample_wf)
+                ch.workflow = sample_wf
+                ch.stage_name = first[0] if first else ch.stage_name
+            continue
         if trk in ("intake", "support"):
             continue
         if trk == "art" and not art_wf:
@@ -2979,6 +3242,324 @@ def api_v2_apply_workflows(
     db.commit()
     db.refresh(project)
     return _serialize_project_summary(project)
+
+
+class PathArtRow(BaseModel):
+    part: str = "CH"     # CH | Book | FM | BM | App | PT  (see app/services/art_labels.py)
+    no: str | None = None  # chapter / part number or appendix letter → "Ch NN - Art", "App A - Art", …
+    art: int = 0         # planned art count (tat_counts.counts.art_planned)
+    path: str            # where this chapter's art is (shown with Copy; the system never reads it)
+
+
+class ChaptersFromPathRequest(BaseModel):
+    track: str                           # "art" | "design"
+    workflow_name: str | None = None     # used when the track has no workflow yet
+    rows: list[PathArtRow] = []          # art
+    title: str | None = None             # design item
+    path: str | None = None              # design
+    note: str | None = None
+
+
+# ── HOLD: a chapter (files missing) or the whole project (all tracks) ─────────
+import datetime as _dt  # noqa: E402  (for the request models below)
+
+class ChapterHoldRequest(BaseModel):
+    chapter_ids: list[int]
+    reason: str
+
+
+class HoldResumeRequest(BaseModel):
+    resume_date: _dt.date | None = None
+    note: str | None = None
+    extend_due: bool = False
+
+
+class ProjectHoldRequest(BaseModel):
+    reason: str
+
+
+def _hold_project_or_404(db: Session, project_id: int, user):
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    return viewer, project
+
+
+def _can_hold_chapter(db: Session, viewer, project, info) -> bool:
+    """Only the project's PM (PM-level) or an Admin can hold / resume a chapter."""
+    from app.domains.workflow import access as _access
+    return _access.can_send_inputs(db, viewer, project)
+
+
+def _hold_chapter_or_404(db: Session, project, chapter_id: int):
+    from app.domains.workflow.models import ChapterInfo
+    info = db.query(ChapterInfo).filter(ChapterInfo.id == chapter_id, ChapterInfo.project == project.project_code).first()
+    if not info:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chapter not found in this project.")
+    return info
+
+
+@router.get("/projects/{project_id}/holds")
+def api_v2_project_holds(project_id: int, db: Session = Depends(database.get_db),
+                         user=Depends(get_current_user_from_cookie)):
+    """Open holds (project + chapters) and the hold history of the project."""
+    from app.domains.workflow.models import ChapterHold
+    from app.services import chapter_hold
+    _viewer, project = _hold_project_or_404(db, project_id, user)
+    code = project.project_code
+    rows = db.query(ChapterHold).filter(ChapterHold.project == code).order_by(ChapterHold.id.desc()).all()
+    ph = chapter_hold.open_project_hold(db, code)
+    return {
+        "project_hold": chapter_hold.serialize(ph) if ph else None,
+        "chapter_holds": [chapter_hold.serialize(h) for h in rows if h.scope == "chapter" and h.resolved_at is None],
+        "history": [chapter_hold.serialize(h) for h in rows],
+    }
+
+
+@router.post("/projects/{project_id}/chapters/hold")
+def api_v2_hold_chapters(project_id: int, payload: ChapterHoldRequest, db: Session = Depends(database.get_db),
+                         user=Depends(get_current_user_from_cookie)):
+    """Put chapters on hold until the missing items arrive. Planned dates don't change; moves are blocked."""
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not payload.chapter_ids:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Choose at least one chapter.")
+    infos = [_hold_chapter_or_404(db, project, cid) for cid in payload.chapter_ids]
+    for info in infos:
+        if not _can_hold_chapter(db, viewer, project, info):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail=f"Only the project's PM or an Admin can put {info.chapters} on hold.")
+    held = chapter_hold.hold_chapters(db, project.project_code, infos, payload.reason, viewer.username)
+    db.commit()
+    from app.services import hold_email
+    return {"held": [chapter_hold.serialize(h) for h in held],
+            "email_drafts": hold_email.drafts(db, project, hold_email.CHAPTER_HOLD, held, actor=viewer.username)}
+
+
+@router.post("/projects/{project_id}/chapters/{chapter_id}/resume/preview")
+def api_v2_resume_chapter_preview(project_id: int, chapter_id: int, payload: HoldResumeRequest,
+                                  db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+    """New dates for the held chapter's not-completed stages from the resume date. Nothing is saved."""
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    info = _hold_chapter_or_404(db, project, chapter_id)
+    if not _can_hold_chapter(db, viewer, project, info):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can resume it.")
+    return chapter_hold.resume_chapter_preview(db, project.project_code, info, payload.resume_date)
+
+
+@router.post("/projects/{project_id}/chapters/{chapter_id}/resume")
+def api_v2_resume_chapter(project_id: int, chapter_id: int, payload: HoldResumeRequest,
+                          db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+    """Resume a held chapter: only its not-completed stages are re-planned from the resume date."""
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    info = _hold_chapter_or_404(db, project, chapter_id)
+    if not _can_hold_chapter(db, viewer, project, info):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can resume it.")
+    plan = chapter_hold.resume_chapter(db, project.project_code, info, payload.resume_date, payload.note, viewer.username)
+    db.commit()
+    return plan
+
+
+@router.post("/projects/{project_id}/hold")
+def api_v2_hold_project(project_id: int, payload: ProjectHoldRequest, db: Session = Depends(database.get_db),
+                        user=Depends(get_current_user_from_cookie)):
+    """Put the whole project (Manuscript, Art and Design) on hold. Dates don't change; moves are blocked."""
+    from app.domains.workflow import access as _access
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can put the project on hold.")
+    h = chapter_hold.hold_project(db, project, payload.reason, viewer.username)
+    db.commit()
+    from app.services import hold_email
+    return {"hold": chapter_hold.serialize(h), "status": project.status,
+            "email_drafts": hold_email.drafts(db, project, hold_email.PROJECT_HOLD, [h], actor=viewer.username)}
+
+
+@router.post("/projects/{project_id}/resume/preview")
+def api_v2_resume_project_preview(project_id: int, payload: HoldResumeRequest, db: Session = Depends(database.get_db),
+                                  user=Depends(get_current_user_from_cookie)):
+    """What resuming the project would do per track. Nothing is saved."""
+    from app.domains.workflow import access as _access
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can resume the project.")
+    plan = chapter_hold.resume_project_preview(db, project, payload.resume_date, payload.extend_due)
+    plan.pop("rows", None)
+    return plan
+
+
+@router.post("/projects/{project_id}/resume")
+def api_v2_resume_project(project_id: int, payload: HoldResumeRequest, db: Session = Depends(database.get_db),
+                          user=Depends(get_current_user_from_cookie)):
+    """Resume the project: every not-completed stage moves by the held working days."""
+    from app.domains.workflow import access as _access
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can resume the project.")
+    plan = chapter_hold.resume_project(db, project, payload.resume_date, payload.extend_due, payload.note, viewer.username)
+    db.commit()
+    plan.pop("rows", None)
+    return {**plan, "status": project.status}
+
+
+@router.post("/projects/{project_id}/chapters/{chapter_id}/hold/close")
+def api_v2_close_chapter_hold(project_id: int, chapter_id: int, payload: HoldResumeRequest,
+                              db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+    """Resume via the Planning page: the re-plan is already approved there; this closes the hold (no date changes)."""
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    info = _hold_chapter_or_404(db, project, chapter_id)
+    if not _can_hold_chapter(db, viewer, project, info):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can resume it.")
+    hold = chapter_hold.close_chapter_hold(db, project.project_code, info, payload.resume_date, payload.note, viewer.username)
+    db.commit()
+    from app.domains.workflow.models import ChapterHold
+    from app.services import hold_email
+    row = db.get(ChapterHold, hold["id"])
+    return {"hold": hold, "status": info.status,
+            "email_drafts": hold_email.drafts(db, project, hold_email.CHAPTER_RESUMED, [row], actor=viewer.username)}
+
+
+@router.post("/projects/{project_id}/hold/close")
+def api_v2_close_project_hold(project_id: int, payload: HoldResumeRequest, db: Session = Depends(database.get_db),
+                              user=Depends(get_current_user_from_cookie)):
+    """Resume via the Planning page: the re-plan is already approved there; this closes the project hold."""
+    from app.domains.workflow import access as _access
+    from app.services import chapter_hold
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can resume the project.")
+    hold = chapter_hold.close_project_hold(db, project, payload.resume_date, payload.note, viewer.username)
+    db.commit()
+    from app.domains.workflow.models import ChapterHold
+    from app.services import hold_email
+    row = db.get(ChapterHold, hold["id"])
+    return {"hold": hold, "status": project.status,
+            "email_drafts": hold_email.drafts(db, project, hold_email.PROJECT_RESUMED, [row], actor=viewer.username)}
+
+
+class HoldEmailSendRequest(BaseModel):
+    kind: str
+    hold_ids: list[int]
+    subject: str | None = None
+    to: list[str] | None = None
+    cc: list[str] | None = None
+
+
+@router.post("/projects/{project_id}/hold-email/send")
+def api_v2_send_hold_email(project_id: int, payload: HoldEmailSendRequest, db: Session = Depends(database.get_db),
+                           user=Depends(get_current_user_from_cookie)):
+    """Send a hold / resume email the PM approved in the popup (rebuilt from the hold rows)."""
+    from app.domains.workflow import access as _access
+    from app.services import hold_email
+    viewer, project = _hold_project_or_404(db, project_id, user)
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM or an Admin can send this email.")
+    return hold_email.send(db, project, payload.kind, payload.hold_ids, subject=payload.subject, to=payload.to,
+                           cc=payload.cc, actor=viewer.username)
+
+
+@router.post("/projects/{project_id}/chapters/from-path")
+def api_v2_chapters_from_path(
+    project_id: int,
+    payload: ChaptersFromPathRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """New Art chapters / a Design item whose files are at a path: created pending planning, the path saved on
+    the chapter (input_path / input_note). Never changes an existing chapter's stage or files."""
+    from app.domains.workflow import access as _access
+    from app.domains.workflow.models import ChapterInfo
+
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    if not _access.can_send_inputs(db, viewer, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can add chapters.")
+    track = (payload.track or "").strip().lower()
+    if track not in ("art", "design"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Track must be art or design.")
+    code = project.project_code or project.code
+    note = (payload.note or "").strip()[:2000] or None
+
+    def _err(msg: str):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
+
+    # Validate everything before saving anything.
+    art_rows: list[tuple[str, str, int, str]] = []
+    if track == "art":
+        existing = {c.chapters for c in db.query(ChapterInfo.chapters).filter(ChapterInfo.project == code).all()}
+        for r in payload.rows:
+            label, title = _art_row_label(r.part, r.no)
+            if r.art is None or r.art < 0:
+                _err(f"Art count for {label} can't be negative.")
+            p = (r.path or "").strip()
+            if not p:
+                _err(f"Give the path for {label}.")
+            if label in existing:
+                _err(f"{label} already exists — upload its files on the chapter instead.")
+            if any(label == x[0] for x in art_rows):
+                _err(f"{label} is listed twice.")
+            art_rows.append((label, title, int(r.art), p[:1000]))
+        if not art_rows:
+            _err("Add at least one Art chapter.")
+    else:
+        if not (payload.path or "").strip():
+            _err("Give the path to the design files.")
+
+    wf_in = (payload.workflow_name or "").strip()
+    if wf_in:
+        fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
+        tw = dict(fd.get("track_workflows") or {}) if isinstance(fd.get("track_workflows"), dict) else {}
+        if not (tw.get(track) or "").strip():
+            tw[track] = wf_in
+            fd["track_workflows"] = tw
+            project.file_details = fd
+            flag_modified(project, "file_details")
+            db.flush()
+
+    def _new(label: str, title: str) -> ChapterInfo:
+        wf, start = resolve_track_workflow(db, project, label)
+        ci = ChapterInfo(
+            client=project.division_code or "", project=code, chapters=label, chapter_title=title,
+            workflow=wf, status="Received", complexity_level=getattr(project, "composition", None) or "Medium",
+            stage_level=1, stage_name=start, published_status="Draft",
+            priority=getattr(project, "priority", None) or "Normal",
+            project_manager_name=getattr(project, "project_manager", None),
+        )
+        db.add(ci)
+        return ci
+
+    created: list[str] = []
+    if track == "art":
+        for label, title, art_n, p in art_rows:
+            ci = _new(label, title)
+            ci.tat_counts = {"counts": {"art_planned": art_n}}
+            ci.input_path, ci.input_note = p, note
+            created.append(label)
+    else:
+        title = (payload.title or "").strip()[:200] or None
+        ci = db.query(ChapterInfo).filter(ChapterInfo.project == code, ChapterInfo.chapters == "Design").first()
+        if ci is None:
+            ci = _new("Design", title or "Design")
+            created.append("Design")
+        elif title:
+            ci.chapter_title = title
+        ci.input_path = payload.path.strip()[:1000]
+        ci.input_note = note
+    db.commit()
+    return {"track": track, "created": created, "redirect": f"/projects/{project.id}/planning?track={track}"}
 
 
 @router.post("/projects/{project_id}/intake")
@@ -4566,6 +5147,46 @@ def api_v2_delete_file(
     )
     file_service.delete_file_and_capture_context(db, file_id=file_id)
     return schemas_v2.FileDeleteResponse(deleted=deleted_info, redirect_to=redirect_to)
+
+
+class FileRenameRequest(BaseModel):
+    new_name: str
+
+
+@router.patch("/files/{file_id}/rename")
+def api_v2_rename_file(
+    file_id: int,
+    payload: FileRenameRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Rename a file and keep its version history: vN is archived under the old name, the renamed file is vN+1.
+    Only the stage owner of the chapter's current stage, the project's PM / Hybrid PM, or Admin."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED",
+                               message="Authentication required.")
+    file_record = db.query(models.File).filter(models.File.id == file_id).first()
+    if not file_record:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="FILE_NOT_FOUND", message="File not found.")
+    if not file_service.can_rename_file(db, viewer, file_record):
+        return _error_response(status_code=status.HTTP_403_FORBIDDEN, code="RENAME_NOT_ALLOWED",
+                               message="Only the stage owner, the project's PM or an Admin can rename files.")
+    chapter = db.get(ChapterInfo, file_record.chapter_id) if file_record.chapter_id else None
+    if chapter is not None:
+        if (chapter.chapters or "").strip().lower().startswith("inputs") and chapter.stage_name == "Manuscript Analysis":
+            return _error_response(status_code=status.HTTP_409_CONFLICT, code="MA_IN_PROGRESS",
+                                   message="Project Input files can't be renamed while Manuscript Analysis is running.")
+        from app.services import chapter_hold
+        chapter_hold.ensure_not_frozen(db, chapter, viewer)
+    from app.domains.files import lock_service
+    lock_service.assert_can_modify(db, file_record, viewer)
+    try:
+        renamed = file_service.rename_file(db, file_record=file_record, new_name=payload.new_name, actor=viewer)
+    except file_service.RenameError as exc:
+        return _error_response(status_code=exc.status_code, code=exc.code, message=exc.message)
+    return {"file_id": renamed.id, "filename": renamed.filename, "version": renamed.version,
+            "file": _serialize_file_record(renamed, viewer=viewer, db=db)}
 
 
 @router.post("/files/{file_id}/checkout", response_model=schemas_v2.FileCheckoutResponse)
@@ -7738,9 +8359,12 @@ def api_v2_get_file_xhtml(
 
 
 def _save_author(stage, viewer) -> str:
-    """Word author for new tracked changes: the review stage (S4c_TE …), else the login name."""
-    from app.core.review_stages import stage_author
-    return stage_author(stage, default=None) or getattr(viewer, "username", None) or "S4c"
+    """Fallback Word author for untagged tracked changes: S4c_<first_name> on TE/LE, else stage."""
+    from app.core.review_stages import human_author, normalize_stage, stage_author
+    norm = normalize_stage(stage)
+    if norm in ("te", "le") and viewer is not None:
+        return human_author(viewer)
+    return stage_author(stage, default=None) or human_author(viewer, default="S4c")
 
 
 def _audit_save(db, viewer, file_id: int, payload, result=None) -> None:
@@ -7779,6 +8403,7 @@ def api_v2_save_file_xhtml(
             file_id=file_id,
             html_content=payload.html_content,
             username=_save_author(payload.stage, viewer),
+            uploaded_by_id=getattr(viewer, "id", None),
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, result.get("file_id"))
@@ -7845,6 +8470,7 @@ def api_v2_save_file_xhtml_runs(
             file_id=file_id,
             html_content=payload.html_content,
             username=_save_author(payload.stage, viewer),
+            uploaded_by_id=getattr(viewer, "id", None),
             logger=logger,
         )
         _editor_save_done(db, viewer, file_id, result.get("file_id"))
@@ -9737,7 +10363,8 @@ class BulkUpdateStatusPayload(BaseModel):
     status: str
 
 @router.get("/chapters/", response_model=List[ChapterInfoResponse])
-def api_v2_list_chapters(db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
+def api_v2_list_chapters(all_data: bool = Query(False, description="Company-wide reports: every chapter, for any signed-in user"),
+                         db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
     viewer = _require_cookie_user(user)
     if not viewer:
         return _error_response(
@@ -9747,7 +10374,7 @@ def api_v2_list_chapters(db: Session = Depends(database.get_db), user=Depends(ge
         )
     from app.domains.auth.rbac_config import has_permission
     from sqlalchemy import select
-    if has_permission(viewer, "view_all_chapters"):
+    if all_data or has_permission(viewer, "view_all_chapters"):
         return list(db.execute(select(ChapterInfo)).scalars().all())
     from app.domains.workflow import access as wf_access
     owned = wf_access.visible_stage_names(db, viewer)
@@ -10758,10 +11385,25 @@ def _ensure_workflow_stage_details_for_chapter(
     if not chapter.workflow:
         chapter.workflow = resolved_wf
 
-    stage_slas = {
-        sm.stage_name: max(1, int(sm.sla_level1)) if sm.sla_level1 else 1
-        for sm in db.query(_StageMaster).filter(_StageMaster.stage_name.in_(ordered_stages)).all()
-    }
+    import math
+    from app.services import tat as _tat
+
+    _lvl = _tat.level_index(getattr(project, "composition", None))
+    _tc = chapter.tat_counts or {}
+    _pages = chapter.manuscript_pages if getattr(chapter, "manuscript_pages", None) is not None else None
+    stage_slas = {}
+    for sm in db.query(_StageMaster).filter(_StageMaster.stage_name.in_(ordered_stages)).all():
+        _days, _how, _est = _tat.stage_days(
+            _tat.effective_rule(sm, project.division_code),
+            _lvl,
+            {
+                "pages": _pages,
+                "proof_pages": _tc.get("proof_pages"),
+                "counts": _tc.get("counts") or {},
+                "corrections": (_tc.get("corrections") or {}).get(sm.stage_name),
+            },
+        )
+        stage_slas[sm.stage_name] = max(1, int(math.ceil(_days))) if _days else 1
 
     existing_rows = {
         r.stage_name: r
@@ -10771,26 +11413,33 @@ def _ensure_workflow_stage_details_for_chapter(
         ).all()
     }
 
+    # Same calendar as the Planning page: working days only (Sundays, 2nd/4th Saturdays and PeopleHub holidays
+    # off), the start day counts as day 1, and the next stage starts the next working day after the previous due.
+    from app.services import tat_replan as _replan
+    _cal = _replan.load_calendar()
+    _local = _stage_service.local_date
+
     created_or_loaded: list[_StageDetail] = []
-    cur_start = base_start
+    cur_day = _replan.ensure_working_day(_local(base_start), _cal)
     total_stages = len(ordered_stages)
     for idx, st_name in enumerate(ordered_stages):
         sla_days = stage_slas.get(st_name, 1)
         is_last = idx == total_stages - 1
+        # first stage keeps the received time when that day is a working day
+        st_start = base_start if idx == 0 and _local(base_start) == cur_day else _replan.at_local(cur_day, 9)
+        cand_end = _replan.at_local(_replan.due_after(cur_day, sla_days, _cal))
         if total_stages == 1:
-            st_end = overall_due or (cur_start + _td(days=sla_days))
-            st_start = min(cur_start, st_end) if overall_due else cur_start
+            st_end = overall_due or cand_end
+            st_start = min(st_start, st_end) if overall_due else st_start
         else:
             if is_last and overall_due is not None:
-                st_end = max(cur_start, overall_due)
+                st_end = max(st_start, overall_due)
             elif overall_due is not None:
-                cand_end = cur_start + _td(days=sla_days)
                 st_end = min(overall_due, cand_end)
-                if st_end < cur_start:
-                    st_end = cur_start
+                if st_end < st_start:
+                    st_end = st_start
             else:
-                st_end = cur_start + _td(days=sla_days)
-            st_start = cur_start
+                st_end = cand_end
 
         sd_row = existing_rows.get(st_name)
         if not sd_row:
@@ -10864,7 +11513,7 @@ def _ensure_workflow_stage_details_for_chapter(
             _record_plan_date_change(sd_row, _before, actor_username, now_utc)
 
         created_or_loaded.append(sd_row)
-        cur_start = st_end
+        cur_day = _replan.next_working_day(_local(st_end), _cal)
 
     db.commit()
     for r in created_or_loaded:
@@ -11838,6 +12487,8 @@ def api_v2_update_track_workflow(
     viewer = _require_cookie_user(user)
     if not viewer:
         return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED", message="Authentication required.")
+    from app.domains.workflow import access as _access
+    _access.ensure_not_estimation(viewer, "choose workflows")
 
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
@@ -11859,6 +12510,7 @@ def api_v2_update_track_workflow(
     flag_modified(project, "file_details")
 
     from app.domains.workflow.models import ChapterInfo as _ChapterInfo, WorkflowMaster as _WorkflowMaster
+    from app.domains.workflow import stage_service as _ss_samples
     from sqlalchemy import or_ as _or
 
     first_stage_row = db.query(_WorkflowMaster).filter(
@@ -11872,7 +12524,9 @@ def api_v2_update_track_workflow(
         if not ci.chapters:
             continue
         ci_track = "manuscript"
-        if ci.chapters == "Design":
+        if _ss_samples.is_sample_label(ci.chapters):
+            ci_track = "sample"  # samples keep their own workflow
+        elif ci.chapters == "Design":
             ci_track = "design"
         elif "Art" in ci.chapters or ci.chapters.endswith(" - Art"):
             ci_track = "art"
@@ -11887,7 +12541,9 @@ def api_v2_update_track_workflow(
         if not ch.chapters:
             continue
         ch_track = "manuscript"
-        if ch.chapters == "Design":
+        if _ss_samples.is_sample_label(ch.chapters):
+            ch_track = "sample"
+        elif ch.chapters == "Design":
             ch_track = "design"
         elif "Art" in ch.chapters or ch.chapters.endswith(" - Art"):
             ch_track = "art"
@@ -14430,7 +15086,43 @@ def api_v2_get_project_bookmap(
     bookmap_data = getattr(project, "bookmap_details", None)
     if not bookmap_data and project.file_details and isinstance(project.file_details, dict):
         bookmap_data = project.file_details.get("bookmap")
-    return {"project_id": project.id, "project_code": project.project_code, "bookmap": bookmap_data}
+
+    # Art per manuscript chapter from the "Ch NN - Art" chapters: files the Art team uploaded (category Art) and
+    # the count the PM planned. The Book Map shows the uploaded count once there is one.
+    import re as _re
+    from app.domains.workflow import stage_service as _ss
+    from app.domains.workflow.models import ChapterInfo
+    art_uploaded: dict[str, int] = {}
+    art_planned: dict[str, int] = {}
+    for ci in db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all():
+        if _ss.chapter_track(ci.chapters) != "art":
+            continue
+        from app.services.art_labels import art_summary_key as _art_key
+        key = _art_key(ci.chapters)
+        if key is None:
+            m = _re.search(r"(\d+)", ci.chapters or "")
+            if not m:
+                continue
+            key = m.group(1).zfill(2)
+        n = ci.art_count
+        if n:
+            art_uploaded[key] = art_uploaded.get(key, 0) + n
+        planned = ((ci.tat_counts or {}).get("counts") or {}).get("art_planned") if isinstance(ci.tat_counts, dict) else None
+        if planned is not None:
+            art_planned[key] = int(planned)
+    # The MA team's art plan counts until the PM plans that art chapter (the chapter's own count wins).
+    from app.services.art_labels import art_summary_key as _art_key
+    _fd = project.file_details if isinstance(project.file_details, dict) else {}
+    _ma = _fd.get("ma_first") if isinstance(_fd.get("ma_first"), dict) else {}
+    _plan = _ma.get("art_plan") if isinstance(_ma.get("art_plan"), dict) else {}
+    for r in (_plan.get("rows") or []):
+        if not isinstance(r, dict) or r.get("art") is None:
+            continue
+        key = _art_key(r.get("label") or "")
+        if key is not None and key not in art_planned:
+            art_planned[key] = int(r["art"])
+    return {"project_id": project.id, "project_code": project.project_code, "bookmap": bookmap_data,
+            "art_uploaded": art_uploaded, "art_planned": art_planned}
 
 
 @router.put("/projects/{project_id}/bookmap")

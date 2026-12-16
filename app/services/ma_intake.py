@@ -36,8 +36,12 @@ def parse_ma_due(ma_due_str: Optional[str], sla_days: int = 2) -> datetime:
                 return datetime.combine(d, time.min, tzinfo=timezone.utc)
             except ValueError:
                 pass
+    # No date given: the MA TAT in working days (start day = day 1, same calendar as the Planning page)
+    from app.domains.workflow import stage_service
+    from app.services import tat_replan
     days = max(1, int(sla_days or 2))
-    return datetime.now(timezone.utc) + timedelta(days=days)
+    due_day = tat_replan.due_after(stage_service.today_local(), days, tat_replan.load_calendar())
+    return tat_replan.at_local(due_day)
 
 
 def get_ma_stage(db: Session) -> Optional[StageMaster]:
@@ -49,7 +53,7 @@ def get_ma_stage(db: Session) -> Optional[StageMaster]:
 
 
 def _category_disk_folder(file_type: str) -> str:
-    if file_type == "Manuscript":
+    if file_type in {"Manuscript", "Sample"}:  # a sample's files are its manuscript
         return "Manuscript"
     if file_type == "Art":
         return "Art"
@@ -170,7 +174,17 @@ def ingest_inputs_for_ma(
     chapter_label = "Inputs"
 
     ma_stage = get_ma_stage(db)
-    sla_days = int(ma_stage.sla_level1 or 2) if ma_stage else 2
+    sla_days = 2
+    if ma_stage:
+        from app.services import tat as _tat
+
+        _days, _how, _est = _tat.stage_days(
+            _tat.effective_rule(ma_stage, project.division_code),
+            _tat.level_index(getattr(project, "composition", None)),
+            {},
+        )
+        if _days:
+            sla_days = int(-(-_days // 1))
     ma_due_dt = parse_ma_due(ma_due_str, sla_days=sla_days)
 
     owner_user = stage_service.stage_owner_user(
@@ -417,6 +431,9 @@ def list_ma_batches(project: Project) -> list[dict[str, Any]]:
             "file_count": len(entry.get("draft") or []),
             "created_chapters": list(entry.get("created_chapters") or []),
             "blocked_by_batch": blocked_by,
+            "source_path": entry.get("source_path"),
+            "note": entry.get("note"),
+            "sent_by": entry.get("sent_by"),
         })
         prev_done = (step == "done")
         prev_no = b_no
@@ -517,20 +534,38 @@ def inputs_substatus_label(project: Project, chapter_label: str, input_files: li
 
 
 def _resolve_chapter_number(row: dict[str, Any], *, has_book: bool = False) -> tuple[str, str]:
-    """Return (ch_num, ch_title) for a Manuscript or Art row."""
+    """Return (ch_num, ch_title) for a Manuscript, Sample or Art row."""
     row_type = str(row.get("type") or "Manuscript").strip()
     part = str(row.get("part") or "CH").strip()
     nn = str(row.get("nn") or "").strip()
     letter = str(row.get("letter") or "A").strip().upper()
     display_name = str(row.get("new_name") or row.get("filename") or "").strip()
 
+    if row_type == "Sample":
+        # Same names as a sample added on the project page (stage_service.sample_label): "Ch 03 - Sample",
+        # "FM - Sample", "BM - Sample", "Book - Sample". A complete book in the batch doesn't change it.
+        try:
+            label = file_naming.sample_chapter_label(row)
+        except ValueError:
+            return "", ""  # validate() already reports these rows; nothing is created for them
+        linked = stage_service.linked_chapter(label)
+        title = {"FM": "Front matter sample", "BM": "Back matter sample", "Book": "Book sample"}.get(
+            linked or "", f"Chapter {linked} sample")
+        return label, title
+
     if row_type == "Art":
+        # Same names as the MA art plan / Planning Step A (app/services/art_labels.py).
+        from app.services.art_labels import art_label
         if has_book or nn == "00" or part == "Complete Book":
-            return "Book 00 - Art", "Book 00 Art"
+            return art_label("Book")
         if part == "FM":
-            return "FM - Art", "Front matter Art"
-        if part in {"BM", "Index", "Reference", "TOC"}:
-            return "BM - Art", "Back matter Art"
+            return art_label("FM")
+        if part in {"BM", "Index", "Reference", "TOC"} or part not in {"CH", "PT", "Appendix", ""}:
+            return art_label("BM")
+        if part == "Appendix" and len(letter) == 1 and letter.isalpha():
+            return art_label("App", letter)
+        if part == "PT" and nn.isdigit() and int(nn) > 0:
+            return art_label("PT", nn)
         digits = nn.zfill(2) if nn.isdigit() else (nn or "01")
         return f"Ch {digits} - Art", f"Chapter {digits} Art"
 
@@ -543,6 +578,10 @@ def _resolve_chapter_number(row: dict[str, Any], *, has_book: bool = False) -> t
         return ch, f"Appendix {letter}"
     if part == "Complete Book" or nn == "00":
         return "00", "Complete Book"
+    if part not in {"CH", "PT", ""}:
+        # Other parts (Spread sheet, or a format's own extras such as BCC / Keyword) go with back matter,
+        # not into chapter 01.
+        return "BM", "Back matter"
     digits = nn.zfill(2) if nn.isdigit() else (nn or "01")
     stem = os.path.splitext(os.path.basename(display_name))[0] if display_name else f"Chapter {digits}"
     return digits, stem or f"Chapter {digits}"
@@ -632,6 +671,7 @@ def create_chapters_from_files(
     )
 
     ms_chapters_created: list[str] = []
+    sample_chapters_created: list[str] = []
     art_chapters_created: list[str] = []
     design_files: list[str] = []
     docx_by_chapter: dict[str, list[str]] = {}
@@ -690,7 +730,7 @@ def create_chapters_from_files(
         if not ch_num:
             continue
 
-        file_cat = "Manuscript"
+        file_cat = "Manuscript"  # also a Sample's files: the sample chapter's Manuscript folder
         if row_type == "Art":
             file_cat = "Art"
         elif row_type == "XML":
@@ -772,7 +812,10 @@ def create_chapters_from_files(
             else:
                 existing_copy.path = dest_path
 
-            if file_cat == "Manuscript" and ch_num not in ms_chapters_created:
+            if row_type == "Sample":
+                if ch_num not in sample_chapters_created:
+                    sample_chapters_created.append(ch_num)
+            elif file_cat == "Manuscript" and ch_num not in ms_chapters_created:
                 ms_chapters_created.append(ch_num)
             elif file_cat == "Art" and ch_num not in art_chapters_created:
                 art_chapters_created.append(ch_num)
@@ -786,12 +829,12 @@ def create_chapters_from_files(
             pass
 
     effective_batch = int(batch_no) if (batch_no and int(batch_no) >= 1) else 1
-    if ms_chapters_created:
+    if ms_chapters_created or sample_chapters_created:
         ma_meta = dict(fd.get("ma_first") or {})
         batches = dict(ma_meta.get("batches") or {})
         b_entry = dict(batches.get(str(effective_batch)) or {})
         existing_chs = list(b_entry.get("created_chapters") or [])
-        for c in ms_chapters_created:
+        for c in ms_chapters_created + sample_chapters_created:
             if c not in existing_chs:
                 existing_chs.append(c)
         b_entry["created_chapters"] = existing_chs
@@ -827,6 +870,7 @@ def create_chapters_from_files(
     return {
         "created_chapters": total_chapters,
         "ms_chapters": ms_chapters_created,
+        "sample_chapters": sample_chapters_created,
         "art_chapters": art_chapters_created,
         "design_files": design_files,
     }
@@ -849,13 +893,19 @@ def complete_inputs_task(
     state, ch_label = inputs_batch_state(project, effective_batch)
     project_code = project.project_code or project.code
 
-    # Ensure at least one manuscript chapter exists (for this batch if batch_no > 1, else on the project)
+    # Ensure at least one manuscript or sample chapter exists (for this batch if batch_no > 1, else on the
+    # project). A samples-only batch (client samples first, live chapters later) completes like any other.
     if effective_batch > 1:
         batch_chs = state.get("created_chapters") or []
         has_ms = bool(batch_chs)
     else:
         all_chs = db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all()
-        has_ms = any(stage_service.chapter_track(c.chapters) == "manuscript" for c in all_chs)
+        batch_samples = {str(c) for c in (state.get("created_chapters") or [])
+                         if stage_service.chapter_track(str(c)) == "sample"}
+        has_ms = any(
+            stage_service.chapter_track(c.chapters) == "manuscript" or c.chapters in batch_samples
+            for c in all_chs
+        )
 
     if not has_ms:
         raise HTTPException(
@@ -927,7 +977,7 @@ def complete_inputs_task(
             inputs_ci.current_assignee_name = None
 
     skipped = dict(fd.get("skipped_stages") or {})
-    for track_key in ("manuscript", "art"):
+    for track_key in ("manuscript", "art", "sample"):
         cur_list = list(skipped.get(track_key) or [])
         if "Manuscript Analysis" not in cur_list:
             cur_list.append("Manuscript Analysis")
@@ -947,6 +997,9 @@ def complete_inputs_task(
         flag_modified(project, "file_details")
     except Exception:
         pass
+    # Projects created without inputs: back with the PM for planning (no stages are created here).
+    from app.services import project_intake
+    project_intake.mark_back_with_pm(project, actor_username)
 
     db.commit()
 

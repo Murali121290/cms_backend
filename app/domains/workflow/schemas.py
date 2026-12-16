@@ -112,6 +112,10 @@ class StageMasterBase(BaseModel):
     pages_level1: Optional[int] = None
     pages_level2: Optional[int] = None
     pages_level3: Optional[int] = None
+    # TAT rule (app.services.tat); None = derived from sla_level*/pages_level*
+    tat_rule: Optional[Dict[str, Any]] = None
+    # TAT per client {client_code: tat_rule}
+    client_tat: Dict[str, Dict[str, Any]] = {}
     roles: List[str] = []
     processing_actions: List[str] = []
     # Hand-back checklist for this stage; empty = the generic list (stage_service.GENERIC_HANDBACK_CHECKLIST)
@@ -129,6 +133,11 @@ class StageMasterBase(BaseModel):
     @classmethod
     def _client_owners(cls, v: Any) -> Any:
         return _clean_client_owners(v)
+
+    @field_validator("client_tat", mode="before")
+    @classmethod
+    def _client_tat(cls, v: Any) -> Any:
+        return v or {}
 
     @field_validator("handback_checklist", mode="before")
     @classmethod
@@ -158,6 +167,8 @@ class StageMasterUpdate(BaseModel):
     pages_level1: Optional[int] = None
     pages_level2: Optional[int] = None
     pages_level3: Optional[int] = None
+    tat_rule: Optional[Dict[str, Any]] = None
+    client_tat: Optional[Dict[str, Dict[str, Any]]] = None
     roles: Optional[List[str]] = None
     processing_actions: Optional[List[str]] = None
     handback_checklist: Optional[List[ChecklistItem]] = None
@@ -304,12 +315,30 @@ class StageEntry(BaseModel):
     next_stage: Optional[str] = None
 
 
+WORKFLOW_TRACKS = ("manuscript", "art", "design", "sample")
+
+
+def _clean_track(v: Optional[str]) -> Optional[str]:
+    s = (v or "").strip().lower()
+    if not s:
+        return None
+    if s not in WORKFLOW_TRACKS:
+        raise ValueError(f"Track must be one of {', '.join(WORKFLOW_TRACKS)}.")
+    return s
+
+
 class WorkflowCreate(BaseModel):
     workflow_name: str
     description: Optional[str] = None
     division_codes: List[str] = []
     active_status: bool = True
+    track: Optional[str] = None  # manuscript | art | design | sample; None = any
     stages: List[StageEntry]
+
+    @field_validator("track")
+    @classmethod
+    def _track(cls, v):
+        return _clean_track(v)
 
 
 class WorkflowUpdate(BaseModel):
@@ -317,7 +346,13 @@ class WorkflowUpdate(BaseModel):
     description: Optional[str] = None
     division_codes: Optional[List[str]] = None
     active_status: Optional[bool] = None
+    track: Optional[str] = None  # omitted keeps the current track; "" clears it
     stages: List[StageEntry]
+
+    @field_validator("track")
+    @classmethod
+    def _track(cls, v):
+        return v if v is None else (_clean_track(v) or "")
 
 
 class WorkflowStageUpdate(BaseModel):
@@ -337,6 +372,9 @@ class WorkflowStageResponse(BaseModel):
     description: Optional[str]
     division_codes: Optional[List[str]] = []
     active_status: bool
+    track: Optional[str] = None
+    project_code: Optional[str] = None   # set on a project's private copy (stage edits after approval)
+    base_workflow: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -477,6 +515,11 @@ class ChapterInfoResponse(ChapterInfoBase):
     created_at: datetime
     updated_at: datetime
     art_count: Optional[int] = None
+    # Counts the stage TATs need {proof_pages, counts: {key: n}, corrections: {stage: n}}
+    tat_counts: Optional[Dict[str, Any]] = None
+    # Share path + note the PM gave the MA team (Inputs batch only)
+    input_path: Optional[str] = None
+    input_note: Optional[str] = None
     xml_status: Optional[str] = None
     indesign_status: Optional[str] = None
     final_delivery_status: Optional[str] = None

@@ -62,11 +62,26 @@ def archive_existing_file(
         file_id=existing_file.id,
         version_num=old_version_num,
         path=archived_path,
-        uploaded_by_id=uploaded_by_id,
         reason=reason,
+        **archived_by(existing_file),
     )
     db.add(version_entry)
+    # The file row now stands for the version replacing the archived one: credit it to the person saving it.
+    # (Callers that already do this just write the same values again.)
+    if uploaded_by_id:
+        from app.utils.timezone import now_ist_naive
+        existing_file.uploaded_by_id = uploaded_by_id
+        existing_file.uploaded_at = now_ist_naive()
     return version_entry
+
+
+def archived_by(existing_file: models.File) -> dict:
+    """Who uploaded the version being archived, and when: the file row as it is *before* it is overwritten.
+    (Not the person replacing it — they are recorded on the file row itself as the new current version.)"""
+    out = {"uploaded_by_id": getattr(existing_file, "uploaded_by_id", None)}
+    if getattr(existing_file, "uploaded_at", None):
+        out["uploaded_at"] = existing_file.uploaded_at
+    return out
 
 
 def get_versions_for_file(db: Session, *, file_id: int, limit: int = 50):
