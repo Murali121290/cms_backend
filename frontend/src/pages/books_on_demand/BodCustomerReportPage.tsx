@@ -1920,7 +1920,10 @@ export function BodCustomerReportPage() {
                             style={{ minWidth: inflowGranularity === 'daily' ? `${Math.max(inflowChartData.length * 46, 520)}px` : '100%' }}
                           >
                             <ResponsiveContainer width="100%" height="100%">
-                              <BarChart data={inflowChartData} margin={{ top: 10, right: 10, left: inflowGranularity === 'daily' ? 0 : -20, bottom: 0 }}>
+                              <BarChart
+                                data={inflowGranularity === 'daily' ? inflowChartData.map((r) => ({ ...r, delay: r.date > new Date().toLocaleDateString('en-CA') ? null : r.delay })) : inflowChartData}
+                                margin={{ top: 10, right: 10, left: inflowGranularity === 'daily' ? 0 : -20, bottom: 0 }}
+                              >
                                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
                                 <XAxis
                                   dataKey="date"
