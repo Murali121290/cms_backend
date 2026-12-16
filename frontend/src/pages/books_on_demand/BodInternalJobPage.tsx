@@ -57,9 +57,10 @@ export function BodInternalJobPage() {
   const handleSaveOpenQuery = async (record: any) => {
     if (!job || !editingQueryText.trim()) return
     const rawHistory = Array.isArray(job.hold_support_history) ? job.hold_support_history : []
-    const realIndex = rawHistory.findIndex(
-      (r: any) => (record?.id && r?.id === record.id) || (r?.created_at === record?.created_at && r?.notes === record?.notes)
-    )
+    const realIndex = rawHistory.findIndex((r: any) => {
+      if (record?.id && r?.id) return r.id === record.id
+      return r?.created_at === record?.created_at && r?.notes === record?.notes
+    })
     if (realIndex < 0) {
       toast.error('Query record not found')
       return
