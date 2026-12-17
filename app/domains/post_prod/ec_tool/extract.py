@@ -23,6 +23,7 @@ from .engine.paragraph_extractor import ParagraphExtractor
 from .engine.processor import DocumentProcessor, options_from_config
 from .engine.reference_extractor import extract_references
 from .msp import count_msp
+from .refs import section_refs
 
 logger = logging.getLogger("app.post_prod.ec_tool")
 
@@ -51,7 +52,8 @@ CAP = re.compile(r"^\s*(?:<[^>]+>)?\s*(Table|Box)\s+(\d+(?:[.\-]\d+)+[A-Za-z]?)\
 CAP_STRICT = re.compile(r"^\s*(?:<[^>]+>)?\s*(Table|Box)\s+\d+(?:[.\-]\d+)+[A-Za-z]?\s*(?:[.:](?!\d)|$)", re.I)
 TABLE_CAP = re.compile(r"^\s*(?:<[^>]+>)?\s*Table\s+(\d+(?:[.\-]\d+)+[A-Za-z]?)\s*[.:](?!\d)", re.I)
 CREDIT_START = re.compile(
-    r"^\(?\s*(?:from|adapted|modified|redrawn|source|sources|data from|compiled|taken from|reprinted|reproduced|courtesy|used with permission)\b",
+    r"^\(?\s*(?:(?:from|adapted|modified|redrawn|source|sources|data from|compiled|taken from|reprinted|reproduced|courtesy|used with permission)\b|"
+    r"(?:created|made|drawn|generated|designed|produced|rendered)\s+(?:with|using|in|on)\s+\S)",
     re.I,
 )
 ITEM_STOP = re.compile(r"^\s*(?:<[^>]+>)?\s*(?:table|box|figure|fig\.)\s+\d", re.I)
@@ -65,7 +67,7 @@ CREDIT_LEAD = re.compile(
     r"(?i)^(?:(?:the\s+)?(?:images?|photos?|photographs?|figures?|illustrations?|drawings?)\s+)?"
     r"(?:courtesy\s+of|reprinted|reproduced|(?:adapted|modified|redrawn)\s+(?:with\s+permission\s+)?(?:from|by|after)\b|"
     r"(?:used\s+)?with\s+(?:kind\s+)?permission|used\s+by\s+permission|sources?\s*:|from\s*:|available(?:\s+(?:at|from))?\s*:|"
-    r"data\s+from|©|copyright\b)"
+    r"data\s+from|©|copyright\b|(?:created|made|drawn|generated|designed|produced|rendered)\s+(?:with|using|in|on)\s+\S)"
 )
 # an author's note about permission inside a legend (not a credit line): flag it, never log it
 LEGEND_NOTE = re.compile(
@@ -95,7 +97,7 @@ def classify_credit(credit: str) -> tuple[str, str]:
     low = (credit or "").lower()
     if not low.strip():
         return "No credit", "—"
-    if re.search(r"shutterstock|istock|getty|adobe stock|asset id|dreamstime|alamy|123rf", low):
+    if re.search(r"shutterstock|istock|getty|adobe stock|asset id|dreamstime|alamy|123rf|biorender", low):
         return "Stock / URL", "Yes"
     if re.fullmatch(r"\(?\s*(?:from|source:?|image:?)?\s*(?:https?://|www\.)\S+\s*\)?\.?", low.strip()):
         return "Stock / URL", "Yes"  # the credit is only a web address
@@ -111,7 +113,7 @@ def classify_credit(credit: str) -> tuple[str, str]:
         return "Reprinted / Reproduced", "Yes"
     if re.search(r"\bfrom\b|source|data from", low):
         return "From / Source", "Yes"
-    if re.search(r"https?://|www\.", low):
+    if re.search(r"https?://|www\.", low) or WEB_DOMAIN.search(low):
         return "Stock / URL", "Yes"
     return "Other credit", "Check"
 
@@ -179,12 +181,127 @@ def trailing_credit(text: str) -> tuple[str, str]:
     return t, ""
 
 
+# ---- 12-book test (Dec 2026): bracketed legend text that is not a credit — "(arrows)", "(VMS)",
+#      "(Hematoxylin and Eosin stain, 20x)", "Modified Radical Neck Dissection", "From 3 beats up to 30 s"
+CREDIT_WORD = re.compile(
+    r"(?i)\b(?:from|adapted|modified|redrawn|reprinted|reproduced|courtesy|source[sd]?|data|used\s+with|with\s+permission|"
+    r"permission|based\s+on|published\s+in|after|copyright|credit|photo(?:graph)?\s+by|image\s+by|illustration\s+by|"
+    r"(?:created|made|drawn|generated|designed|produced|rendered)\s+(?:with|using|in|by|on))\b|©"
+)
+# 'Created with BioRender.com', 'radiopaedia.org': a bare web domain is a source, like http:// or www.
+WEB_DOMAIN = re.compile(r"(?i)\b[a-z0-9][a-z0-9\-]*\.(?:com|org|net|edu|gov|io|co|ai|info|int|ac\.[a-z]{2}|co\.[a-z]{2})\b")
+CITE_SHAPE = re.compile(
+    r"(?:\b(?:19|20)\d{2}\b|\bet\s+al\b|\beds?\.|\bedition\b|\bpress\b|\bpublish|\bjournal\b|\bj\s+[a-z]|\binc\b|\bllc\b|\bltd\b|"
+    r"\buniversity\b|\bmuseum\b|\bhospital\b|\bclinic\b|\blibrary\b|\barchives?\b|\bcollection\b|\bassociation\b|\bsociety\b|\bcollege\b|\binstitute\b|\bfoundation\b|\bdepartment\b|\bcenters?\b|https?://|www\.|"
+    r"\bwolters\b|\blippincott\b|\belsevier\b|\bspringer\b|\bwiley\b|\bshutterstock\b|\bgetty\b|\bistock\b|\bwikimedia\b|\bdr\.|\bmd\b|\bphd\b)",
+    re.I,
+)
+PREV_EDITION = re.compile(r"(?i)\b(?:modified|adapted|redrawn|updated|revised)\s+from\s+(?:the\s+)?(?:figure|fig\.?|table|box)\s+[\d.\-]+\s+"
+                          r"(?:in|of)\s+the\s+(?:first|second|third|fourth|fifth|sixth|previous|prior|last|\d+(?:st|nd|rd|th))\s+edition")
+REF_POINTER = re.compile(
+    r"(?i)^\(?\s*(adapted|modified|reprinted|reproduced|redrawn|derived|data|as\s+per)?\s*(with\s+permission\s+)?(?:from\s+)?"
+    r"(?:ref(?:erence)?s?\.?\s*)?\[?(\d{1,3})\]?\s*\)?\.?$"
+)
+LEAD_NEXT = re.compile(r"(?i)\b(modified|adapted|redrawn|from|based\s+on|data|source)\s*:?\s+(\S+)")
+
+
+def _caps(text: str) -> int:
+    """Capitalised words that do not start a sentence: names, titles, organisations."""
+    words = re.findall(r"(?:^|(?<=[^.!?]\s))([A-Z][a-zA-Z'’\-]+)", text)
+    return len(words)
+
+
+def credit_ok(credit: str) -> bool:
+    """True when the text reads as a credit line (a lead word and a source, or a bare citation)."""
+    c = norm(credit).strip("()[] .;:")
+    if len(c) < 8 or PREV_EDITION.search(c):
+        return False
+    if re.search(r"https?://|www\.", c) or WEB_DOMAIN.search(c) or re.search(r"\b(?:19|20)\d{2}\s*;\s*\d+", c) \
+            or re.search(r"(?i)\b(?:adapted|modified|reprinted|reproduced|redrawn|derived|data)\s+(?:with\s+permission\s+)?from\s+(?:ref(?:erence)?\.?\s*)?\[?\d{1,3}\]?$", c) \
+            or re.search(r"(?i)^(?:as\s+per|see)\s+ref(?:erence)?s?\.?\s*\[?\d{1,3}\]?$", c):
+        return True  # a web address, a journal citation (2015;517…), 'adapted from 5' (reference 5)
+    cite = bool(CITE_SHAPE.search(c))
+    caps = _caps(c)
+    lead = CREDIT_WORD.search(c)
+    if not lead:
+        return cite and caps >= 2
+    m = LEAD_NEXT.search(c)
+    if m and not cite:
+        word, nxt = m.group(1).lower(), m.group(2)
+        if word in ("modified", "adapted", "redrawn") and nxt.lower() not in ("from", "with", "by", "after", "and", "or"):
+            return False  # 'Modified Radical Neck Dissection', 'Modified Brocks'
+        if word in ("from", "based on", "data", "source") and (nxt[:1].islower() or nxt[:1].isdigit()) and caps < 2:
+            return False  # 'From 3 beats up to 30 s', 'based on anatomical sites', 'From the first movement …'
+    return cite or caps >= 1 or "©" in c
+
+
 def legend_note(text: str) -> str:
     """The sentence of a legend that is an author's permission note ('… from my textbook … used with permission'), or ''."""
     for sent in re.split(r"(?<=[.!?])\s+", norm(text)):
         if LEGEND_NOTE.search(sent):
             return sent
     return ""
+
+
+BOX_BLOCK_TAG = re.compile(r"(?i)^(?:N|UN)?BX[\w-]*$|^BOX[\w-]*$|^SB[\w-]*$|^SIDEBAR[\w-]*$")
+BOX_STYLE = re.compile(r"(?i)^(?:N|UN)?BX(\d*)(?:[-_][\w-]+)?$")
+FEATURE_NAMED = re.compile(
+    r"(?i)^\s*(?:<[^<>]*>\s*)*(?:test yourself|fact(?: check)?|mind jogger|pause to self[- ]reflect|think about it|did you know|"
+    r"reinforcing client and family teaching|clinical (?:alert|tip|pearl)s?|nursing (?:alert|tip)s?|key points?|concept mastery)\b"
+)
+
+
+def box_blocks(paras: list, texts: list[str]) -> list[dict]:
+    """Box blocks: '<BXT>' … '</BXT>' tag pairs, else runs of box-styled paragraphs (BX1-TXT, BX3-TTL …).
+
+    [{start, end, numbered, how}] — numbered when a 'Box N.x' caption is inside.
+    """
+    out: list[dict] = []
+    inside = set()
+    for j, t in enumerate(texts):
+        mm = re.match(r"^\s*<([A-Za-z][\w-]*)>\s*$", t) or re.match(r"^\s*<([A-Za-z][\w-]*)>", t)
+        if not mm or not BOX_BLOCK_TAG.match(mm.group(1)):
+            continue
+        close = f"</{mm.group(1)}>".lower()
+        end = next((k for k in range(j + 1, min(j + 400, len(texts))) if close in texts[k].lower()), None)
+        if end is None or j in inside:
+            continue
+        out.append({"start": j, "end": end, "how": f"<{mm.group(1)}> … </{mm.group(1)}>"})
+        inside.update(range(j, end + 1))
+    run_kind, run_start, last = None, None, None
+    for j, (p, t) in enumerate(zip(paras, texts)):
+        if not t or j in inside:
+            continue
+        tag = (re.match(r"^\s*<([A-Za-z][\w-]*)>", t) or [None, ""])[1]
+        sty = (getattr(p, "style_name", None) or "").strip()
+        mm = BOX_STYLE.match(sty) or (BOX_STYLE.match(tag) if tag else None)
+        kind = ("BX" + mm.group(1)) if mm else None
+        title = bool(re.search(r"(?i)(?:TTL|TITLE|HEAD|-T$)", sty or tag or ""))
+        if kind and run_kind == kind and not (title and last is not None and j - last > 0 and _box_has_body(paras, texts, run_start, last)):
+            last = j
+            continue
+        if run_kind:
+            out.append({"start": run_start, "end": last, "how": f"{run_kind} styled paragraphs"})
+        run_kind, run_start, last = (kind, j, j) if kind else (None, None, None)
+    if run_kind:
+        out.append({"start": run_start, "end": last, "how": f"{run_kind} styled paragraphs"})
+    out.sort(key=lambda b: b["start"])
+    kept: list[dict] = []
+    for b in out:
+        body = [texts[k] for k in range(b["start"], b["end"] + 1) if texts[k]]
+        if body and all(re.match(r"(?i)^\s*<connect>", t) for t in body):  # Barnum: 'A table … is available online' pointer
+            continue
+        if kept and body and re.match(r"(?i)^\s*<CTA>", body[0]) and b["start"] - kept[-1]["end"] <= 3:
+            kept[-1]["end"] = b["end"]  # critical-thinking answer: part of the scenario box above
+            continue
+        kept.append(b)
+    for b in kept:
+        b["numbered"] = any(re.match(r"(?i)^\s*(?:<[^<>]*>\s*)*box\s*\d+(?:[.\-]\d+)+", texts[k]) for k in range(b["start"], b["end"] + 1))
+    return kept
+
+
+def _box_has_body(paras, texts, a, b) -> bool:
+    return any(not re.search(r"(?i)TTL|TITLE|HEAD", (getattr(paras[k], "style_name", None) or "")) for k in range(a, b + 1) if texts[k])
 
 
 def looks_like_names(t: str) -> bool:
@@ -218,16 +335,19 @@ def _num_key(x: str):
     return out
 
 
-def analyze_files(paths: list[Path], ai: bool = False) -> list[dict]:
+def analyze_files(paths: list[Path], ai: bool = False, rels: dict[str, str] | None = None) -> list[dict]:
     """Analyse chapter files; one dict per file, sorted by chapter number.
 
     ai=True also runs the optional Gemini credit check (ai_credits.py) on every chapter.
+    rels: {file path: path inside the upload ('Section I/A/Acid phosphatase.docx')} for grouping.
     """
     cfg = AppConfig.load(CONFIG_PATH)
     opts = options_from_config(cfg)
     opts.calculate_page_count = False  # Word COM is not available; MSP comes from msp.count_msp
     batch = DocumentProcessor(cfg).process_files(list(paths), opts, template_path=None)
     out = [_chapter(m, cfg) for m in batch.documents]
+    for c, m in zip(out, batch.documents):
+        c["rel"] = (rels or {}).get(str(m.file_path)) or c["file"]
     if ai:
         from concurrent.futures import ThreadPoolExecutor
 
@@ -324,10 +444,12 @@ def _chapter(m, cfg) -> dict:
             n_ins, n_del = dx.revisions()
             word_table_list = dx.tables()
             word_comments = dx.comments()
+            endnotes = dx.endnotes()
+            word_pages = dx.pages()
     except Exception as exc:  # extras only; never fail the chapter on them
         logger.warning("EC Tool docx extras failed on %s: %s", path.name, exc)
         n_ins = n_del = 0
-        word_table_list, word_comments = None, []
+        word_table_list, word_comments, endnotes, word_pages = None, [], [], None
     if n_ins or n_del:
         _flag(flags, "Chapter list", f"{n_ins} tracked insertion(s) / {n_del} deletion(s) in this file — counts use the text with "
               "the changes accepted; accept or reject the changes before the final count")
@@ -389,6 +511,15 @@ def _chapter(m, cfg) -> dict:
         ev["H2"] = {"p": i, "text": t, "rule": "CT paragraph style"}
     elif title:
         ev["H2"] = {"p": i, "text": t, "rule": "<CT> tag"}
+    elif (sub := tagline("SUB-CT", need_text=True))[0] is not None or (sub := tagline("CST", need_text=True))[0] is not None:
+        # section books (Sweitzer): '<SUB-CT>8.7 Von Willebrand disease' — the section id is kept apart
+        i, t = sub
+        title = re.sub(r"^\s*\d{1,2}(?:\.\d{1,2}){1,2}\.?\s+", "", TAG.match(t).group(2)).strip()
+        ev["H2"] = {"p": i, "text": t, "rule": f"<{TAG.match(t).group(1)}> section title (section number removed)"}
+    elif (j := next((j for j, p in enumerate(paras[:40]) if texts[j] and re.fullmatch(
+            r"(?i)ct|chapter\s*title|chaptertitle", (getattr(p, "style_name", None) or "").strip())), None)) is not None:
+        title = plain(texts[j])
+        ev["H2"] = {"p": j, "text": texts[j], "rule": f"'{paras[j].style_name}' paragraph style (chapter title)"}
     elif "title" in opening:
         j, title = opening["title"]
         ev["H2"] = {"p": j, "text": texts[j], "rule": "untagged line after 'Chapter N' (no <CT> tag)"}
@@ -401,7 +532,17 @@ def _chapter(m, cfg) -> dict:
                 title = mm.group(2)
                 ev["H2"] = {"p": j, "text": tt, "rule": "<CT> missing → first <TITLE> used"}
                 break
-        _flag(flags, "Chapter list", "<CT> title tag missing" + (" — <TITLE> used, confirm" if title else ""))
+        if not title:  # untagged section files (Restrepo): 'NEUROPSYCHIATRIC TESTING' as the first all-caps line
+            for j, (p, tt) in [(j, x) for j, x in enumerate(zip(paras, texts)) if plain(x[1])][:12]:
+                pt = plain(tt)
+                if not pt or re.search(r"(?i)side|bar|header|footer", getattr(p, "style_name", None) or "") or CAPTION.match(tt):
+                    continue
+                letters = re.sub(r"[^A-Za-z]", "", pt)
+                if len(letters) >= 3 and letters.isupper() and len(pt.split()) <= 12 and not pt.endswith("."):
+                    title = pt
+                    ev["H2"] = {"p": j, "text": tt, "rule": "no title tag → first all-caps line at the top"}
+                    break
+        _flag(flags, "Chapter list", "<CT> title tag missing" + (" — title read from the text, confirm" if title else ""))
     if title:
         t2 = re.sub(r"\s*\((?:aka|a\.k\.a\.)[^)]*\)\s*$", "", title, flags=re.I).strip()
         if t2 != title:
@@ -428,7 +569,7 @@ def _chapter(m, cfg) -> dict:
         _flag(flags, "Chapter list", f"{len(cau)} <CAU> lines — joined, confirm")
 
     # ---- MSP (B6)
-    msp = count_msp(texts, paras)
+    msp = count_msp(texts, paras, word_pages)
     ev["B6"] = msp["ev"]
     for f in msp["flags"]:
         _flag(flags, "MSP", f)
@@ -488,21 +629,51 @@ def _chapter(m, cfg) -> dict:
             _flag(flags, "References", f"Reference-entry style count ({refs}) differs from the entries read under the heading "
                   f"({old}) by more than 10% — {refs} used, confirm")
 
+    # 12-book test: one entry per paragraph under every reference heading, whatever its style; summary lines
+    # (REF-U2 after REF-U) and continuation lines are not entries. Matches the manual logs best (300/351 vs 257/351).
+    sr = section_refs(paras, texts)
+    if sr["count"] >= 3 and sr["count"] != refs:
+        old = refs
+        refs = sr["count"]
+        first = next(s["start"] for s in sr["sections"] if s["entries"])
+        ev["B7"] = {"p": first, "text": texts[first], "first": sr["first"], "last": sr["last"],
+                    "rule": f"{refs} entries under the reference heading(s), one per paragraph"
+                            + (f"; {sr['annot']} summary line(s) after entries left out" if sr["annot"] else "")}
+        flags[:] = [f for f in flags if not (f["area"] == "References" and f["msg"].startswith(("No References section", "Reference-entry style")))]
+        if old and abs(refs - old) > 0.1 * old:
+            _flag(flags, "References", f"Entries under the reference heading ({refs}) differ from the numbered/joined entry "
+                  f"count ({old}) by more than 10% — {refs} used, confirm")
+    if not refs and len(endnotes) >= 3:
+        refs = len(endnotes)
+        ev["B7"] = {"p": None, "text": None, "first": endnotes[0][:160], "last": endnotes[-1][:160],
+                    "rule": f"no entries in the body → {refs} Word endnotes (the reference list is kept as endnotes)"}
+        flags[:] = [f for f in flags if not (f["area"] == "References" and f["msg"].startswith("No References section"))]
+        _flag(flags, "References", f"References are Word endnotes — {refs} counted, confirm")
+
     # ---- tables (B8)
     caps = captions(texts)
     capnums = sorted({mm.group(1) for tt in texts if (mm := TABLE_CAP.match(tt))}
-                     | {c["num"] for c in caps if c["kind"] == "Table"}, key=_num_key)
+                     | {c["num"] for c in caps if c["kind"] == "Table"}
+                     # Koyner: the caption line is just 'TABLE 44.3' (title on the next line)
+                     | {mm.group(1) for p, tt in zip(paras, texts) if getattr(p, "table_nesting", 0) == 0
+                        and (mm := re.match(r"(?i)^\s*(?:<[^<>]*>\s*)*table\s+(\d+(?:[.\-]\d+)+[A-Za-z]?)\s*$", tt))}, key=_num_key)
     word_tables = m.total_tables or 0
     feature_tables = 0
     if word_table_list is not None:  # 1-column / 'Test Yourself' / <CSN> tables are feature boxes, not tables
         feature_tables = sum(1 for x in word_table_list if x["feature"])
         word_tables = len(word_table_list) - feature_tables
+    if not capnums:  # 'Table 1. Definitions …' — captions numbered without the chapter (Koyner)
+        capnums = sorted({mm.group(1) for p, tt in zip(paras, texts) if getattr(p, "table_nesting", 0) == 0
+                          and (mm := re.match(r"(?i)^\s*(?:<[^<>]*>\s*)*table\s+(\d{1,3})\s*[.:]\s+\S", tt))}, key=int)
     if capnums:
         tables = len(capnums)
         rule = f"{tables} distinct table captions (Word tables in the file: {word_tables})"
-    else:
-        tables = word_tables
-        rule = f"no table captions → Word tables in the file = {word_tables}"
+    else:  # 12-book test + Giusti Ch 8: the manual logs count captioned tables only (layout tables are not 'tables')
+        tables = 0
+        rule = f"no table captions → 0 (Word tables in the file: {word_tables}, none captioned)"
+        if word_tables:
+            _flag(flags, "Tables", f"{word_tables} Word table(s) with no 'Table N.x' caption — not counted (0 written); "
+                  "enter the number if they are numbered tables")
     if feature_tables:
         rule += f"; {feature_tables} Word table(s) that are feature boxes left out"
         _flag(flags, "Tables", f"{feature_tables} Word table(s) look like feature boxes (1 column, box tag or feature title "
@@ -516,14 +687,44 @@ def _chapter(m, cfg) -> dict:
 
     # ---- boxes / Item 1 (B9, C9)
     boxes = [lg for lg in m.legends if lg.kind == "Box"]
-    box_nums = [b.number for b in boxes]
+    box_nums = list(dict.fromkeys(b.number for b in boxes))  # Kincheloe: a box legend can appear twice
     box_nums += sorted({c["num"] for c in caps if c["kind"] == "Box"} - set(box_nums), key=_num_key)
     ev["B9"] = {"rule": "Box legends / <BX> blocks / 'BOX N.x' titles", "items": box_nums}
-    unnumbered = [j for j, tt in enumerate(tagged)
-                  if (mm := TAG.match(tt)) and re.fullmatch(r"(?i)N?BX\d?-(?:TTL|TITLE)", mm.group(1)) and not CAPTION.match(texts[j]) and mm.group(2)]
+    # 12-book test: the manual logs count in Item 1 the unnumbered boxes too (Hall, Holzman, Barnum, Schocken), the
+    # named feature boxes (Kincheloe: Test Yourself, Mind Jogger …) and visual abstracts (Koyner)
+    blocks = box_blocks(paras, texts)
+    feature_named = [x for x in (word_table_list or []) if FEATURE_NAMED.match(x.get("first") or "")]
+
+    def _is_feature(b: dict) -> bool:  # Kincheloe: '<BX>' wraps the 'Mind Jogger' table — counted once, as a feature box
+        rng = range(b["start"], b["end"] + 1)
+        if not feature_named:
+            return False
+        own = [texts[k] for k in range(b["start"] + 1, b["end"]) if texts[k] and not getattr(paras[k], "table_nesting", 0)
+               and not re.fullmatch(r"\s*</?[A-Za-z][\w-]*>\s*", texts[k])]
+        # '<BX>' + a Word table + '</BX>': only a wrapper — the table is a feature box (counted) or a case study (not Item 1)
+        return not own or any(FEATURE_NAMED.match(texts[k] or "") for k in rng)
+    # Holzman: the '<BX-KP>' Key Points box that opens each chapter is not an Item 1 box in the manual log
+    opener = [b for b in blocks if re.search(r"(?i)[-_](?:KP|OBJ|LO)\b|key\s*points|objectives", b["how"] + " " + texts[b["start"]])]
+    unnumbered = [b for b in blocks if not b["numbered"] and not _is_feature(b) and b not in opener]
+    if opener:
+        ev["B9"]["left_out"] = [f"{b['how']} (key points / objectives box)" for b in opener[:10]]
+    vas = sorted({mm.group(1) for tt in texts if (mm := re.match(r"(?i)^\s*(?:<[^<>]*>\s*)*(?:visual\s+abstract|VA)\s*(\d+(?:\.\d+)+)\s*$", tt))},
+                 key=_num_key)
+    split = {"numbered boxes": len(box_nums), "unnumbered boxes": len(unnumbered), "feature boxes": len(feature_named),
+             "visual abstracts": len(vas)}
+    item1 = sum(split.values())
+    ev["B9"]["split"] = split
+    ev["B9"]["rule"] = "Item 1 = " + " + ".join(f"{v} {k}" for k, v in split.items() if v) if item1 else "no boxes found"
     if unnumbered:
-        _flag(flags, "Item 1/2", f"{len(unnumbered)} unnumbered box title(s) (box title style, no 'BOX N.x') — not counted, confirm")
-    if not box_nums:
+        ev["B9"]["unnumbered"] = [{"p": b["start"], "text": texts[b["start"]][:120], "how": b["how"]} for b in unnumbered[:40]]
+    if feature_named:
+        ev["B9"]["features"] = [x["first"][:60] for x in feature_named[:40]]
+    if vas:
+        ev["B9"]["visual_abstracts"] = vas
+    item1_label = ", ".join(("Boxes" if k == "numbered boxes" else k[:1].upper() + k[1:]) for k, v in split.items() if v)
+    if item1 and len([v for v in split.values() if v]) > 1:
+        _flag(flags, "Item 1/2", f"Item 1 = {item1} ({item1_label.lower()}) — untick what this book does not count as Item 1")
+    if not item1:
         _flag(flags, "Item 1/2", "No boxes — Item 1 left blank")
 
     # ---- figures (art log) + permission items
@@ -538,14 +739,25 @@ def _chapter(m, cfg) -> dict:
             _flag(flags, "Permissions", f"Permission note in the legend of {kind} {num} — check: «{note[:160]}»")
             notes.append({"type": kind, "num": num, "text": note, "src": "Legend note"})
 
+    def _gate(kind: str, num: str, credit: str) -> str:
+        """The credit when it reads as one; else "" (a previous-edition remark becomes a note)."""
+        if not credit or credit_ok(credit):
+            return credit
+        if PREV_EDITION.search(credit):
+            notes.append({"type": kind, "num": num, "text": f"Previous edition: {norm(credit)[:200]}", "src": "Legend"})
+        return ""
+
+    cap_fig = {c["num"] for c in caps if c["kind"] == "Figure"}
     for lg in m.legends:
-        cap, credit, src = norm(lg.caption), norm(lg.credit), "Legend section"
+        if lg.kind == "Figure" and re.fullmatch(r"\d+", lg.number or "") and any(re.match(rf"{lg.number}[.\-–—]\d", x) for x in cap_fig):
+            continue  # Barnum 'Figure 18–1.': the engine stops at the en dash; the caption scan has the full number
+        cap, credit, src = norm(lg.caption), _gate(lg.kind, lg.number, norm(lg.credit)), "Legend section"
         if not credit:
             cap, credit = trailing_credit(cap)
             src = "Legend section (last sentence)"
         if lg.kind == "Figure":
             figs.append(lg.number)
-            art.append({"label": lg.number + figure_parts(lg.caption), "type": "", "note": ""})
+            art.append({"label": lg.number + figure_parts(lg.caption), "type": "", "note": "", "legend": norm(lg.caption)[:300]})
         _legend_note(lg.kind, lg.number, cap)
         if credit:
             cls, likely = classify_credit(credit)
@@ -556,6 +768,7 @@ def _chapter(m, cfg) -> dict:
         if c["kind"] != "Figure" or c["num"] in figs:
             continue
         cap_text, credit = split_caption_and_credit(norm(c["rest"]))
+        credit = _gate("Figure", c["num"], credit)
         if not credit:  # '… arrow). Image courtesy of X.' / 'Reprinted with permission by Y.'
             cap_text, credit = trailing_credit(cap_text)
         if not credit:  # credit printed as its own paragraph under the legend (FIG-CRED, '(From …)')
@@ -571,7 +784,7 @@ def _chapter(m, cfg) -> dict:
             cur["credit"] = credit
     for num, x in extra.items():
         figs.append(num)
-        art.append({"label": num + figure_parts(x["cap"]), "type": "", "note": ""})
+        art.append({"label": num + figure_parts(x["cap"]), "type": "", "note": "", "legend": norm(x["cap"])[:300]})
         _legend_note("Figure", num, x["cap"])
         if x["credit"]:
             cls, likely = classify_credit(x["credit"])
@@ -583,6 +796,19 @@ def _chapter(m, cfg) -> dict:
         art[:] = [art[k] for k in order_]
     if n is not None:
         other = sorted({f.split(".")[0].split("-")[0] for f in figs} - {str(n)})
+        heads = {re.split(r"[.\-–]", f)[0] for f in figs}
+        if len(figs) >= 3 and len(heads) == 1 and other and all(re.match(r"\d+[.\-–]\d", f) for f in figs):
+            # Schocken Ch 19: every figure numbered 16.x (copied from another chapter) — the manual log renumbers them
+            old = other[0]
+            ren = lambda s: re.sub(rf"^{old}(?=[.\-–])", str(n), s)
+            figs[:] = [ren(f) for f in figs]
+            for a in art:
+                a["label"] = ren(a["label"])
+            for p in perms:
+                if p["type"] == "Figure":
+                    p["num"] = ren(p["num"])
+            _flag(flags, "Art", f"All figures are numbered {old}.x in chapter {n} — logged as {n}.x; fix the numbering in the file")
+            other = []
         if other:
             _flag(flags, "Art", f"Figure numbers start with {', '.join(other)} but this is chapter {n} — check the numbering")
     have = {(p["type"], p["num"]) for p in perms}
@@ -628,7 +854,7 @@ def _chapter(m, cfg) -> dict:
                 outside += 1
                 if outside > 8 or ITEM_STOP.match(nt) or (TAG.match(nt) and TAG.match(nt).group(1).upper() == "H1"):
                     break
-            if CREDIT_START.match(plain(nt)):
+            if CREDIT_START.match(plain(nt)) and credit_ok(plain(nt)):
                 nt = plain(nt)
                 cls, likely = classify_credit(nt)
                 cm = CAPTION.match(tt)
@@ -653,7 +879,7 @@ def _chapter(m, cfg) -> dict:
         source_note = re.fullmatch(r"(?:[A-Z0-9]+-)*(?:T|BX\d?|NBX\d?)?-?SN\d?|TSN\d?", style)
         footnote = style in ("TFN", "TFN1") and re.search(
             r"(?i)\b(?:reprinted|reproduced|adapted|modified|source|data from|obtained from|courtesy|from)\b|©", note)
-        if note and (source_note or footnote):
+        if note and (source_note or (footnote and credit_ok(note))):
             kind, num = last
             cls, likely = classify_credit(note)
             cm = CAPTION.match(texts[last_j])
@@ -661,13 +887,29 @@ def _chapter(m, cfg) -> dict:
                           "credit": note, "cls": cls, "likely": likely, "src": f"{style} source note", "include": True})
             have.add(last)
 
+    # Restrepo (pocket book): tables have no 'Table N.x' caption; the source is in brackets in the title cell,
+    # 'Graus et al. criteria (The lancet neurology. 15(4):391-404)' → 'Unnum table 2.6.3' (3rd table of section 2.6)
+    if not capnums and word_table_list:
+        k = 0
+        for x in word_table_list:
+            if x["feature"]:
+                continue
+            k += 1
+            cell = norm(x.get("cell1") or x.get("first") or "")
+            mm = re.search(r"\(((?:[^()]|\([^()]*\))+)\)", cell)
+            credit = norm(mm.group(1)) if mm else ""
+            if credit and (credit_ok(credit) or re.search(r"\d+\s*\(\d+\)\s*:\s*\d+", credit)) and not re.match(r"(?i)^(?:continued|cont\.?)$", credit):
+                cls, likely = classify_credit(credit)
+                perms.append({"type": "Table", "num": f"Unnum table {k}", "unnum": k, "cap": norm(cell.replace(mm.group(0), ""))[:200],
+                              "credit": credit, "cls": cls, "likely": likely, "src": "Unnumbered table (title cell)", "include": True})
+
     # credits written inline in the running text (CMS legacy permissions extractor)
     try:
         from .perm_extractor import extract_from_file
 
         for x in extract_from_file(str(path)):
             key = (x.get("item_type") or "Figure", str(x.get("item_no")))
-            if x.get("credit") and key not in have and not key[1].lower().startswith("unnum"):
+            if x.get("credit") and key not in have and not key[1].lower().startswith("unnum") and _gate(key[0], key[1], norm(x["credit"])):
                 cls, likely = classify_credit(x["credit"])
                 perms.append({"type": key[0], "num": key[1], "cap": norm(x.get("caption")), "credit": norm(x["credit"]),
                               "cls": cls, "likely": likely, "src": "Inline text", "include": True})
@@ -776,6 +1018,20 @@ def _chapter(m, cfg) -> dict:
     if stock_rows:
         _flag(flags, "Permissions", f"{stock_rows} stock image id(s) found in Word comments — added as suggested rows, switched off; "
               "turn them on if they belong in the log")
+    # '(Adapted from 2)' / 'from ref. 5' / 'as per ref [35]': the credit is reference N — write that entry (12-book test)
+    ref_text: dict[int, str] = {}
+    for k, j in enumerate(j for s in sr["sections"] for j in s["entries"]):
+        mm = re.match(r"^\[?(\d{1,4})[.)\]]\s*", plain(texts[j]))
+        ref_text.setdefault(int(mm.group(1)) if mm else k + 1, re.sub(r"^\[?\d{1,4}[.)\]]\s*", "", plain(texts[j])))
+    for p in perms:
+        mm = REF_POINTER.match(norm(p["credit"]))
+        if mm and (mm.group(1) or re.search(r"(?i)\bfrom\b|\bref", p["credit"])) and ref_text.get(int(mm.group(3))):
+            lead = (mm.group(1) or "From").strip().capitalize()
+            lead = lead if lead.lower() in ("from", "as per") else f"{lead} from"
+            p["credit_as_written"] = p["credit"]
+            p["credit"] = f"{'From' if lead.lower() == 'as per' else lead} {ref_text[int(mm.group(3))]}"
+            p["cls"], p["likely"] = classify_credit(p["credit"])
+            p["src"] += f" → reference {mm.group(3)}"
     order = {"Figure": 0, "Photo": 1, "Table": 2, "Box": 3}
     perms.sort(key=lambda p: (order.get(p["type"], 9), _num_key(re.sub(r"^[^0-9]*", "", p["num"]) or "0")))
     nocred = [f for f in figs if ("Figure", f) not in have]
@@ -784,18 +1040,31 @@ def _chapter(m, cfg) -> dict:
     if art:
         _flag(flags, "Art", f"Art type for {len(art)} figure(s) to confirm")
 
+    sid = None
+    for tg in ("SUB-CT", "CST", "CN"):
+        i, t = tagline(tg, need_text=True)
+        if t is not None and (mm := re.match(r"^\s*(\d{1,2}(?:\.\d{1,2}){1,2})(?=[\s.]|$)", TAG.match(t).group(2))):
+            sid = mm.group(1)
+            break
+    for p in perms:  # 'Unnum table 3' → 'Unnum table 2.6.3' (grouping sets the sheet's own id again)
+        if p.get("unnum") and (sid or n is not None):
+            p["num"] = f"Unnum table {sid or n}.{p['unnum']}"
+
     return {
         **base,
         "n": n,
+        "sid": sid,
         "sheet": f"Ch {n}" if n is not None else None,
         "title": title or "",
         "author": author,
         "msp": msp["value"],
         "words": msp["words"],
+        "msp_raw": msp["raw"],
         "refs": refs,
         "tables": tables,
-        "boxes": len(box_nums),
-        "item1_label": "Boxes" if box_nums else "",
+        "boxes": item1,
+        "item1_split": split,
+        "item1_label": item1_label,
         "figs": figs,
         "art": art,
         "perms": perms,

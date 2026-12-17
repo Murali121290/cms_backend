@@ -15,10 +15,34 @@ const COLUMN_PARAM: Record<ColumnKey, string> = {
 };
 const COLUMN_KEYS = Object.keys(COLUMN_PARAM) as ColumnKey[];
 
+export type WorkspaceLens = "project" | "stage";
+export type BoardMode = "stage" | "custody";
+
 export interface WorkspaceUrlState {
   tab: WorkspaceTab;
   stage: string | null;
   filters: QueueFilters;
+  /** null = the role's default lens (decided by the page). */
+  lens: WorkspaceLens | null;
+  /** Board columns: one per stage or the custody columns of one stage; null = automatic (the page decides). */
+  board: BoardMode | null;
+  /** Workflow picked in the project lens; "all" = every workflow. */
+  wf: string;
+  /** Admin's team filter; "all" = every team. */
+  team: string;
+  /** Team manager: only the team stages they own. */
+  mine: boolean;
+}
+
+export interface WorkspaceUrlPatch {
+  tab?: WorkspaceTab;
+  stage?: string | null;
+  filters?: Partial<QueueFilters>;
+  lens?: WorkspaceLens | null;
+  board?: BoardMode | null;
+  wf?: string;
+  team?: string;
+  mine?: boolean;
 }
 
 /** Tab, selected stage and queue filters live in the URL so views can be shared and survive reloads. */
@@ -28,7 +52,13 @@ export function useWorkspaceUrlState() {
   const state = useMemo<WorkspaceUrlState>(() => {
     const tab = params.get("tab") as WorkspaceTab | null;
     const status = params.get("status") as StatusFilter | null;
+    const lens = params.get("lens");
     return {
+      lens: lens === "project" || lens === "stage" ? lens : null,
+      board: params.get("board") === "custody" ? "custody" : params.get("board") === "stage" ? "stage" : null,
+      wf: params.get("wf") || "all",
+      team: params.get("team") || "all",
+      mine: params.get("mine") === "1",
       tab: tab && TABS.includes(tab) ? tab : "board",
       stage: params.get("stage"),
       filters: {
@@ -44,7 +74,7 @@ export function useWorkspaceUrlState() {
   }, [params]);
 
   const update = useCallback(
-    (patch: { tab?: WorkspaceTab; stage?: string | null; filters?: Partial<QueueFilters> }) => {
+    (patch: WorkspaceUrlPatch) => {
       setParams(
         (prev) => {
           const next = new URLSearchParams(prev);
@@ -55,6 +85,11 @@ export function useWorkspaceUrlState() {
           };
           set("tab", patch.tab, "board");
           if (patch.stage !== undefined) set("stage", patch.stage);
+          if (patch.lens !== undefined) set("lens", patch.lens);
+          if (patch.board !== undefined) set("board", patch.board);
+          set("wf", patch.wf, "all");
+          set("team", patch.team, "all");
+          if (patch.mine !== undefined) set("mine", patch.mine ? "1" : null);
           const f = patch.filters;
           if (f) {
             set("q", f.q);

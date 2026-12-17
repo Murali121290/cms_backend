@@ -75,6 +75,14 @@ export interface WorkspaceItem {
   chapter_id?: number | null;
   /** Sub-status for MA intake rows (e.g. 'Analysis · 3/6 updated', 'Prepare files', 'Done'). */
   ma_substatus?: string | null;
+  /** Stage owner for this row's client (Stage Management "Owner by client"); null = the stage's owner. */
+  client_stage_owner_username?: string | null;
+  client_stage_owner_name?: string | null;
+  /** The project's Hybrid PM (may act on PM stages too). */
+  hybrid_pm_username?: string | null;
+  hybrid_pm_name?: string | null;
+  /** The project's client code (key of the stage's client_owners). */
+  client_code?: string | null;
 }
 
 export interface WorkspaceStats {
@@ -135,6 +143,37 @@ export interface WorkspaceStageInfo {
   /** Most common next/previous stage across workflows; individual items carry their own `next_stage`. */
   next_stage?: string | null;
   previous_stage?: string | null;
+  /** Stage Management "Owner by client": client code -> owner's display name. */
+  client_owners?: Record<string, string>;
+}
+
+/** A project in the viewer's scope (portfolio cards). */
+export interface WorkspaceProjectSummary {
+  code: string;
+  title?: string | null;
+  client?: string | null;
+  division_code?: string | null;
+  pm_username?: string | null;
+  pm_name?: string | null;
+  hpm_username?: string | null;
+  hpm_name?: string | null;
+  workflow_name?: string | null;
+  open_count: number;
+  done_count: number;
+  delayed_count: number;
+}
+
+export interface WorkspaceTeamManager {
+  username: string;
+  display_name: string;
+  role?: string | null;
+  /** Team stages this manager owns. */
+  stage_names: string[];
+}
+
+export interface WorkspaceTeam {
+  team: string;
+  stage_names: string[];
 }
 
 export interface WorkspacePerson {
@@ -154,6 +193,16 @@ export interface WorkspacePipeline {
   completed_window_days: number;
   /** Processes (workflows) with their stages in flow order. Optional for older backends. */
   workflows?: WorkspaceWorkflow[];
+  /** Portfolio: one per project in the items (busiest first). */
+  projects?: WorkspaceProjectSummary[];
+  /** Team manager: the team they oversee, every stage of it (with work or not) and all its managers. */
+  team_name?: string | null;
+  team_stage_names?: string[];
+  team_managers?: WorkspaceTeamManager[];
+  /** View only: open chapters one step before the team's stages. */
+  incoming?: WorkspaceItem[];
+  /** Admin: every team and its stages (Team filter). */
+  teams?: WorkspaceTeam[];
 }
 
 export interface WorkspaceWorkflow {

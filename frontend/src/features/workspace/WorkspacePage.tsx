@@ -175,9 +175,13 @@ export function WorkspacePage() {
     if (!stages.length) return null;
     // Opens on the first stage you manage that has open chapters (owners of many "Project's PM" stages would
     // otherwise land on an empty one); a stage in the URL always wins.
-    const withWork = new Set((data?.pipeline?.items ?? []).filter(isOpen).map((i) => i.stage_name));
+    // Busiest first, so the Schedule / Team tabs name a stage that has work rather than the first one alphabetically.
+    const openBy = new Map<string, number>();
+    for (const i of data?.pipeline?.items ?? []) if (isOpen(i)) openBy.set(i.stage_name, (openBy.get(i.stage_name) ?? 0) + 1);
+    const busiest = [...stages].filter((s) => openBy.has(s.stage_name)).sort((a, b) => (openBy.get(b.stage_name) ?? 0) - (openBy.get(a.stage_name) ?? 0));
     return stages.find((s) => s.stage_name === url.stage)
-      ?? stages.find((s) => s.can_manage && withWork.has(s.stage_name))
+      ?? busiest.find((s) => s.can_manage)
+      ?? busiest[0]
       ?? stages.find((s) => s.can_manage)
       ?? stages[0];
   }, [stages, url.stage, data]);
@@ -416,6 +420,24 @@ export function WorkspacePage() {
         filters={url.filters}
         viewerName={nameOf(viewer)}
         selected={selected}
+        lens={url.lens}
+        board={url.board}
+        wf={url.wf}
+        team={url.team}
+        mine={url.mine}
+        stagePicked={Boolean(url.stage)}
+        onUrl={(patch) => {
+          if (patch.team !== undefined || patch.mine !== undefined || patch.lens !== undefined || patch.wf !== undefined) setSelected(new Set());
+          url.update(patch);
+        }}
+        onReport={(rows, filtered, report) => {
+          try {
+            exportQueueToExcel(rows, nameOf, filtered, undefined, report);
+            toast.info(`Downloaded a report of ${rows.length} row${rows.length === 1 ? "" : "s"}${filtered ? " matching your filters" : ""}.`);
+          } catch (err) {
+            toast.error(getApiErrorMessage(err, "Download failed."));
+          }
+        }}
         onTab={(t) => { setSelected(new Set()); url.update({ tab: t }); }}
         onStage={(s) => { setSelected(new Set()); url.update({ stage: s }); }}
         onFilters={(f) => url.update({ filters: f })}

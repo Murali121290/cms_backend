@@ -1,5 +1,5 @@
 import { CUSTODY, PRIORITY_RANK, type StatusFilter } from "../constants";
-import type { CustodyStatus, WorkspaceItem } from "../types";
+import type { CustodyStatus, WorkspaceItem, WorkspaceStageInfo } from "../types";
 import { dayKeyOf, fmtDay, isLate, isOpen } from "./dates";
 
 export type NameOf = (username: string | null | undefined) => string;
@@ -67,6 +67,16 @@ export const chapterOf = (i: WorkspaceItem): string => i.chapter_label || chapte
 export const clientOf = (i: WorkspaceItem): string => i.client_name || i.client || "-";
 /** PM first name for display/filtering, falling back to the username. */
 export const pmOf = (i: WorkspaceItem): string => i.project_manager_display || i.project_manager_name || "-";
+
+/** The person accountable for a chapter's stage: the client's owner, else the project's PM on per-project stages,
+ * else the stage's owner. `item` may be omitted for the stage as a whole. */
+export function resolveStageOwner(stage: WorkspaceStageInfo | undefined | null, item?: WorkspaceItem | null): string {
+  if (item?.client_stage_owner_name) return item.client_stage_owner_name;
+  const byClient = item?.client_code ? stage?.client_owners?.[item.client_code] : undefined;
+  if (byClient) return byClient;
+  if (stage?.owner_per_project) return item ? `${pmOf(item)} (project PM)` : "Project's PM";
+  return stage?.owner_name || stage?.owner_username || "Not set";
+}
 
 /** The value a task has in a column, used for column filters (raw, not formatted). */
 export function columnValue(i: WorkspaceItem, key: ColumnKey): string {

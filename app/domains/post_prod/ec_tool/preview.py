@@ -175,9 +175,9 @@ def build_grids(wb: Workbook, chapters: list[dict], last_perm_row: int, perm_hea
     sheets = []
     ns = []
     for ch in chapters:
-        n = ch.get("n")
+        n = ch.get("slot") or ch.get("n")
         name = f"Ch {n}" if n is not None else None
-        if not name or not wb.has(name) or name in (s["name"] for s in sheets):
+        if not name or not wb.has(name) or name in (s.get("template_name", s["name"]) for s in sheets):
             continue
         ns.append(n)
         first, last = _figure_rows(wb, name)
@@ -186,13 +186,16 @@ def build_grids(wb: Workbook, chapters: list[dict], last_perm_row: int, perm_hea
         if last + 1 > end + 1:
             rows.append(None)
         rows += [r for r in (last + 1, last + 2, last + 3) if r > end]  # "totals" label row + the 1/c, 2/c rows
-        sheets.append(_grid(wb, styles, name, rows, 8, written.get(name, set())))
+        g = _grid(wb, styles, name, rows, 8, written.get(name, set()))
+        if name in wb.renames:  # section / roll-up sheets: show the name the output file will have
+            g["template_name"], g["name"] = name, wb.renames[name]
+        sheets.append(g)
     if wb.has("MS LOG"):
         top = max(13, 14 + max(ns, default=0) + 2)
         # A–T: header block plus each chapter row through Total Art (Q), Estimated Page # (R), Desired (S), Comments (T)
         sheets.append(_grid(wb, styles, "MS LOG", list(range(1, top + 1)), 20, written.get("MS LOG", set())))
     sheets.append(_grid(wb, styles, PERM_SHEET, list(range(1, max(last_perm_row, perm_header) + 3)), 26,
                          written.get(PERM_SHEET, set())))
-    other = [w for w in wb.writes if not w.get("skipped") and w["sheet"] not in {s["name"] for s in sheets}]
+    other = [w for w in wb.writes if not w.get("skipped") and w["sheet"] not in {s.get("template_name", s["name"]) for s in sheets}]
     return {"sheets": sheets, "total": sum(len(v) for v in written.values()),
             "other": [{"sheet": w["sheet"], "cell": w["cell"], "value": w["value"]} for w in other]}

@@ -8,6 +8,10 @@ import { BookDetails, loadBook, resolveBook, type Book } from '@/features/ecTool
 import { XlWorkbook, type Grids } from '@/features/ecTool/XlPreview'
 import { Castoff, castoffSummary, type CastoffData, type TrimEstimate } from '@/features/ecTool/Castoff'
 import { readArtFiles, type ArtFileMeta, type ArtHeader } from '@/features/ecTool/artHeaders'
+import {
+  BookSetup, FilesSheets, PickupPanel, loadSetup, saveSetup, mspPayload,
+  type Setup, type MspMethodInfo, type Grouping, type Overrides, type PickupResult, type PickupSuggestion,
+} from '@/features/ecTool/BookSetup'
 
 // ---- API types (app/domains/post_prod/ec_tool)
 interface Evidence {
@@ -65,6 +69,12 @@ interface Flag {
 interface Chapter {
   file: string
   n: number | null
+  id?: string | number | null
+  slot?: number
+  sheet_name?: string
+  rel?: string
+  files?: string[]
+  item1_split?: Record<string, number>
   sheet: string | null
   title: string
   author: string
@@ -119,7 +129,7 @@ const STEPS = [
 ]
 
 const FIELDS: { cell: string; key: keyof Chapter; label: string; numeric?: boolean }[] = [
-  { cell: 'H1', key: 'n', label: 'Chapter #', numeric: true },
+  { cell: 'H1', key: 'id', label: 'Chapter / section #' },
   { cell: 'H2', key: 'title', label: 'Chapter title' },
   { cell: 'H3', key: 'author', label: 'Author(s)' },
   { cell: 'B6', key: 'msp', label: 'MSP (manuscript pages)', numeric: true },
@@ -297,6 +307,19 @@ export function EcTool() {
   const [artMatch, setArtMatch] = useState<ArtMatch | null>(null)
   const [sizeToG, setSizeToG] = useState(true)
   const dirRef = useRef<HTMLInputElement>(null)
+  const docDirRef = useRef<HTMLInputElement>(null)
+  const [setup, setSetupState] = useState<Setup>(() => loadSetup(loadBook().title))
+  const [mspMethods, setMspMethods] = useState<Record<string, MspMethodInfo>>({})
+  const [prevFile, setPrevFile] = useState<File | null>(null)
+  const [perFile, setPerFile] = useState<Chapter[]>([])
+  const [grouping, setGrouping] = useState<Grouping | null>(null)
+  const [overrides, setOverrides] = useState<Overrides>({})
+  const [regrouping, setRegrouping] = useState(false)
+  const [pickups, setPickups] = useState<PickupResult | null>(null)
+  const setSetup = (s: Setup) => {
+    setSetupState(s)
+    saveSetup(book.title, s)
+  }
   const setBook = (b: Book) => {
     setBookState(b)
     if (result) setStale(true)
@@ -309,6 +332,7 @@ export function EcTool() {
         if (!o) return
         setAiInfo({ available: !!o.ai_available, model: o.ai_model || '' })
         setEstimates(o.trim_estimates || {})
+        setMspMethods(o.msp_methods || {})
       })
       .catch(() => {})
   }, [])
@@ -333,11 +357,20 @@ export function EcTool() {
     setError(null)
     setResult(null)
     const fd = new FormData()
-    docs.forEach((f) => fd.append('files', f))
+    // the folder path goes with each file: section and roll-up books are grouped by their folders
+    docs.forEach((f) => fd.append('files', f, (f as any).webkitRelativePath || f.name))
     if (useAi) fd.append('ai', 'true')
+    fd.append('structure', setup.structure)
+    fd.append('naming', setup.naming)
+    fd.append('msp', JSON.stringify(mspPayload(setup)))
     try {
-      const data = await postForm<{ chapters: Chapter[]; item_types: string[]; art_types: string[] }>('/api/v2/ec-tool/extract', fd)
+      const data = await postForm<{ chapters: Chapter[]; files?: Chapter[]; grouping?: Grouping; conversion?: { converted: number; errors: string[] }; item_types: string[]; art_types: string[] }>('/api/v2/ec-tool/extract', fd)
       let chs = data.chapters
+      setPerFile(data.files ?? [])
+      setGrouping(data.grouping ?? null)
+      setOverrides({})
+      if (data.conversion?.errors?.length) toast.error(`.doc conversion: ${data.conversion.errors.slice(0, 3).join('; ')}`)
+      chs = (await loadPickups(chs)) ?? chs
       if (artFiles.length) {
         // art files: only the headers are read here, in the browser; the files are not uploaded
         const meta = await readArtFiles(artFiles)
@@ -359,6 +392,67 @@ export function EcTool() {
       toast.error(e.message)
     } finally {
       setRunning(null)
+    }
+  }
+
+  /** Pickup suggestions from the previous edition log (path or file), if one was given. */
+  const loadPickups = async (chs: Chapter[]): Promise<Chapter[] | null> => {
+    if (!prevFile && !setup.prevPath.trim()) {
+      setPickups(null)
+      return null
+    }
+    const fd = new FormData()
+    fd.append('chapters', JSON.stringify(chs.map((c) => ({ id: c.id, n: c.n, slot: c.slot, sheet_name: c.sheet_name, art: c.art.map((a) => ({ label: a.label, legend: (a as any).legend })) }))))
+    fd.append('pattern', setup.pattern)
+    fd.append('path', setup.prevPath)
+    fd.append('author', setup.prevAuthor)
+    fd.append('isbn', setup.prevIsbn)
+    if (prevFile) fd.append('file', prevFile)
+    try {
+      const res = await postForm<PickupResult>('/api/v2/ec-tool/pickups', fd)
+      setPickups(res)
+      if (!setup.prevAuthor && res.prev.surname) setSetup({ ...setup, prevAuthor: res.prev.surname, prevIsbn: setup.prevIsbn || res.prev.isbn })
+      toast.success(`Previous log: ${res.suggestions.length} pickup suggestion(s).`)
+    } catch (e: any) {
+      setPickups(null)
+      toast.error(`Previous log: ${e.message}`)
+    }
+    return null
+  }
+
+  const acceptPickups = (items: PickupSuggestion[]) => {
+    setChapters((cs) =>
+      cs.map((c) => {
+        const mine = items.filter((s) => s.slot === c.slot)
+        if (!mine.length) return c
+        return { ...c, art: c.art.map((a) => ({ ...a, pickup: mine.find((s) => s.label === a.label)?.text ?? a.pickup })) }
+      }),
+    )
+    if (result) setStale(true)
+  }
+
+  /** Files → sheets again (structure, a file's role or sheet changed) without reading the files again. */
+  const regroup = async (o: Overrides) => {
+    setOverrides(o)
+    setRegrouping(true)
+    try {
+      const res = await fetch('/api/v2/ec-tool/regroup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: perFile, structure: setup.structure, overrides: o, naming: setup.naming, msp: mspPayload(setup) }),
+      })
+      if (!res.ok) throw new Error(`Regrouping failed (${res.status})`)
+      const d = (await res.json()) as { grouping: Grouping; chapters: Chapter[] }
+      let chs = d.chapters
+      if (artMeta.length) chs = (await matchArt(chs, artMeta)) ?? chs
+      setGrouping(d.grouping)
+      setChapters(chs)
+      setSel(0)
+      if (result) setStale(true)
+    } catch (e: any) {
+      toast.error(e.message)
+    } finally {
+      setRegrouping(false)
     }
   }
 
@@ -435,6 +529,10 @@ export function EcTool() {
     setPartPick({})
     setDocs([])
     setExpected([])
+    setPerFile([])
+    setGrouping(null)
+    setOverrides({})
+    setPickups(null)
     setError(null)
   }
 
@@ -514,11 +612,12 @@ export function EcTool() {
             <FilePick
               testId="docs-input"
               label="Chapter Word files"
-              hint="Drop tagged .docx chapters (or a .zip)"
-              accept=".docx,.zip"
+              hint="Drop tagged .docx / .doc chapters (or a .zip)"
+              accept=".docx,.doc,.zip"
               multiple
               files={docs}
               setFiles={setDocs}
+              maxChips={12}
             />
             <div className="space-y-2">
               <FilePick
@@ -609,12 +708,39 @@ export function EcTool() {
         <div className="bg-card border border-border rounded-xl p-5 shadow-sm">
           <BookDetails book={book} setBook={setBook} files={docs.length} />
         </div>
+        <div className="bg-card border border-border rounded-xl p-5 shadow-sm space-y-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="font-semibold">Book setup</div>
+            <span className="text-xs text-muted">MS pages, chapter structure and the previous edition log{book.title ? ` — remembered for “${book.title}”` : ''}.</span>
+            <button type="button" className={btn} onClick={() => docDirRef.current?.click()}>Choose a chapter folder…</button>
+            <input
+              ref={docDirRef}
+              data-testid="docs-dir"
+              type="file"
+              multiple
+              className="hidden"
+              {...({ webkitdirectory: '' } as Record<string, string>)}
+              onChange={(e) => {
+                // the whole book folder: Word files only, with their folder paths (sections / topic folders)
+                const picked = Array.from(e.target.files || []).filter((f) => /\.(docx?|zip)$/i.test(f.name) && !/^~\$/.test(f.name))
+                setDocs([...docs.filter((f) => !picked.some((p) => (p as any).webkitRelativePath === (f as any).webkitRelativePath && p.name === f.name)), ...picked])
+              }}
+            />
+            {perFile.length > 0 && (
+              <button type="button" className={btn} disabled={regrouping} onClick={() => regroup(overrides).then(() => setStep(2))}>
+                Apply to the {perFile.length} file(s) already read
+              </button>
+            )}
+          </div>
+          <BookSetup setup={setup} setSetup={setSetup} methods={mspMethods} prevFile={prevFile} setPrevFile={setPrevFile} />
+        </div>
         </>
       )}
 
       {/* 2 · EXTRACT */}
       {step === 2 && ch && (
         <>
+          {grouping && <FilesSheets key={grouping.structure + grouping.rows.length} grouping={grouping} overrides={overrides} onChange={regroup} busy={regrouping} />}
           <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4">
             <div className="bg-card border border-border rounded-xl p-3 space-y-1.5 max-h-[680px] overflow-auto">
               <div className="text-xs font-semibold text-muted uppercase tracking-wider px-1 pb-1">
@@ -705,6 +831,17 @@ export function EcTool() {
                         />
                       </div>
                       <EvidenceLine ev={ch.ev[f.cell]} />
+                      {f.cell === 'B9' && ch.item1_split && Object.values(ch.item1_split).some(Boolean) && (
+                        <div data-testid="item1-split" className="flex items-center gap-2 flex-wrap mt-1 text-[12px]">
+                          <span className="text-muted">Item 1 counted from:</span>
+                          {Object.entries(ch.item1_split).filter(([, v]) => v).map(([k, v]) => (
+                            <span key={k} className={pill('gr')}>
+                              {v} {k}
+                            </span>
+                          ))}
+                          <span className="text-muted">— change B9 if this book does not count one of them.</span>
+                        </div>
+                      )}
                       {f.cell === 'B6' && <div className="text-[11px] text-muted">{ch.words.toLocaleString()} body words</div>}
                     </div>
                   ))}
@@ -712,6 +849,10 @@ export function EcTool() {
                     MS LOG: the “Chapter logged?” cell is set to 1 for this chapter; the other MS LOG cells are template formulas.
                   </div>
                 </div>
+              )}
+
+              {tab === 'art' && pickups && (
+                <PickupPanel res={pickups} slot={ch.slot} accepted={(label) => ch.art.find((a) => a.label === label)?.pickup} onAccept={acceptPickups} />
               )}
 
               {(tab === 'perms' || tab === 'art') && (ch.notes?.length ?? 0) > 0 && (

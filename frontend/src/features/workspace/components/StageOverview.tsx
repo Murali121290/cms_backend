@@ -54,6 +54,14 @@ interface Props {
   onStage: (stage: string) => void;
   /** Summary chip clicked: open the chapter list filtered to it. */
   onSummary?: (kind: SummaryKind, client?: string) => void;
+  /** Controlled process (workflow) filter: when given, picking a process filters the whole page, not just this overview. */
+  process?: string;
+  onProcess?: (process: string) => void;
+  /** Controlled client filter ("all" = every client), shared with the board, pulse, chapter list and report. */
+  client?: string;
+  onClient?: (client: string) => void;
+  /** Summary chips already shown elsewhere on the page (e.g. the custody pulse). */
+  hideChips?: SummaryKind[];
 }
 
 export type SummaryKind = "active" | "late" | "week" | "qa" | "ready";
@@ -84,7 +92,7 @@ const ownerOf = (s: WorkspaceStageInfo) => s.owner_name ?? s.owner_username ?? (
  * Overview of every stage the viewer oversees (all stages for admins/managers), optionally narrowed to
  * one process (workflow). Stages with work come first (late, then busiest); idle stages fold into one line.
  */
-export function StageOverview({ stages, items: allItems, workflows, metrics, current, onStage, onSummary }: Props) {
+export function StageOverview({ stages, items: allItems, workflows, metrics, current, onStage, onSummary, process, onProcess, client: clientProp, onClient, hideChips = [] }: Props) {
   const { todayKey } = useWorkspaceUi();
   const [prefs, setPrefs] = useState<Prefs>(readPrefs);
   const [showIdle, setShowIdle] = useState(false);
@@ -99,7 +107,9 @@ export function StageOverview({ stages, items: allItems, workflows, metrics, cur
     () => [...new Set(allItems.map(clientOf))].filter((c) => c && c !== "-").sort((a, b) => a.localeCompare(b)),
     [allItems],
   );
-  const client = prefs.client !== "all" && clients.includes(prefs.client) ? prefs.client : "all";
+  const pickedClient = clientProp ?? prefs.client;
+  const client = pickedClient !== "all" && clients.includes(pickedClient) ? pickedClient : "all";
+  const pickedProcess = process ?? prefs.process;
   const items = useMemo(
     () => (client === "all" ? allItems : allItems.filter((i) => clientOf(i) === client)),
     [allItems, client],
@@ -132,7 +142,7 @@ export function StageOverview({ stages, items: allItems, workflows, metrics, cur
     };
   }, [items, todayKey]);
 
-  const workflow = workflows.find((w) => w.workflow_name === prefs.process);
+  const workflow = workflows.find((w) => w.workflow_name === pickedProcess);
   const byName = new Map(stages.map((s) => [s.stage_name, s]));
   const ordered: WorkspaceStageInfo[] = workflow
     ? workflow.stages.map((n) => byName.get(n)).filter((s): s is WorkspaceStageInfo => Boolean(s))
@@ -176,13 +186,14 @@ export function StageOverview({ stages, items: allItems, workflows, metrics, cur
     });
   }, [shown, sort]);
 
-  const chips: [SummaryKind, string, number, string][] = [
+  const allChips: [SummaryKind, string, number, string][] = [
     ["active", "active chapters", summary.active, ""],
     ["late", "late", summary.late, summary.late ? "border-red-300 text-red-700 dark:text-red-300" : ""],
     ["week", "due this week", summary.week, ""],
     ["qa", "waiting for QA", summary.qa, ""],
     ["ready", "ready to move", summary.ready, ""],
   ];
+  const chips = allChips.filter(([kind]) => !hideChips.includes(kind));
 
   const card = (x: StageStats) => {
     const s = x.stage;
@@ -253,8 +264,8 @@ export function StageOverview({ stages, items: allItems, workflows, metrics, cur
         <label className="flex items-center gap-2 text-sm font-semibold text-text">
           Process
           <select
-            value={workflow ? prefs.process : "all"}
-            onChange={(e) => update({ process: e.target.value })}
+            value={workflow ? workflow.workflow_name : "all"}
+            onChange={(e) => (onProcess ? onProcess(e.target.value) : update({ process: e.target.value }))}
             className="rounded-lg border border-border bg-card px-2 py-1.5 text-sm font-normal"
           >
             <option value="all">All processes ({stages.length} stages)</option>
@@ -267,7 +278,7 @@ export function StageOverview({ stages, items: allItems, workflows, metrics, cur
           Client
           <select
             value={client}
-            onChange={(e) => update({ client: e.target.value })}
+            onChange={(e) => (onClient ? onClient(e.target.value) : update({ client: e.target.value }))}
             className="max-w-[260px] rounded-lg border border-border bg-card px-2 py-1.5 text-sm font-normal"
             aria-label="Client"
           >

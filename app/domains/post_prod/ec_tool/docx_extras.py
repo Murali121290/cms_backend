@@ -75,13 +75,36 @@ class DocxExtras:
                 first_row = tbl.find(_q("tr"))
                 cols = len(first_row.findall(_q("tc"))) if first_row is not None else 0
             cell = tbl.find(f"{_q('tr')}/{_q('tc')}")
-            first = ""
+            first, cell1 = "", ""
             if cell is not None:
-                first = next((t for t in (_text(p) for p in cell.iter(_q("p"))) if t), "")
-            out.append({"cols": cols, "first": first[:120], "feature": is_feature(cols, first)})
+                lines = [t for t in (_text(p) for p in cell.iter(_q("p"))) if t]
+                first = lines[0] if lines else ""
+                cell1 = " ".join(lines)
+            out.append({"cols": cols, "first": first[:120], "cell1": cell1[:400], "feature": is_feature(cols, first)})
         return out
 
     # ---- comments
+    def pages(self) -> int | None:
+        """The page count Word saved in docProps/app.xml (as of the file's last save in Word), if any."""
+        if "docProps/app.xml" not in self.zip.namelist():
+            return None
+        m = re.search(rb"<(?:\w+:)?Pages>(\d+)<", self.zip.read("docProps/app.xml"))
+        return int(m.group(1)) if m and int(m.group(1)) > 0 else None
+
+    def endnotes(self) -> list[str]:
+        """Text of each real Word endnote (separators left out): some books keep the reference list there."""
+        if "word/endnotes.xml" not in self.zip.namelist():
+            return []
+        root = etree.fromstring(self.zip.read("word/endnotes.xml"))
+        out = []
+        for en in root.iter(_q("endnote")):
+            if en.get(_q("type")):
+                continue
+            t = _text(en)
+            if t:
+                out.append(t)
+        return out
+
     def comments(self) -> list[dict]:
         """[{id, text, anchor}] — anchor = text of the paragraph where the comment starts."""
         if "word/comments.xml" not in self.zip.namelist():

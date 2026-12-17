@@ -63,3 +63,19 @@ export const GENERIC_CHECKLIST_KEYS = ["track_changes", "author_queries", "style
 
 /** A "Yes" answer must say what it is. */
 export const CHECKLIST_DETAIL_MIN = 3;
+
+/** Department colour of a stage (stripes, pills and column tops only; buttons use the app theme). */
+export type StageGroup = "pm" | "editorial" | "art" | "xml";
+export const STAGE_GROUPS: Record<StageGroup, { label: string; dot: string; top: string; pill: string; col: string }> = {
+  pm: { label: "Intake & PM", dot: "bg-indigo-500", top: "border-t-indigo-500", pill: "border-indigo-500/30 bg-indigo-500/10", col: "bg-indigo-500/5" },
+  editorial: { label: "Editorial", dot: "bg-violet-500", top: "border-t-violet-500", pill: "border-violet-500/30 bg-violet-500/10", col: "bg-violet-500/5" },
+  art: { label: "Art & design", dot: "bg-fuchsia-500", top: "border-t-fuchsia-500", pill: "border-fuchsia-500/30 bg-fuchsia-500/10", col: "bg-fuchsia-500/5" },
+  xml: { label: "XML & production", dot: "bg-cyan-500", top: "border-t-cyan-500", pill: "border-cyan-500/30 bg-cyan-500/10", col: "bg-cyan-500/5" },
+};
+export function stageGroup(stageName: string | null | undefined): StageGroup {
+  const s = (stageName ?? "").toLowerCase();
+  if (/art|design|cover|illustr/.test(s)) return "art";
+  if (/edit|copyedit|proofread|epr|cgrn-le|\ble\b/.test(s)) return "editorial";
+  if (/xml|typeset|proof|corr|2p|index|indesign|archive|sample|conversion|epub|access/.test(s)) return "xml";
+  return "pm";
+}

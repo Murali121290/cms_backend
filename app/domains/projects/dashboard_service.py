@@ -45,6 +45,10 @@ class WorkspaceContext:
         self._project_client: dict[str, str] = {}      # project code -> client company name
         self._project_title: dict[str, str] = {}       # project code -> book title
         self._project_pm: dict[str, str] = {}          # project code -> PM username (Project.project_manager)
+        self._project_hpm: dict[str, str] = {}         # project code -> Hybrid PM username
+        self._project_pms: dict[str, set[str]] = {}    # project code -> {PM, Hybrid PM} (who may act on PM stages)
+        self._project_wf: dict[str, str] = {}          # project code -> workflow name
+        self._user_names: dict[str, str] = {}          # username -> display name (PM / Hybrid PM)
         self._client_by_code: dict[str, str] = {}      # client division code -> company name
         self._pm_names: dict[str, str] = {}            # username -> first name
         self._project_ids: dict[str, int] = {}         # project code -> Project.id (for links to the chapter page)
@@ -70,7 +74,8 @@ class WorkspaceContext:
             return True
         if sd.stage_name not in self.own_projects_only:
             return None
-        return self._project_pm.get(sd.project) == self.viewer.username
+        # PM or Hybrid PM of the row's project (matches access.can_manage_row / project_pm_usernames).
+        return self.viewer.username in self._project_pms.get(sd.project, set())
 
     def row_client_code(self, sd: StageDetail) -> Optional[str]:
         return self._project_client_code.get(sd.project) or (sd.client or "").strip() or None
@@ -122,7 +127,17 @@ class WorkspaceContext:
                     self._project_client[p.project_code] = name
                 if p.project_manager:
                     self._project_pm[p.project_code] = p.project_manager
+                hpm = (getattr(p, "hybrid_project_manager", None) or "").strip()
+                if hpm:
+                    self._project_hpm[p.project_code] = hpm
+                self._project_pms[p.project_code] = {u for u in (p.project_manager, hpm) if u}
+                if getattr(p, "workflow_name", None):
+                    self._project_wf[p.project_code] = p.workflow_name
             self._loaded_projects |= projects
+            people = {u for code in projects for u in self._project_pms.get(code, set())} - set(self._user_names)
+            if people:
+                for u in self.db.query(User).filter(User.username.in_(people)).all():
+                    self._user_names[u.username] = _display_name(u)
         codes = {r.client for r in rows if r.client} - set(self._client_by_code)
         if codes:
             from app.domains.clients.models import Client
@@ -259,7 +274,47 @@ class WorkspaceContext:
             # Stage owner for this row's client (Stage Management "Owner by client"); None = the stage's owner
             "client_stage_owner_username": client_owner,
             "client_stage_owner_name": _display_name(self._client_owner_users.get(client_owner)) if client_owner else None,
+            "hybrid_pm_username": self._project_hpm.get(sd.project),
+            "hybrid_pm_name": self.user_name(self._project_hpm.get(sd.project)),
+            "client_code": self.row_client_code(sd),
         }
+
+    def user_name(self, username: Optional[str]) -> Optional[str]:
+        return self._user_names.get(username, username) if username else None
+
+    def project_summaries(self, rows: Iterable[StageDetail], items: list[dict]) -> list[dict]:
+        """One entry per project in the rows: who runs it and how much is open / late / done (portfolio cards)."""
+        by_code: dict[str, dict] = {}
+        for sd, it in zip(rows, items):
+            code = sd.project
+            if not code:
+                continue
+            s = by_code.get(code)
+            if s is None:
+                pm = self._project_pm.get(code)
+                hpm = self._project_hpm.get(code)
+                s = by_code[code] = {
+                    "code": code,
+                    "title": self._project_title.get(code),
+                    "client": self.client_name(sd),
+                    "division_code": self._project_client_code.get(code),
+                    "pm_username": pm,
+                    "pm_name": self.user_name(pm),
+                    "hpm_username": hpm,
+                    "hpm_name": self.user_name(hpm),
+                    "workflow_name": self._project_wf.get(code) or sd.workflow,
+                    "open_count": 0,
+                    "done_count": 0,
+                    "delayed_count": 0,
+                }
+            # Same rule as the page's isOpen: anything not yet transitioned is open.
+            if it.get("custody_status") == custody.TRANSITIONED:
+                s["done_count"] += 1
+            else:
+                s["open_count"] += 1
+                if it.get("delayed"):
+                    s["delayed_count"] += 1
+        return sorted(by_code.values(), key=lambda s: (-s["open_count"], s["code"]))
 
     def is_live(self, sd: StageDetail) -> bool:
         meta = self._chapter_meta.get((sd.project, sd.chapters))
@@ -364,6 +419,11 @@ def _stage_infos(db: Session, stages: list[StageMaster], stage_names: set[str], 
                 prevs.setdefault(wf.stage_name, Counter())[wf.previous_stage] += 1
     out = []
     owner_cache: dict[str, Optional[User]] = {}
+    client_owner_names: dict[str, str] = {}
+    wanted = {u for s in stages if s.stage_name in stage_names for u in access.stage_client_owners(s).values()}
+    if wanted:
+        for u in db.query(User).filter(User.username.in_(wanted)).all():
+            client_owner_names[u.username] = _display_name(u)
     for st in sorted((s for s in stages if s.stage_name in stage_names), key=lambda s: s.id or 0):
         per_project = access.owner_per_project(st)
         # Per-project stages (owner = a PM role) have no single owner: each chapter's owner is its project's PM.
@@ -379,6 +439,8 @@ def _stage_infos(db: Session, stages: list[StageMaster], stage_names: set[str], 
             "can_manage": manage_scope.covers(st.stage_name),
             "next_stage": nexts[st.stage_name].most_common(1)[0][0] if st.stage_name in nexts else None,
             "previous_stage": prevs[st.stage_name].most_common(1)[0][0] if st.stage_name in prevs else None,
+            # Stage Management "Owner by client": client code -> owner's display name.
+            "client_owners": {code: client_owner_names.get(u, u) for code, u in access.stage_client_owners(st).items()},
         })
     return out
 
@@ -410,7 +472,9 @@ def _workflows(db: Session, stage_names: set[str]) -> list[dict]:
 
 
 def _pipeline(db: Session, ctx: WorkspaceContext, viewer: User, stages: list[StageMaster], scope, cutoff: datetime,
-              completed_days: int, extra_people: Iterable[User] = (), rows: Optional[list[StageDetail]] = None) -> dict:
+              completed_days: int, extra_people: Iterable[User] = (), rows: Optional[list[StageDetail]] = None,
+              team: Optional[str] = None, team_stages: Iterable[str] = (),
+              teams: Optional[dict[str, set[str]]] = None) -> dict:
     stage_names = {s.stage_name for s in stages} if scope.all_stages else set(scope.stage_names)
     if rows is None:
         rows = _rows(db, cutoff, StageDetail.stage_name.in_(stage_names)) if stage_names else []
@@ -446,13 +510,64 @@ def _pipeline(db: Session, ctx: WorkspaceContext, viewer: User, stages: list[Sta
             "completed_count": sum(1 for r in mine if r.stage_status == "Completed"),
         })
     people.sort(key=lambda p: p["display_name"].lower())
+    items = [ctx.item(r) for r in rows]
+    team_stages = set(team_stages or ())
     return {
         "stages": _stage_infos(db, stages, stage_names, manage),
-        "items": [ctx.item(r) for r in rows],
+        "items": items,
         "people": people,
         "completed_window_days": completed_days,
         "workflows": _workflows(db, stage_names),
+        "projects": ctx.project_summaries(rows, items),
+        "team_name": team,
+        "team_stage_names": sorted(team_stages),
+        "team_managers": _team_managers(db, team, stages, team_stages) if team else [],
+        "incoming": _incoming(db, ctx, team_stages) if team_stages else [],
+        "teams": [{"team": t, "stage_names": sorted(n)} for t, n in sorted((teams or {}).items())],
     }
+
+
+def _team_managers(db: Session, team: str, stages: list[StageMaster], team_stages: set[str]) -> list[dict]:
+    """Everyone who manages this team in the Workspace (a team can have several), with the team stages they own."""
+    by_name = {s.stage_name: s for s in stages if s.stage_name in team_stages}
+    out = []
+    for u in db.query(User).filter(User.active_status == True).all():  # noqa: E712
+        if access.workspace_team_name(u) != team:
+            continue
+        out.append({
+            "username": u.username,
+            "display_name": _display_name(u),
+            "role": u.role or u.designation,
+            "stage_names": sorted(n for n, st in by_name.items() if access.default_owner_is(st, u)),
+        })
+    return sorted(out, key=lambda m: m["display_name"].lower())
+
+
+INCOMING_LIMIT = 200
+
+
+def _incoming(db: Session, ctx: WorkspaceContext, team_stages: set[str]) -> list[dict]:
+    """Open chapters one step before the team's stages (their next stage is a team stage). View only."""
+    prev = {wf.stage_name for wf in db.query(WorkflowMaster).filter(WorkflowMaster.next_stage.in_(team_stages)).all()}
+    prev -= team_stages
+    if not prev:
+        return []
+    rows = (db.query(StageDetail)
+            .filter(StageDetail.stage_name.in_(prev), StageDetail.stage_status != "Completed")
+            .order_by(StageDetail.planned_end_date, StageDetail.id).limit(INCOMING_LIMIT * 3).all())
+    ctx.preload(rows)
+    out = []
+    for r in rows:
+        if not ctx.is_live(r):
+            continue
+        it = ctx.item(r)
+        if it.get("next_stage") not in team_stages:
+            continue
+        it["can_manage"] = False
+        out.append(it)
+        if len(out) >= INCOMING_LIMIT:
+            break
+    return out
 
 
 def _user_workspace(db: Session, ctx: WorkspaceContext, user: User, cutoff: datetime) -> dict:
@@ -503,7 +618,8 @@ def _scoped_workspace(db: Session, ctx: WorkspaceContext, user: User, stages: li
     if unassigned:
         member_datas.append(_unassigned_payload(ctx, unassigned))
     response["teamlead_workspace"] = {"stats": ctx.stats(rows), "members": member_datas}
-    response["pipeline"] = _pipeline(db, ctx, user, stages, scope, cutoff, completed_days, extra_people=members, rows=rows)
+    response["pipeline"] = _pipeline(db, ctx, user, stages, scope, cutoff, completed_days, extra_people=members, rows=rows,
+                                     team=vis.team, team_stages=vis.team_stages)
     return response
 
 
@@ -627,5 +743,6 @@ def get_workspace_dashboard_data(db: Session, user: User, completed_days: int = 
     if unassigned:
         member_datas.append(_unassigned_payload(ctx, unassigned))
     response["manager_workspace"] = {"stats": ctx.stats(all_rows), "stages": stage_metrics, "members": member_datas}
-    response["pipeline"] = _pipeline(db, ctx, user, stages, access.managed_scope(db, user, stages), cutoff, completed_days)
+    response["pipeline"] = _pipeline(db, ctx, user, stages, access.managed_scope(db, user, stages), cutoff, completed_days,
+                                     teams=access.all_team_stage_names(db, stages))
     return response
