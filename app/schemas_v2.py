@@ -426,6 +426,8 @@ class AdminRolesResponse(BaseModel):
 class UserCreate(BaseModel):
     username: str
     email: str
+    first_name: str | None = None
+    last_name: str | None = None
     password: str
     role: str | None = None
     designation: str | None = None
@@ -459,6 +461,8 @@ class AdminUserResponse(BaseModel):
 class AdminCreateUserRequest(BaseModel):
     username: str
     email: str
+    first_name: str | None = None
+    last_name: str | None = None
     password: str
     role_id: int
     team_name: str | None = None

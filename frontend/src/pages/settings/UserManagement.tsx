@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { ArrowLeft, Plus, Search, Filter, Edit2, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Plus, Search, Filter, Edit2, RefreshCw, Eye, EyeOff } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { usersApi, type User, type CreateUserPayload, type UpdateUserPayload } from '@/api/users'
 import { rolesApi, type RolesMaster as Role } from '@/api/workflow'
@@ -58,6 +58,7 @@ function CreateUserModal({ isOpen, onClose, onCreated, roles, users, teams, cust
   const [form, setForm] = useState<Partial<CreateUserPayload>>({ customer_access: [], additional_roles: [], active_status: true, access_level: 'standard' })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
 
   function set<K extends keyof CreateUserPayload>(key: K, value: CreateUserPayload[K]) {
     setForm(f => ({ ...f, [key]: value }))
@@ -87,6 +88,7 @@ function CreateUserModal({ isOpen, onClose, onCreated, roles, users, teams, cust
     if (val.includes('admin')) lvl = 'Admin'
     else if (val.includes('manager') || val.includes('gm')) lvl = 'Manager'
     else if (val.includes('teamlead') || val.includes('lead')) lvl = 'TeamLead'
+    else if (val.includes('customer')) lvl = 'Customer'
     set('access_level', lvl)
   }
 
@@ -104,11 +106,18 @@ function CreateUserModal({ isOpen, onClose, onCreated, roles, users, teams, cust
   }, [form.team, form.additional_roles, roles])
 
   async function handleSubmit() {
-    const errs = validateCreate(form, users)
+    const generatedUsername = [form.first_name, form.last_name]
+      .map(s => (s || '').trim())
+      .filter(Boolean)
+      .join('_')
+      .toLowerCase()
+      .replace(/\s+/g, '_')
+    const payload = { ...form, user_name: generatedUsername }
+    const errs = validateCreate(payload, users)
     if (Object.keys(errs).length) { setErrors(errs); return }
     setLoading(true)
     try {
-      const user = await usersApi.create(form as CreateUserPayload)
+      const user = await usersApi.create(payload as CreateUserPayload)
       toast.success(`User "${user.user_name}" created successfully`)
       onCreated(user)
       onClose()
@@ -131,9 +140,20 @@ function CreateUserModal({ isOpen, onClose, onCreated, roles, users, teams, cust
       </div>
     }>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <Input label="User Name" required value={form.user_name ?? ''} onChange={e => set('user_name', e.target.value)} error={errors.user_name} placeholder="e.g. john_doe" />
+        <Input label="First Name" required value={form.first_name ?? ''} onChange={e => set('first_name', e.target.value)} error={errors.first_name || errors.user_name} placeholder="e.g. John" />
+        <Input label="Last Name" value={form.last_name ?? ''} onChange={e => set('last_name', e.target.value)} placeholder="e.g. Doe" />
         <Input label="Email" type="email" required value={form.email ?? ''} onChange={e => set('email', e.target.value)} error={errors.email} placeholder="john@example.com" />
-        <Input label="Password" type="password" required value={form.password ?? ''} onChange={e => set('password', e.target.value)} error={errors.password} placeholder="Min 8 characters" />
+        <div className="relative">
+          <Input label="Password" type={showPassword ? 'text' : 'password'} required value={form.password ?? ''} onChange={e => set('password', e.target.value)} error={errors.password} placeholder="Min 8 characters" />
+          <button
+            type="button"
+            onClick={() => setShowPassword(p => !p)}
+            className="absolute right-3 top-[30px] text-muted hover:text-text cursor-pointer"
+            title={showPassword ? 'Hide password' : 'Show password'}
+          >
+            {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+          </button>
+        </div>
         <Select label="Role (Primary)" required value={form.role ?? ''} onChange={e => handleRoleChange(e.target.value)} error={errors.role}
           options={roleOptions} placeholder="Select primary role" />
         <div className="sm:col-span-2">
@@ -168,6 +188,7 @@ function EditUserModal({ isOpen, onClose, onUpdated, user, roles, teams, custome
   const [form, setForm] = useState<Partial<UpdateUserPayload>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
 
   useEffect(() => {
     if (user) {
@@ -211,6 +232,7 @@ function EditUserModal({ isOpen, onClose, onUpdated, user, roles, teams, custome
     if (val.includes('admin')) lvl = 'Admin'
     else if (val.includes('manager') || val.includes('gm')) lvl = 'Manager'
     else if (val.includes('teamlead') || val.includes('lead')) lvl = 'TeamLead'
+    else if (val.includes('customer')) lvl = 'Customer'
     set('access_level', lvl)
   }
 
@@ -259,8 +281,20 @@ function EditUserModal({ isOpen, onClose, onUpdated, user, roles, teams, custome
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <Input label="User Name" value={user?.user_name ?? ''} disabled className="opacity-60" />
         <Input label="Email" value={user?.email ?? ''} disabled className="opacity-60" />
-        <Input label="New Password" type="password" value={form.password ?? ''} onChange={e => set('password', e.target.value)}
-          placeholder="Leave blank to keep current" hint="Leave blank to keep existing password" />
+        <Input label="First Name" value={form.first_name ?? user?.first_name ?? ''} onChange={e => set('first_name', e.target.value)} placeholder="e.g. John" />
+        <Input label="Last Name" value={form.last_name ?? user?.last_name ?? ''} onChange={e => set('last_name', e.target.value)} placeholder="e.g. Doe" />
+        <div className="relative">
+          <Input label="New Password" type={showPassword ? 'text' : 'password'} value={form.password ?? ''} onChange={e => set('password', e.target.value)}
+            placeholder="Leave blank to keep current" hint="Leave blank to keep existing password" />
+          <button
+            type="button"
+            onClick={() => setShowPassword(p => !p)}
+            className="absolute right-3 top-[30px] text-muted hover:text-text cursor-pointer"
+            title={showPassword ? 'Hide password' : 'Show password'}
+          >
+            {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+          </button>
+        </div>
         <Select label="Role (Primary)" required value={form.role ?? ''} onChange={e => handleRoleChange(e.target.value)} error={errors.role}
           options={roleOptions} placeholder="Select primary role" />
         <div className="sm:col-span-2">
@@ -486,6 +520,7 @@ export function UserManagement() {
                             (user.access_level || 'Employee') === 'Admin' ? 'bg-red-100 text-red-700 border border-red-200' :
                             (user.access_level || 'Employee') === 'Manager' ? 'bg-blue-100 text-blue-700 border border-blue-200' :
                             (user.access_level || 'Employee') === 'TeamLead' ? 'bg-amber-100 text-amber-700 border border-amber-200' :
+                            (user.access_level || 'Employee') === 'Customer' ? 'bg-purple-100 text-purple-700 border border-purple-200' :
                             'bg-gray-100 text-gray-700 border border-gray-200'
                           }`}>
                             {user.access_level || 'Employee'}

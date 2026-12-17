@@ -52,6 +52,7 @@ const mapUser = (u: any): User => {
     if (l.includes('admin')) lvl = 'Admin'
     else if (l.includes('manager') || l.includes('gm')) lvl = 'Manager'
     else if (l.includes('teamlead') || l.includes('lead')) lvl = 'TeamLead'
+    else if (l.includes('customer')) lvl = 'Customer'
     else lvl = 'Employee'
   } else {
     lvl = ''
@@ -82,6 +83,8 @@ export const usersApi = {
     const response = await api.post<any>('/users', {
       username: data.user_name,
       email: data.email,
+      first_name: data.first_name,
+      last_name: data.last_name,
       password: data.password,
       role: data.role,
       designation: data.designation,
@@ -96,6 +99,8 @@ export const usersApi = {
   update: async (id: number, data: UpdateUserPayload) => {
     const payload: any = {}
     if (data.role !== undefined) payload.role = data.role
+    if (data.first_name !== undefined) payload.first_name = data.first_name
+    if (data.last_name !== undefined) payload.last_name = data.last_name
     if (data.designation !== undefined) payload.designation = data.designation
     if (data.team) payload.team = data.team
     if (data.additional_roles !== undefined) payload.additional_roles = data.additional_roles
