@@ -807,5 +807,7 @@
     "Genus and species names are italicized. The genus begins with a capital letter; the specific epithet is lowercase.",
     "Initial-plus-period abbreviations are not unique: several genera can share the same initial. If ambiguity is possible, retain the full genus name or follow the journal's preferred abbreviation.",
     "Some organisms have undergone taxonomic renaming. Confirm accepted nomenclature and journal style at the time of publication. Salmonella serovar names are formatted according to the relevant nomenclature convention."
-  ]
+  ],
+  "taxonomic_synonyms": {},
+  "journal_styles": {}
 }

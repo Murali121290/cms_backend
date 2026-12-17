@@ -110,10 +110,30 @@ def main() -> int:
         if _NOTES_SHEET in wb.sheetnames else []
     )
 
+    # Preserve admin-owned extensions across re-imports: taxonomic
+    # synonyms (populated from an authoritative source outside the
+    # workbook) and per-journal style overrides. The workbook itself
+    # carries none of these — wiping them on each import would discard
+    # curated editorial content.
+    preserved: dict[str, Any] = {
+        "taxonomic_synonyms": {},
+        "journal_styles": {},
+    }
+    if args.out.exists():
+        try:
+            with open(args.out, encoding="utf-8") as f:
+                existing = json.load(f)
+            for key in preserved:
+                if isinstance(existing.get(key), dict):
+                    preserved[key] = existing[key]
+        except (OSError, ValueError):
+            pass
+
     payload = {
         "source_workbook": args.xlsx.name,
         "organisms": organisms,
         "notes": notes,
+        **preserved,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
