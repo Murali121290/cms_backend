@@ -21,6 +21,8 @@ def get_user_access_level(user) -> str:
             return "Manager"
         elif "teamlead" in val or "lead" in val:
             return "TeamLead"
+        elif "customer" in val:
+            return "Customer"
         elif "employee" in val:
             return "Employee"
 
@@ -42,6 +44,8 @@ def get_user_access_level(user) -> str:
             return "Manager"
         if "teamlead" in val or "lead" in val:
             return "TeamLead"
+        if "customer" in val:
+            return "Customer"
 
     return "Employee"
 

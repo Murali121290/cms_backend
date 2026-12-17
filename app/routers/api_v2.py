@@ -724,6 +724,110 @@ def _serialize_technical_issue(key: str, issue_data: dict[str, Any]):
     )
 
 
+class ForgotPasswordCheckRequest(BaseModel):
+    email: str
+
+
+class ResetCustomerPasswordRequest(BaseModel):
+    email: str
+    otp: str
+    new_password: str
+
+
+_OTP_STORE_PATH = "/tmp/inkflow_reset_otps.json"
+
+
+def _load_reset_otps() -> dict:
+    import json, os
+    if not os.path.exists(_OTP_STORE_PATH):
+        return {}
+    try:
+        with open(_OTP_STORE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_reset_otps(data: dict) -> None:
+    import json
+    with open(_OTP_STORE_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+
+
+@router.post("/auth/forgot-password")
+def api_v2_forgot_password(payload: ForgotPasswordCheckRequest, db: Session = Depends(database.get_db)):
+    import random, time
+    email = (payload.email or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Email is required.")
+    user = db.query(models.User).filter(func.lower(models.User.email) == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    from app.domains.auth.rbac_config import get_user_access_level
+    if (get_user_access_level(user) or "").lower() != "customer":
+        raise HTTPException(status_code=400, detail="Please change your password through PeopleHub: https://peoplehub.s4carlisle.com/login")
+    otp = f"{random.randint(100000, 999999)}"
+    otps = _load_reset_otps()
+    otps[email] = [otp, time.time() + 600]
+    _save_reset_otps(otps)
+    try:
+        from app.domains.notifications.email_service import send_email
+        html_body = f"""
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; background-color: #f8fafc;">
+          <div style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 32px;">
+            <h2 style="margin: 0 0 12px 0; font-size: 20px; color: #0f172a;">Password Reset Verification</h2>
+            <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #475569;">
+              We received a request to reset your InkFlow account password. Use the verification code below to proceed:
+            </p>
+            <div style="background-color: #f1f5f9; border: 1px dashed #94a3b8; border-radius: 8px; padding: 16px; text-align: center; margin-bottom: 20px;">
+              <span style="font-size: 28px; font-weight: 700; letter-spacing: 6px; color: #0f172a;">{otp}</span>
+            </div>
+            <p style="margin: 0 0 8px 0; font-size: 13px; color: #64748b;">
+              This code will expire in <strong>10 minutes</strong>.
+            </p>
+            <p style="margin: 0; font-size: 12px; color: #94a3b8;">
+              If you did not request a password reset, you can safely ignore this email.
+            </p>
+          </div>
+        </div>
+        """
+        send_email(
+            to_email=user.email,
+            subject="InkFlow Password Reset OTP",
+            text_body=f"Your OTP for resetting your InkFlow password is: {otp}\n\nThis code is valid for 10 minutes.",
+            html_body=html_body,
+        )
+    except Exception as exc:
+        logger.warning("Failed to send password reset OTP email to %s: %s", email, exc)
+    return {"allowed": True, "email": user.email, "message": "OTP sent to your email."}
+
+
+@router.post("/auth/reset-password")
+def api_v2_reset_password(payload: ResetCustomerPasswordRequest, db: Session = Depends(database.get_db)):
+    import time
+    email = (payload.email or "").strip().lower()
+    otp = (payload.otp or "").strip()
+    new_pw = (payload.new_password or "").strip()
+    if not email or not otp or len(new_pw) < 8:
+        raise HTTPException(status_code=400, detail="Email, 6-digit OTP, and password (min 8 characters) are required.")
+    otps = _load_reset_otps()
+    record = otps.get(email)
+    if not record or record[0] != otp or time.time() > record[1]:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
+    user = db.query(models.User).filter(func.lower(models.User.email) == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    from app.domains.auth.rbac_config import get_user_access_level
+    if (get_user_access_level(user) or "").lower() != "customer":
+        raise HTTPException(status_code=400, detail="Please change your password through PeopleHub: https://peoplehub.s4carlisle.com/login")
+    from app.domains.auth.security import hash_password
+    user.password_hash = hash_password(new_pw)
+    db.commit()
+    otps.pop(email, None)
+    _save_reset_otps(otps)
+    return {"status": "ok", "message": "Password reset successfully."}
+
+
 @router.post("/session/login", response_model=schemas_v2.SessionLoginResponse)
 def api_v2_session_login(
     payload: schemas_v2.SessionLoginRequest,
@@ -10148,8 +10252,10 @@ def api_v2_create_user(
     db_user = models.User(
         username=payload.username,
         email=payload.email,
+        first_name=getattr(payload, "first_name", None) or None,
+        last_name=getattr(payload, "last_name", None) or None,
         password_hash=hash_password(payload.password),
-        designation=payload.designation or None,
+        designation=payload.designation or assigned_role or "",
         role=assigned_role,
         access_level=determine_access_level(assigned_role),
         team=role_record.team if role_record else (payload.team or "General"),

@@ -23,10 +23,11 @@ export function useRBAC() {
   const rawLevel = (viewer as any)?.access_level || (roles[0] ?? (viewer as any)?.designation ?? '')
   const val = String(rawLevel).toLowerCase().replace(/[\s-]/g, '')
 
-  let accessLevel: 'Admin' | 'Manager' | 'TeamLead' | 'Employee' = 'Employee'
+  let accessLevel: 'Admin' | 'Manager' | 'TeamLead' | 'Customer' | 'Employee' = 'Employee'
   if (val.includes('admin')) accessLevel = 'Admin'
   else if (val.includes('manager') || val.includes('gm')) accessLevel = 'Manager'
   else if (val.includes('teamlead') || val.includes('lead')) accessLevel = 'TeamLead'
+  else if (val.includes('customer')) accessLevel = 'Customer'
 
   /** True if the current user has any of the given roles or matching access level. */
   function canAccess(allowedRoles: string[]): boolean {

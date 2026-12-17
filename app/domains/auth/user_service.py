@@ -1,4 +1,5 @@
 import logging
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app import models
 from app.domains.auth.schemas import UserCreate
@@ -16,12 +17,17 @@ def determine_access_level(role_name: str | None) -> str | None:
         return "Manager"
     elif "teamlead" in val or "lead" in val:
         return "TeamLead"
+    elif "customer" in val:
+        return "Customer"
     else:
         return "Employee"
 
 
 def get_user_by_username(db: Session, username: str):
-    return db.query(models.User).filter(models.User.username == username).first()
+    ident = (username or "").strip()
+    return db.query(models.User).filter(
+        (models.User.username == ident) | (func.lower(models.User.email) == ident.lower())
+    ).first()
 
 def create_user(db: Session, user: UserCreate):
     hashed_password = hash_password(user.password)
