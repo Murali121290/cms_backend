@@ -296,6 +296,7 @@ class XHTMLToInDesignEngine:
 
             # 7. Extract artifacts into Stages/R<N+1>/ and promote to active chapter folders
             import io
+            from app.processing.d2id_revisions import save_revision_json_from_zip
             output_files = []
             indesign_dir = os.path.join(chapter_dir, "InDesign")
             proof_dir = os.path.join(chapter_dir, "Proof")
@@ -309,9 +310,13 @@ class XHTMLToInDesignEngine:
                 file_list = z.namelist()
                 logger.info(f"Received files from Windows Server xhtml-to-indd: {file_list}")
 
+                save_revision_json_from_zip(z, log=logger)
+
                 # Save all files to next stage directory
                 os.makedirs(next_stage_dir, exist_ok=True)
                 for f in file_list:
+                    if f.endswith("/") or f.endswith("\\"):
+                        continue
                     dest_path = os.path.join(next_stage_dir, os.path.basename(f))
                     with open(dest_path, "wb") as out_f:
                         out_f.write(z.read(f))
@@ -352,7 +357,15 @@ class XHTMLToInDesignEngine:
                     )
 
                 # Promote new <base_name>.xhtml to Proof/ for next review cycle
-                xhtml_file = next((f for f in file_list if f.lower().endswith(".xhtml") and not f.lower().endswith("_reviewed.xhtml")), None)
+                xhtml_file = next(
+                    (
+                        f for f in file_list
+                        if f.lower().endswith(".xhtml")
+                        and not f.lower().endswith("_reviewed.xhtml")
+                        and not f.lower().endswith("_previous.xhtml")
+                    ),
+                    None,
+                )
                 if xhtml_file:
                     clean_xhtml_name = f"{base_name}.xhtml"
                     dest_xhtml_path = os.path.join(proof_dir, clean_xhtml_name)

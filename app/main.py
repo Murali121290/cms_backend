@@ -30,6 +30,8 @@ app.add_middleware(
 
 # UI Router (Root) - Legacy SSR pages
 app.include_router(routers_web.router, tags=["Web UI"])
+from app.routers import d2id as d2id_router
+app.include_router(d2id_router.router)
 
 # API Routers
 from app.routers import language_edit
