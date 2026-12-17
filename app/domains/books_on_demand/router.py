@@ -1450,11 +1450,30 @@ def edit_open_hold_support_query(
 
     if notes is not None:
         val = notes.strip()
-        rec["notes"] = val
-        if "query_reason" in rec:
-            rec["query_reason"] = val
-        if "customer_question" in rec:
-            rec["customer_question"] = val
+        if rec.get("query_key"):
+            rec["finding"] = val
+            if "customer_question" in rec:
+                rec["customer_question"] = val
+        else:
+            rec["notes"] = val
+            if "query_reason" in rec:
+                rec["query_reason"] = val
+            if "customer_question" in rec:
+                rec["customer_question"] = val
+        conv = list(rec.get("conversation") or [])
+        for entry in reversed(conv):
+            if isinstance(entry, dict) and entry.get("role") == "team":
+                entry["message"] = val
+                break
+        if conv:
+            rec["conversation"] = conv
+        thread = list(rec.get("thread") or [])
+        for entry in reversed(thread):
+            if isinstance(entry, dict) and entry.get("role") == "team":
+                entry["text"] = val
+                break
+        if thread:
+            rec["thread"] = thread
     if query_reason is not None:
         rec["query_reason"] = query_reason.strip()
 
@@ -2109,6 +2128,11 @@ def ask_customer_about_query(
     record["sent_to_customer"] = True
     record["sent_to_customer_at"] = now_iso
     record["customer_ticket_id"] = None
+    if not record.get("title") and record.get("query_key"):
+        from app.domains.books_on_demand.config import BOD_QUERY_CATALOG
+        q_meta = BOD_QUERY_CATALOG.get(record.get("query_key"))
+        if q_meta and q_meta.get("title"):
+            record["title"] = q_meta["title"]
     conv = list(record.get("conversation") or [])
     conv.append({
         "role": "team",

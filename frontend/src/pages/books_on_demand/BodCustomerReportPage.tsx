@@ -2721,6 +2721,9 @@ export function BodCustomerReportPage() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-sky-900 uppercase tracking-wider">
                           {total === 1 ? 'Query' : `Query ${idx + 1} of ${total}`}
+                          {(ticket.title || ticket.query_title) && (
+                            <span className="normal-case font-semibold text-text ml-1.5">— {ticket.title || ticket.query_title}</span>
+                          )}
                         </span>
                         <span className="text-[10px] text-muted">
                           {ticket.created_at ? formatDateTime(ticket.created_at) : ''}
@@ -2728,8 +2731,8 @@ export function BodCustomerReportPage() {
                       </div>
 
                       <div className="text-xs text-text whitespace-pre-wrap bg-card p-3 rounded border border-border/60 leading-relaxed">
-                        {ticket.customer_question ? (
-                          <div>{ticket.customer_question}</div>
+                        {(ticket.finding || ticket.customer_question) ? (
+                          <div>{ticket.finding || ticket.customer_question}</div>
                         ) : (
                           <div>{ticket.query_reason || 'Waiting for customer clarification.'}</div>
                         )}
