@@ -352,17 +352,83 @@ def _default_owner_is(stage: StageMaster, user: User) -> bool:
     return stage_owner_matches(stage, user) and not owner_is_project_pm(stage)
 
 
+PM_TEAM_ROLES = {"project manager", "senior project manager", "asst general manager"}
+
+
+def workspace_team_name(user: Optional[User]) -> Optional[str]:
+    """The team a team manager oversees in the Workspace, or None.
+
+    A team manager is Manager level, not Admin, and not a PM role (PMs see their projects instead). Editorial
+    managers keep the "Editorial Team" mapping manager_scope has always used; everyone else uses their main team
+    (users.additional_teams are not counted)."""
+    if not user or is_admin(user) or not is_manager_level(user):
+        return None
+    role = primary_role(user)
+    if role in PM_TEAM_ROLES:
+        return None
+    if "editorial manager" in role:
+        return "Editorial Team"
+    team = (user.team or "").strip()
+    if not team or team.lower() == "admin team":
+        return None
+    return team
+
+
+def _stages_for_roles(stages: list[StageMaster], team_roles: set[str]) -> set[str]:
+    out: set[str] = set()
+    for st in stages:
+        if owner_per_project(st):
+            continue
+        if {r.lower() for r in parse_stage_roles(st.roles)} & team_roles:
+            out.add(st.stage_name)
+    return out
+
+
+def team_stage_names(db: Session, team: Optional[str], stages: Optional[list[StageMaster]] = None) -> set[str]:
+    """Stages whose Stage Management Roles match a role held by an active member of the team. Per-project stages
+    (owner = the project's PM) are left out: those rows belong to each project's PM."""
+    if not team:
+        return set()
+    stages = stages if stages is not None else active_stages(db)
+    team_roles = {
+        _norm(m.role or m.designation)
+        for m in db.query(User).filter(User.team == team, User.active_status == True).all()  # noqa: E712
+        if (m.role or m.designation)
+    }
+    team_roles.discard("")
+    return _stages_for_roles(stages, team_roles)
+
+
+def all_team_stage_names(db: Session, stages: Optional[list[StageMaster]] = None) -> dict[str, set[str]]:
+    """Every team (main team of active users, Admin Team left out) -> its stages, as team_stage_names maps them."""
+    stages = stages if stages is not None else active_stages(db)
+    roles_by_team: dict[str, set[str]] = {}
+    for m in db.query(User).filter(User.active_status == True).all():  # noqa: E712
+        team = (m.team or "").strip()
+        role = _norm(m.role or m.designation)
+        if team and role and team.lower() != "admin team":
+            roles_by_team.setdefault(team, set()).add(role)
+    out = {team: _stages_for_roles(stages, roles) for team, roles in roles_by_team.items()}
+    return {team: names for team, names in out.items() if names}
+
+
+def default_owner_is(stage: StageMaster, user: User) -> bool:
+    return _default_owner_is(stage, user)
+
+
 class WorkspaceVisibility:
     """What a non-Admin sees in the Workspace: the stages mapped to them (named owner, "Owner by client", or the
     owner role when no owner is named) for the rows they own, every stage of the projects they are PM / Hybrid PM of,
-    and anything assigned to them (as worker or QA)."""
+    every stage of their team when they are a team manager, and anything assigned to them (as worker or QA)."""
 
     def __init__(self, db: Session, user: User, stages: Optional[list[StageMaster]] = None):
         self.db, self.user = db, user
         stages = stages if stages is not None else active_stages(db)
         self.stages = {s.stage_name: s for s in stages}
         self.pm_projects = pm_project_codes(db, user)
-        self.named: set[str] = set()
+        self.team = workspace_team_name(user)
+        self.team_stages: set[str] = team_stage_names(db, self.team, stages)
+        self.named: set[str] = set(self.team_stages)
         for st in stages:
             per_client = stage_client_owners(st)
             if _default_owner_is(st, user) or user.username in per_client.values():
@@ -399,6 +465,8 @@ class WorkspaceVisibility:
         if sd.assignee_name == uname or (getattr(sd, "qa_assignee", None) and sd.qa_assignee == uname):
             return True
         if sd.project in self.pm_projects:
+            return True
+        if sd.stage_name in self.team_stages:
             return True
         return self.owns_row(sd.stage_name, sd.project, getattr(sd, "client", None))
 

@@ -1,4 +1,4 @@
-"""Fill the WK Manuscript / Art / Permissions Log template by patching the sheet XML.
+﻿"""Fill the WK Manuscript / Art / Permissions Log template by patching the sheet XML.
 
 openpyxl is not used to save: it drops the template's x14 data validations (the Status and
 Item type dropdowns), external links and custom XML. Here only the cells we write change; each
@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from xml.sax.saxutils import escape
 
 from lxml import etree
 
@@ -79,6 +80,47 @@ class Workbook:
         self.sst = ["".join(si.itertext()) for si in etree.fromstring(sst).iter(q("si"))] if sst else []
         self.trees: dict[str, etree._Element] = {}
         self.writes: list[dict] = []
+        self.renames: dict[str, str] = {}  # 'Ch 1' → '1.1 Mental status exam' (applied in save)
+
+    def rename(self, old: str, new: str) -> str:
+        """Rename sheet old to new (made unique); formulas pointing to it follow in save(). Returns the name used."""
+        taken = (set(self.sheet_path) - {old}) | set(self.renames.values())
+        name, k = new, 2
+        while name in taken:
+            suffix = f" ({k})"
+            name, k = new[: 31 - len(suffix)] + suffix, k + 1
+        if name != old:
+            self.renames[old] = name
+        return name
+
+    def _apply_renames(self, files: dict[str, bytes]) -> None:
+        if not self.renames:
+            return
+        for s in self.wb.iter(q("sheet")):
+            if s.get("name") in self.renames:
+                s.set("name", self.renames[s.get("name")])
+
+        def fix(text: str, raw: bool = False) -> str:  # raw: XML file text, so the new name is escaped
+            for old, new in self.renames.items():
+                new = escape(new) if raw else new
+                text = text.replace(f"'{old}'!", f"'{new}'!").replace(f"&apos;{old}&apos;!", f"&apos;{new}&apos;!")
+            return text
+
+        for dn in self.wb.iter(q("definedName")):
+            if dn.text:
+                dn.text = fix(dn.text)
+        for name in list(files):
+            if name.startswith("xl/worksheets/") and name.endswith(".xml"):
+                raw = files[name].decode("utf-8")
+                fixed = fix(raw, raw=True)
+                if fixed != raw:
+                    files[name] = fixed.encode("utf-8")
+        app = files.get("docProps/app.xml")
+        if app:
+            text = app.decode("utf-8")
+            for old, new in self.renames.items():
+                text = text.replace(f"<vt:lpstr>{old}</vt:lpstr>", f"<vt:lpstr>{escape(new)}</vt:lpstr>")
+            files["docProps/app.xml"] = text.encode("utf-8")
 
     # ---- reading
     def has(self, sheet: str) -> bool:
@@ -157,6 +199,7 @@ class Workbook:
         files = dict(self.files)
         for name, root in self.trees.items():
             files[self.sheet_path[name]] = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        self._apply_renames(files)
         if "xl/calcChain.xml" in files:
             del files["xl/calcChain.xml"]
             ct = files["[Content_Types].xml"].decode("utf-8")
@@ -298,7 +341,8 @@ def fill_template(template: bytes, chapters: list[dict], book: dict | None = Non
         prow += 1
 
     for ch in chapters:
-        n = ch.get("n")
+        n = ch.get("slot") or ch.get("n")  # the template sheet 'Ch k' this chapter is written to
+        cid = ch.get("id", ch.get("n"))  # H1 / Permissions Log chapter: 7, '1.1', 'Sec II'
         sheet = f"Ch {n}" if n is not None else None
         if sheet is None:
             warnings.append(f"{ch.get('file')}: no chapter number — not written.")
@@ -306,7 +350,13 @@ def fill_template(template: bytes, chapters: list[dict], book: dict | None = Non
         if not wb.has(sheet):
             warnings.append(f"{ch.get('file')}: the template has no sheet '{sheet}' — not written.")
             continue
-        wb.put(sheet, "H1", n)
+        want = ch.get("sheet_name")
+        if want and want != sheet:
+            used = wb.rename(sheet, want)
+            if used != want:
+                warnings.append(f"Sheet name '{want}' is already used — '{used}' used instead.")
+            ch["sheet_written"] = used
+        wb.put(sheet, "H1", cid)
         wb.put(sheet, "H2", ch.get("title"))
         wb.put(sheet, "H3", ch.get("author"))
         wb.put(sheet, "B6", ch.get("msp"))
@@ -337,7 +387,7 @@ def fill_template(template: bytes, chapters: list[dict], book: dict | None = Non
         for p in ch.get("perms") or []:
             if not p.get("include", True):
                 continue
-            wb.put(PERM_SHEET, f"B{prow}", n)
+            wb.put(PERM_SHEET, f"B{prow}", cid)
             wb.put(PERM_SHEET, f"C{prow}", p.get("type"))
             wb.put(PERM_SHEET, f"D{prow}", str(p.get("num") or ""))
             wb.put(PERM_SHEET, f"G{prow}", p.get("cap"))

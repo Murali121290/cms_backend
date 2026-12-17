@@ -140,3 +140,61 @@ describe("EcTool", () => {
     await waitFor(() => expect(screen.getAllByText("No .docx chapter files were uploaded.").length).toBeGreaterThan(0));
   });
 });
+
+
+describe("EcTool book setup (phase 4)", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.restoreAllMocks());
+
+  it("sends the MS-page method, structure and folder paths; regroups; accepts pickups", async () => {
+    const sec = { ...chapter, file: "1.1 Mental status exam.docx", n: 1, id: "1.1", slot: 1, sheet: "1.1 Mental status exam", sheet_name: "1.1 Mental status exam",
+      art: [{ label: "1.1", type: "", note: "", legend: "Clock" }], item1_split: { "numbered boxes": 0, "unnumbered boxes": 2, "feature boxes": 0, "visual abstracts": 0 } };
+    const grouping = { structure: "sec", auto: "sec", why: "2 of 2 chapter files are numbered as sections", rows: [
+      { rel: "Restrepo/1.1 Mental status exam.docx", file: "1.1 Mental status exam.docx", role: "chapter", role_label: "Chapter", why: "chapter manuscript; section 1.1", key: "sec:1.1", sheet: "1.1", logged: true, words: 900, converted: false },
+      { rel: "Restrepo/Glossary.docx", file: "Glossary.docx", role: "glossary", role_label: "Glossary", why: "“Glossary” in the file name", key: "own:glossary", sheet: "Glossary", logged: true, words: 100, converted: false },
+    ] };
+    const pickups = { source: "old.xlsx", prev: { title: "", isbn: "9781496329936", author: "Hall", surname: "Hall", n_art: 1, n_perm: 0, n_chapters: 1 }, pattern: "",
+      suggestions: [{ slot: 1, sheet: "1.1", label: "1.1", prev_ch: "1", text: "Pick up from Hall 9781496329936 ch 01 -1.1", from: "1.1", score: 0.95, why: "same number", strong: true }], unmatched_prev: {} };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url: any) => {
+      const u = String(url);
+      const body = u.endsWith("/options") ? { msp_methods: {} } : u.endsWith("/header-preview") ? headerResponse
+        : u.endsWith("/extract") ? { ...extractResponse, chapters: [sec], files: [sec], grouping }
+        : u.endsWith("/regroup") ? { chapters: [{ ...sec, sheet: "1.1", sheet_name: "1.1" }], grouping: { ...grouping, rows: [grouping.rows[0], { ...grouping.rows[1], role: "skip", logged: false }] } }
+        : u.endsWith("/pickups") ? pickups : buildResponse;
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    const posts = (end: string) => fetchSpy.mock.calls.filter((c) => c[1]?.method === "POST" && String(c[0]).endsWith(end));
+    render(<MemoryRouter><EcTool /></MemoryRouter>);
+
+    const f = new File(["x"], "1.1 Mental status exam.docx");
+    Object.defineProperty(f, "webkitRelativePath", { value: "Restrepo/1.1 Mental status exam.docx" });
+    fireEvent.change(screen.getByTestId("docs-dir"), { target: { files: [f, new File(["x"], "cover.jpg")] } });
+    fireEvent.click(screen.getByRole("radio", { name: "Quarter page" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Sections/ }));
+    fireEvent.change(screen.getByLabelText("Previous log path"), { target: { value: "/share/old.xlsx" } });
+    fireEvent.click(screen.getByRole("button", { name: /run extraction/i }));
+    await waitFor(() => expect(screen.getByTestId("files-sheets")).toBeTruthy());
+
+    const fd = posts("/extract")[0][1]!.body as FormData;
+    expect((fd.getAll("files") as File[]).map((x) => x.name)).toEqual(["Restrepo/1.1 Mental status exam.docx"]); // folder path kept, .jpg left out
+    expect(fd.get("structure")).toBe("sec");
+    expect(JSON.parse(fd.get("msp") as string)).toEqual({ method: "words", per_page: null, round: 4 });
+    expect((posts("/pickups")[0][1]!.body as FormData).get("path")).toBe("/share/old.xlsx");
+    expect(screen.getByTestId("item1-split").textContent).toContain("2 unnumbered boxes");
+
+    // a file's role changed → /regroup with the override, no re-reading
+    fireEvent.change(screen.getByLabelText("Role of Glossary.docx"), { target: { value: "skip" } });
+    await waitFor(() => expect(posts("/regroup").length).toBe(1));
+    expect(JSON.parse(posts("/regroup")[0][1]!.body as string).overrides).toEqual({ "Restrepo/Glossary.docx": { role: "skip" } });
+
+    // pickups: accept all strong suggestions → H written on build
+    fireEvent.click(screen.getByRole("button", { name: /Art log \(1\)/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Accept all \(1\)/ }));
+    expect(screen.getByText("accepted")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^fill template$/i }));
+    await waitFor(() => expect(posts("/build").length).toBe(1));
+    const built = JSON.parse((posts("/build")[0][1]!.body as FormData).get("chapters") as string);
+    expect(built[0].art[0].pickup).toBe("Pick up from Hall 9781496329936 ch 01 -1.1");
+    expect(JSON.parse(localStorage.getItem("ecTool.setup.v1")!).__last.msp.round).toBe("4");
+  });
+});

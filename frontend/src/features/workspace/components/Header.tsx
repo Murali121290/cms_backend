@@ -11,21 +11,22 @@ import { KraRing, KRA_LABEL, kraBand } from "./KraRing";
 import { Avatar } from "./Primitives";
 import { StagePicker } from "./StagePicker";
 
-export function Hero({ title, subtitle, rate, delayed, total }: { title: string; subtitle: string; rate: number; delayed: number; total: number }) {
+export function Hero({ title, subtitle, rate, delayed, total, ring = true, children }: { title: string; subtitle: string; rate: number; delayed: number; total: number; ring?: boolean; children?: ReactNode }) {
   return (
     <section className="mt-2 mb-4 flex flex-wrap items-center justify-between gap-4">
       <div>
         <h1 className="font-serif text-3xl font-bold tracking-tight text-text">{title}</h1>
         <p className="mt-1 text-[15px] text-muted">{subtitle}</p>
       </div>
-      <div className="flex items-center gap-3 rounded-2xl border border-border bg-card py-2.5 pr-4 pl-2.5 shadow-sm">
+      {children}
+      {ring && <div className="flex items-center gap-3 rounded-2xl border border-border bg-card py-2.5 pr-4 pl-2.5 shadow-sm">
         <KraRing rate={rate} />
         <div className="text-left">
           <small className="block text-xs text-muted">On-time rate (KRA)</small>
           <b className="text-[15px] text-text">{KRA_LABEL[kraBand(rate)]}</b>
           <small className="block text-xs text-muted">{delayed} delayed of {total} active</small>
         </div>
-      </div>
+      </div>}
     </section>
   );
 }

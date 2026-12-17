@@ -412,11 +412,13 @@ def test_castoff_giusti(chapters):
 
     co = castoff(list(chapters.values()), GIUSTI_SPEC)
     assert co["logged"] == 12
-    assert co["pages"] == {"I5": 213.95, "I6": 2014.66, "I8": 2040.66, "I11": 264.66}
+    # phase 4: section reference counting and 'uncaptioned tables = 0' (Ch 8, as the manual log) moved these
+    # from 213.95 / 2014.66 / 2040.66 / 264.66
+    assert co["pages"] == {"I5": 210.51, "I6": 1982.27, "I8": 2008.27, "I11": 232.27}
     assert co["status"] == "over"  # positive difference = over budget
-    assert co["untyped"] == 253 and co["pages_all_images"]["I5"] == round(213.95 + 126.5, 2)
+    assert co["untyped"] == 253 and co["pages_all_images"]["I5"] == round(210.51 + 126.5, 2)
     ms = co["calc"]["MS LOG"]
-    assert ms["I8"] == 2040.66 and ms["C10"] == co["totals"]["msp"] and ms["C9"] == co["totals"]["tables"]
+    assert ms["I8"] == 2008.27 and ms["C10"] == co["totals"]["msp"] and ms["C9"] == co["totals"]["tables"]
     assert ms["R15"] == co["rows"][0]["R"] and ms["Q15"] == 0
     assert co["estimate"]["msp_pp"] == 3
 
@@ -453,3 +455,125 @@ def test_ai_merge_without_network(monkeypatch):
     assert by["1.3"]["ai"] == "added" and by["1.3"]["include"] is True
     assert by["1.6"]["ai"] == "unverified" and by["1.6"]["include"] is False
     assert ch["ai"]["confirmed"] == 1 and ch["ai"]["unverified"] == 1
+
+
+# ---- phase 4 (12-book test): references, credit check, Item 1, grouping, sheet rename, MSP options, pickups
+
+def _paras(rows):
+    from types import SimpleNamespace
+
+    return [SimpleNamespace(style_name=s, table_nesting=0) for s, _ in rows], [t for _, t in rows]
+
+
+def test_section_refs_untagged_entries_and_annotations():
+    from app.domains.post_prod.ec_tool.refs import section_refs
+
+    # only the first entry tagged (Barnum): the untagged paragraphs after it are entries too
+    paras, texts = _paras([("Normal", "Body text."), ("Normal", "<REFH1>References"), ("Normal", "<REF>1. Alpha A. One. J. 2020;1:1."),
+                           ("Normal", "2. Beta B. Two. J. 2021;2:2."), ("Normal", "3. Gamma C. Three. J. 2022;3:3."),
+                           ("Normal", "doi:10.1000/xyz"), ("Normal", "<H1>Figure Legends")])
+    r = section_refs(paras, texts)
+    assert r["count"] == 3 and r["sections"][0]["cont"] == 1
+    # annotated list (Kollef): REF-U2 summaries are not entries
+    paras, texts = _paras([("Normal", "Suggested Readings"), ("Normal", "<REF-U>Alpha A. One. J. 2020."),
+                           ("Normal", "<REF-U2>A trial showing benefit."), ("Normal", "<REF-U>Beta B. Two. J. 2021."),
+                           ("Normal", "<REF-U2>A review of the field.")])
+    r = section_refs(paras, texts)
+    assert r["count"] == 2 and r["annot"] == 2
+
+
+def test_credit_ok_keeps_credits_and_drops_remarks():
+    from app.domains.post_prod.ec_tool.extract import credit_ok
+
+    for good in ("From Smith J. Anatomy. 3rd ed. Wolters Kluwer; 2020.", "Courtesy of Jane Roe, City Hospital.",
+                 "Still National Osteopathic Museum, Kirksville, MO", "Adapted from 5", "https://radiopaedia.org/x",
+                 "Created with BioRender.com.", "Created using BioRender", "Data from cdc.gov"):
+        assert credit_ok(good), good
+    from app.domains.post_prod.ec_tool.extract import classify_credit, split_caption_and_credit, trailing_credit
+
+    legend = "Overview of shock. VA, ventricular arrhythmia; VT, ventricular tachycardia. (Created with BioRender.com.)"
+    assert split_caption_and_credit(legend)[1] == "Created with BioRender.com."  # Kollef Ch 4, Figure 4.1
+    assert trailing_credit("Overview of shock. Created with BioRender.com.")[1] == "Created with BioRender.com."
+    assert classify_credit("Created with BioRender.com.")[0] == "Stock / URL"
+    for bad in ("arrows", "Hematoxylin and eosin stain, 20x", "day 17", "modified from Figure 1.9 in the second edition"):
+        assert not credit_ok(bad), bad
+
+
+def test_item1_split(tmp_path):
+    body = [
+        _p("<CN>Chapter 2"), _p("<CT>Boxes"),
+        _p("<BXT>"), _p("<BX-TTL>Safety first"), _p("Wash hands."), _p("</BXT>"),  # unnumbered box
+        _p("<BX>"), _table([["Mind Jogger"], ["What is it?"]]), _p("</BX>"),  # feature table wrapped in <BX>: one feature box
+        _p("Visual Abstract 2.1"),
+    ]
+    ch = analyze_files([_docx(tmp_path / "Ch 2.docx", body)])[0]
+    assert ch["item1_split"] == {"numbered boxes": 0, "unnumbered boxes": 1, "feature boxes": 1, "visual abstracts": 1}
+    assert ch["boxes"] == 3 and "Unnumbered boxes" in ch["item1_label"]
+
+
+def test_grouping_sections_and_rollup():
+    from app.domains.post_prod.ec_tool.grouping import detect_structure, group, merge
+
+    sec = [{"rel": "Restrepo/1.1 Mental status exam.docx", "file": "1.1 Mental status exam.docx", "words": 900, "title": "MENTAL STATUS EXAM", "refs": 4},
+           {"rel": "Restrepo/1.2 NEUROPSYCHIATRIC TESTING_ab.docx", "file": "1.2 NEUROPSYCHIATRIC TESTING_ab.docx", "words": 800, "refs": 2},
+           {"rel": "Restrepo/Glossary.docx", "file": "Glossary.docx", "words": 300}]
+    assert detect_structure(sec)[0] == "sec"
+    out = merge(sec, group(sec), naming="id_title")
+    assert [(c["id"], c["slot"], c["sheet_name"]) for c in out] == [
+        ("1.1", 1, "1.1 Mental status exam"), ("1.2", 2, "1.2 Neuropsychiatric testing"), ("Glossary", 3, "Glossary")]
+    assert [c["sheet_name"] for c in merge(sec, group(sec), naming="id")][:2] == ["1.1", "1.2"]
+
+    roll = [{"rel": f"Gomella/Section {s}_coded/topic {k}.docx", "file": f"topic {k}.docx", "words": 100, "msp": 1, "refs": 2,
+             "msp_raw": {"words": 100, "chars": 600, "total_words": 120}} for s in ("1", "2") for k in range(3)]
+    g = group(roll)
+    assert g["structure"] == "roll"
+    out = merge(roll, g)
+    assert len(out) == 2 and out[0]["refs"] == 6 and out[0]["msp_raw"]["words"] == 300
+
+
+def test_sheet_rename_updates_formulas():
+    chs = [{"n": 1, "slot": 1, "id": "1.1", "sheet_name": "1.1 Mental status exam", "title": "Mental status exam", "msp": 3,
+            "refs": 0, "tables": 0, "art": [], "perms": []}]
+    out = fill_template(TEMPLATE_PATH.read_bytes(), chs)
+    with zipfile.ZipFile(io.BytesIO(out["xlsx"])) as z:
+        names = z.namelist()
+        assert "1.1 Mental status exam" in z.read("xl/workbook.xml").decode()
+        xml = "".join(z.read(n).decode("utf-8", "ignore") for n in names if n.startswith("xl/worksheets/sheet"))
+    assert "&apos;1.1 Mental status exam&apos;!H1" in xml or "'1.1 Mental status exam'!H1" in xml
+    assert "'Ch 1'!" not in xml and "&apos;Ch 1&apos;!" not in xml
+    wb = openpyxl.load_workbook(io.BytesIO(out["xlsx"]))
+    assert wb["1.1 Mental status exam"]["H1"].value == "1.1"
+
+
+def test_msp_methods_and_rounding():
+    from app.domains.post_prod.ec_tool.msp import apply_msp, msp_value
+
+    raw = {"words": 2600, "chars": 15100, "total_words": 3000, "word_pages": 12}
+    assert msp_value(raw)[0] == 11  # 10.4 → whole page up (default)
+    assert msp_value(raw, round_to=4)[0] == 10.5
+    assert msp_value(raw, round_to=2)[0] == 10.5
+    assert msp_value(raw, round_to=0)[0] == 10.4
+    assert msp_value(raw, "chars")[0] == 11  # 10.07
+    assert msp_value(raw, "word_pages", round_to=4)[0] == 10.5  # 12 × 2600/3000 = 10.4
+    assert msp_value({"words": 2600}, "word_pages")[0] == 11  # no page count saved → words ÷ 250
+    chs = [{"msp_raw": raw, "msp": 0}]
+    apply_msp(chs, {"method": "words", "per_page": "260", "round": "1"})
+    assert chs[0]["msp"] == 10 and "÷ 260" in chs[0]["ev"]["B6"]["rule"]
+
+
+def test_pickup_suggestions():
+    from app.domains.post_prod.ec_tool.prev_log import suggest
+
+    prev = {"isbn": "9781496329936", "surname": "Hall", "chapters": {"1": [
+        {"key": "1.1", "label": "1.1 (A-D)", "legend": "The four chambers of the heart in diastole."},
+        {"key": "1.2", "label": "1.2", "legend": "Coronary arteries seen from the front."},
+        {"key": "1.3", "label": "1.3", "legend": "An old figure that was dropped."}]}}
+    chs = [{"n": 1, "id": 1, "slot": 1, "art": [
+        {"label": "1.1 A-D", "legend": "The four chambers of the heart in diastole."},
+        {"label": "1.3", "legend": "Coronary arteries seen from the front."},  # renumbered 1.2 → 1.3
+        {"label": "1.4", "legend": "A brand new drawing."}]}]
+    s = suggest(chs, prev)
+    by = {x["label"]: x for x in s["suggestions"]}
+    assert by["1.1 A-D"]["text"] == "Pick up from Hall 9781496329936 ch 01 -1.1 (A-D)" and by["1.1 A-D"]["strong"]
+    assert by["1.3"]["from"] == "1.2" and "renumbered" in by["1.3"]["why"]
+    assert "1.4" not in by and s["unmatched_prev"] == {"1": ["1.3"]}

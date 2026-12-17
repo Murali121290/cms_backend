@@ -181,8 +181,11 @@ describe("Production overview (manager)", () => {
     managerSetup();
     renderAt();
     const summary = await screen.findByRole("group", { name: "Production summary" });
-    expect(summary).toHaveTextContent("3 active chapters");
-    await userEvent.click(within(summary).getByRole("button", { name: /1 late/ }));
+    // Open and late counts live in the custody pulse; the overview doesn't repeat them.
+    expect(summary).not.toHaveTextContent("active chapters");
+    const pulse = screen.getByRole("region", { name: "Portfolio and custody pulse" });
+    expect(within(pulse).getByRole("button", { name: /Open\s*3/ })).toBeInTheDocument();
+    await userEvent.click(within(pulse).getByRole("button", { name: /Delayed\s*1/ }));
     expect(await screen.findByRole("tab", { name: /All chapters/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("C1")).toBeInTheDocument();
     expect(screen.queryByText("T1")).not.toBeInTheDocument();

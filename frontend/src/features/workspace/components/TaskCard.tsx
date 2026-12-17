@@ -23,6 +23,37 @@ interface Props {
   onToggle?: (on: boolean) => void;
 }
 
+/** The card's action buttons (assign, hand back, reassign, review, change QA); the table rows use the same ones. */
+export function TaskActionButtons({ item }: { item: WorkspaceItem }) {
+  const ui = useWorkspaceUi();
+  const actions = availableActions(item, { viewer: ui.viewer, canManage: ui.canManage(item.stage_name, item) });
+  const mine = item.assignee_name === ui.viewer;
+  const isQa = isQaOf(item, ui.viewer);
+  return (
+    <>
+      {actions.includes("assign") && <Button size="sm" onClick={() => ui.open.assign(item)}>Assign</Button>}
+      {actions.includes("handback") && (
+        <Button size="sm" variant={mine ? "primary" : "secondary"} onClick={() => ui.open.handback(item)}>
+          {item.qa_assignee ? "Hand back to QA" : "Hand back"}
+        </Button>
+      )}
+      {actions.includes("reassign") && <Button size="sm" variant="ghost" onClick={() => ui.open.assign(item)}>Reassign</Button>}
+      {actions.includes("review") && <Button size="sm" onClick={() => ui.open.review(item)}>{isQa ? "QA review" : "Review"}</Button>}
+      {actions.includes("change_qa") && <Button size="sm" variant="ghost" onClick={() => ui.open.changeQa(item)}>Change QA</Button>}
+    </>
+  );
+}
+
+/** "Move to <next stage> →" / "Mark complete →" (only render when the item can move on). */
+export function TaskMoveButton({ item }: { item: WorkspaceItem }) {
+  const ui = useWorkspaceUi();
+  return (
+    <Button size="sm" onClick={() => ui.open.moveNext(item)}>
+      {item.next_stage ? `Move to ${item.next_stage}` : "Mark complete"} →
+    </Button>
+  );
+}
+
 export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, onToggle }: Props) {
   const ui = useWorkspaceUi();
   const canManage = ui.canManage(item.stage_name, item);
@@ -121,15 +152,7 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, on
         </p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        {actions.includes("assign") && <Button size="sm" onClick={() => ui.open.assign(item)}>Assign</Button>}
-        {actions.includes("handback") && (
-          <Button size="sm" variant={mine ? "primary" : "secondary"} onClick={() => ui.open.handback(item)}>
-            {item.qa_assignee ? "Hand back to QA" : "Hand back"}
-          </Button>
-        )}
-        {actions.includes("reassign") && <Button size="sm" variant="ghost" onClick={() => ui.open.assign(item)}>Reassign</Button>}
-        {actions.includes("review") && <Button size="sm" onClick={() => ui.open.review(item)}>{isQa ? "QA review" : "Review"}</Button>}
-        {actions.includes("change_qa") && <Button size="sm" variant="ghost" onClick={() => ui.open.changeQa(item)}>Change QA</Button>}
+        <TaskActionButtons item={item} />
         {item.custody_status === "returned_for_review" && !item.direct_move && !actions.includes("review") && (
           <span className="text-xs text-muted">
             {item.qa_assignee ? `With QA · ${ui.nameOf(item.qa_assignee)}` : "Waiting for the stage owner's review"}
@@ -140,11 +163,7 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, on
             {item.direct_move ? "Only the person it's with or the stage owner can move it" : "Waiting for the stage owner to move it"}
           </span>
         )}
-        {actions.includes("move_next") && (
-          <Button size="sm" onClick={() => ui.open.moveNext(item)}>
-            {item.next_stage ? `Move to ${item.next_stage}` : "Mark complete"} →
-          </Button>
-        )}
+        {actions.includes("move_next") && <TaskMoveButton item={item} />}
         {item.project_id && item.chapter_id ? (
           <Link
             to={uiPaths.chapterDetail(item.project_id, item.chapter_id)}
