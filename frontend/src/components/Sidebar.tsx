@@ -3,7 +3,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard,
   Settings, ChevronLeft, ChevronRight, Layers, LogOut, Loader2,
-  BookOpen, FileText,
+  BookOpen, FileText, FileSpreadsheet,
 } from 'lucide-react'
 import { useSidebarStore } from '@/store/useSidebarStore'
 import { useAuthStore } from '@/store/useAuthStore'
@@ -80,6 +80,9 @@ export function Sidebar() {
       : []),
     ...(hasPermission('access_journal_production')
       ? [{ to: '/journal-production', icon: NAV_ICONS.journalProduction, label: 'Journal Production' }]
+      : []),
+    ...(hasPermission('access_books_production') || hasPermission('access_journal_production')
+      ? [{ to: '/ec-tool', icon: FileSpreadsheet, label: 'WKH EC Tool' }]
       : []),
     ...(hasPermission('access_books_production') || hasPermission('view_books_dashboard')
       ? [{ to: '/reports', icon: NAV_ICONS.reports, label: 'Reports' }]

@@ -138,6 +138,21 @@ export async function downloadWithLock(fileId: number, fallbackFilename: string)
   return { ...file, lock: lock.data };
 }
 
+export interface FileChecksumCandidate {
+  size: number;
+  sha256: string;
+}
+
+export async function getFileChecksum(fileId: number) {
+  const response = await apiClient.get<{
+    file_id: number;
+    size: number | null;
+    sha256: string | null;
+    candidates?: FileChecksumCandidate[];
+  }>(`/files/${fileId}/checksum`);
+  return response.data;
+}
+
 /** Upload the new version of a file you hold; releases the lock and records the time taken. */
 export async function checkinFile(fileId: number, file: File, note?: string) {
   const formData = new FormData();

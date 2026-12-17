@@ -40,6 +40,7 @@ export function EditStagesDialog({
   const [scope, setScope] = useState<'track' | 'chapters'>('track')
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [keepDates, setKeepDates] = useState(false)
+  const [reopen, setReopen] = useState(false)
   const [reason, setReason] = useState('')
   const [preview, setPreview] = useState<StageEditResult | null>(null)
   const [busy, setBusy] = useState(false)
@@ -50,7 +51,7 @@ export function EditStagesDialog({
     setAction('add'); setStage(''); setAfter(stages[stages.length > 1 ? stages.length - 2 : 0] ?? '')
     setScope(initialChapters?.length ? 'chapters' : 'track')
     setPicked(new Set(initialChapters ?? []))
-    setKeepDates(false); setReason(''); setPreview(null); setStageQuery('')
+    setKeepDates(false); setReopen(false); setReason(''); setPreview(null); setStageQuery('')
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const addable = useMemo(() => allStageNames.filter(s => !stages.includes(s)).sort((a, b) => a.localeCompare(b)), [allStageNames, stages])
@@ -59,14 +60,17 @@ export function EditStagesDialog({
     return words.length ? addable.filter(s => words.every(w => s.toLowerCase().includes(w))) : addable
   }, [addable, stageQuery])
 
+  // Adding after the last stage can reopen chapters that already finished the track.
+  const afterLast = action === 'add' && Boolean(after) && after === stages[stages.length - 1]
   const request: StageEditRequest = {
     action, stage, after: action === 'add' ? after : null, keep_dates: keepDates,
+    ...(afterLast && reopen ? { reopen_completed: true } : {}),
     ...(scope === 'track' ? { track } : { chapters: [...picked] }),
   }
   const ready = Boolean(stage) && (action === 'remove' || Boolean(after)) && (scope === 'track' || picked.size > 0)
 
   // any change to the request invalidates the preview
-  useEffect(() => { setPreview(null) }, [action, stage, after, scope, picked, keepDates])
+  useEffect(() => { setPreview(null) }, [action, stage, after, scope, picked, keepDates, reopen])
 
   async function runPreview() {
     setBusy(true)
@@ -208,6 +212,16 @@ export function EditStagesDialog({
           Keep the current planned dates (don't move later stages)
         </label>
 
+        {afterLast && (
+          <label className="flex items-start gap-1.5 text-xs rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-2">
+            <input type="checkbox" className="mt-0.5" checked={reopen} onChange={e => setReopen(e.target.checked)} />
+            <span>
+              <b>Reopen completed chapters</b> — chapters that already finished {after} move on to the new stage,
+              starting today. Their finished stages and history stay as they are.
+            </span>
+          </label>
+        )}
+
         {preview && (
           <div className="rounded-lg border border-border" data-testid="stage-edit-preview">
             <table className="w-full text-xs">
@@ -219,7 +233,7 @@ export function EditStagesDialog({
                 {preview.affected.map(a => (
                   <tr key={a.chapter} className="border-t border-border">
                     <td className="px-2 py-1 font-medium">{a.chapter}</td>
-                    <td className="px-2 py-1">{a.current_stage || '—'}</td>
+                    <td className="px-2 py-1">{a.current_stage || '—'}{a.reopened && <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800">reopened</span>}</td>
                     <td className="px-2 py-1">{formatDmy(a.finish_old)} → {formatDmy(a.finish_new)}</td>
                     <td className={`px-2 py-1 ${a.shift_days && a.shift_days > 0 ? 'text-red-600' : a.shift_days && a.shift_days < 0 ? 'text-emerald-700' : 'text-muted'}`}>
                       {a.shift_days == null ? '—' : a.shift_days === 0 ? 'no change' : `${a.shift_days > 0 ? '+' : ''}${a.shift_days} day${Math.abs(a.shift_days) === 1 ? '' : 's'}`}

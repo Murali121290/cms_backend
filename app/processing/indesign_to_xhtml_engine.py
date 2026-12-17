@@ -168,20 +168,33 @@ class InDesignToXHTMLEngine:
 
             # 7. Extract artifacts into Stages/R1/ and normalize to <base_name>.*
             import io
+            from app.processing.d2id_revisions import save_revision_json_from_zip
             output_files = []
 
             with zipfile.ZipFile(io.BytesIO(response.content)) as z:
                 file_list = z.namelist()
                 logger.info(f"Received files from Windows Server indd-to-xhtml: {file_list}")
 
+                save_revision_json_from_zip(z, log=logger)
+
                 # Save all files to Stages/R1/ for stage history
                 for f in file_list:
+                    if f.endswith("/") or f.endswith("\\"):
+                        continue
                     dest_path = os.path.join(stages_r1_dir, os.path.basename(f))
                     with open(dest_path, "wb") as out_f:
                         out_f.write(z.read(f))
 
                 # Extract and register <base_name>.xhtml in Proof/ folder
-                xhtml_file = next((f for f in file_list if f.lower().endswith(".xhtml")), None)
+                xhtml_file = next(
+                    (
+                        f for f in file_list
+                        if f.lower().endswith(".xhtml")
+                        and not f.lower().endswith("_previous.xhtml")
+                        and not f.lower().endswith("_reviewed.xhtml")
+                    ),
+                    None,
+                )
                 if xhtml_file:
                     clean_xhtml_name = f"{base_name}.xhtml"
                     dest_xhtml_path = os.path.join(proof_dir, clean_xhtml_name)

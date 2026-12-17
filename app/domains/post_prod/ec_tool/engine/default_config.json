@@ -1,0 +1,86 @@
+{
+    "application": {
+        "name": "Word to Excel Extractor",
+        "version": "1.0.0"
+    },
+    "excel_template": {
+        "filename": "Excel_Template.xlsx",
+        "search_directories": [
+            ".",
+            "templates",
+            "resources/templates"
+        ],
+        "auto_detect": true,
+        "allow_manual_selection": true
+    },
+    "tags": {
+        "chapter_number": "CN",
+        "chapter_title": "CT",
+        "chapter_author": "CAU",
+        "heading_level_1": "H1",
+        "figure_patterns": [
+            "FIG",
+            "Photo"
+        ],
+        "include_header_footer_tags": false
+    },
+    "excel_mapping": {
+        "chapter_number": "H1",
+        "chapter_title": "H2",
+        "chapter_author": "H3",
+        "total_pages": "B6",
+        "total_references": "B7",
+        "total_tables": "B8",
+        "figure_start_cell": "A2",
+        "auto_detect_figure_column": true
+    },
+    "permission_log": {
+        "sheet_name": "Permissions Log",
+        "chapter_column": "B",
+        "type_column": "C",
+        "number_column": "D",
+        "caption_column": "G",
+        "credit_column": "H"
+    },
+    "statistics": {
+        "reference_headings": [
+            "References"
+        ],
+        "stop_heading_level": "H1",
+        "include_nested_tables": false,
+        "include_header_footer_tables": false,
+        "page_count_method": "word_com",
+        "page_count_timeout_seconds": 120,
+        "use_app_xml_page_fallback": true,
+        "blank_line_separates_references": true,
+        "merge_continuations": true,
+        "reference_entry_styles": [],
+        "reference_continuation_styles": [],
+        "count_all_reference_sections": true,
+        "reference_stop_markers": [
+            "Figure Legends",
+            "Figure Legend",
+            "Figures",
+            "Tables",
+            "Index",
+            "Appendix",
+            "Glossary",
+            "Acknowledgements",
+            "Acknowledgments"
+        ]
+    },
+    "xml": {
+        "include_inserted_text": true,
+        "include_deleted_text": false
+    },
+    "processing": {
+        "remove_duplicate_figure_tags": true,
+        "recursive": false,
+        "continue_on_error": true,
+        "infer_chapter_from_filename": false
+    },
+    "logging": {
+        "level": "INFO",
+        "file": "logs/application.log"
+    }
+}

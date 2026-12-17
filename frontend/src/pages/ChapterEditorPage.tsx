@@ -464,6 +464,7 @@ export function ChapterEditorPage() {
   }, [chapterId, projectId])
 
   useEffect(() => {
+    if (customElements.get('pdfjs-viewer-element')) return
     const scriptId = 'pdfjs-viewer-element-script';
     let script = document.getElementById(scriptId) as HTMLScriptElement | null;
     if (!script) {
@@ -735,8 +736,17 @@ export function ChapterEditorPage() {
 
         if (ext !== 'xhtml' || !chapter) return
 
-        // Resolve matching PDF
-        const pdfFile = filesData.files?.find(f => f.filename.toLowerCase().endsWith('.pdf'))
+        // Resolve matching PDF (preferring <stem>.pdf in the current Proof subfolder)
+        const xhtmlBaseName = decodedFilename.replace(/\.[^/.]+$/, '').toLowerCase()
+        const pdfFile =
+          filesData.files?.find(
+            f =>
+              f.filename.toLowerCase() === `${xhtmlBaseName}.pdf` &&
+              ((f as any).subfolder?.toLowerCase() === decodedSubfolder.toLowerCase() ||
+                f.category?.toLowerCase() === decodedSubfolder.toLowerCase())
+          ) ||
+          filesData.files?.find(f => f.filename.toLowerCase() === `${xhtmlBaseName}.pdf`) ||
+          filesData.files?.find(f => f.filename.toLowerCase().endsWith('.pdf'))
         if (pdfFile) {
           const chNo = chapter.chapters?.match(/\d+/)?.[0]
           let chFolder = `chapter-${chapterId}`

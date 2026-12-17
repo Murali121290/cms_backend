@@ -124,6 +124,16 @@ const BodInternalJobPage = lazyPage(() => import('@/pages/books_on_demand/BodInt
 const BodCustomerReportPage = lazyPage(() => import('@/pages/books_on_demand/BodCustomerReportPage'), 'BodCustomerReportPage')
 const PostProdWebPdfProcessor = lazyPage(() => import('@/pages/PostProdWebPdfProcessor'), 'PostProdWebPdfProcessor')
 
+const EcTool = lazyPage(() => import('@/pages/EcTool'), 'EcTool')
+
+function EcToolGuard({ children }: { children: React.ReactNode }) {
+  const { hasPermission } = useRBAC()
+  if (!(hasPermission('access_books_production') || hasPermission('access_journal_production'))) {
+    return <Navigate to="/" replace />
+  }
+  return <>{children}</>
+}
+
 function PostProdGuard({ children }: { children: React.ReactNode }) {
   const { canAccess, viewer } = useRBAC()
   const isAccessUser =
@@ -188,6 +198,7 @@ export const router = createBrowserRouter([
 
       { path: 'clients', element: <Clients /> },
       { path: 'journal-production', element: <JournalClientsPage /> },
+      { path: 'ec-tool', element: <EcToolGuard><EcTool /></EcToolGuard> },
       { path: 'journal-production/clients/:clientId', element: <JournalClientPage /> },
       { path: 'journal-production/clients/:clientId/journals/new', element: <CreateJournalPage /> },
       { path: 'journal-production/journals/:journalId', element: <JournalArticlesPage /> },

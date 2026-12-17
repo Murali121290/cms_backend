@@ -29,3 +29,14 @@ describe('EditStagesDialog · add stage picker', () => {
     expect(screen.getByText('No stage matches.')).toBeInTheDocument()
   })
 })
+
+describe('EditStagesDialog · reopen completed chapters', () => {
+  it('offers to reopen completed chapters only when adding after the last stage', () => {
+    open(['SPC-Fact Check'])
+    expect(screen.queryByText(/Reopen completed chapters/)).not.toBeInTheDocument()   // opens after Copyediting
+    fireEvent.click(screen.getByRole('button', { name: 'Add a stage after Indexing' }))
+    expect(screen.getByText(/Reopen completed chapters/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add a stage after Copyediting' }))
+    expect(screen.queryByText(/Reopen completed chapters/)).not.toBeInTheDocument()
+  })
+})

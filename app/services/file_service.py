@@ -10,6 +10,7 @@ import os
 from datetime import datetime
 
 from app.core.paths import UPLOADS_DIR
+from app.domains.files import checksums
 from app.services import checkout_service, version_service
 
 UPLOAD_DIR = str(UPLOADS_DIR)
@@ -510,6 +511,17 @@ def upload_chapter_files(
                                 )
                                 continue
 
+                            member_bytes = z.read(member)
+                            if checksums.bytes_match_file(member_bytes, checksums.resolve_file_path(existing_file), existing_file.filename or fname):
+                                skipped_results.append(
+                                    {
+                                        "filename": f"{upload.filename} -> {fname}",
+                                        "code": "NO_CHANGES",
+                                        "message": f'No changes detected — "{existing_file.filename}" is identical to the current version (v{existing_file.version or 1}).',
+                                    }
+                                )
+                                continue
+
                             version_entry = version_service.archive_existing_file(
                                 db,
                                 existing_file=existing_file,
@@ -525,8 +537,8 @@ def upload_chapter_files(
                                 existing_file.path = file_path
                             os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
-                            with z.open(member) as src, open(file_path, "wb") as dst:
-                                shutil.copyfileobj(src, dst)
+                            with open(file_path, "wb") as dst:
+                                dst.write(member_bytes)
 
                             existing_file.version = (existing_file.version or 1) + 1
                             existing_file.uploaded_at = now_ist_naive()
@@ -605,6 +617,18 @@ def upload_chapter_files(
                     )
                     continue
 
+                raw_bytes = upload.file.read()
+                upload.file.seek(0)
+                if checksums.bytes_match_file(raw_bytes, checksums.resolve_file_path(existing_file), existing_file.filename or upload.filename):
+                    skipped_results.append(
+                        {
+                            "filename": upload.filename,
+                            "code": "NO_CHANGES",
+                            "message": f'No changes detected — "{existing_file.filename}" is identical to the current version (v{existing_file.version or 1}).',
+                        }
+                    )
+                    continue
+
                 version_entry = version_service.archive_existing_file(
                     db,
                     existing_file=existing_file,
@@ -621,7 +645,7 @@ def upload_chapter_files(
                 os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
                 with open(file_path, "wb") as buffer:
-                    shutil.copyfileobj(upload.file, buffer)
+                    buffer.write(raw_bytes)
 
                 existing_file.version = (existing_file.version or 1) + 1
                 existing_file.uploaded_at = now_ist_naive()

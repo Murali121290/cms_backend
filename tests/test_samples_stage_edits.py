@@ -197,7 +197,7 @@ def test_pm_chooses_sample_workflow(world, as_user):
     assert c.put(url, json={"workflow": "SPC-Design Sample", "chapters": ["07"]}).status_code == 422
 
 
-def test_step_a_sample_track_is_required_and_applied(world, as_user):
+def test_step_a_sample_track_is_optional_and_applied(world, as_user):
     db = world["db"]
     c = as_user(world["admin"])
     p = Project(project_code="BK2", project_title="Book 2", client_name="Springer", division_code="SPC",
@@ -207,9 +207,9 @@ def test_step_a_sample_track_is_required_and_applied(world, as_user):
     db.commit()
     s = _mapped_sample(db, "BK2", "Ch 01 - Sample")
     url = f"/api/v2/projects/{p.id}/apply-workflows"
-    # samples only (live chapters come later): the Sample workflow must be chosen; Manuscript isn't required yet
+    # samples only (live chapters come later): some track must be chosen; Manuscript isn't required yet
     r = c.post(url, json={"tracks": {}, "skipped_stages": {}})
-    assert r.status_code == 422 and "Sample workflow" in r.text
+    assert r.status_code == 422 and "at least one track" in r.text
     assert c.post(url, json={"tracks": {"sample": "BEP-Sample"}, "skipped_stages": {}}).status_code == 422
     r = c.post(url, json={"tracks": {"sample": "SPC-Design Sample"}, "skipped_stages": {}})
     assert r.status_code == 200, r.text
@@ -226,6 +226,77 @@ def test_step_a_sample_track_is_required_and_applied(world, as_user):
     assert r.status_code == 422 and "Manuscript" in r.text
     r = c.post(url, json={"tracks": {"sample": "SPC-Design Sample", "manuscript": "WF-M"}, "skipped_stages": {}})
     assert r.status_code == 200, r.text
+    # the Sample workflow is optional: a new sample without one is left as it is
+    s2 = _mapped_sample(db, "BK2", "Ch 02 - Sample")
+    r = c.post(url, json={"tracks": {"manuscript": "WF-M"}, "skipped_stages": {}})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert (db.get(ChapterInfo, s2.id).workflow or "") == ""
+
+
+def test_samples_first_then_live_chapters(world, as_user):
+    """Samples planned first make the project Active; the live chapters (with art created at MA Complete, before
+    any Art workflow exists) still get their workflows in Step A, and their first plan is the Project launch."""
+    db = world["db"]
+    c = as_user(world["admin"])
+    _wf(db, "ART-WF", ["Job Initiation", "Art Assessment"], track="art")
+    db.execute(text("INSERT INTO stage_master (stage_name, description, roles, active_status) "
+                    "VALUES ('Art Assessment', 'Art Assessment', '[]', 1)"))
+    p = Project(project_code="BK3", project_title="Book 3", client_name="Springer", division_code="SPC",
+                client_id=world["client"].id, project_manager="boss", status="Active", actual_pages=0,
+                file_details={"ma_first": {"enabled": True, "step": "done", "batches": {}},
+                              "track_workflows": {"sample": "SPC-Design Sample"}})
+    db.add(p)
+    db.commit()
+    _mapped_sample(db, "BK3", "Ch 01 - Sample", workflow="SPC-Design Sample")
+    db.add(StageDetail(client="SPC", project="BK3", chapters="Ch 01 - Sample", stage_name="Job Initiation",
+                       stage_level=1, workflow="SPC-Design Sample", stage_status="In-progress",
+                       planned_start_date=NOW, planned_end_date=NOW + timedelta(days=1)))
+    db.add(ChapterInfo(client="SPC", project="BK3", chapters="01", chapter_title="C1", workflow="",
+                       status="Received", stage_level=1))
+    db.commit()
+
+    # MA Complete of batch 2 with art, no Art workflow yet: the art chapter is created, workflow left empty
+    from app.routers import ma_inputs
+    state = {"batch_art": {"rows": [{"part": "CH", "no": "01", "label": "Ch 01 - Art", "art": 12, "path": ""}]},
+             "created_chapters": ["01"]}
+    monkey_saved = []
+    orig = ma_inputs._save_batch_state
+    ma_inputs._save_batch_state = lambda project, batch, fn: monkey_saved.append(fn)
+    try:
+        made = ma_inputs._create_batch_art_chapters(db, p, state, 2)
+    finally:
+        ma_inputs._save_batch_state = orig
+    db.commit()
+    assert made == ["Ch 01 - Art"]
+    art = db.query(ChapterInfo).filter_by(project="BK3", chapters="Ch 01 - Art").one()
+    assert (art.workflow or "") == "" and art.tat_counts["counts"]["art_planned"] == 12
+
+    # Step A is still open for the live chapters (only samples were planned)
+    r = c.post(f"/api/v2/projects/{p.id}/apply-workflows",
+               json={"tracks": {"manuscript": "WF-M", "art": "ART-WF"}, "skipped_stages": {}})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert db.query(ChapterInfo).filter_by(project="BK3", chapters="01").one().workflow == "WF-M"
+    assert db.query(ChapterInfo).filter_by(project="BK3", chapters="Ch 01 - Art").one().workflow == "ART-WF"
+    assert db.get(Project, p.id).file_details["track_workflows"]["sample"] == "SPC-Design Sample"
+
+    # their first plan is the Project launch, not a batch
+    d = (NOW + timedelta(days=2)).isoformat()
+    r = c.post("/api/v1/stage-details/plan", json={
+        "client": "SPC", "project": "BK3", "workflow": "WF-M", "complexity_level": None,
+        "project_manager_name": "boss", "notify": False,
+        "items": [{"chapters": "01", "stage_name": "Job Initiation", "workflow": "WF-M", "sla": 1,
+                   "planned_start_date": d, "planned_end_date": d}]})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    batches = db.get(Project, p.id).file_details.get("batches") or []
+    assert [(b["kind"], b.get("launch")) for b in batches] == [("chapter", True)]
+
+    # now manuscript work is planned: Step A is locked
+    r = c.post(f"/api/v2/projects/{p.id}/apply-workflows",
+               json={"tracks": {"manuscript": "WF-M"}, "skipped_stages": {}})
+    assert r.status_code == 409
 
 
 def test_project_summary_has_kind_and_eisbn(world, as_user):
@@ -343,6 +414,32 @@ def test_stage_edit_drafts_schedule_revised_mail(world, as_user, app_env, monkey
     assert "Schedule revised - Stage added — Fact Check" in d["subject"] and "Schedule revised" in d["html"]
     assert "a stage was added" in d["html"]
     assert sent == []   # a draft only: the PM approves it in the popup
+
+
+def test_add_after_last_stage_can_reopen_completed_chapters(world, as_user):
+    db, pid = world["db"], world["project"].id
+    c = as_user(world["admin"])
+    body = {"action": "add", "stage": "Fact Check", "after": "Indexing", "track": "manuscript"}
+    pv = _edit(c, pid, "/preview", **body).json()
+    assert sorted(a["chapter"] for a in pv["affected"]) == ["02", "03"]          # not finished yet
+    assert "Reopen completed chapters" in pv["not_affected"][0]["reason"]          # 01 is complete
+    pv = _edit(c, pid, "/preview", **body, reopen_completed=True).json()
+    assert {a["chapter"]: a["reopened"] for a in pv["affected"]} == {"01": True, "02": False, "03": False}
+    done_before = {r.stage_name: (r.stage_status, r.actual_end_date) for r in
+                   db.query(StageDetail).filter_by(project="BK1", chapters="01")}
+    r = _edit(c, pid, **body, reopen_completed=True, reason="Client wants a final fact check")
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    ci = db.query(ChapterInfo).filter_by(project="BK1", chapters="01").one()
+    assert ci.stage_name == "Fact Check" and ci.status == "In-progress"
+    fc = db.query(StageDetail).filter_by(project="BK1", chapters="01", stage_name="Fact Check").one()
+    assert fc.stage_status == "In-progress" and fc.actual_start_date is not None and fc.planned_end_date
+    # finished stages untouched
+    for row in db.query(StageDetail).filter_by(project="BK1", chapters="01"):
+        if row.stage_name != "Fact Check":
+            assert (row.stage_status, row.actual_end_date) == done_before[row.stage_name]
+    assert stage_service.next_stage_name(db, ci.workflow, "Indexing") == "Fact Check"
+    assert db.get(Project, pid).file_details["stage_edits_history"][-1]["reopened"] == ["01"]
 
 
 def test_stage_edits_need_pm_manager_or_admin(world, as_user):

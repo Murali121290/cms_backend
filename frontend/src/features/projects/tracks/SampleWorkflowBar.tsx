@@ -30,7 +30,7 @@ export function SampleWorkflowBar({
     <div className="px-6 py-2 bg-violet-50/60 border-b border-violet-200 text-xs flex flex-col gap-2" data-testid="sample-workflow-bar">
       {withoutWf.length > 0 && (
         <p className="text-red-700 font-medium">
-          Choose the Sample workflow for {withoutWf.map(c => c.chapters).join(', ')} — in Step A or below. Approve stays blocked until then.
+          Choose the Sample workflow for {withoutWf.map(c => c.chapters).join(', ')} — in Step A or below. They stay unplanned until then.
         </p>
       )}
       <div className="flex items-center gap-2 flex-wrap">

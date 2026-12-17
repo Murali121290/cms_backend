@@ -63,6 +63,10 @@ export default defineConfig(({ mode }) => {
           target: proxyTarget,
           changeOrigin: true,
         },
+        "/d2id": {
+          target: proxyTarget,
+          changeOrigin: true,
+        },
       },
     },
   };

@@ -1,0 +1,455 @@
+"""EC Tool: Giusti 5e chapters → WK MS / Art / Permissions Log (baseline from the approved prototype)."""
+
+from __future__ import annotations
+
+import io
+import math
+import zipfile
+from pathlib import Path
+
+import pytest
+
+openpyxl = pytest.importorskip("openpyxl")
+
+from app.domains.post_prod.ec_tool.compare import compare
+from app.domains.post_prod.ec_tool.extract import ITEM_TYPES, analyze_files, figure_parts, join_authors
+from app.domains.post_prod.ec_tool.router import TEMPLATE_PATH
+from app.domains.post_prod.ec_tool.xlsx_patch import fill_template
+
+FIX = Path(__file__).parent / "fixtures" / "ec_tool"
+
+
+@pytest.fixture(scope="module")
+def chapters():
+    return {c["n"]: c for c in analyze_files(sorted((FIX / "input").glob("*.docx")))}
+
+
+@pytest.fixture(scope="module")
+def built(chapters):
+    return fill_template(TEMPLATE_PATH.read_bytes(), list(chapters.values()))
+
+
+@pytest.fixture(scope="module")
+def comparison(chapters):
+    return compare(list(chapters.values()), (FIX / "expected_giusti5e.xlsx").read_bytes())
+
+
+def test_all_twelve_chapters_found(chapters):
+    assert sorted(chapters) == [1, 4, 8, 10, 21, 36, 37, 43, 77, 94, 103, 106]
+    assert all(not c["errors"] for c in chapters.values())
+
+
+def test_ch1_values(chapters):
+    c = chapters[1]
+    assert c["title"] == "Philosophy of Osteopathic Medicine"
+    assert (c["refs"], c["tables"], c["boxes"], c["item1_label"]) == (51, 2, 3, "Boxes")
+    assert isinstance(c["msp"], int) and c["msp"] == math.ceil(c["words"] / 250)
+
+
+def test_title_author_and_reference_fallbacks(chapters):
+    assert chapters[43]["title"].startswith("Clinical Assessment")  # from <TITLE>
+    assert chapters[94]["refs"] > 0  # untagged "References" heading
+    assert chapters[36]["author"] == "Karen Snider and Adrian L. Woolley"
+
+
+def test_ch4_photos(chapters):
+    photos = [p for p in chapters[4]["perms"] if p["type"] == "Photo"]
+    assert [p["num"] for p in photos] == ["4.1", "4.2", "4.3"]
+    for p, site in zip(photos, ["stillpointcst", "johnwernham", "drjohndiamond"]):
+        assert site in p["credit"]
+
+
+def test_ch8_box_credit_and_figure_parts(chapters):
+    box = next(p for p in chapters[8]["perms"] if p["type"] == "Box" and p["num"] == "8.1")
+    assert box["credit"].startswith("Compiled in part from")
+    assert chapters[8]["art"][0]["label"] == "8.1 A-D"
+
+
+def test_helpers():
+    assert figure_parts("Figure 8.1. A. Flexion. B. Extension. C. Left. D. Right.") == " A-D"
+    assert join_authors(["Denise K. Burns, D.O., F, A.A.O.", "Mary Banihashem, DO"]) == "Denise K. Burns and Mary Banihashem"
+
+
+def test_item_types_in_lookup(chapters):
+    assert all(p["type"] in ITEM_TYPES for c in chapters.values() for p in c["perms"])
+
+
+def test_baseline_against_expected_log(comparison):
+    cells = [c for c in comparison["cells"] if c["field"] != "MSP"]
+    assert sum(c["ok"] for c in cells) >= 67
+    s = comparison["perm_stats"]
+    assert s["expected"] == 123 and s["found"] >= 101 and s["credit_match"] >= 95
+    assert sum(f["ok"] for f in comparison["figs"]) >= 7
+
+
+def test_ch1_figure_credits_match_expected(comparison):
+    rows = {p["num"]: p for p in comparison["perms"] if p["ch"] == 1 and p["type"] == "Figure"}
+    for num in ("1.1", "1.2", "1.4", "1.5"):
+        assert rows[num]["state"] == "ok", rows[num]
+
+
+def test_xlsx_round_trip(built, chapters):
+    data = built["xlsx"]
+    s = built["sanity"]
+    assert s == {**s, "dropdowns_kept": True, "recalc_on_open": True, "opens": True}
+    assert s["external_links"] > 0 and s["custom_xml"] > 0
+    names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+    assert "xl/calcChain.xml" not in names
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    ws = wb["Ch 1"]
+    assert (ws["H1"].value, ws["H2"].value, ws["B7"].value) == (1, "Philosophy of Osteopathic Medicine", 51)
+    assert wb["Look Up"]["A11"].value == "Photo"
+    pl = wb["Permissions Log"]
+    rows = [r for r in range(7, pl.max_row + 1) if pl.cell(r, 2).value is not None]
+    assert len(rows) == sum(len(c["perms"]) for c in chapters.values())
+    xml = zipfile.ZipFile(io.BytesIO(data)).read("xl/worksheets/sheet" + _perm_sheet_no(data) + ".xml").decode()
+    assert "'Look Up'!$A$5:$A$11" in xml
+
+
+def test_edited_value_and_excluded_row_are_respected(chapters):
+    edited = [dict(c) for c in chapters.values()]
+    edited[0] = {**edited[0], "title": "Edited title", "perms": [{**p, "include": False} for p in edited[0]["perms"]],
+                 "art": [{**a, "type": "4/c"} for a in edited[0]["art"]]}
+    wb = openpyxl.load_workbook(io.BytesIO(fill_template(TEMPLATE_PATH.read_bytes(), edited)["xlsx"]))
+    assert wb["Ch 1"]["H2"].value == "Edited title"
+    assert wb["Ch 1"]["D26"].value == 1
+    pl = wb["Permissions Log"]
+    assert all(pl.cell(r, 2).value != 1 for r in range(7, pl.max_row + 1))
+
+
+def test_book_details_and_preview(chapters):
+    from app.domains.post_prod.ec_tool.xlsx_patch import Workbook
+
+    book = {"updated": "2025-05-07", "title": "Foundations, 5e", "editor": "R. Giusti", "trim": "8 3/8 X 10 7/8",
+            "msp_pp": "3", "chapters": "113", "budget": "1,776", "fm": "", "division": "Medical Education",
+            "perm_updated": "2025-05-07", "perm_title": "Foundations, 5e", "isbn": "978-1-9751-9864-0", "pm": "x y",
+            "refs_pp": "fifty"}
+    r = fill_template(TEMPLATE_PATH.read_bytes(), list(chapters.values()), book, preview=True)
+    out = Workbook(r["xlsx"])
+    assert out.value("MS LOG", "D1") == "45784"  # Excel serial of 2025-05-07; the cell keeps its date format
+    assert (out.value("MS LOG", "B3"), out.value("MS LOG", "B5"), out.value("MS LOG", "B7")) == ("Foundations, 5e", "R. Giusti", "8 3/8 X 10 7/8")
+    assert (out.value("MS LOG", "E4"), out.value("MS LOG", "I4"), out.value("MS LOG", "I10")) == ("3", "113", "1776")
+    assert out.value("MS LOG", "I7") is None  # empty field keeps the template's cell
+    assert out.formula("MS LOG", "I8") is not None  # formula cells untouched
+    assert (out.value("Permissions Log", "H1"), out.value("Permissions Log", "L3"), out.value("Permissions Log", "L4")) == ("Medical Education", "978-1-9751-9864-0", "x y")
+    assert any("fifty" in w for w in r["warnings"])
+    g = {s["name"]: s for s in r["grids"]["sheets"]}
+    assert g["MS LOG"]["cells"]["D1"] == {**g["MS LOG"]["cells"]["D1"], "v": "5/7/2025", "w": 1}
+    assert g["MS LOG"]["cells"]["A15"]["f"] == "='Ch 1'!H1"
+    assert g["Ch 1"]["cells"]["H2"] == {"v": "Philosophy of Osteopathic Medicine", "w": 1}
+    assert g["Permissions Log"]["cells"]["H1"]["bg"] == "#FFFF00"
+    assert r["grids"]["other"] == [{"sheet": "Look Up", "cell": "A11", "value": "Photo"}]
+
+
+def _perm_sheet_no(data: bytes) -> str:
+    from app.domains.post_prod.ec_tool.xlsx_patch import Workbook
+
+    return Workbook(data).sheet_path["Permissions Log"].rsplit("sheet", 1)[1].split(".")[0]
+
+
+# ---- other WK house styles (Jensen / Penny / Rapuano conventions)
+
+def test_caption_formats_and_callouts():
+    from app.domains.post_prod.ec_tool.extract import captions
+
+    rows = captions([
+        "<T1>TABLE 5.1 ADVANTAGES AND DISADVANTAGES",
+        "TABLE 1-1\u2003Collaborative learning",
+        "<NBX-TTL>BOX\t5.2\tConversion from Fahrenheit",
+        "FIGURE 1-2\u2002Stress is inevitable. (Courtesy of the American Institute of Stress.)",
+        "Figure 4.1.1 Superficial punctate keratopathy.",
+        "TABLE 12.1.1 Grading of Anterior Chamber Cells",
+        "Table 8.7 compares nursing hypotheses",  # running-text callout
+        "Table 21.10 describes common conditions",  # running-text callout
+    ])
+    assert [(r["kind"], r["num"]) for r in rows] == [
+        ("Table", "5.1"), ("Table", "1-1"), ("Box", "5.2"), ("Figure", "1-2"), ("Figure", "4.1.1"), ("Table", "12.1.1")]
+
+
+def test_citation_cross_check():
+    from app.domains.post_prod.ec_tool.citations import analyze
+
+    r = analyze([("FIGURE 1-1 Legend", True), ("FIGURE 1-3 Legend", True), ("See Figures 1-1 and 1-2.", False)])
+    assert r["Figure"]["caption"] == {"1.1", "1.3"} and r["Figure"]["citation"] == {"1.1", "1.2"}
+
+
+# ---- phase 2 rules (52-file test): a synthetic Word file, no client text
+
+_W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+
+def _esc(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _p(text: str = "", style: str | None = None, comment: str | None = None, ins: str = "", dele: str = "") -> str:
+    ppr = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+    run = f'<w:r><w:t xml:space="preserve">{_esc(text)}</w:t></w:r>' if text else ""
+    if ins:
+        run += f'<w:ins w:id="90" w:author="a" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">{_esc(ins)}</w:t></w:r></w:ins>'
+    if dele:
+        run += f'<w:del w:id="91" w:author="a" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>{_esc(dele)}</w:delText></w:r></w:del>'
+    if comment is not None:
+        run = (f'<w:commentRangeStart w:id="{comment}"/>{run}<w:commentRangeEnd w:id="{comment}"/>'
+               f'<w:r><w:commentReference w:id="{comment}"/></w:r>')
+    return f"<w:p>{ppr}{run}</w:p>"
+
+
+def _table(rows: list[list[str]]) -> str:
+    grid = "".join('<w:gridCol w:w="4000"/>' for _ in rows[0])
+    body = "".join("<w:tr>" + "".join(f"<w:tc>{_p(c)}</w:tc>" for c in r) + "</w:tr>" for r in rows)
+    return f"<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid>{body}</w:tbl>"
+
+
+def _docx(path: Path, body: list[str], comments: dict[str, str] | None = None) -> Path:
+    ct = ('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+          '<Default Extension="xml" ContentType="application/xml"/>'
+          '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+          '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+          + ('<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>'
+             if comments else "") + "</Types>")
+    rels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>")
+    drels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+             '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+             + ('<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>'
+                if comments else "") + "</Relationships>")
+    styles = (f'<?xml version="1.0" encoding="UTF-8"?><w:styles {_W}>'
+              '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+              '<w:style w:type="paragraph" w:styleId="ref"><w:name w:val="ref"/></w:style></w:styles>')
+    doc = f'<?xml version="1.0" encoding="UTF-8"?><w:document {_W}><w:body>{"".join(body)}<w:sectPr/></w:body></w:document>'
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", ct)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("word/_rels/document.xml.rels", drels)
+        z.writestr("word/document.xml", doc)
+        z.writestr("word/styles.xml", styles)
+        if comments:
+            z.writestr("word/comments.xml", f'<?xml version="1.0" encoding="UTF-8"?><w:comments {_W}>' + "".join(
+                f'<w:comment w:id="{k}" w:author="a">{_p(v)}</w:comment>' for k, v in comments.items()) + "</w:comments>")
+    return path
+
+
+@pytest.fixture(scope="module")
+def phase2(tmp_path_factory):
+    body = [
+        _p("Chapter 8"), _p("Disorders of the Gut"), _p("Savanah D. Gisriel and Mina L. Xu"),
+        _p("The gut is long. See Figures 8.1 to 8.4.", ins=" Newly inserted sentence.", dele=" Old deleted sentence."),
+        _table([["Test Yourself"], ["1. What is the gut?"]]),  # feature box laid out as a 1-column table
+        _table([["1. ________ Personality traits", "a. answer"]]),  # fill-in exercise, also not a table
+        _p("Figure 8.1. The gut with arrows (arrow). Image courtesy of Jane Roe, City Hospital, Springfield."),
+        _p("Figure 8.2. A drawing. This is figure 2-1 from my textbook; either redraw or include citation."),
+        _p("Figure 8.3. A new photograph of the colon.", comment="1"),
+        _p("<p/u Fig 8.4 Smith 5E page 9>"),
+        _p("Figure 8.4. A figure picked up from the last edition."),
+        _p("References"),
+        _p("Alpha, A. (2024). First work. Journal, 1, 1–2.", style="ref"),
+        _p("Beta, B. (2023). Second work. Journal, 2, 3–4.", style="ref"),
+        _p("Gamma, C. (2022). Third work. Journal, 3, 5–6.", style="ref"),
+        _p("Delta, D. (2021). Fourth work. Journal, 4, 7–8.", style="ref"),
+    ]
+    path = _docx(tmp_path_factory.mktemp("p2") / "Untagged chapter.docx", body,
+                 comments={"1": "New figure Use shutterstock id 123456789"})
+    return analyze_files([path])[0]
+
+
+def _flags(ch, word):
+    return [f["msg"] for f in ch["flags"] if word in f["msg"]]
+
+
+def test_a2_untagged_opening(phase2):
+    assert phase2["n"] == 8
+    assert phase2["title"] == "Disorders of the Gut"
+    assert phase2["author"] == "Savanah D. Gisriel and Mina L. Xu"
+    assert _flags(phase2, "untagged line (no <CT>") and _flags(phase2, "untagged line (no <CAU>")
+
+
+def test_a1_trailing_credit_and_a8_legend_note(phase2):
+    by = {p["num"]: p for p in phase2["perms"] if p["type"] == "Figure" and p["include"]}
+    assert by["8.1"]["credit"] == "Image courtesy of Jane Roe, City Hospital, Springfield."
+    assert by["8.1"]["cap"].endswith("(arrow).") and by["8.1"]["cls"] == "Courtesy of"
+    assert "8.2" not in by  # an author note is flagged, never logged
+    assert _flags(phase2, "Permission note in the legend of Figure 8.2")
+
+
+def test_a3_feature_tables_not_counted(phase2):
+    assert phase2["tables"] == 0
+    assert _flags(phase2, "2 Word table(s) look like feature boxes")
+
+
+def test_a4_reference_entry_style(phase2):
+    assert phase2["refs"] == 4
+
+
+def test_a5_comment_stock_id_suggested_row(phase2):
+    row = next(p for p in phase2["perms"] if p["credit"] == "Shutterstock ID 123456789")
+    assert (row["type"], row["num"], row["include"], row["cls"]) == ("Figure", "8.3", False, "Stock / URL")
+    art = {a["label"]: a for a in phase2["art"]}
+    assert "shutterstock" in art["8.3"]["note"]
+    assert any(n["src"] == "Word comment" and n["num"] == "8.3" for n in phase2["notes"])
+
+
+def test_a6_pickup_tag(phase2):
+    art = {a["label"]: a for a in phase2["art"]}
+    assert art["8.4"]["pickup"] == "Smith 5E page 9"
+    assert "pickup" not in art["8.1"]
+
+
+def test_a7_revisions_flag(phase2):
+    assert _flags(phase2, "1 tracked insertion(s) / 1 deletion(s)")
+
+
+def test_trailing_credit_helper():
+    from app.domains.post_prod.ec_tool.extract import trailing_credit
+
+    assert trailing_credit("A heart. If using the original: Used with permission from Kupinski AM. Book.")[1].startswith("Used with permission")
+    assert trailing_credit("Reprinted hearts are shown. No credit here.") == ("Reprinted hearts are shown. No credit here.", "")
+    assert trailing_credit("Scan of the arm. Reproduced from Smith J. Arms. 2020.")[1] == "Reproduced from Smith J. Arms. 2020."
+
+
+def test_pickup_written_to_art_log(phase2):
+    r = fill_template(TEMPLATE_PATH.read_bytes(), [phase2])
+    h = [w for w in r["writes"] if w["sheet"] == "Ch 8" and w["cell"][0] == "H" and int(w["cell"][1:]) > 25 and not w.get("skipped")]
+    assert [w["value"] for w in h] == ["Smith 5E page 9"]
+    assert r["sanity"]["opens"]
+
+
+# ---- art files (phase 3): headers read in the browser, matched here
+
+def test_art_parse_name():
+    from app.domains.post_prod.ec_tool.art_files import parse_name
+
+    assert parse_name("Ch08/Fig08_01a.tif") == {"ch": 8, "fig": "8.1", "part": "A"}
+    assert parse_name("Ch09\\f09-002b.tif") == {"ch": 9, "fig": "9.2", "part": "B"}
+    assert parse_name("8-1A.jpg") == {"ch": 8, "fig": "8.1", "part": "A"}
+    assert parse_name("Figure 12.3.eps") == {"ch": 12, "fig": "12.3", "part": ""}
+    assert parse_name("Fig 8.10.tif")["fig"] == "8.10"
+    assert parse_name("Ch08/IMG_4471.jpg") == {"ch": 8, "unmatched": "no figure number in the file name"}
+    assert "old version" in parse_name("Ch09/old/f09-001.tif")["skip"]
+    assert "old version" in parse_name("f09-001_v1.tif")["skip"]
+    assert parse_name("Ch09/Thumbs.db") == {"skip": "not an art file"}
+
+
+def test_art_suggest_and_checks():
+    from app.domains.post_prod.ec_tool.art_files import checks, size_text, suggest
+
+    f = lambda name, **h: {"name": name, "part": "", "h": h}
+    assert suggest([f("a.tif", w=10, h=10, dpi=300, mode="CMYK")])[0] == "CP"
+    assert suggest([f("a.ai", vec=1, mode="CMYK", plates=["Cyan", "Magenta", "Yellow", "Black"])])[0] == "4/c"
+    assert suggest([f("a.eps", vec=1, mode="Spot", plates=["Black", "PANTONE 300 C"])])[0] == "2/c"
+    assert suggest([f("a.tif", w=10, h=10, dpi=1200, mode="Bitmap", bits=1)])[0] == "1/c"
+    assert suggest([f("a.eps", vec=1, mode="Gray", plates=["Black"])])[0] == "1/c"
+    assert suggest([f("a.tif", w=10, h=10, dpi=300, mode="Gray")])[0] == "BW"
+    assert suggest([{"name": "x.tif", "part": "", "h": None}]) == ("", "")
+
+    low = {"label": "8.5", "files": [f("Ch08/Fig08_05.jpg", w=1024, h=768, dpi=72, mode="RGB")]}
+    msgs = [c["msg"] for c in checks(low)]
+    assert "Fig08_05.jpg: 72 dpi < 300 (photo)" in msgs and "Fig08_05.jpg: RGB — convert to CMYK for print" in msgs
+    parts = {"label": "8.1 A-D", "files": [dict(f("a.tif", w=1, h=1, dpi=300, mode="CMYK"), part=p) for p in "ABC"]}
+    assert checks(parts)[0]["msg"] == "legend has 4 parts, 3 file part(s) found"
+    twofmt = {"label": "9.3", "files": [f("f09-003.eps", vec=1, mode="Gray"), f("f09-003.pdf", vec=1, mode="Gray")]}
+    assert "same figure in 2 formats (EPS, PDF)" in checks(twofmt)[0]["msg"]
+    assert checks({"label": "8.8", "files": []}) == [{"level": "rd", "msg": "no art file"}]
+    assert checks({"label": "8.8", "files": [], "pickup": "4e p 9"})[0]["level"] == "bl"
+    line = {"label": "8.10", "files": [f("x.tif", w=3000, h=2000, dpi=600, mode="Bitmap", bits=1)]}
+    assert checks(line)[0]["msg"] == "x.tif: 600 dpi < 1200 (line art)"
+    assert size_text({"files": [f("Ch08/Fig08_06.tif", w=2100, h=1500, dpi=300, mode="CMYK")]}) == "7.0 × 5.0 in · 300 dpi · CMYK · TIF"
+
+
+def test_art_match_assign_and_keep_choices():
+    from app.domains.post_prod.ec_tool.art_files import match
+
+    hdr = {"w": 2100, "h": 1500, "dpi": 300, "mode": "CMYK"}
+    chs = [{"n": 8, "flags": [{"area": "Art", "msg": "kept", "done": False}],
+            "art": [{"label": "8.1 A-B", "type": "4/c", "note": "Redraw"}, {"label": "8.2", "type": "", "note": ""}]}]
+    files = [{"name": "Ch08/Fig08_01a.tif", "h": hdr}, {"name": "Ch08/Fig08_01b.tif", "h": hdr},
+             {"name": "Ch08/IMG_1.jpg", "h": hdr}, {"name": "Ch08/old/Fig08_02.tif", "h": hdr}, {"name": "Ch08/Fig08_09.tif", "h": hdr}]
+    r = match(chs, files)
+    a1, a2 = r["chapters"][0]["art"]
+    assert [f["part"] for f in a1["files"]] == ["A", "B"] and a1["type"] == "4/c" and a1["note"] == "Redraw"  # choices kept
+    assert a1["sug"] == "CP" and a1["checks"] == [{"level": "ok", "msg": "ok"}]
+    assert a2["files"] == [] and a2["checks"][0]["msg"] == "no art file"
+    assert {u["name"] for u in r["unmatched"]} == {"Ch08/IMG_1.jpg", "Ch08/Fig08_09.tif"}
+    assert r["unmatched"][1]["why"] == "Figure 8.9 has no legend in Chapter 8"
+    assert [s["name"] for s in r["skipped"]] == ["Ch08/old/Fig08_02.tif"]
+    flags = r["chapters"][0]["flags"]
+    assert flags[0]["msg"] == "kept" and any("Figure 8.2: no art file" in x["msg"] for x in flags)
+
+    files[2] |= {"assign_ch": 8, "assign": "8.2"}  # the user assigns IMG_1.jpg to Figure 8.2
+    files[4] |= {"skip": True}
+    r = match(r["chapters"], files)
+    assert [f["name"] for f in r["chapters"][0]["art"][1]["files"]] == ["Ch08/IMG_1.jpg"]
+    assert r["unmatched"] == [] and len(r["skipped"]) == 2
+    assert sum(1 for x in r["chapters"][0]["flags"] if "no art file" in x["msg"]) == 0  # old Art files flags replaced
+
+
+def test_art_size_written_to_g(phase2):
+    import copy
+
+    ch = copy.deepcopy(phase2)
+    ch["art"][2]["size"] = "7.0 × 5.0 in · 300 dpi · CMYK · TIF"  # Figure 8.3 already has a comment note
+    r = fill_template(TEMPLATE_PATH.read_bytes(), [ch])
+    g = {w["cell"]: w["value"] for w in r["writes"] if w["sheet"] == "Ch 8" and w["cell"][0] == "G" and not w.get("skipped")}
+    assert g["G28"].endswith("; 7.0 × 5.0 in · 300 dpi · CMYK · TIF") and "shutterstock" in g["G28"]
+
+
+# ---- cast-off (MS LOG I5–I11 worked out with the template's formulas)
+
+GIUSTI_SPEC = {"msp_pp": "3", "refs_pp": "50", "tables_pp": "2", "figs_pp": "2", "item1_pp": "1", "item2_pp": "1",
+               "chapters": "113", "fm": "26", "budget": "1776", "trim": "8 3/8 X 10 7/8"}
+
+
+def test_castoff_images():
+    from app.domains.post_prod.ec_tool.castoff import images
+
+    assert [images(x) for x in ["8.1", "8.1 A-D", "8.2 A–B", "1-3 A-F", ""]] == [1, 4, 2, 6, 1]
+
+
+def test_castoff_giusti(chapters):
+    from app.domains.post_prod.ec_tool.castoff import castoff
+
+    co = castoff(list(chapters.values()), GIUSTI_SPEC)
+    assert co["logged"] == 12
+    assert co["pages"] == {"I5": 213.95, "I6": 2014.66, "I8": 2040.66, "I11": 264.66}
+    assert co["status"] == "over"  # positive difference = over budget
+    assert co["untyped"] == 253 and co["pages_all_images"]["I5"] == round(213.95 + 126.5, 2)
+    ms = co["calc"]["MS LOG"]
+    assert ms["I8"] == 2040.66 and ms["C10"] == co["totals"]["msp"] and ms["C9"] == co["totals"]["tables"]
+    assert ms["R15"] == co["rows"][0]["R"] and ms["Q15"] == 0
+    assert co["estimate"]["msp_pp"] == 3
+
+
+def test_castoff_status_and_div0():
+    from app.domains.post_prod.ec_tool.castoff import castoff
+
+    ch = [{"n": 1, "msp": 30, "refs": 0, "tables": 0, "boxes": 0, "art": [{"label": "1.1 A-B", "type": "4/c"}]}]
+    spec = {"msp_pp": "3", "refs_pp": "50", "tables_pp": "2", "figs_pp": "2", "item1_pp": "1", "item2_pp": "1", "chapters": "1", "fm": "0"}
+    assert castoff(ch, spec | {"budget": "11"})["pages"]["I8"] == 11.0  # 30/3 + 2/2
+    assert castoff(ch, spec | {"budget": "11"})["status"] == "within"
+    assert castoff(ch, spec | {"budget": "13"})["status"] == "under"  # 2 under 13 = 15% > 10%
+    assert castoff(ch, spec | {"budget": "12"})["status"] == "within"  # 1 under 12 = 8%
+    assert castoff(ch, spec | {"budget": "10"})["status"] == "over"
+    bad = castoff(ch, spec | {"msp_pp": "", "budget": "11"})  # E4 empty → R = #DIV/0! in Excel
+    assert bad["status"] == "error" and bad["pages"]["I8"] == "#DIV/0!" and bad["calc"]["MS LOG"]["R15"] == "#DIV/0!"
+    assert castoff([], spec)["pages"]["I6"] == "#DIV/0!"  # D265 = 0 chapters logged
+
+
+def test_ai_merge_without_network(monkeypatch):
+    from app.domains.post_prod.ec_tool import ai_credits, extract as ex
+
+    fake = [
+        {"type": "Figure", "num": "1.1", "cap": "", "credit": "Still National Ostepathic Museum, Kirksville, MO."},  # same as rules
+        {"type": "Figure", "num": "1.2", "cap": "", "credit": "A different credit line entirely"},  # differs
+        {"type": "Figure", "num": "1.3", "cap": "", "credit": "Philosophy of Osteopathic Medicine"},  # printed in file → added
+        {"type": "Figure", "num": "1.6", "cap": "", "credit": "Invented by the model, not in the file"},  # hallucination
+    ]
+    monkeypatch.setattr(ai_credits, "ask", lambda text: fake)
+    ch = ex.analyze_files([next((FIX / "input").glob("*_Ch 1.docx"))], ai=True)[0]
+    by = {p["num"]: p for p in ch["perms"] if p["type"] == "Figure"}
+    assert by["1.1"]["ai"] == "confirmed"
+    assert by["1.2"]["ai"] == "different" and by["1.2"]["ai_credit"] == "A different credit line entirely"
+    assert by["1.3"]["ai"] == "added" and by["1.3"]["include"] is True
+    assert by["1.6"]["ai"] == "unverified" and by["1.6"]["include"] is False
+    assert ch["ai"]["confirmed"] == 1 and ch["ai"]["unverified"] == 1

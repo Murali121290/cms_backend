@@ -436,11 +436,10 @@ def _create_batch_art_chapters(db: Session, project: Project, state: dict[str, A
     if clash:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail=f"{', '.join(clash)} already exist{'s' if len(clash) == 1 else ''} — remove from this batch's art.")
+    # No Art workflow yet (e.g. only samples were planned so far): the art chapters are still created here, with
+    # their art counts, and take the Art workflow when the PM chooses it in Planning Step A.
     wf, start = resolve_track_workflow(db, project, rows[0]["label"])
-    if not wf:
-        pm = project.project_manager or "the PM"
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                            detail=f"The project has no Art workflow yet — ask {pm} to choose the Art workflow first.")
+    wf, start = (wf or ""), (start if wf else None)
 
     made: list[str] = []
     for r in rows:

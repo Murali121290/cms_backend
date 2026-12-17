@@ -2469,7 +2469,10 @@ def create_planning_rows(
     kinds: list[tuple[str, list]] = []
     if project is not None:
         try:
-            if not before_chapters:
+            # Samples planned first don't make a launch: the first manuscript / art / design plan still does.
+            before_prod = {c for c in before_chapters if stage_service.chapter_track(c) != "sample"}
+            new_prod = [c for c in new_chapters if stage_service.chapter_track(c) in ("manuscript", "art", "design")]
+            if not before_chapters or (not before_prod and new_prod):
                 stage_service.record_launch_batches(db, project, created_by=operator)
                 kinds.append(("launch", []))
             else:
