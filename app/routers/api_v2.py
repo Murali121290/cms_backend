@@ -192,6 +192,7 @@ def _serialize_admin_user(user: models.User):
         additional_roles=getattr(user, "additional_roles", None) or [],
         additional_teams=getattr(user, "additional_teams", None) or [],
         customer_access=user.customer_access or [],
+        languages=getattr(user, "languages", None) or [],
         designation=user.designation,
         role=role_val or None,
         access_level=raw_level,
@@ -214,6 +215,7 @@ def _serialize_viewer(user: models.User):
         additional_roles=getattr(user, "additional_roles", None) or [],
         additional_teams=getattr(user, "additional_teams", None) or [],
         customer_access=getattr(user, "customer_access", None) or [],
+        languages=getattr(user, "languages", None) or [],
         is_active=user.is_active,
         team=user.team,
         designation=user.designation,
@@ -10257,6 +10259,7 @@ def api_v2_create_user(
         access_level=determine_access_level(assigned_role),
         team=role_record.team if role_record else (payload.team or "General"),
         customer_access=payload.customer_access,
+        languages=getattr(payload, "languages", None) or [],
         active_status=payload.active_status if payload.active_status is not None else True
     )
     db.add(db_user)
@@ -10352,6 +10355,8 @@ def api_v2_update_user(
         db_user.designation = payload.designation
     if payload.customer_access is not None:
         db_user.customer_access = payload.customer_access
+    if getattr(payload, "languages", None) is not None:
+        db_user.languages = payload.languages
     if payload.password:
         from app.domains.auth.security import hash_password
         db_user.password_hash = hash_password(payload.password)
