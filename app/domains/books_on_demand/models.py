@@ -33,7 +33,11 @@ class BodJob(Base):
     current_assignee = Column(String(255), nullable=True)
     assigned_users = Column(JSON, nullable=False, default=list) # History of assignments: [{"user_id": "...", "stage": "...", "time": "...", "assigned_by": "..."}]
     stage_history = Column(JSON, nullable=False, default=dict) # e.g. {"Production": {"assignee": "user", "start_time": "...", "end_time": "..."}}
-    status = Column(String(50), default="Active") # "Active", "Completed", "Failed"
+    status = Column(String(50), default="Active")
+    bod_review_status = Column(String(50), nullable=True)
+    bod_assignee = Column(String(255), nullable=True)
+    bod_assignee_history = Column(JSON, default=list)
+    approved_on = Column(DateTime(timezone=True), nullable=True) # "Active", "Completed", "Failed"
     is_deleted = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))

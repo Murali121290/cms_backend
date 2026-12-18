@@ -1235,7 +1235,11 @@ def get_customer_report(
             "version": getattr(job, "version", None) or job.revision,
             "reopen_history": job.reopen_history or [],
             "due_date_history": job.due_date_history,
-            "hold_support_history": job.hold_support_history or []
+            "hold_support_history": job.hold_support_history or [],
+            "bod_review_status": getattr(job, "bod_review_status", None),
+            "bod_assignee": getattr(job, "bod_assignee", None),
+            "bod_assignee_history": getattr(job, "bod_assignee_history", None) or [],
+            "approved_on": getattr(job, "approved_on", None),
         })
     return {"jobs": report}
 
@@ -1528,6 +1532,145 @@ def edit_open_hold_support_query(
     db.commit()
     db.refresh(job)
     return {"message": "Open query updated", "job": job}
+
+
+@router.put("/jobs/{job_id}/review-status")
+def update_bod_review_status(
+    job_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    new_status = (payload.get("status") or "").strip()
+    if new_status not in ("WIP", "Revise", "Approved"):
+        raise HTTPException(status_code=400, detail="Invalid review status")
+    job.bod_review_status = new_status
+    if new_status == "Approved":
+        job.approved_on = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(job)
+    return {"message": "Review status updated", "bod_review_status": job.bod_review_status, "approved_on": job.approved_on}
+
+
+@router.get("/customer-assignees")
+def get_bod_customer_assignees(
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    from app.domains.auth.models import User
+    from app.domains.auth.rbac_config import get_user_access_level
+    users = db.query(User).filter(User.active_status == True).all()
+    result = []
+    for u in users:
+        is_cust = (get_user_access_level(u) or "").lower() == "customer" or (getattr(u, "role", "") or "").lower() == "customer"
+        cust_access = getattr(u, "customer_access", None) or []
+        if is_cust and "BOD" in cust_access:
+            full_name = " ".join(p for p in [getattr(u, "first_name", None), getattr(u, "last_name", None)] if p).strip()
+            result.append({
+                "username": u.username,
+                "name": full_name or u.username,
+                "languages": getattr(u, "languages", None) or [],
+            })
+    return {"assignees": result}
+
+
+@router.put("/jobs/{job_id}/bod-assignee")
+def update_bod_assignee(
+    job_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    assignee = (payload.get("assignee") or "").strip() or None
+    job.bod_assignee = assignee
+    history = list(getattr(job, "bod_assignee_history", None) or [])
+    by_name = getattr(current_user, "username", "Unknown") if current_user else "Unknown"
+    history.append({
+        "assignee": assignee,
+        "assigned_by": by_name,
+        "assigned_at": datetime.now(timezone.utc).isoformat(),
+    })
+    job.bod_assignee_history = history
+    flag_modified(job, "bod_assignee_history")
+    db.commit()
+    db.refresh(job)
+    return {"message": "BOD assignee updated", "bod_assignee": job.bod_assignee}
+
+
+@router.post("/send-review-email")
+def send_bod_review_email(
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    from app.domains.auth.models import User
+    from app.domains.notifications.email_service import send_email
+
+    job_ids = payload.get("job_ids") or []
+    if not job_ids:
+        raise HTTPException(status_code=400, detail="No jobs selected")
+
+    jobs = db.query(BodJob).filter(BodJob.id.in_(job_ids)).all()
+    by_assignee: dict[str, list[BodJob]] = {}
+    for j in jobs:
+        if j.bod_assignee:
+            by_assignee.setdefault(j.bod_assignee, []).append(j)
+
+    if not by_assignee:
+        raise HTTPException(status_code=400, detail="Selected jobs have no BOD assignee")
+
+    sender_name = " ".join(p for p in [getattr(current_user, "first_name", None), getattr(current_user, "last_name", None)] if p).strip() or getattr(current_user, "username", "System")
+    sent_count = 0
+    for username, user_jobs in by_assignee.items():
+        u = db.query(User).filter(User.username == username).first()
+        if not u or not u.email:
+            continue
+        full_name = " ".join(p for p in [getattr(u, "first_name", None), getattr(u, "last_name", None)] if p).strip() or u.username
+        isbns = [j.project_name or (j.pdf_filename or "").split("_")[0] or f"Job #{j.id}" for j in user_jobs]
+        isbn_list_text = "\n".join(f"- {isbn}" for isbn in isbns)
+        isbn_list_html = "".join(f"<li style='margin:4px 0;'><strong>{isbn}</strong></li>" for isbn in isbns)
+        text_body = f"Hi {full_name},\n\nBelow books are in review. Please get the files from FTP, review them, and update the status:\n\n{isbn_list_text}\n\nRegards,\n{sender_name}\nS4Carlisle Automated System"
+        html_body = f"""
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 20px; background: #f8fafc;">
+          <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px;">
+            <p style="margin: 0 0 12px; font-size: 14px; color: #0f172a;">Hi <strong>{full_name}</strong>,</p>
+            <p style="margin: 0 0 14px; font-size: 14px; color: #475569;">Below books are in review. Please get the files from FTP, review them, and update the status:</p>
+            <ul style="margin: 0 0 16px; padding-left: 20px; font-size: 14px; color: #0f172a;">{isbn_list_html}</ul>
+            <p style="margin: 0; font-size: 13px; color: #475569; line-height: 1.5;">
+              Regards,<br/>
+              <strong>{sender_name}</strong><br/>
+              <span style="color: #94a3b8; font-size: 12px;">S4Carlisle Automated System</span>
+            </p>
+          </div>
+        </div>
+        """
+        send_email(
+            to_email=u.email,
+            subject="Books on Demand: Review & Status Update Required",
+            text_body=text_body,
+            html_body=html_body,
+        )
+        sent_at_iso = datetime.now(timezone.utc).isoformat()
+        for j in user_jobs:
+            hist = list(getattr(j, "bod_assignee_history", None) or [])
+            hist.append({
+                "assignee": username,
+                "email_sent_to": u.email,
+                "email_sent_by": sender_name,
+                "email_sent_at": sent_at_iso,
+            })
+            j.bod_assignee_history = hist
+            flag_modified(j, "bod_assignee_history")
+        sent_count += 1
+
+    db.commit()
+    return {"message": f"Review email sent to {sent_count} assignee(s)", "sent_count": sent_count}
 
 
 @router.put("/jobs/{job_id}/hold-support")
@@ -2351,6 +2494,7 @@ def reopen_job(
     flag_modified(job, "reopen_history")
 
     job.revision = new_version
+    job.bod_review_status = "Revise"
 
     # Move job to stage: QC, status: Active, current_assignee: None (YTS)
     settings = get_settings()
@@ -3170,6 +3314,7 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     # If moving to Archive, status becomes Completed
     if job.current_stage_index == len(stages) - 1:
         job.status = "Completed"
+        job.bod_review_status = "WIP"
         new_stage_data["end_time"] = now_iso
         
     db.commit()
@@ -3256,6 +3401,7 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
     job.current_stage_index = archive_index
     job.current_stage_name = "Archive"
     job.status = "Completed"
+    job.bod_review_status = "WIP"
 
     new_stage_data = history.get("Archive", {})
     new_stage_data["start_time"] = now_iso
@@ -3362,6 +3508,7 @@ def manual_dispatch_job(
     job.current_stage_index = archive_index
     job.current_stage_name = "Archive"
     job.status = "Completed"
+    job.bod_review_status = "WIP"
 
     new_stage_data = history.get("Archive", {})
     new_stage_data["start_time"] = now_iso
@@ -3534,6 +3681,7 @@ def bulk_manual_dispatch_jobs(
         job.current_stage_index = archive_index
         job.current_stage_name = "Archive"
         job.status = "Completed"
+        job.bod_review_status = "WIP"
 
         new_stage_data = history.get("Archive", {})
         new_stage_data["start_time"] = now_iso

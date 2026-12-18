@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
-import { Loader2, Search, Calendar, FileText, CheckCircle2, Clock, Download, Layers, RefreshCw, BarChart2, AlertCircle, ArrowUpDown, ArrowUp, ArrowDown, X, Filter, Zap, PauseCircle, RotateCcw, MessageSquare, Paperclip, File, CheckCircle, ExternalLink, Table, Image as ImageIcon, FileSpreadsheet, Eye, Info, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Loader2, Search, Calendar, FileText, CheckCircle2, Clock, Download, Layers, RefreshCw, BarChart2, AlertCircle, ArrowUpDown, ArrowUp, ArrowDown, X, Filter, Zap, PauseCircle, RotateCcw, MessageSquare, Paperclip, File, CheckCircle, ExternalLink, Table, Image as ImageIcon, FileSpreadsheet, Eye, Info, ChevronDown, ChevronLeft, ChevronRight, Mail } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import api from '@/api/client'
 import { toast } from '@/store/useToastStore'
@@ -25,6 +25,16 @@ export function BodCustomerReportPage() {
   const [fastrackExpectedDate, setFastrackExpectedDate] = useState('')
   const [fastrackReason, setFastrackReason] = useState('')
   const [savingFastrack, setSavingFastrack] = useState(false)
+  const [bodCustomerAssignees, setBodCustomerAssignees] = useState<{ username: string; name: string; languages?: string[] }[]>([])
+  const [selectedReviewJobIds, setSelectedReviewJobIds] = useState<number[]>([])
+  const [reviewEmailModalOpen, setReviewEmailModalOpen] = useState(false)
+  const [bulkAssignModalOpen, setBulkAssignModalOpen] = useState(false)
+  const [bulkAssignLang, setBulkAssignLang] = useState('')
+  const [bulkAssignStatus, setBulkAssignStatus] = useState('')
+  const [bulkAssignSelectedIds, setBulkAssignSelectedIds] = useState<number[]>([])
+  const [bulkAssignAssignee, setBulkAssignAssignee] = useState('')
+  const [bulkAssignSaving, setBulkAssignSaving] = useState(false)
+  const [sendingReviewEmail, setSendingReviewEmail] = useState(false)
 
   // Customer Hold Response Modal state
   const [holdAnswerJob, setHoldAnswerJob] = useState<any | null>(null)
@@ -112,7 +122,9 @@ export function BodCustomerReportPage() {
     qcStatus: 'all',
     qcTiming: '',
     finalStatus: 'all',
-    fastrack: 'all'
+    fastrack: 'all',
+    bodAssignee: 'all',
+    reviewStatus: 'all'
   })
   const [sortField, setSortField] = useState<string | null>(null)
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
@@ -156,7 +168,9 @@ export function BodCustomerReportPage() {
       qcStatus: 'all',
       qcTiming: '',
       finalStatus: 'all',
-      fastrack: 'all'
+      fastrack: 'all',
+      bodAssignee: 'all',
+      reviewStatus: 'all'
     })
     setSortField(null)
     setSortDirection('asc')
@@ -166,6 +180,9 @@ export function BodCustomerReportPage() {
 
   useEffect(() => {
     fetchReport()
+    api.get<{ assignees: { username: string; name: string }[] }>('/bod/customer-assignees')
+      .then(res => setBodCustomerAssignees(res.data?.assignees || []))
+      .catch(() => { })
   }, [])
 
   const fetchReport = async () => {
@@ -940,8 +957,8 @@ export function BodCustomerReportPage() {
 
     // 11. Final Status
     if (colFilters.finalStatus !== 'all') {
-      if (colFilters.finalStatus === 'Completed') {
-        if (!finalStatus.startsWith('Completed')) return false
+      if (colFilters.finalStatus === 'Completed' || colFilters.finalStatus === 'Delivered') {
+        if (!finalStatus.startsWith('Delivered') && !finalStatus.startsWith('Completed')) return false
       } else if (colFilters.finalStatus === 'Ahead') {
         if (finalStatus !== 'Delivered (Ahead)') return false
       } else if (colFilters.finalStatus === 'On-time') {
@@ -949,6 +966,18 @@ export function BodCustomerReportPage() {
       } else if (colFilters.finalStatus === 'Delay') {
         if (finalStatus !== 'Delivered (Delay)') return false
       } else if (finalStatus !== colFilters.finalStatus) {
+        return false
+      }
+    }
+    if (colFilters.bodAssignee !== 'all') {
+      if (colFilters.bodAssignee === 'unassigned') {
+        if (job.bod_assignee) return false
+      } else if (job.bod_assignee !== colFilters.bodAssignee) {
+        return false
+      }
+    }
+    if (colFilters.reviewStatus !== 'all') {
+      if ((job.bod_review_status || '') !== colFilters.reviewStatus) {
         return false
       }
     }
@@ -1661,7 +1690,7 @@ export function BodCustomerReportPage() {
             </div>
             <div className="flex items-baseline justify-between mt-2">
               <span className="text-xl font-bold text-amber-600 leading-none">{ytsJobs}</span>
-              <span className="text-[9px] text-amber-600/80 truncate">Source files pending</span>
+              <span className="text-[9px] text-amber-600/80 truncate">Incomplete Assets</span>
             </div>
           </div>
 
@@ -2099,6 +2128,29 @@ export function BodCustomerReportPage() {
                     Filtered
                   </span>
                 )}
+                {selectedReviewJobIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setReviewEmailModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-primary text-white hover:bg-primary/90 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Mail size={12} />
+                    <span>Email Assignee ({selectedReviewJobIds.length})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkAssignLang('')
+                    setBulkAssignStatus('')
+                    setBulkAssignSelectedIds([])
+                    setBulkAssignAssignee('')
+                    setBulkAssignModalOpen(true)
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-card text-text border border-border hover:bg-muted/40 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span>Group Assignee</span>
+                </button>
               </div>
               {(hasActiveColFilters || sortField !== null) && (
                 <button
@@ -2116,7 +2168,41 @@ export function BodCustomerReportPage() {
                   {/* Header Row with Sort */}
                   <tr className="bg-muted/30 border-b border-border/50 backdrop-blur-md">
                     <th onClick={() => handleSort('job')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[16%]">
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1.5">
+                        {(() => {
+                          const selectableIds = tableJobs
+                            .filter(j => {
+                              if (j.bod_review_status !== 'WIP' || !j.bod_assignee) return false
+                              const hist = Array.isArray((j as any).bod_assignee_history) ? (j as any).bod_assignee_history : []
+                              let lastAssignedIdx = -1
+                              let lastEmailIdx = -1
+                              for (let i = 0; i < hist.length; i++) {
+                                if (hist[i]?.assigned_at) lastAssignedIdx = i
+                                if (hist[i]?.email_sent_at) lastEmailIdx = i
+                              }
+                              const emailSentForCurrent = lastEmailIdx > lastAssignedIdx && (!hist[lastEmailIdx]?.assignee || hist[lastEmailIdx].assignee === j.bod_assignee)
+                              return !emailSentForCurrent
+                            })
+                            .map(j => j.id)
+                          const allSelected = selectableIds.length > 0 && selectableIds.every(id => selectedReviewJobIds.includes(id))
+                          return selectableIds.length > 0 ? (
+                            <input
+                              type="checkbox"
+                              checked={allSelected}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => {
+                                e.stopPropagation()
+                                if (e.target.checked) {
+                                  setSelectedReviewJobIds(prev => Array.from(new Set([...prev, ...selectableIds])))
+                                } else {
+                                  setSelectedReviewJobIds(prev => prev.filter(id => !selectableIds.includes(id)))
+                                }
+                              }}
+                              className="h-3.5 w-3.5 rounded border-border text-primary focus:ring-primary cursor-pointer"
+                              title="Select all assigned WIP books"
+                            />
+                          ) : null
+                        })()}
                         <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">ISBN</span>
                         {renderSortIcon('job')}
                       </div>
@@ -2161,18 +2247,24 @@ export function BodCustomerReportPage() {
                     <th className="px-2 py-2.5 select-none w-[10%]">
                       <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Delivered On</span>
                     </th>
-                    <th onClick={() => handleSort('finalStatus')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[15%]">
+                    <th onClick={() => handleSort('finalStatus')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[105px]">
                       <div className="flex items-center gap-1">
                         <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Status</span>
                         {renderSortIcon('finalStatus')}
                       </div>
+                    </th>
+                    <th className="px-1.5 py-2.5 text-left whitespace-nowrap">
+                      <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Assignee</span>
+                    </th>
+                    <th className="px-1.5 py-2.5 text-left whitespace-nowrap">
+                      <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Review Status</span>
                     </th>
                   </tr>
 
                   {/* Filter Row */}
                   <tr className="border-b border-border/50 bg-muted/20 font-normal normal-case tracking-normal">
                     {/* Job */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <div className="relative">
                         <input
                           type="text"
@@ -2194,7 +2286,7 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Fastrack filter */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <Dropdown
                         variant="inline"
                         value={colFilters.fastrack}
@@ -2231,7 +2323,7 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Type */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <Dropdown
                         variant="inline"
                         value={colFilters.type}
@@ -2245,7 +2337,7 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Language */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <Dropdown
                         variant="inline"
                         value={colFilters.language}
@@ -2260,13 +2352,13 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Created At */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <div className="relative">
                         <input
                           type="date"
                           value={colFilters.created}
                           onChange={(e) => setColFilters(prev => ({ ...prev, created: e.target.value }))}
-                          className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
+                          className="w-[95px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
                           style={{ colorScheme: 'light dark' }}
                         />
                         {colFilters.created && (
@@ -2282,13 +2374,13 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Due Date */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <div className="relative">
                         <input
                           type="date"
                           value={colFilters.dueDate}
                           onChange={(e) => setColFilters(prev => ({ ...prev, dueDate: e.target.value }))}
-                          className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
+                          className="w-[95px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
                           style={{ colorScheme: 'light dark' }}
                         />
                         {colFilters.dueDate && (
@@ -2304,7 +2396,7 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Delivered */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <div className="relative">
                         <input
                           type="date"
@@ -2325,12 +2417,12 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Final Status */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[110px] max-w-[110px]">
                       <Dropdown
                         variant="inline"
                         value={colFilters.finalStatus}
                         onChange={(v) => setColFilters(prev => ({ ...prev, finalStatus: v }))}
-                        className="w-full text-[11px] h-6 px-1.5"
+                        className="w-[110px] text-[11px] h-6 px-1.5"
                         options={[
                           { value: 'all', label: 'All' },
                           { value: 'Completed', label: 'Delivered (All)' },
@@ -2346,12 +2438,40 @@ export function BodCustomerReportPage() {
                         ]}
                       />
                     </th>
+                    <th className="px-1.5 py-1.5 font-normal">
+                      <Dropdown
+                        variant="inline"
+                        searchable
+                        value={colFilters.bodAssignee}
+                        onChange={(v) => setColFilters(prev => ({ ...prev, bodAssignee: v }))}
+                        className="w-[95px] text-[11px] h-6 px-1.5"
+                        options={[
+                          { value: 'all', label: 'All' },
+                          { value: 'unassigned', label: 'Unassigned' },
+                          ...bodCustomerAssignees.map(a => ({ value: a.username, label: a.name })),
+                        ]}
+                      />
+                    </th>
+                    <th className="px-1.5 py-1.5 font-normal">
+                      <Dropdown
+                        variant="inline"
+                        value={colFilters.reviewStatus}
+                        onChange={(v) => setColFilters(prev => ({ ...prev, reviewStatus: v }))}
+                        className="w-[90px] text-[11px] h-6 px-1.5"
+                        options={[
+                          { value: 'all', label: 'All' },
+                          { value: 'WIP', label: 'WIP' },
+                          { value: 'Revise', label: 'Revise' },
+                          { value: 'Approved', label: 'Approved' },
+                        ]}
+                      />
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50">
                   {loading ? (
                     <tr>
-                      <td colSpan={9} className="px-6 py-12 text-center">
+                      <td colSpan={11} className="px-6 py-12 text-center">
                         <div className="flex flex-col items-center justify-center text-muted">
                           <Loader2 className="h-8 w-8 animate-spin mb-2 text-primary" />
                           <p>Loading report data...</p>
@@ -2373,17 +2493,47 @@ export function BodCustomerReportPage() {
                         if (s === 'Delivered (On-time)' || s === 'On-time') return 'bg-blue-500/10 text-blue-600 border-blue-500/30 font-bold'
                         if (s === 'Delivered (Delay)' || s === 'Delay') return 'bg-rose-500/10 text-rose-600 border-rose-500/30 font-bold'
                         if (s === 'Completed') return 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-bold'
-                        if (s === 'In-progress') return 'bg-amber-500/10 text-amber-600 border-amber-500/20'
+                        if (s === 'In-progress' || s === 'WIP') return 'bg-purple-500/10 text-purple-600 border-purple-500/20 font-bold'
                         if (s === 'Hold') return 'bg-[#E0F2FE] text-sky-900 border-sky-300 font-bold'
                         if (s === 'Revise') return 'bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B] font-bold'
                         if (s === 'Overdue') return 'bg-red-500/10 text-red-600 border-red-500/20'
+                        if (s === 'YTS') return 'bg-amber-50 text-amber-700 border-amber-200 font-bold'
                         return 'bg-muted/10 text-muted-foreground border-border/50'
                       }
+
+                      const lastEmail = (() => {
+                        const hist = Array.isArray((job as any).bod_assignee_history) ? (job as any).bod_assignee_history : []
+                        let lastAssignedIdx = -1
+                        let lastEmailIdx = -1
+                        for (let i = 0; i < hist.length; i++) {
+                          if (hist[i]?.assigned_at) lastAssignedIdx = i
+                          if (hist[i]?.email_sent_at) lastEmailIdx = i
+                        }
+                        if (lastEmailIdx === -1 || lastEmailIdx < lastAssignedIdx) return null
+                        const entry = hist[lastEmailIdx]
+                        if (job.bod_assignee && entry?.assignee && entry.assignee !== job.bod_assignee) return null
+                        return entry
+                      })()
 
                       return (
                         <tr key={job.id} className="hover:bg-muted/5 transition-colors group">
                           <td className="px-2 py-3">
                             <div className="flex items-center gap-1.5 flex-wrap">
+                              {job.bod_review_status === 'WIP' && job.bod_assignee && !lastEmail && (
+                                <input
+                                  type="checkbox"
+                                  checked={selectedReviewJobIds.includes(job.id)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    e.stopPropagation()
+                                    setSelectedReviewJobIds(prev =>
+                                      e.target.checked ? [...prev, job.id] : prev.filter(id => id !== job.id)
+                                    )
+                                  }}
+                                  className="h-3.5 w-3.5 rounded border-border text-primary focus:ring-primary cursor-pointer shrink-0"
+                                  title="Select for review email"
+                                />
+                              )}
                               <span className="font-sans text-[11px] font-medium text-text break-words whitespace-normal max-w-[260px]" title={job.pdf_filename}>
                                 {resolveBodJobIsbn(job) || '-'}
                               </span>
@@ -2486,17 +2636,28 @@ export function BodCustomerReportPage() {
                           </td>
                           <td className="px-2 py-3 whitespace-nowrap">
                             <div className="flex items-center gap-2">
-                              <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border shadow-sm ${getStatusColor(finalStatus)}`}>
-                                {(finalStatus === 'Delivered (Ahead)' || finalStatus === 'Ahead') && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
-                                {(finalStatus === 'Delivered (On-time)' || finalStatus === 'On-time') && <CheckCircle2 size={10} className="mr-1 text-blue-500" />}
-                                {(finalStatus === 'Delivered (Delay)' || finalStatus === 'Delay') && <AlertCircle size={10} className="mr-1 text-rose-500" />}
-                                {finalStatus === 'Completed' && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
-                                {finalStatus === 'In-progress' && <RefreshCw size={10} className="mr-1 animate-spin-slow" />}
-                                {finalStatus === 'Revise' && <RotateCcw size={10} className="mr-1 text-[#EA580C]" />}
-                                {finalStatus === 'Hold' && <PauseCircle size={10} className="mr-1 text-sky-600" />}
-                                {finalStatus === 'Overdue' && <AlertCircle size={10} className="mr-1" />}
-                                {finalStatus}
-                              </span>
+                              <div className="flex flex-col items-start gap-0.5">
+                                <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border shadow-sm ${getStatusColor(finalStatus)}`}>
+                                  {(finalStatus === 'Delivered (Ahead)' || finalStatus === 'Ahead') && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
+                                  {(finalStatus === 'Delivered (On-time)' || finalStatus === 'On-time') && <CheckCircle2 size={10} className="mr-1 text-blue-500" />}
+                                  {(finalStatus === 'Delivered (Delay)' || finalStatus === 'Delay') && <AlertCircle size={10} className="mr-1 text-rose-500" />}
+                                  {finalStatus === 'Completed' && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
+                                  {(finalStatus === 'In-progress' || finalStatus === 'WIP') && <RefreshCw size={10} className="mr-1 animate-spin-slow" />}
+                                  {finalStatus === 'Revise' && <RotateCcw size={10} className="mr-1 text-[#EA580C]" />}
+                                  {finalStatus === 'Hold' && <PauseCircle size={10} className="mr-1 text-sky-600" />}
+                                  {finalStatus === 'Overdue' && <AlertCircle size={10} className="mr-1" />}
+                                  {finalStatus === 'In-progress' ? 'WIP' : finalStatus}
+                                </span>
+                                {finalStatus === 'YTS' && (
+                                  <span className="text-[10px] font-medium text-amber-700 pl-0.5 leading-tight whitespace-normal break-words max-w-[115px]">
+                                    {(job.pdf_size === 0 || job.file_size === 0 || job.is_empty_pdf)
+                                      ? 'PDF is 0 KB. Please upload a valid PDF via FTP.'
+                                      : (!job.pdf_filename || job.awaiting_pdf)
+                                        ? 'PDF missing. Please provide it via FTP.'
+                                        : 'CSV missing. Please provide it via FTP.'}
+                                  </span>
+                                )}
+                              </div>
                               {job.status === 'Hold' && (
                                 <button
                                   type="button"
@@ -2509,19 +2670,123 @@ export function BodCustomerReportPage() {
                                 </button>
                               )}
 
-                              {/* Customer Reopen / Revise Button for Completed jobs */}
-                              {isJobCompleted(job) && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleOpenReopenModal(e, job)}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/40 text-[#9A3412] border border-[#F8B88B] shadow-xs transition-all cursor-pointer"
-                                  title="Reopen completed job for correction / revise"
-                                >
-                                  <RotateCcw size={10} className="text-[#C2410C]" />
-                                  <span>Revise</span>
-                                </button>
-                              )}
                             </div>
+                          </td>
+                          <td className="px-1.5 py-3 text-[10px] font-medium text-text whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            {(job.status === 'Hold' || isJobCompleted(job) || finalStatus === 'YTS') ? (
+                              <Dropdown
+                                variant="inline"
+                                searchable
+                                value={job.bod_assignee || ''}
+                                onChange={async (val) => {
+                                  try {
+                                    await api.put(`/bod/jobs/${job.id}/bod-assignee`, { assignee: val })
+                                    setReport(prev => prev.map(j => j.id === job.id ? { ...j, bod_assignee: val || null } : j))
+                                    const assigneeName = bodCustomerAssignees.find(a => a.username === val)?.name || val
+                                    const isbnLabel = resolveBodJobIsbn(job) || job.pdf_filename || `Job #${job.id}`
+                                    toast.success(val ? `${isbnLabel} assigned to ${assigneeName}` : `${isbnLabel} unassigned`)
+                                  } catch (err: any) {
+                                    toast.error(err?.response?.data?.detail || 'Failed to update assignee')
+                                  }
+                                }}
+                                className="h-7 px-1.5 text-[10px] min-w-[100px]"
+                                options={[
+                                  { value: '', label: 'Unassigned' },
+                                  ...(() => {
+                                    const jobLang = (job.pdf_language && job.pdf_language !== 'None' && job.pdf_language !== '-') ? job.pdf_language.trim().toLowerCase() : ''
+                                    const langMatched = jobLang
+                                      ? bodCustomerAssignees.filter(a => (a.languages || []).some(l => l.toLowerCase() === jobLang))
+                                      : []
+                                    const list = langMatched.length > 0 ? langMatched : bodCustomerAssignees
+                                    return list.map(a => ({ value: a.username, label: a.name }))
+                                  })(),
+                                ]}
+                              />
+                            ) : (
+                              <span className="text-muted">-</span>
+                            )}
+                          </td>
+                          <td className="px-1.5 py-3 text-[10px] font-medium whitespace-nowrap">
+                            {(() => {
+                              const mailIcon = lastEmail ? <Mail size={10} className="shrink-0" /> : null
+                              const mailTooltip = lastEmail ? (
+                                <div className="pointer-events-none opacity-0 group-hover/mail:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-50 w-max max-w-[230px] rounded-lg bg-slate-900 text-white px-2.5 py-2 shadow-lg border border-slate-700/80 text-[10px] leading-relaxed whitespace-normal">
+                                  <div className="flex items-center gap-1 font-semibold text-emerald-300 mb-0.5">
+                                    <Mail size={10} />
+                                    <span>Review Email Sent</span>
+                                  </div>
+                                  <div className="text-slate-200 truncate">{lastEmail.email_sent_to || 'Assignee'}</div>
+                                  <div className="text-slate-400 text-[9px] mt-0.5">{new Date(lastEmail.email_sent_at).toLocaleString()}</div>
+                                  <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-px border-4 border-transparent border-t-slate-900" />
+                                </div>
+                              ) : null
+
+                              if (isJobCompleted(job)) {
+                                return (
+                                  <div className="flex items-center gap-1.5">
+                                    <div className="relative group/mail inline-flex">
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${job.bod_review_status === 'Approved'
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : job.bod_review_status === 'Revise'
+                                            ? 'bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B]'
+                                            : 'bg-amber-50 text-amber-700 border-amber-200'
+                                          }`}
+                                      >
+                                        {job.bod_review_status || '-'}
+                                        {mailIcon}
+                                      </span>
+                                      {mailTooltip}
+                                    </div>
+                                    {job.bod_review_status !== 'Approved' && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={async (e) => {
+                                            e.stopPropagation()
+                                            try {
+                                              await api.put(`/bod/jobs/${job.id}/review-status`, { status: 'Approved' })
+                                              setReport(prev => prev.map(j => j.id === job.id ? { ...j, bod_review_status: 'Approved' } : j))
+                                              toast.success(`${resolveBodJobIsbn(job) || job.pdf_filename || `Job #${job.id}`} approved`)
+                                            } catch (err: any) {
+                                              toast.error(err?.response?.data?.detail || 'Failed to approve')
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 shadow-xs transition-all cursor-pointer"
+                                          title="Approve delivered book"
+                                        >
+                                          <CheckCircle2 size={10} />
+                                          <span>Approve</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => handleOpenReopenModal(e, job)}
+                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/40 text-[#9A3412] border border-[#F8B88B] shadow-xs transition-all cursor-pointer"
+                                          title="Reopen completed job for correction / revise"
+                                        >
+                                          <RotateCcw size={10} className="text-[#C2410C]" />
+                                          <span>Revise</span>
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                )
+                              }
+                              if (job.bod_review_status === 'Revise') {
+                                return (
+                                  <div className="relative group/mail inline-flex">
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B]"
+                                    >
+                                      Revise
+                                      {mailIcon}
+                                    </span>
+                                    {mailTooltip}
+                                  </div>
+                                )
+                              }
+                              return <span className="text-muted">-</span>
+                            })()}
                           </td>
                         </tr>
                       )
@@ -3118,6 +3383,274 @@ export function BodCustomerReportPage() {
           </div>
         </div>
       )}
+      {/* Review Email Preview Modal */}
+      {bulkAssignModalOpen && (() => {
+        const assignableJobs = tableJobs.filter(j => {
+          const st = String(j.status || '')
+          return st === 'Delivered' || st === 'YTS' || st === 'Hold' || st === 'Query' || isJobCompleted(j)
+        })
+        const availableLangs = Array.from(new Set(
+          assignableJobs.map(j => String(j.pdf_language || '').trim()).filter(Boolean)
+        )).sort()
+        const jobsForLangAll = bulkAssignLang
+          ? assignableJobs.filter(j => String(j.pdf_language || '').trim().toLowerCase() === bulkAssignLang.toLowerCase())
+          : []
+        const availableStatuses = Array.from(new Set(
+          jobsForLangAll.map(j => String(j.status || '').trim()).filter(Boolean)
+        )).sort()
+        const jobsForLang = bulkAssignStatus
+          ? jobsForLangAll.filter(j => String(j.status || '').trim().toLowerCase() === bulkAssignStatus.toLowerCase())
+          : []
+        const langMatchedAssignees = bulkAssignLang
+          ? bodCustomerAssignees.filter(a =>
+            Array.isArray(a.languages) &&
+            a.languages.some(l => l.trim().toLowerCase() === bulkAssignLang.toLowerCase())
+          )
+          : []
+        const assigneeOptions = langMatchedAssignees.length > 0 ? langMatchedAssignees : bodCustomerAssignees
+        const allLangSelected = jobsForLang.length > 0 && jobsForLang.every(j => bulkAssignSelectedIds.includes(j.id))
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4" onClick={() => setBulkAssignModalOpen(false)}>
+            <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+              <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted/20">
+                <h3 className="text-sm font-bold text-text">Group Assignee</h3>
+                <button
+                  type="button"
+                  onClick={() => setBulkAssignModalOpen(false)}
+                  className="text-muted hover:text-text cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+                <div>
+                  <label className="block text-[11px] font-semibold text-muted uppercase tracking-wider mb-1.5">
+                    1. Select Language
+                  </label>
+                  <Dropdown
+                    value={bulkAssignLang}
+                    onChange={(val) => {
+                      setBulkAssignLang(val)
+                      setBulkAssignStatus('')
+                      setBulkAssignSelectedIds([])
+                      setBulkAssignAssignee('')
+                    }}
+                    placeholder="-- Select Language --"
+                    options={availableLangs.map(lang => ({ value: lang, label: lang }))}
+                    className="w-full"
+                  />
+                </div>
+
+                {bulkAssignLang && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-muted uppercase tracking-wider mb-1.5">
+                      2. Select Status
+                    </label>
+                    <Dropdown
+                      value={bulkAssignStatus}
+                      onChange={(val) => {
+                        setBulkAssignStatus(val)
+                        setBulkAssignSelectedIds([])
+                      }}
+                      placeholder="-- Select Status --"
+                      options={availableStatuses.map(st => ({ value: st, label: st }))}
+                      className="w-full"
+                    />
+                  </div>
+                )}
+
+                {bulkAssignLang && bulkAssignStatus && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-[11px] font-semibold text-muted uppercase tracking-wider">
+                        3. Select Jobs ({bulkAssignSelectedIds.length} / {jobsForLang.length})
+                      </label>
+                      {jobsForLang.length > 0 && (
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const unassignedIds = jobsForLang.filter(j => !j.bod_assignee).map(j => j.id)
+                              setBulkAssignSelectedIds(unassignedIds)
+                            }}
+                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            Select Unassigned
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (allLangSelected) {
+                                setBulkAssignSelectedIds([])
+                              } else {
+                                setBulkAssignSelectedIds(jobsForLang.map(j => j.id))
+                              }
+                            }}
+                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            {allLangSelected ? 'Unselect All' : 'Select All'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="border border-border rounded-lg max-h-48 overflow-y-auto divide-y divide-border/50 bg-background">
+                      {jobsForLang.length === 0 ? (
+                        <div className="p-3 text-xs text-muted text-center">No assignable jobs for {bulkAssignLang}</div>
+                      ) : (
+                        jobsForLang.map(j => {
+                          const checked = bulkAssignSelectedIds.includes(j.id)
+                          const assigneeLabel = j.bod_assignee
+                            ? (bodCustomerAssignees.find(a => a.username === j.bod_assignee)?.name || j.bod_assignee)
+                            : 'Unassigned'
+                          return (
+                            <label key={j.id} className="flex items-center gap-2.5 px-3 py-2 hover:bg-muted/20 cursor-pointer text-xs">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setBulkAssignSelectedIds(prev =>
+                                    e.target.checked ? [...prev, j.id] : prev.filter(id => id !== j.id)
+                                  )
+                                }}
+                                className="h-3.5 w-3.5 rounded border-border text-primary focus:ring-primary cursor-pointer"
+                              />
+                              <span className="font-medium text-text flex-1 truncate">{resolveBodJobIsbn(j) || j.pdf_filename || `Job #${j.id}`}</span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted/40 text-muted">{String(j.status || '-')}</span>
+                              <span className="text-[10px] text-muted truncate max-w-[130px]">{assigneeLabel}</span>
+                            </label>
+                          )
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {bulkAssignLang && bulkAssignStatus && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-muted uppercase tracking-wider mb-1.5">
+                      4. Select Assignee
+                    </label>
+                    <Dropdown
+                      value={bulkAssignAssignee}
+                      onChange={(val) => setBulkAssignAssignee(val)}
+                      placeholder="-- Select Assignee --"
+                      searchable
+                      options={assigneeOptions.map(a => ({ value: a.username, label: a.name || a.username }))}
+                      className="w-full"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="px-5 py-3 border-t border-border bg-muted/10 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkAssignModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-muted hover:text-text hover:bg-muted/30 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkAssignSaving || bulkAssignSelectedIds.length === 0 || !bulkAssignAssignee}
+                  onClick={async () => {
+                    setBulkAssignSaving(true)
+                    try {
+                      await Promise.all(
+                        bulkAssignSelectedIds.map(id =>
+                          api.put(`/bod/jobs/${id}/bod-assignee`, { assignee: bulkAssignAssignee })
+                        )
+                      )
+                      const assigneeObj = bodCustomerAssignees.find(a => a.username === bulkAssignAssignee)
+                      const assigneeName = assigneeObj?.name || bulkAssignAssignee
+                      setReport(prev => prev.map(j =>
+                        bulkAssignSelectedIds.includes(j.id)
+                          ? { ...j, bod_assignee: bulkAssignAssignee }
+                          : j
+                      ))
+                      toast.success(`Assigned ${bulkAssignSelectedIds.length} job(s) to ${assigneeName}`)
+                      setBulkAssignModalOpen(false)
+                    } catch (err: any) {
+                      toast.error(err?.response?.data?.detail || 'Failed to assign')
+                    } finally {
+                      setBulkAssignSaving(false)
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-primary text-white hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition-colors cursor-pointer"
+                >
+                  {bulkAssignSaving ? <Loader2 size={12} className="animate-spin" /> : null}
+                  <span>Update</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {reviewEmailModalOpen && (() => {
+        const selectedJobs = report.filter(j => selectedReviewJobIds.includes(j.id) && j.bod_assignee)
+        const grouped: Record<string, any[]> = {}
+        selectedJobs.forEach(j => {
+          if (!grouped[j.bod_assignee]) grouped[j.bod_assignee] = []
+          grouped[j.bod_assignee].push(j)
+        })
+        const entries = Object.entries(grouped)
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => !sendingReviewEmail && setReviewEmailModalOpen(false)}>
+            <div className="bg-card border border-border rounded-xl shadow-2xl max-w-lg w-full max-h-[85vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
+              <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Mail size={16} className="text-primary" />
+                  <h3 className="text-sm font-bold text-text m-0">Review Email Preview</h3>
+                </div>
+                <button type="button" onClick={() => !sendingReviewEmail && setReviewEmailModalOpen(false)} className="text-muted hover:text-text">
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="p-5 overflow-y-auto space-y-4">
+                {entries.length === 0 ? (
+                  <p className="text-xs text-muted m-0">No assigned WIP books selected.</p>
+                ) : entries.map(([username, jobsList]) => {
+                  const assigneeName = bodCustomerAssignees.find(a => a.username === username)?.name || username
+                  return (
+                    <div key={username} className="border border-border rounded-lg p-3.5 bg-background space-y-2">
+                      <div className="text-xs font-bold text-text">To: {assigneeName} ({username})</div>
+                      <p className="text-xs text-muted m-0">Below books are in review. Please get the files from FTP, review them, and update the status:</p>
+                      <ul className="list-disc pl-5 text-xs font-semibold text-text space-y-0.5 m-0">
+                        {jobsList.map(j => (
+                          <li key={j.id}>{resolveBodJobIsbn(j) || j.pdf_filename || `Job #${j.id}`}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="px-5 py-3 border-t border-border flex justify-end gap-2">
+                <Button variant="outline" size="sm" onClick={() => setReviewEmailModalOpen(false)} disabled={sendingReviewEmail}>Cancel</Button>
+                <Button
+                  size="sm"
+                  disabled={sendingReviewEmail || entries.length === 0}
+                  onClick={async () => {
+                    setSendingReviewEmail(true)
+                    try {
+                      const { data } = await api.post('/bod/send-review-email', { job_ids: selectedReviewJobIds })
+                      toast.success(data?.message || 'Review email sent')
+                      setReviewEmailModalOpen(false)
+                      setSelectedReviewJobIds([])
+                    } catch (err: any) {
+                      toast.error(err?.response?.data?.detail || 'Failed to send email')
+                    } finally {
+                      setSendingReviewEmail(false)
+                    }
+                  }}
+                >
+                  {sendingReviewEmail ? 'Sending...' : 'Send Email'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

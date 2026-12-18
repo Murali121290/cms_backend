@@ -64,6 +64,7 @@ class User(Base):
     additional_roles = Column(DialectJSONB, nullable=False, default=list)
     additional_teams = Column(DialectJSONB, nullable=False, default=list)
     customer_access = Column(DialectJSONB,  nullable=False, default=list)
+    languages       = Column(DialectJSONB,  nullable=False, default=list)
     access_level    = Column(String(50),   nullable=True, default="standard")
     active_status   = Column(Boolean,      nullable=False, default=True)
     created_at      = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
