@@ -1421,6 +1421,96 @@ class BodHoldSupportRequest(BaseModel):
     description: str # query reason or resolution notes
 
 
+@router.patch("/jobs/{job_id}/hold-support/{record_index}")
+def edit_open_hold_support_query(
+    job_id: int,
+    record_index: int,
+    notes: Optional[str] = Form(None),
+    query_reason: Optional[str] = Form(None),
+    removed_attachments: Optional[str] = Form(None),
+    files: List[UploadFile] = File(default=[]),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Admin-only: edit an open query's text/notes and optionally attach files."""
+    if not current_user or (getattr(current_user, "role", "") or "").lower() != "admin":
+        raise HTTPException(status_code=403, detail="Only admin users can edit open queries")
+
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    history = list(job.hold_support_history or [])
+    if record_index < 0 or record_index >= len(history):
+        raise HTTPException(status_code=404, detail="Query record not found")
+
+    rec = dict(history[record_index] or {})
+    if rec.get("resolved_at"):
+        raise HTTPException(status_code=400, detail="Only open queries can be edited")
+
+    if notes is not None:
+        val = notes.strip()
+        rec["notes"] = val
+        if "query_reason" in rec:
+            rec["query_reason"] = val
+        if "customer_question" in rec:
+            rec["customer_question"] = val
+    if query_reason is not None:
+        rec["query_reason"] = query_reason.strip()
+
+    if removed_attachments:
+        import json
+        try:
+            removed_list = json.loads(removed_attachments)
+            if isinstance(removed_list, list) and removed_list:
+                removed_set = set(str(x) for x in removed_list)
+                rec["attachments"] = [
+                    att for att in (rec.get("attachments") or [])
+                    if (att.get("saved_filename") or att.get("filename")) not in removed_set
+                ]
+        except Exception:
+            pass
+
+    if files:
+        settings = get_settings()
+        upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+        rec_id = rec.get("id") or f"HS-{job_id}-{record_index + 1}"
+        project_name = job.project_name or str(job.id)
+        att_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "hold_attachments", str(rec_id))
+        os.makedirs(att_dir, exist_ok=True)
+        allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
+        existing_atts = list(rec.get("attachments") or [])
+        for f in files:
+            if not f or not f.filename:
+                continue
+            orig_name = os.path.basename(f.filename)
+            _, ext = os.path.splitext(orig_name)
+            if ext.lower() not in allowed_extensions:
+                continue
+            saved_name = f"{rec_id}_{orig_name}"
+            dest_path = os.path.join(att_dir, saved_name)
+            with open(dest_path, "wb") as out:
+                shutil.copyfileobj(f.file, out)
+            file_size = os.path.getsize(dest_path) if os.path.exists(dest_path) else 0
+            existing_atts.append({
+                "filename": orig_name,
+                "saved_filename": saved_name,
+                "filepath": dest_path,
+                "size": file_size,
+            })
+        rec["attachments"] = existing_atts
+
+    rec["edited_by"] = current_user.username
+    rec["edited_at"] = datetime.now(timezone.utc).isoformat()
+
+    history[record_index] = rec
+    job.hold_support_history = history
+    flag_modified(job, "hold_support_history")
+    db.commit()
+    db.refresh(job)
+    return {"message": "Open query updated", "job": job}
+
+
 @router.put("/jobs/{job_id}/hold-support")
 def update_job_hold_support(
     job_id: int,

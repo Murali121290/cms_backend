@@ -947,7 +947,13 @@
       "target_path": "OEBPS/xhtml",
       "enabled": true,
       "file_name_pattern": "*.xhtml",
-      "category": "Link Check"
+      "category": "Link Check",
+      "rule_config": {
+        "excluded_urls": [
+          "http://www.bod.de",
+          "https://www.bod.de"
+        ]
+      }
     },
     {
       "id": "URL003",
@@ -1123,6 +1129,7 @@
       "rule_config": {
         "min_dimension": 850,
         "max_pixels": 3200000,
+        "ignore_below_dimension": 50,
         "exclude_files": [
           "cover.jpg"
         ]
