@@ -28,6 +28,12 @@ export function BodCustomerReportPage() {
   const [bodCustomerAssignees, setBodCustomerAssignees] = useState<{ username: string; name: string; languages?: string[] }[]>([])
   const [selectedReviewJobIds, setSelectedReviewJobIds] = useState<number[]>([])
   const [reviewEmailModalOpen, setReviewEmailModalOpen] = useState(false)
+  const [bulkAssignModalOpen, setBulkAssignModalOpen] = useState(false)
+  const [bulkAssignLang, setBulkAssignLang] = useState('')
+  const [bulkAssignStatus, setBulkAssignStatus] = useState('')
+  const [bulkAssignSelectedIds, setBulkAssignSelectedIds] = useState<number[]>([])
+  const [bulkAssignAssignee, setBulkAssignAssignee] = useState('')
+  const [bulkAssignSaving, setBulkAssignSaving] = useState(false)
   const [sendingReviewEmail, setSendingReviewEmail] = useState(false)
 
   // Customer Hold Response Modal state
@@ -2132,6 +2138,19 @@ export function BodCustomerReportPage() {
                     <span>Email Assignee ({selectedReviewJobIds.length})</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkAssignLang('')
+                    setBulkAssignStatus('')
+                    setBulkAssignSelectedIds([])
+                    setBulkAssignAssignee('')
+                    setBulkAssignModalOpen(true)
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-card text-text border border-border hover:bg-muted/40 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span>Group Assignee</span>
+                </button>
               </div>
               {(hasActiveColFilters || sortField !== null) && (
                 <button
@@ -3365,6 +3384,209 @@ export function BodCustomerReportPage() {
         </div>
       )}
       {/* Review Email Preview Modal */}
+      {bulkAssignModalOpen && (() => {
+        const assignableJobs = tableJobs.filter(j => {
+          const st = String(j.status || '')
+          return st === 'Delivered' || st === 'YTS' || st === 'Hold' || st === 'Query' || isJobCompleted(j)
+        })
+        const availableLangs = Array.from(new Set(
+          assignableJobs.map(j => String(j.pdf_language || '').trim()).filter(Boolean)
+        )).sort()
+        const jobsForLangAll = bulkAssignLang
+          ? assignableJobs.filter(j => String(j.pdf_language || '').trim().toLowerCase() === bulkAssignLang.toLowerCase())
+          : []
+        const availableStatuses = Array.from(new Set(
+          jobsForLangAll.map(j => String(j.status || '').trim()).filter(Boolean)
+        )).sort()
+        const jobsForLang = bulkAssignStatus
+          ? jobsForLangAll.filter(j => String(j.status || '').trim().toLowerCase() === bulkAssignStatus.toLowerCase())
+          : []
+        const langMatchedAssignees = bulkAssignLang
+          ? bodCustomerAssignees.filter(a =>
+            Array.isArray(a.languages) &&
+            a.languages.some(l => l.trim().toLowerCase() === bulkAssignLang.toLowerCase())
+          )
+          : []
+        const assigneeOptions = langMatchedAssignees.length > 0 ? langMatchedAssignees : bodCustomerAssignees
+        const allLangSelected = jobsForLang.length > 0 && jobsForLang.every(j => bulkAssignSelectedIds.includes(j.id))
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4" onClick={() => setBulkAssignModalOpen(false)}>
+            <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+              <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted/20">
+                <h3 className="text-sm font-bold text-text">Group Assignee</h3>
+                <button
+                  type="button"
+                  onClick={() => setBulkAssignModalOpen(false)}
+                  className="text-muted hover:text-text cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+                <div>
+                  <label className="block text-[11px] font-semibold text-muted uppercase tracking-wider mb-1.5">
+                    1. Select Language
+                  </label>
+                  <Dropdown
+                    value={bulkAssignLang}
+                    onChange={(val) => {
+                      setBulkAssignLang(val)
+                      setBulkAssignStatus('')
+                      setBulkAssignSelectedIds([])
+                      setBulkAssignAssignee('')
+                    }}
+                    placeholder="-- Select Language --"
+                    options={availableLangs.map(lang => ({ value: lang, label: lang }))}
+                    className="w-full"
+                  />
+                </div>
+
+                {bulkAssignLang && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-muted uppercase tracking-wider mb-1.5">
+                      2. Select Status
+                    </label>
+                    <Dropdown
+                      value={bulkAssignStatus}
+                      onChange={(val) => {
+                        setBulkAssignStatus(val)
+                        setBulkAssignSelectedIds([])
+                      }}
+                      placeholder="-- Select Status --"
+                      options={availableStatuses.map(st => ({ value: st, label: st }))}
+                      className="w-full"
+                    />
+                  </div>
+                )}
+
+                {bulkAssignLang && bulkAssignStatus && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-[11px] font-semibold text-muted uppercase tracking-wider">
+                        3. Select Jobs ({bulkAssignSelectedIds.length} / {jobsForLang.length})
+                      </label>
+                      {jobsForLang.length > 0 && (
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const unassignedIds = jobsForLang.filter(j => !j.bod_assignee).map(j => j.id)
+                              setBulkAssignSelectedIds(unassignedIds)
+                            }}
+                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            Select Unassigned
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (allLangSelected) {
+                                setBulkAssignSelectedIds([])
+                              } else {
+                                setBulkAssignSelectedIds(jobsForLang.map(j => j.id))
+                              }
+                            }}
+                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            {allLangSelected ? 'Unselect All' : 'Select All'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="border border-border rounded-lg max-h-48 overflow-y-auto divide-y divide-border/50 bg-background">
+                      {jobsForLang.length === 0 ? (
+                        <div className="p-3 text-xs text-muted text-center">No assignable jobs for {bulkAssignLang}</div>
+                      ) : (
+                        jobsForLang.map(j => {
+                          const checked = bulkAssignSelectedIds.includes(j.id)
+                          const assigneeLabel = j.bod_assignee
+                            ? (bodCustomerAssignees.find(a => a.username === j.bod_assignee)?.name || j.bod_assignee)
+                            : 'Unassigned'
+                          return (
+                            <label key={j.id} className="flex items-center gap-2.5 px-3 py-2 hover:bg-muted/20 cursor-pointer text-xs">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setBulkAssignSelectedIds(prev =>
+                                    e.target.checked ? [...prev, j.id] : prev.filter(id => id !== j.id)
+                                  )
+                                }}
+                                className="h-3.5 w-3.5 rounded border-border text-primary focus:ring-primary cursor-pointer"
+                              />
+                              <span className="font-medium text-text flex-1 truncate">{resolveBodJobIsbn(j) || j.pdf_filename || `Job #${j.id}`}</span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted/40 text-muted">{String(j.status || '-')}</span>
+                              <span className="text-[10px] text-muted truncate max-w-[130px]">{assigneeLabel}</span>
+                            </label>
+                          )
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {bulkAssignLang && bulkAssignStatus && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-muted uppercase tracking-wider mb-1.5">
+                      4. Select Assignee
+                    </label>
+                    <Dropdown
+                      value={bulkAssignAssignee}
+                      onChange={(val) => setBulkAssignAssignee(val)}
+                      placeholder="-- Select Assignee --"
+                      searchable
+                      options={assigneeOptions.map(a => ({ value: a.username, label: a.name || a.username }))}
+                      className="w-full"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="px-5 py-3 border-t border-border bg-muted/10 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkAssignModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-muted hover:text-text hover:bg-muted/30 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkAssignSaving || bulkAssignSelectedIds.length === 0 || !bulkAssignAssignee}
+                  onClick={async () => {
+                    setBulkAssignSaving(true)
+                    try {
+                      await Promise.all(
+                        bulkAssignSelectedIds.map(id =>
+                          api.put(`/bod/jobs/${id}/bod-assignee`, { assignee: bulkAssignAssignee })
+                        )
+                      )
+                      const assigneeObj = bodCustomerAssignees.find(a => a.username === bulkAssignAssignee)
+                      const assigneeName = assigneeObj?.name || bulkAssignAssignee
+                      setReport(prev => prev.map(j =>
+                        bulkAssignSelectedIds.includes(j.id)
+                          ? { ...j, bod_assignee: bulkAssignAssignee }
+                          : j
+                      ))
+                      toast.success(`Assigned ${bulkAssignSelectedIds.length} job(s) to ${assigneeName}`)
+                      setBulkAssignModalOpen(false)
+                    } catch (err: any) {
+                      toast.error(err?.response?.data?.detail || 'Failed to assign')
+                    } finally {
+                      setBulkAssignSaving(false)
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-primary text-white hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition-colors cursor-pointer"
+                >
+                  {bulkAssignSaving ? <Loader2 size={12} className="animate-spin" /> : null}
+                  <span>Update</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
       {reviewEmailModalOpen && (() => {
         const selectedJobs = report.filter(j => selectedReviewJobIds.includes(j.id) && j.bod_assignee)
         const grouped: Record<string, any[]> = {}
