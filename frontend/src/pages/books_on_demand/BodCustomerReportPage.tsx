@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
-import { Loader2, Search, Calendar, FileText, CheckCircle2, Clock, Download, Layers, RefreshCw, BarChart2, AlertCircle, ArrowUpDown, ArrowUp, ArrowDown, X, Filter, Zap, PauseCircle, RotateCcw, MessageSquare, Paperclip, File, CheckCircle, ExternalLink, Table, Image as ImageIcon, FileSpreadsheet, Eye, Info, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Loader2, Search, Calendar, FileText, CheckCircle2, Clock, Download, Layers, RefreshCw, BarChart2, AlertCircle, ArrowUpDown, ArrowUp, ArrowDown, X, Filter, Zap, PauseCircle, RotateCcw, MessageSquare, Paperclip, File, CheckCircle, ExternalLink, Table, Image as ImageIcon, FileSpreadsheet, Eye, Info, ChevronDown, ChevronLeft, ChevronRight, Mail } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import api from '@/api/client'
 import { toast } from '@/store/useToastStore'
@@ -26,6 +26,9 @@ export function BodCustomerReportPage() {
   const [fastrackReason, setFastrackReason] = useState('')
   const [savingFastrack, setSavingFastrack] = useState(false)
   const [bodCustomerAssignees, setBodCustomerAssignees] = useState<{ username: string; name: string; languages?: string[] }[]>([])
+  const [selectedReviewJobIds, setSelectedReviewJobIds] = useState<number[]>([])
+  const [reviewEmailModalOpen, setReviewEmailModalOpen] = useState(false)
+  const [sendingReviewEmail, setSendingReviewEmail] = useState(false)
 
   // Customer Hold Response Modal state
   const [holdAnswerJob, setHoldAnswerJob] = useState<any | null>(null)
@@ -2119,6 +2122,16 @@ export function BodCustomerReportPage() {
                     Filtered
                   </span>
                 )}
+                {selectedReviewJobIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setReviewEmailModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-primary text-white hover:bg-primary/90 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Mail size={12} />
+                    <span>Email Assignee ({selectedReviewJobIds.length})</span>
+                  </button>
+                )}
               </div>
               {(hasActiveColFilters || sortField !== null) && (
                 <button
@@ -2136,7 +2149,41 @@ export function BodCustomerReportPage() {
                   {/* Header Row with Sort */}
                   <tr className="bg-muted/30 border-b border-border/50 backdrop-blur-md">
                     <th onClick={() => handleSort('job')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[16%]">
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1.5">
+                        {(() => {
+                          const selectableIds = tableJobs
+                            .filter(j => {
+                              if (j.bod_review_status !== 'WIP' || !j.bod_assignee) return false
+                              const hist = Array.isArray((j as any).bod_assignee_history) ? (j as any).bod_assignee_history : []
+                              let lastAssignedIdx = -1
+                              let lastEmailIdx = -1
+                              for (let i = 0; i < hist.length; i++) {
+                                if (hist[i]?.assigned_at) lastAssignedIdx = i
+                                if (hist[i]?.email_sent_at) lastEmailIdx = i
+                              }
+                              const emailSentForCurrent = lastEmailIdx > lastAssignedIdx && (!hist[lastEmailIdx]?.assignee || hist[lastEmailIdx].assignee === j.bod_assignee)
+                              return !emailSentForCurrent
+                            })
+                            .map(j => j.id)
+                          const allSelected = selectableIds.length > 0 && selectableIds.every(id => selectedReviewJobIds.includes(id))
+                          return selectableIds.length > 0 ? (
+                            <input
+                              type="checkbox"
+                              checked={allSelected}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => {
+                                e.stopPropagation()
+                                if (e.target.checked) {
+                                  setSelectedReviewJobIds(prev => Array.from(new Set([...prev, ...selectableIds])))
+                                } else {
+                                  setSelectedReviewJobIds(prev => prev.filter(id => !selectableIds.includes(id)))
+                                }
+                              }}
+                              className="h-3.5 w-3.5 rounded border-border text-primary focus:ring-primary cursor-pointer"
+                              title="Select all assigned WIP books"
+                            />
+                          ) : null
+                        })()}
                         <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">ISBN</span>
                         {renderSortIcon('job')}
                       </div>
@@ -2435,10 +2482,39 @@ export function BodCustomerReportPage() {
                         return 'bg-muted/10 text-muted-foreground border-border/50'
                       }
 
+                      const lastEmail = (() => {
+                        const hist = Array.isArray((job as any).bod_assignee_history) ? (job as any).bod_assignee_history : []
+                        let lastAssignedIdx = -1
+                        let lastEmailIdx = -1
+                        for (let i = 0; i < hist.length; i++) {
+                          if (hist[i]?.assigned_at) lastAssignedIdx = i
+                          if (hist[i]?.email_sent_at) lastEmailIdx = i
+                        }
+                        if (lastEmailIdx === -1 || lastEmailIdx < lastAssignedIdx) return null
+                        const entry = hist[lastEmailIdx]
+                        if (job.bod_assignee && entry?.assignee && entry.assignee !== job.bod_assignee) return null
+                        return entry
+                      })()
+
                       return (
                         <tr key={job.id} className="hover:bg-muted/5 transition-colors group">
                           <td className="px-2 py-3">
                             <div className="flex items-center gap-1.5 flex-wrap">
+                              {job.bod_review_status === 'WIP' && job.bod_assignee && !lastEmail && (
+                                <input
+                                  type="checkbox"
+                                  checked={selectedReviewJobIds.includes(job.id)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    e.stopPropagation()
+                                    setSelectedReviewJobIds(prev =>
+                                      e.target.checked ? [...prev, job.id] : prev.filter(id => id !== job.id)
+                                    )
+                                  }}
+                                  className="h-3.5 w-3.5 rounded border-border text-primary focus:ring-primary cursor-pointer shrink-0"
+                                  title="Select for review email"
+                                />
+                              )}
                               <span className="font-sans text-[11px] font-medium text-text break-words whitespace-normal max-w-[260px]" title={job.pdf_filename}>
                                 {resolveBodJobIsbn(job) || '-'}
                               </span>
@@ -2612,55 +2688,86 @@ export function BodCustomerReportPage() {
                             )}
                           </td>
                           <td className="px-1.5 py-3 text-[10px] font-medium whitespace-nowrap">
-                            {isJobCompleted(job) ? (
-                              <div className="flex items-center gap-1.5">
-                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${job.bod_review_status === 'Approved'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : job.bod_review_status === 'Revise'
-                                    ? 'bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B]'
-                                    : 'bg-amber-50 text-amber-700 border-amber-200'
-                                  }`}>
-                                  {job.bod_review_status || '-'}
-                                </span>
-                                {job.bod_review_status !== 'Approved' && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={async (e) => {
-                                        e.stopPropagation()
-                                        try {
-                                          await api.put(`/bod/jobs/${job.id}/review-status`, { status: 'Approved' })
-                                          setReport(prev => prev.map(j => j.id === job.id ? { ...j, bod_review_status: 'Approved' } : j))
-                                          toast.success(`${resolveBodJobIsbn(job) || job.pdf_filename || `Job #${job.id}`} approved`)
-                                        } catch (err: any) {
-                                          toast.error(err?.response?.data?.detail || 'Failed to approve')
-                                        }
-                                      }}
-                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 shadow-xs transition-all cursor-pointer"
-                                      title="Approve delivered book"
+                            {(() => {
+                              const mailIcon = lastEmail ? <Mail size={10} className="shrink-0" /> : null
+                              const mailTooltip = lastEmail ? (
+                                <div className="pointer-events-none opacity-0 group-hover/mail:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-50 w-max max-w-[230px] rounded-lg bg-slate-900 text-white px-2.5 py-2 shadow-lg border border-slate-700/80 text-[10px] leading-relaxed whitespace-normal">
+                                  <div className="flex items-center gap-1 font-semibold text-emerald-300 mb-0.5">
+                                    <Mail size={10} />
+                                    <span>Review Email Sent</span>
+                                  </div>
+                                  <div className="text-slate-200 truncate">{lastEmail.email_sent_to || 'Assignee'}</div>
+                                  <div className="text-slate-400 text-[9px] mt-0.5">{new Date(lastEmail.email_sent_at).toLocaleString()}</div>
+                                  <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-px border-4 border-transparent border-t-slate-900" />
+                                </div>
+                              ) : null
+
+                              if (isJobCompleted(job)) {
+                                return (
+                                  <div className="flex items-center gap-1.5">
+                                    <div className="relative group/mail inline-flex">
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${job.bod_review_status === 'Approved'
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : job.bod_review_status === 'Revise'
+                                            ? 'bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B]'
+                                            : 'bg-amber-50 text-amber-700 border-amber-200'
+                                          }`}
+                                      >
+                                        {job.bod_review_status || '-'}
+                                        {mailIcon}
+                                      </span>
+                                      {mailTooltip}
+                                    </div>
+                                    {job.bod_review_status !== 'Approved' && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={async (e) => {
+                                            e.stopPropagation()
+                                            try {
+                                              await api.put(`/bod/jobs/${job.id}/review-status`, { status: 'Approved' })
+                                              setReport(prev => prev.map(j => j.id === job.id ? { ...j, bod_review_status: 'Approved' } : j))
+                                              toast.success(`${resolveBodJobIsbn(job) || job.pdf_filename || `Job #${job.id}`} approved`)
+                                            } catch (err: any) {
+                                              toast.error(err?.response?.data?.detail || 'Failed to approve')
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 shadow-xs transition-all cursor-pointer"
+                                          title="Approve delivered book"
+                                        >
+                                          <CheckCircle2 size={10} />
+                                          <span>Approve</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => handleOpenReopenModal(e, job)}
+                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/40 text-[#9A3412] border border-[#F8B88B] shadow-xs transition-all cursor-pointer"
+                                          title="Reopen completed job for correction / revise"
+                                        >
+                                          <RotateCcw size={10} className="text-[#C2410C]" />
+                                          <span>Revise</span>
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                )
+                              }
+                              if (job.bod_review_status === 'Revise') {
+                                return (
+                                  <div className="relative group/mail inline-flex">
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B]"
                                     >
-                                      <CheckCircle2 size={10} />
-                                      <span>Approve</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => handleOpenReopenModal(e, job)}
-                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/40 text-[#9A3412] border border-[#F8B88B] shadow-xs transition-all cursor-pointer"
-                                      title="Reopen completed job for correction / revise"
-                                    >
-                                      <RotateCcw size={10} className="text-[#C2410C]" />
-                                      <span>Revise</span>
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            ) : job.bod_review_status === 'Revise' ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B]">
-                                Revise
-                              </span>
-                            ) : (
-                              <span className="text-muted">-</span>
-                            )}
+                                      Revise
+                                      {mailIcon}
+                                    </span>
+                                    {mailTooltip}
+                                  </div>
+                                )
+                              }
+                              return <span className="text-muted">-</span>
+                            })()}
                           </td>
                         </tr>
                       )
@@ -3257,6 +3364,71 @@ export function BodCustomerReportPage() {
           </div>
         </div>
       )}
+      {/* Review Email Preview Modal */}
+      {reviewEmailModalOpen && (() => {
+        const selectedJobs = report.filter(j => selectedReviewJobIds.includes(j.id) && j.bod_assignee)
+        const grouped: Record<string, any[]> = {}
+        selectedJobs.forEach(j => {
+          if (!grouped[j.bod_assignee]) grouped[j.bod_assignee] = []
+          grouped[j.bod_assignee].push(j)
+        })
+        const entries = Object.entries(grouped)
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => !sendingReviewEmail && setReviewEmailModalOpen(false)}>
+            <div className="bg-card border border-border rounded-xl shadow-2xl max-w-lg w-full max-h-[85vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
+              <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Mail size={16} className="text-primary" />
+                  <h3 className="text-sm font-bold text-text m-0">Review Email Preview</h3>
+                </div>
+                <button type="button" onClick={() => !sendingReviewEmail && setReviewEmailModalOpen(false)} className="text-muted hover:text-text">
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="p-5 overflow-y-auto space-y-4">
+                {entries.length === 0 ? (
+                  <p className="text-xs text-muted m-0">No assigned WIP books selected.</p>
+                ) : entries.map(([username, jobsList]) => {
+                  const assigneeName = bodCustomerAssignees.find(a => a.username === username)?.name || username
+                  return (
+                    <div key={username} className="border border-border rounded-lg p-3.5 bg-background space-y-2">
+                      <div className="text-xs font-bold text-text">To: {assigneeName} ({username})</div>
+                      <p className="text-xs text-muted m-0">Below books are in review. Please get the files from FTP, review them, and update the status:</p>
+                      <ul className="list-disc pl-5 text-xs font-semibold text-text space-y-0.5 m-0">
+                        {jobsList.map(j => (
+                          <li key={j.id}>{resolveBodJobIsbn(j) || j.pdf_filename || `Job #${j.id}`}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="px-5 py-3 border-t border-border flex justify-end gap-2">
+                <Button variant="outline" size="sm" onClick={() => setReviewEmailModalOpen(false)} disabled={sendingReviewEmail}>Cancel</Button>
+                <Button
+                  size="sm"
+                  disabled={sendingReviewEmail || entries.length === 0}
+                  onClick={async () => {
+                    setSendingReviewEmail(true)
+                    try {
+                      const { data } = await api.post('/bod/send-review-email', { job_ids: selectedReviewJobIds })
+                      toast.success(data?.message || 'Review email sent')
+                      setReviewEmailModalOpen(false)
+                      setSelectedReviewJobIds([])
+                    } catch (err: any) {
+                      toast.error(err?.response?.data?.detail || 'Failed to send email')
+                    } finally {
+                      setSendingReviewEmail(false)
+                    }
+                  }}
+                >
+                  {sendingReviewEmail ? 'Sending...' : 'Send Email'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

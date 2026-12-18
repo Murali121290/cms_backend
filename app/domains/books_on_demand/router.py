@@ -1603,6 +1603,76 @@ def update_bod_assignee(
     return {"message": "BOD assignee updated", "bod_assignee": job.bod_assignee}
 
 
+@router.post("/send-review-email")
+def send_bod_review_email(
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    from app.domains.auth.models import User
+    from app.domains.notifications.email_service import send_email
+
+    job_ids = payload.get("job_ids") or []
+    if not job_ids:
+        raise HTTPException(status_code=400, detail="No jobs selected")
+
+    jobs = db.query(BodJob).filter(BodJob.id.in_(job_ids)).all()
+    by_assignee: dict[str, list[BodJob]] = {}
+    for j in jobs:
+        if j.bod_assignee:
+            by_assignee.setdefault(j.bod_assignee, []).append(j)
+
+    if not by_assignee:
+        raise HTTPException(status_code=400, detail="Selected jobs have no BOD assignee")
+
+    sender_name = " ".join(p for p in [getattr(current_user, "first_name", None), getattr(current_user, "last_name", None)] if p).strip() or getattr(current_user, "username", "System")
+    sent_count = 0
+    for username, user_jobs in by_assignee.items():
+        u = db.query(User).filter(User.username == username).first()
+        if not u or not u.email:
+            continue
+        full_name = " ".join(p for p in [getattr(u, "first_name", None), getattr(u, "last_name", None)] if p).strip() or u.username
+        isbns = [j.project_name or (j.pdf_filename or "").split("_")[0] or f"Job #{j.id}" for j in user_jobs]
+        isbn_list_text = "\n".join(f"- {isbn}" for isbn in isbns)
+        isbn_list_html = "".join(f"<li style='margin:4px 0;'><strong>{isbn}</strong></li>" for isbn in isbns)
+        text_body = f"Hi {full_name},\n\nBelow books are in review. Please get the files from FTP, review them, and update the status:\n\n{isbn_list_text}\n\nRegards,\n{sender_name}\nS4Carlisle Automated System"
+        html_body = f"""
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 20px; background: #f8fafc;">
+          <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px;">
+            <p style="margin: 0 0 12px; font-size: 14px; color: #0f172a;">Hi <strong>{full_name}</strong>,</p>
+            <p style="margin: 0 0 14px; font-size: 14px; color: #475569;">Below books are in review. Please get the files from FTP, review them, and update the status:</p>
+            <ul style="margin: 0 0 16px; padding-left: 20px; font-size: 14px; color: #0f172a;">{isbn_list_html}</ul>
+            <p style="margin: 0; font-size: 13px; color: #475569; line-height: 1.5;">
+              Regards,<br/>
+              <strong>{sender_name}</strong><br/>
+              <span style="color: #94a3b8; font-size: 12px;">S4Carlisle Automated System</span>
+            </p>
+          </div>
+        </div>
+        """
+        send_email(
+            to_email=u.email,
+            subject="Books on Demand: Review & Status Update Required",
+            text_body=text_body,
+            html_body=html_body,
+        )
+        sent_at_iso = datetime.now(timezone.utc).isoformat()
+        for j in user_jobs:
+            hist = list(getattr(j, "bod_assignee_history", None) or [])
+            hist.append({
+                "assignee": username,
+                "email_sent_to": u.email,
+                "email_sent_by": sender_name,
+                "email_sent_at": sent_at_iso,
+            })
+            j.bod_assignee_history = hist
+            flag_modified(j, "bod_assignee_history")
+        sent_count += 1
+
+    db.commit()
+    return {"message": f"Review email sent to {sent_count} assignee(s)", "sent_count": sent_count}
+
+
 @router.put("/jobs/{job_id}/hold-support")
 def update_job_hold_support(
     job_id: int,
