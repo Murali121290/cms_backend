@@ -1572,6 +1572,7 @@ def get_bod_customer_assignees(
             result.append({
                 "username": u.username,
                 "name": full_name or u.username,
+                "languages": getattr(u, "languages", None) or [],
             })
     return {"assignees": result}
 

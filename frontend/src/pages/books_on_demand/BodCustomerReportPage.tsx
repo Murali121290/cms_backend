@@ -25,7 +25,7 @@ export function BodCustomerReportPage() {
   const [fastrackExpectedDate, setFastrackExpectedDate] = useState('')
   const [fastrackReason, setFastrackReason] = useState('')
   const [savingFastrack, setSavingFastrack] = useState(false)
-  const [bodCustomerAssignees, setBodCustomerAssignees] = useState<{ username: string; name: string }[]>([])
+  const [bodCustomerAssignees, setBodCustomerAssignees] = useState<{ username: string; name: string; languages?: string[] }[]>([])
 
   // Customer Hold Response Modal state
   const [holdAnswerJob, setHoldAnswerJob] = useState<any | null>(null)
@@ -2375,6 +2375,7 @@ export function BodCustomerReportPage() {
                     <th className="px-1.5 py-1.5 font-normal">
                       <Dropdown
                         variant="inline"
+                        searchable
                         value={colFilters.bodAssignee}
                         onChange={(v) => setColFilters(prev => ({ ...prev, bodAssignee: v }))}
                         className="w-[95px] text-[11px] h-6 px-1.5"
@@ -2580,6 +2581,7 @@ export function BodCustomerReportPage() {
                             {(job.status === 'Hold' || isJobCompleted(job) || finalStatus === 'YTS') ? (
                               <Dropdown
                                 variant="inline"
+                                searchable
                                 value={job.bod_assignee || ''}
                                 onChange={async (val) => {
                                   try {
@@ -2595,7 +2597,14 @@ export function BodCustomerReportPage() {
                                 className="h-7 px-1.5 text-[10px] min-w-[100px]"
                                 options={[
                                   { value: '', label: 'Unassigned' },
-                                  ...bodCustomerAssignees.map(a => ({ value: a.username, label: a.name })),
+                                  ...(() => {
+                                    const jobLang = (job.pdf_language && job.pdf_language !== 'None' && job.pdf_language !== '-') ? job.pdf_language.trim().toLowerCase() : ''
+                                    const langMatched = jobLang
+                                      ? bodCustomerAssignees.filter(a => (a.languages || []).some(l => l.toLowerCase() === jobLang))
+                                      : []
+                                    const list = langMatched.length > 0 ? langMatched : bodCustomerAssignees
+                                    return list.map(a => ({ value: a.username, label: a.name }))
+                                  })(),
                                 ]}
                               />
                             ) : (

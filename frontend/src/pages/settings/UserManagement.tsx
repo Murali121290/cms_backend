@@ -474,6 +474,7 @@ export function UserManagement() {
 
           <Dropdown
             variant="inline"
+            searchable
             value={filterRole}
             onChange={setFilterRole}
             className="w-[150px] h-9 px-3 text-sm"
@@ -485,6 +486,7 @@ export function UserManagement() {
 
           <Dropdown
             variant="inline"
+            searchable
             value={filterTeam}
             onChange={setFilterTeam}
             className="w-[150px] h-9 px-3 text-sm"
@@ -508,6 +510,7 @@ export function UserManagement() {
 
           <Dropdown
             variant="inline"
+            searchable
             value={filterCustomer}
             onChange={setFilterCustomer}
             className="w-[160px] h-9 px-3 text-sm"
