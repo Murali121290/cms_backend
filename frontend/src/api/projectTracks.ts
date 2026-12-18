@@ -18,6 +18,8 @@ export interface StageEditRequest {
   /** … or these chapters */
   chapters?: string[] | null
   keep_dates?: boolean
+  /** add after the last stage: reopen completed chapters at the new stage */
+  reopen_completed?: boolean
   reason?: string | null
 }
 
@@ -31,6 +33,8 @@ export interface StageEditAffected {
   finish_old: string | null
   finish_new: string | null
   shift_days: number | null
+  /** a completed chapter reopened at the new stage */
+  reopened?: boolean
 }
 
 export interface StageEditResult {

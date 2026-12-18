@@ -77,6 +77,8 @@ _RULE_IDS = (
     "GS-003",  # italic reminder (advisory)
     "GS-004",  # ambiguous abbreviation (advisory)
     "GS-005",  # Salmonella serovar / nomenclature review (advisory)
+    "GS-006",  # open-world: italic binomial not in reference list
+    "GS-007",  # taxonomic rename — advisory via admin-curated synonyms
 )
 
 
@@ -153,15 +155,62 @@ def _known_binomials_lower() -> frozenset[str]:
     )
 
 
+@lru_cache(maxsize=1)
+def _taxonomic_synonyms() -> dict[str, dict[str, str]]:
+    """Case-folded synonym surface → entry. Empty by default — admin
+    populates via the sidecar JSON from an authoritative source
+    (e.g. LPSN, NCBI Taxonomy). Per requirement #7 the detector never
+    invents a rename; GS-007 fires only when this map has entries."""
+    raw = _load().get("taxonomic_synonyms") or {}
+    out: dict[str, dict[str, str]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            continue
+        current = entry.get("current")
+        if not isinstance(current, str) or not current.strip():
+            continue
+        out[key.casefold()] = {
+            "surface": key,
+            "current": current.strip(),
+            "note": str(entry.get("note") or "").strip(),
+        }
+    return out
+
+
+@lru_cache(maxsize=1)
+def _journal_styles() -> dict[str, dict[str, Any]]:
+    """Case-folded journal key → style dict. Shape:
+
+      ``{"nejm": {"disabled_rules": ["GS-004"], "note": "..."}}``
+
+    When a caller passes ``journal_style_key="NEJM"`` the matching
+    entry's ``disabled_rules`` are merged into ``rule_overrides`` so
+    the journal's house style is honoured. Empty by default."""
+    raw = _load().get("journal_styles") or {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            continue
+        out[key.casefold()] = entry
+    return out
+
+
 def clear_cache() -> None:
     """Drop every per-process cache. Called from test fixtures when a
-    test monkey-patches the sidecar JSON path."""
-    _load.cache_clear()
-    _organisms.cache_clear()
-    _by_full.cache_clear()
-    _by_genus.cache_clear()
-    _by_initial.cache_clear()
-    _known_binomials_lower.cache_clear()
+    test monkey-patches the sidecar JSON path. Tolerant of helpers
+    that have been monkey-patched away (``getattr`` guard) so
+    ``pytest`` teardown never crashes mid-fixture."""
+    for fn in (
+        _load, _organisms, _by_full, _by_genus, _by_initial,
+        _known_binomials_lower, _taxonomic_synonyms, _journal_styles,
+    ):
+        clear = getattr(fn, "cache_clear", None)
+        if callable(clear):
+            clear()
 
 
 def subcategory_for(rule_id: str) -> Optional[str]:
@@ -302,6 +351,20 @@ _WORD_RE = re.compile(r"\b[A-Za-z][A-Za-z]{2,}\b")
 # ``Salmonella typhi``). A capital on the second word is the shape of
 # a serovar name (``Salmonella Typhi`` / ``Salmonella Typhimurium``).
 _SALMONELLA_RE = re.compile(r"\bSalmonella\s+([A-Z][a-z]{2,})\b")
+
+# Open-world binomial detector (GS-006). The genus token must end in a
+# Latin morphological suffix typical for microbial names; the species
+# token must look like a Latin epithet. These constraints keep the
+# scanner off ordinary English title-case prose ("Supplementary
+# Information", "North America") while still catching binomials whose
+# organism is not in the practical workbook list. Only fires when the
+# span is covered by an italic run — strong external signal that the
+# author typeset the text AS a scientific name.
+_BINOMIAL_SHAPE_RE = re.compile(
+    r"\b(?P<genus>[A-Z][a-z]{3,}(?:us|um|a|ae|is|es|ii|ans|or|ia))"
+    r"\s+"
+    r"(?P<species>[a-z]{3,}(?:us|um|a|ae|is|es|ii|ans|or|ia|ensis|i))\b"
+)
 
 
 def _finding(
@@ -531,6 +594,116 @@ def _emit_italic_violations(
     return out
 
 
+def _emit_unknown_binomials(
+    text: str,
+    *,
+    para_idx: int,
+    document_state: dict[str, Any],
+) -> list[Finding]:
+    """GS-006 — the workbook is "a practical reference list, not an
+    exhaustive list" (requirement #1). When the manuscript italicises
+    a span that looks like a Latin binomial but is NOT in the workbook,
+    surface an advisory so the reviewer can verify genus/species
+    formatting and taxonomy against the publication's authoritative
+    reference.
+
+    Conservative gate — fires only when ALL three are true:
+      * the span's genus + species tokens match a strict Latin
+        morphology regex (so title-case prose like "Clinical Trial"
+        and "North America" never match),
+      * the paragraph has a known italic map AND the span sits inside
+        a single italic run (so we have external evidence the author
+        intended a scientific name, not emphasis),
+      * the binomial is NOT in the workbook (otherwise GS-001/002/003
+        handle it).
+
+    No automatic rewrite — ``suggestion == original`` and
+    ``advisory=True`` so the sanitizer treats it as Case-2 (Highlight
+    + Ignore only). Requirement #7: never invent accepted names.
+    """
+    italic_map = (document_state or {}).get("italic_spans_by_para") or {}
+    if not italic_map:
+        return []  # No formatting evidence → no open-world flag.
+    para_entry = italic_map.get(para_idx) or {}
+    italic_spans = para_entry.get("italic") or []
+    if not italic_spans:
+        return []
+    by_full = _by_full()
+    out: list[Finding] = []
+    seen: set[tuple[int, int]] = set()
+    for m in _BINOMIAL_SHAPE_RE.finditer(text):
+        surface = m.group(0)
+        if surface.casefold() in by_full:
+            continue  # Known workbook binomial → other rules handle it.
+        s, e = m.start(), m.end()
+        # Must be fully covered by one italic run (strong signal).
+        if not any(fs <= s and fe >= e for fs, fe in italic_spans):
+            continue
+        if (s, e) in seen:
+            continue
+        seen.add((s, e))
+        out.append(_finding(
+            "GS-006",
+            start=s, end=e,
+            original=surface,
+            suggestion=surface,
+            message=(
+                "Possible scientific binomial not in the reference "
+                "list — verify the genus, species epithet, and italic "
+                "formatting against an authoritative taxonomy source "
+                "(e.g. LPSN / NCBI Taxonomy) and the active journal "
+                "style."
+            ),
+            severity="suggestion",
+            advisory=True,
+        ))
+    return out
+
+
+def _emit_taxonomic_renames(text: str) -> list[Finding]:
+    """GS-007 — flag an obsolete organism name whose current accepted
+    name is recorded in ``taxonomic_synonyms``. Advisory, no automatic
+    rewrite: the suggestion carries the admin-curated current name as
+    a hint for the reviewer, and the message explicitly asks the
+    reviewer to confirm nomenclature and journal style.
+
+    Silent when the synonyms map is empty — requirement #7: the
+    detector never fabricates a rename from thin air."""
+    syn = _taxonomic_synonyms()
+    if not syn:
+        return []
+    out: list[Finding] = []
+    seen: set[tuple[int, int]] = set()
+    for key, entry in syn.items():
+        surface = entry["surface"]
+        # Case-insensitive match on the stored synonym surface. Escape
+        # just in case an admin entered a surface with regex meta.
+        pattern = r"\b" + re.escape(surface) + r"\b"
+        for m in re.finditer(pattern, text, re.IGNORECASE):
+            span = (m.start(), m.end())
+            if span in seen:
+                continue
+            seen.add(span)
+            note = entry.get("note")
+            tail = f" ({note})" if note else ""
+            out.append(_finding(
+                "GS-007",
+                start=m.start(), end=m.end(),
+                original=m.group(0),
+                suggestion=entry["current"],
+                message=(
+                    f"Taxonomic rename recorded: {m.group(0)!r} is "
+                    f"reported as {entry['current']!r} in the "
+                    f"curated synonyms list{tail}. Confirm the "
+                    "accepted nomenclature at the time of publication "
+                    "and the active journal style before accepting."
+                ),
+                severity="suggestion",
+                advisory=True,
+            ))
+    return out
+
+
 def _emit_salmonella_serovars(text: str) -> list[Finding]:
     """GS-005: surface any ``Salmonella <Capitalised word>`` span
     that does NOT match a known Salmonella binomial. Advisory per
@@ -560,12 +733,33 @@ def _emit_salmonella_serovars(text: str) -> list[Finding]:
     return out
 
 
+def _effective_rule_overrides(
+    base: Optional[dict[str, dict[str, Any]]],
+    journal_style_key: Optional[str],
+) -> dict[str, dict[str, Any]]:
+    """Merge the caller's ``rule_overrides`` with any per-journal
+    ``disabled_rules`` recorded in the profile (requirement #8).
+    The caller's explicit overrides win — journal style is a default,
+    not a hard ceiling."""
+    merged: dict[str, dict[str, Any]] = {}
+    if journal_style_key:
+        style = _journal_styles().get(journal_style_key.casefold()) or {}
+        for rid in style.get("disabled_rules") or []:
+            if isinstance(rid, str):
+                merged[rid] = {"enabled": False}
+    if base:
+        for rid, entry in base.items():
+            merged[rid] = entry
+    return merged
+
+
 def analyze_genus_species(
     text: str,
     *,
     document_state: Optional[dict[str, Any]] = None,
     para_idx: int = 0,
     rule_overrides: Optional[dict[str, dict[str, Any]]] = None,
+    journal_style_key: Optional[str] = None,
     **_ignored: Any,
 ) -> list[Finding]:
     """Per-paragraph entry point. Returns Finding objects for every
@@ -574,18 +768,19 @@ def analyze_genus_species(
     detectors silently do nothing (all other rules still run).
 
     ``rule_overrides`` honours the Scope-C per-rule disable flag used
-    by the router. Extra keyword arguments are swallowed so the engine
-    can thread its canonical kwarg set without this module needing to
-    know every one of them.
+    by the router. ``journal_style_key`` layers a per-journal default
+    set of disabled rules from the profile's ``journal_styles`` map
+    (requirement #8). Extra keyword arguments are swallowed so the
+    engine can thread its canonical kwarg set without this module
+    needing to know every one of them.
     """
     if not text or not text.strip():
         return []
     state = document_state or {"first_full_use": {}}
+    overrides = _effective_rule_overrides(rule_overrides, journal_style_key)
 
     def _enabled(rule_id: str) -> bool:
-        if not rule_overrides:
-            return True
-        entry = rule_overrides.get(rule_id)
+        entry = overrides.get(rule_id)
         if isinstance(entry, dict) and entry.get("enabled") is False:
             return False
         return True
@@ -606,6 +801,12 @@ def analyze_genus_species(
         ))
     if _enabled("GS-005"):
         out.extend(_emit_salmonella_serovars(text))
+    if _enabled("GS-006"):
+        out.extend(_emit_unknown_binomials(
+            text, para_idx=para_idx, document_state=state,
+        ))
+    if _enabled("GS-007"):
+        out.extend(_emit_taxonomic_renames(text))
     return out
 
 
@@ -620,4 +821,6 @@ def runtime_summary() -> dict[str, Any]:
         "groups": groups,
         "rule_ids": list(_RULE_IDS),
         "distinct_genera": len({o.get("genus", "") for o in organisms if o.get("genus")}),
+        "taxonomic_synonyms_configured": len(_taxonomic_synonyms()),
+        "journal_styles_configured": len(_journal_styles()),
     }

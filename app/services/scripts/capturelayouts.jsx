@@ -1,4 +1,4 @@
-﻿#target indesign
+#target indesign
 #include "glue code.jsx";
 #include "json2.jsx";
 
@@ -14,28 +14,33 @@ app.scriptPreferences.userInteractionLevel = UserInteractionLevels.neverInteract
 var inputFile = "";
 try {
     inputFile = app.scriptArgs.getValue("InputFile");
-//~         inputFile = "D:/s4c/wordtoxml/FirstXML/jsx/Revises/test2/Giardino00443_R1_Ch03_025-042.indd";
 } catch(e) {}
 
 if (!inputFile && typeof arguments !== "undefined" && arguments.length >= 1) {
     inputFile = arguments[0];
 }
+if (!inputFile) {
+    throw new Error("Missing InputFile script argument for capturelayouts.jsx");
+}
 var inddFile = new File(inputFile);
+if (!inddFile.exists) {
+    throw new Error("Input INDD file does not exist: " + inputFile);
+}
 var doc = app.open(inddFile);
 //~ var doc = app.activeDocument;
 
-var pdfpath = inddFile.toString().replace(".indd", ".pdf");
+var pdfpath = inddFile.toString().replace(/\.indd$/i, ".pdf");
 pdfpath = pdfpath.replace(/\/d\//, "d:/");
 pdfPresetToUse = "[High Quality Print]";
 doc.exportFile(ExportFormat.pdfType, File(pdfpath));
 
-var xmlpath = inputFile.toString().replace(".indd", ".xml");
+var xmlpath = inputFile.toString().replace(/\.indd$/i, ".xml");
 xmlpath = xmlpath.replace(/\/d\//, "d:/");
 
-var htmlpath = inputFile.toString().replace(".indd", ".html");
+var htmlpath = inputFile.toString().replace(/\.indd$/i, ".html");
 htmlpath = htmlpath.replace(/\/d\//, "d:/");
 
-var xhtmlpath = inputFile.toString().replace(".indd", ".xhtml");
+var xhtmlpath = inputFile.toString().replace(/\.indd$/i, ".xhtml");
 xhtmlpath = xhtmlpath.replace(/\/d\//, "d:/");
 
 // ---- tsp_common ----
@@ -244,7 +249,7 @@ doc.exportFile(
     File(htmlpath)
 );
 
-var csspath = inputFile.replace(".indd", "") + "-web-resources/css/idGeneratedStyles.css";
+var csspath = inputFile.replace(/\.indd$/i, "") + "-web-resources/css/idGeneratedStyles.css";
 csspath = csspath.toString().replace(/\/d\//, "d:/");
 
 // export html and the jpg's
@@ -253,37 +258,48 @@ doc.exportFile(
     File(xmlpath)
 );
 
+var toolsDirectory = scriptDirectory;
+if (!Folder(toolsDirectory + "/inddtoxhtml").exists && Folder("C:/Users/muraliba/Documents/inddtoxhtml").exists) {
+    toolsDirectory = "C:\\Users\\muraliba\\Documents";
+}
+if (!Folder(toolsDirectory + "/inddtoxhtml").exists) {
+    doc.close(SaveOptions.NO);
+    throw new Error("Missing inddtoxhtml tools directory near script: " + toolsDirectory);
+}
+
+var logFilePath = toolsDirectory + "\\inddtoxhtml\\inddtoxhtml.log";
 try
 {
-    if (File(scriptDirectory + "\\inddtoxhtml\\inddtoxhtml.log").exists == true)
+    if (File(logFilePath).exists == true)
     {
-        File(scriptDirectory + "\\inddtoxhtml\\inddtoxhtml.log").remove();
+        File(logFilePath).remove();
     }
 }
 catch(e){}
 
-var myinddtoxhtmlBatchFile = new File(scriptDirectory + "/inddtoxhtml/inddtoxhtml.bat");
+var myinddtoxhtmlBatchFile = new File(toolsDirectory + "/inddtoxhtml/inddtoxhtml.bat");
 myinddtoxhtmlBatchFile.open("w");
 myinddtoxhtmlBatchFile.writeln("echo on");
 myinddtoxhtmlBatchFile.writeln("cls");
-myinddtoxhtmlBatchFile.writeln("cd \"" + scriptDirectory + "\\inddtoxhtml\"");
-myinddtoxhtmlBatchFile.writeln("\""+ scriptDirectory + "\\inddtoxhtml\\01_UTF8.exe\" \"" + xmlpath + "\"");
-myinddtoxhtmlBatchFile.writeln("perl \"" + scriptDirectory + "\\inddtoxhtml\\02_springer_finalxmlwithaid.pl\" \"" + xmlpath + "\"");
-myinddtoxhtmlBatchFile.writeln("perl \"" + scriptDirectory + "\\inddtoxhtml\\03_marker2pi.pl\" \"" + xmlpath + "\"");
-myinddtoxhtmlBatchFile.writeln("perl \"" + scriptDirectory + "\\inddtoxhtml\\04_universal_converter.pl\" xml2xhtml \"" + xmlpath  + "\" \"" + scriptDirectory + "\\xhtmltoindd\\mapping_config.json\" \"" + xhtmlpath + "\" \"" + csspath + "\"");
-myinddtoxhtmlBatchFile.writeln("dir > \"" + scriptDirectory + "\\inddtoxhtml\\inddtoxhtml.log\"");
+myinddtoxhtmlBatchFile.writeln("pushd \"" + toolsDirectory + "\\inddtoxhtml\"");
+myinddtoxhtmlBatchFile.writeln("\""+ toolsDirectory + "\\inddtoxhtml\\01_UTF8.exe\" \"" + xmlpath + "\"");
+myinddtoxhtmlBatchFile.writeln("perl \"" + toolsDirectory + "\\inddtoxhtml\\02_springer_finalxmlwithaid.pl\" \"" + xmlpath + "\"");
+myinddtoxhtmlBatchFile.writeln("perl \"" + toolsDirectory + "\\inddtoxhtml\\03_marker2pi.pl\" \"" + xmlpath + "\"");
+myinddtoxhtmlBatchFile.writeln("perl \"" + toolsDirectory + "\\inddtoxhtml\\04_universal_converter.pl\" xml2xhtml \"" + xmlpath  + "\" \"" + toolsDirectory + "\\xhtmltoindd\\mapping_config.json\" \"" + xhtmlpath + "\" \"" + csspath + "\"");
+myinddtoxhtmlBatchFile.writeln("popd");
+myinddtoxhtmlBatchFile.writeln("dir > \"" + logFilePath + "\"");
 //~ myinddtoxhtmlBatchFile.writeln("pause");
 myinddtoxhtmlBatchFile.writeln("echo off");
 myinddtoxhtmlBatchFile.close();
 myinddtoxhtmlBatchFile.execute();
 
-for (var _wait = 0; _wait < 300; _wait++)
+for (var _wait = 0; _wait < 600; _wait++)
 {
     try
     {
-        if (File(scriptDirectory + "\inddtoxhtml\inddtoxhtml.log").exists == true)
+        if (File(logFilePath).exists == true)
         {
-            File(scriptDirectory + "\inddtoxhtml\inddtoxhtml.log").remove();
+            File(logFilePath).remove();
             break;
         }
     }

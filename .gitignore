@@ -35,6 +35,7 @@ ai_structuring_backend/.env
 !.env.example
 !ai_structuring_backend/.env.example
 !frontend/.env.example
+.agent/
 
 # IDE
 .idea/

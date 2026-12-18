@@ -26,17 +26,8 @@ export interface EditLockState {
 const HEARTBEAT_MS = 60_000;
 const HIDDEN_PAUSE_MS = 10 * 60_000;
 
-function tabClientId(): string {
-  try {
-    let id = sessionStorage.getItem("file-lock-client-id");
-    if (!id) {
-      id = (crypto as any)?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      sessionStorage.setItem("file-lock-client-id", id!);
-    }
-    return id!;
-  } catch {
-    return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  }
+function nextClientId(): string {
+  return (crypto as any)?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 type Target =
@@ -62,19 +53,20 @@ export function useFileEditLock(
   const [attempt, setAttempt] = useState(0);
   const savedRef = useRef(false);
   const sessionIdRef = useRef<number | null>(null);
-  const clientId = useRef(tabClientId()).current;
+  const clientIdRef = useRef<string>(nextClientId());
 
-  const close = useCallback(() => {
+  const close = useCallback((cidOverride?: string) => {
     const sid = sessionIdRef.current;
     if (sid == null) return;
     sessionIdRef.current = null;
-    const url = `/api/v2/editor-sessions/${sid}/close?client_id=${encodeURIComponent(clientId)}&saved=${savedRef.current}`;
+    const cid = cidOverride ?? clientIdRef.current;
+    const url = `/api/v2/editor-sessions/${sid}/close?client_id=${encodeURIComponent(cid)}&saved=${savedRef.current}`;
     // sendBeacon survives page unload; fall back to fetch keepalive.
     const ok = typeof navigator !== "undefined" && navigator.sendBeacon?.(url);
     if (!ok) {
       void fetch(url, { method: "POST", credentials: "include", keepalive: true }).catch(() => undefined);
     }
-  }, [clientId]);
+  }, []);
 
   // Acquire on open / file change; release on cleanup.
   useEffect(() => {
@@ -84,11 +76,15 @@ export function useFileEditLock(
     }
     let cancelled = false;
     savedRef.current = false;
+    // Fresh client_id per acquisition so an async beacon from an unloading/previous run
+    // never removes the newly opened page's registration on the same session.
+    const reqClientId = nextClientId();
+    clientIdRef.current = reqClientId;
     setState(s => ({ ...s, status: "acquiring", message: null }));
     const req = fileId != null
-      ? apiClient.post(`/files/${fileId}/editor-session`, { kind, client_id: clientId })
+      ? apiClient.post(`/files/${fileId}/editor-session`, { kind, client_id: reqClientId })
       : apiClient.post(`/editor-session/by-path`, {
-          kind, client_id: clientId, project_id: byPath!.projectId, chapter: byPath!.chapter,
+          kind, client_id: reqClientId, project_id: byPath!.projectId, chapter: byPath!.chapter,
           chapter_id: byPath!.chapterId, subfolder: byPath!.subfolder, filename: byPath!.filename,
         });
     req
@@ -97,7 +93,7 @@ export function useFileEditLock(
         if (cancelled) {
           if (data.session) {
             sessionIdRef.current = data.session.id;
-            close();
+            close(reqClientId);
           }
           return;
         }
@@ -131,7 +127,7 @@ export function useFileEditLock(
       });
     return () => {
       cancelled = true;
-      close();
+      close(reqClientId);
     };
   }, [key, kind, enabled, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -147,7 +143,7 @@ export function useFileEditLock(
       } else {
         hiddenSince = null;
       }
-      apiClient.post(`/editor-sessions/${sid}/heartbeat`, null, { params: { client_id: clientId } }).catch(err => {
+      apiClient.post(`/editor-sessions/${sid}/heartbeat`, null, { params: { client_id: clientIdRef.current } }).catch(err => {
         if ((err as any)?.response?.status === 409) {
           const d = lockErrorDetail(err);
           sessionIdRef.current = null;
@@ -162,7 +158,7 @@ export function useFileEditLock(
       window.clearInterval(t);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [state.status, state.session, clientId]);
+  }, [state.status, state.session]);
 
   // Release on tab close / reload.
   useEffect(() => {

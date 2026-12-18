@@ -426,6 +426,8 @@ class AdminRolesResponse(BaseModel):
 class UserCreate(BaseModel):
     username: str
     email: str
+    first_name: str | None = None
+    last_name: str | None = None
     password: str
     role: str | None = None
     designation: str | None = None
@@ -459,6 +461,8 @@ class AdminUserResponse(BaseModel):
 class AdminCreateUserRequest(BaseModel):
     username: str
     email: str
+    first_name: str | None = None
+    last_name: str | None = None
     password: str
     role_id: int
     team_name: str | None = None
@@ -1528,6 +1532,9 @@ class WorkspaceItem(BaseModel):
     # Stage owner for this row's client (Stage Management "Owner by client"); None = the stage's default owner
     client_stage_owner_username: str | None = None
     client_stage_owner_name: str | None = None
+    hybrid_pm_username: str | None = None  # project's Hybrid PM (may act on PM stages too)
+    hybrid_pm_name: str | None = None
+    client_code: str | None = None         # project's client code (division), key of the stage's client_owners
 
 
 class ChapterTaskPerson(BaseModel):
@@ -1624,6 +1631,35 @@ class WorkspaceStageInfo(BaseModel):
     can_manage: bool = False
     next_stage: str | None = None      # most common next stage across workflows (items carry their own)
     previous_stage: str | None = None
+    client_owners: dict[str, str] = {}  # Stage Management "Owner by client": client code -> owner's name
+
+
+class WorkspaceProjectSummary(BaseModel):
+    """A project in the viewer's scope, for the portfolio cards."""
+    code: str
+    title: str | None = None
+    client: str | None = None
+    division_code: str | None = None
+    pm_username: str | None = None
+    pm_name: str | None = None
+    hpm_username: str | None = None
+    hpm_name: str | None = None
+    workflow_name: str | None = None
+    open_count: int = 0
+    done_count: int = 0
+    delayed_count: int = 0
+
+
+class WorkspaceTeamManager(BaseModel):
+    username: str
+    display_name: str
+    role: str | None = None
+    stage_names: list[str] = []          # team stages this manager owns
+
+
+class WorkspaceTeam(BaseModel):
+    team: str
+    stage_names: list[str] = []
 
 
 class WorkspacePerson(BaseModel):
@@ -1649,6 +1685,12 @@ class WorkspacePipeline(BaseModel):
     people: list[WorkspacePerson]
     completed_window_days: int
     workflows: list[WorkspaceWorkflow] = []
+    projects: list[WorkspaceProjectSummary] = []   # portfolio: one per project in the items
+    team_name: str | None = None                   # team manager: the team they oversee
+    team_stage_names: list[str] = []               # every stage of that team, with work or not
+    team_managers: list[WorkspaceTeamManager] = [] # all managers of the team (the viewer included)
+    incoming: list[WorkspaceItem] = []             # view only: chapters one step before the team's stages
+    teams: list[WorkspaceTeam] = []                # Admin: every team and its stages (Team filter)
 
 
 class WorkspaceDashboardResponse(BaseModel):

@@ -24,7 +24,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useFirstName, useUsersStore } from '@/stores/usersStore'
 import { formatDateTime } from '@/utils/dateUtils'
 import { projectIntake } from '@/utils/intake'
-import { isSampleChapter, workflowDisplayName } from '@/utils/chapterTrack'
+import { chapterTrack, isSampleChapter, workflowDisplayName } from '@/utils/chapterTrack'
 import { mainWorkflow, mergeStageOrders } from '@/utils/stageOrder'
 import { projectTracksApi, type SampleWorkflow } from '@/api/projectTracks'
 import { SampleWorkflowBar } from '@/features/projects/tracks/SampleWorkflowBar'
@@ -59,6 +59,11 @@ interface StepAArtRow {
   art: string
   path: string
   src: 'saved' | 'ma' | ''
+}
+
+/** A sample whose (optional) Sample workflow is not chosen yet: it is not planned until it has one. */
+function sampleWithoutWorkflow(ch: { chapters: string; workflow?: string | null }): boolean {
+  return isSampleChapter(ch.chapters) && !(ch.workflow || '').trim()
 }
 
 function isInputsChapterName(name: string | null | undefined): boolean {
@@ -864,7 +869,7 @@ export function ProjectPlanningPage() {
         const tw = (fd.track_workflows && typeof fd.track_workflows === 'object' ? fd.track_workflows : {}) as Record<string, string>
         const hasDesignFiles = Boolean(inp?.files?.some(f => !f.not_needed && f.type === 'Design')) || chsRaw.some(c => c.chapters === 'Design')
         const hasArtChs = chsRaw.some(c => c.chapters.toLowerCase().includes('art'))
-        const hasMsChs = chsRaw.some(c => c.chapters !== 'Design' && !c.chapters.toLowerCase().includes('art'))
+        const hasMsChs = chsRaw.some(c => chapterTrack(c.chapters) === 'manuscript')
 
         setStepADesignEnabled(Boolean(tw.design || hasDesignFiles))
         setStepADesignWf(tw.design || '')
@@ -1192,6 +1197,14 @@ export function ProjectPlanningPage() {
     return s
   }, [dbDates])
 
+  // Step A stays open until manuscript / art / design work is planned. Samples planned first (the client's
+  // sample before the live chapters) make the project Active, but the live chapters still need their workflows.
+  const productionPlanned = useMemo(
+    () => [...plannedChapterNumbers].some(c => ['manuscript', 'art', 'design'].includes(chapterTrack(c))),
+    [plannedChapterNumbers],
+  )
+  const stepALocked = alreadyApproved && productionPlanned
+
   // ── Resume from hold (Planning page) ──
   // The PM sets the received date of the current stage; Adjust mode re-plans the not-completed stages from it;
   // "Approve & resume" saves those dates (no planning email) and then closes the hold.
@@ -1439,7 +1452,7 @@ export function ProjectPlanningPage() {
   }
 
   const unplannedChapters = useMemo(
-    () => alreadyApproved ? chapters.filter(ch => !plannedChapterNumbers.has(ch.chapters)) : [],
+    () => alreadyApproved ? chapters.filter(ch => !plannedChapterNumbers.has(ch.chapters) && !sampleWithoutWorkflow(ch)) : [],
     [alreadyApproved, chapters, plannedChapterNumbers]
   )
 
@@ -1552,7 +1565,6 @@ export function ProjectPlanningPage() {
 
   async function handleApprove(targetChaptersParam?: Chapter[]) {
     if (!project || !finalDue) return
-    if (blockForSampleWorkflow(targetChaptersParam || chapters)) return
 
     // Guard: Final due cannot exceed project due date
     if (projectDueDateStr && toLocalDateStr(finalDue) > projectDueDateStr) {
@@ -1576,11 +1588,12 @@ export function ProjectPlanningPage() {
     if (!project || !finalDue) return false
 
     // Target chapters to approve: if specified use them, else if selection exists use selection, else all
-    const targetChs = targetChaptersParam || (
+    // A sample with no workflow yet (the Sample workflow is optional) stays unplanned until one is chosen.
+    const targetChs = (targetChaptersParam || (
       selectedChapterIds.size > 0
         ? chapters.filter(c => selectedChapterIds.has(c.id))
         : chapters
-    )
+    )).filter(c => !sampleWithoutWorkflow(c))
 
     if (targetChs.length === 0) {
       toast.error('No chapters selected to approve.')
@@ -1677,7 +1690,6 @@ export function ProjectPlanningPage() {
 
   async function handleApproveNewChapters() {
     if (!project || unplannedChapters.length === 0) return
-    if (blockForSampleWorkflow(unplannedChapters)) return
     setApprovingNew(true)
     const prjCode = project.code || project.project_code
     const wfName = project.workflow_name
@@ -2058,15 +2070,6 @@ export function ProjectPlanningPage() {
       .sort((a, b) => a.localeCompare(b))
   }, [stepAWorkflowMap, project?.division_code])
 
-  /** Approve is blocked while a sample in the batch has no workflow — the PM must choose it. */
-  function blockForSampleWorkflow(targets: Chapter[]): boolean {
-    const missing = targets.filter(c => isSampleChapter(c.chapters) && !(c.workflow || '').trim())
-    if (missing.length === 0) return false
-    toast.error(`Choose the Sample workflow for ${missing.map(c => c.chapters).join(', ')} (Step A or the Samples tab).`)
-    setActiveTab('sample')
-    return true
-  }
-
   /** Set the Sample workflow: all unplanned samples (chapters undefined) or just these. */
   async function saveSampleWorkflow(workflow: string, chs?: string[]) {
     if (!project || !workflow) return
@@ -2089,13 +2092,7 @@ export function ProjectPlanningPage() {
     if (stepADesignEnabled && stepADesignWf) tracks.design = stepADesignWf
     if (stepAMsEnabled && stepAMsWf) tracks.manuscript = stepAMsWf
     if (stepAArtEnabled && stepAArtWf) tracks.art = stepAArtWf
-    if (sampleChapters.length > 0) {
-      if (!stepASampleWf) {
-        toast.error('Choose the Sample workflow.')
-        return
-      }
-      tracks.sample = stepASampleWf
-    }
+    if (sampleChapters.length > 0 && stepASampleWf) tracks.sample = stepASampleWf  // optional
     if (!tracks.design && !tracks.manuscript && !tracks.art && !tracks.sample) {
       toast.error('Choose at least one track workflow before applying.')
       return
@@ -2529,7 +2526,7 @@ export function ProjectPlanningPage() {
                                         <select
                                           aria-label="Art part"
                                           value={r.part}
-                                          disabled={alreadyApproved}
+                                          disabled={stepALocked}
                                           onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, part: e.target.value, no: '' } : x))}
                                           className="h-7 px-1 rounded border border-border bg-surface"
                                         >
@@ -2542,7 +2539,7 @@ export function ProjectPlanningPage() {
                                             aria-label="Art chapter no"
                                             value={r.no}
                                             placeholder={noKind === 'letter' ? 'A' : '01'}
-                                            disabled={alreadyApproved}
+                                            disabled={stepALocked}
                                             onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, no: cleanArtNo(x.part, e.target.value) } : x))}
                                             className="w-12 h-7 px-1.5 rounded border border-border bg-surface"
                                           />
@@ -2564,7 +2561,7 @@ export function ProjectPlanningPage() {
                                           type="number"
                                           min={0}
                                           value={r.art}
-                                          disabled={alreadyApproved}
+                                          disabled={stepALocked}
                                           onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, art: e.target.value } : x))}
                                           className="w-16 h-7 px-1.5 rounded border border-border bg-surface"
                                         />
@@ -2575,7 +2572,7 @@ export function ProjectPlanningPage() {
                                           value={r.path}
                                           placeholder="\\server\share\…\Art"
                                           title={r.path || 'Where the Art team gets this chapter\'s files (shown with Copy on the chapter)'}
-                                          disabled={alreadyApproved}
+                                          disabled={stepALocked}
                                           onChange={e => setStepAArtRows(prev => prev.map((x, j) => j === i ? { ...x, path: e.target.value } : x))}
                                           className="w-56 h-7 px-1.5 rounded border border-border bg-surface font-mono"
                                         />
@@ -2590,7 +2587,7 @@ export function ProjectPlanningPage() {
                                         )
                                       })}
                                       <td className="py-0.5">
-                                        {!alreadyApproved && (
+                                        {!stepALocked && (
                                           <button
                                             type="button"
                                             aria-label="Remove art chapter"
@@ -2606,7 +2603,7 @@ export function ProjectPlanningPage() {
                                 })}
                               </tbody>
                             </table>
-                            {!alreadyApproved && (
+                            {!stepALocked && (
                               <div className="flex items-center gap-4">
                                 <button
                                   type="button"
@@ -2646,7 +2643,7 @@ export function ProjectPlanningPage() {
                               <input
                                 value={stepADesignTitle}
                                 placeholder="Design"
-                                disabled={alreadyApproved}
+                                disabled={stepALocked}
                                 onChange={e => setStepADesignTitle(e.target.value)}
                                 className="h-7 px-1.5 rounded border border-border bg-surface text-xs text-text"
                               />
@@ -2681,7 +2678,7 @@ export function ProjectPlanningPage() {
                                 >
                                   <input
                                     type="checkbox"
-                                    disabled={isMa || alreadyApproved}
+                                    disabled={isMa || stepALocked}
                                     checked={isMa ? true : checked}
                                     onChange={() => {
                                       if (isMa) return
@@ -2707,7 +2704,7 @@ export function ProjectPlanningPage() {
                     }}
                   />
 
-                  {!alreadyApproved && (
+                  {!stepALocked && (
                     <div className="flex justify-end pt-2">
                       <Button
                         size="sm"

@@ -59,40 +59,9 @@ function EditorialRedirect({ tab }: { tab: string }) {
   const { projectId } = useParams()
   return <Navigate to={`/projects/${projectId}/editorial?tab=${tab}`} replace />
 }
-import { ImageReviewPage } from '@/features/imageReview/ImageReviewPage'
-import { ActiveLocksPage } from '@/features/fileLocks/ActiveLocksPage'
-import { ReportsPage } from '@/pages/ReportsPage'
-import ScheduleReport from '@/Reports/ScheduleReport'
-import TodaySchedule from '@/Reports/TodaySchedule'
-import ProjectSchedule from '@/Reports/ProjectSchedule'
-import MyWorkReport from '@/Reports/MyWorkReport'
-import { PostProduction } from '@/pages/PostProduction'
-import { PostProdWordConversion } from '@/pages/PostProdWordConversion'
-import { PostProdChaptersPage } from '@/pages/PostProdChaptersPage'
-import { PostProdCssMatcher } from '@/pages/PostProdCssMatcher'
-import { PostProdEocValidator } from '@/pages/PostProdEocValidator'
-import { PostProdEocBuilder } from '@/pages/PostProdEocBuilder'
-import { PostProdEpubValidator } from '@/pages/PostProdEpubValidator'
-import { PostProdEpubValidatorFiles } from '@/pages/PostProdEpubValidatorFiles'
-import { PostProdSlideFormatter } from '@/pages/PostProdSlideFormatter'
-import { PostProdXmlConversion } from '@/pages/PostProdXmlConversion'
-import { PostProdXmlConversionEditor } from '@/pages/PostProdXmlConversionEditor'
-import { JournalArticleEditorPage } from '@/pages/JournalArticleEditorPage'
-import { JournalClientsPage } from '@/pages/journals/JournalClientsPage'
-import { JournalClientPage } from '@/pages/journals/JournalClientPage'
-import { CreateJournalPage } from '@/pages/journals/CreateJournalPage'
-import { JournalArticlesPage } from '@/pages/journals/JournalArticlesPage'
-import { JournalArticleFilesPage } from '@/pages/journals/JournalArticleFilesPage'
-import { JournalSettingsPage } from '@/pages/journals/JournalSettingsPage'
-import { BodInternalPage } from '@/pages/books_on_demand/BodInternalPage'
 import { BodDispatchedPage } from '@/pages/books_on_demand/BodDispatchedPage'
 import { BodSuspendedPage } from '@/pages/books_on_demand/BodSuspendedPage'
-import { BodInternalJobPage } from '@/pages/books_on_demand/BodInternalJobPage'
-import { BodCustomerReportPage } from '@/pages/books_on_demand/BodCustomerReportPage'
 import { BodIgnoreAnalysisReportPage } from '@/pages/books_on_demand/BodIgnoreAnalysisReportPage'
-import { PostProdWebPdfProcessor } from '@/pages/PostProdWebPdfProcessor'
-import { ROLE_PERMISSIONS } from '@/config/rbacConfig'
-import { useRBAC } from '@/hooks/useRBAC'
 const ImageReviewPage = lazyPage(() => import('@/features/imageReview/ImageReviewPage'), 'ImageReviewPage')
 const ActiveLocksPage = lazyPage(() => import('@/features/fileLocks/ActiveLocksPage'), 'ActiveLocksPage')
 const ReportsPage = lazyPage(() => import('@/pages/ReportsPage'), 'ReportsPage')
@@ -123,6 +92,16 @@ const BodInternalPage = lazyPage(() => import('@/pages/books_on_demand/BodIntern
 const BodInternalJobPage = lazyPage(() => import('@/pages/books_on_demand/BodInternalJobPage'), 'BodInternalJobPage')
 const BodCustomerReportPage = lazyPage(() => import('@/pages/books_on_demand/BodCustomerReportPage'), 'BodCustomerReportPage')
 const PostProdWebPdfProcessor = lazyPage(() => import('@/pages/PostProdWebPdfProcessor'), 'PostProdWebPdfProcessor')
+
+const EcTool = lazyPage(() => import('@/pages/EcTool'), 'EcTool')
+
+function EcToolGuard({ children }: { children: React.ReactNode }) {
+  const { hasPermission } = useRBAC()
+  if (!(hasPermission('access_books_production') || hasPermission('access_journal_production'))) {
+    return <Navigate to="/" replace />
+  }
+  return <>{children}</>
+}
 
 function PostProdGuard({ children }: { children: React.ReactNode }) {
   const { canAccess, viewer } = useRBAC()
@@ -188,6 +167,7 @@ export const router = createBrowserRouter([
 
       { path: 'clients', element: <Clients /> },
       { path: 'journal-production', element: <JournalClientsPage /> },
+      { path: 'ec-tool', element: <EcToolGuard><EcTool /></EcToolGuard> },
       { path: 'journal-production/clients/:clientId', element: <JournalClientPage /> },
       { path: 'journal-production/clients/:clientId/journals/new', element: <CreateJournalPage /> },
       { path: 'journal-production/journals/:journalId', element: <JournalArticlesPage /> },

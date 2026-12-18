@@ -135,12 +135,14 @@ class StageEditIn(BaseModel):
     track: Optional[str] = None       # manuscript | art | design | sample (whole track) …
     chapters: Optional[list[str]] = None  # … or these chapters
     keep_dates: bool = False
+    reopen_completed: bool = False    # add after the last stage: reopen completed chapters there
     reason: Optional[str] = None
 
 
 def _edit_kw(body: StageEditIn) -> dict:
     return {"action": body.action, "stage": body.stage, "after": body.after, "track": body.track,
-            "chapters": body.chapters, "keep_dates": body.keep_dates}
+            "chapters": body.chapters, "keep_dates": body.keep_dates,
+            "reopen_completed": body.reopen_completed}
 
 
 @router.post("/projects/{project_id}/stage-edits/preview")

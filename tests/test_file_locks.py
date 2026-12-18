@@ -81,7 +81,7 @@ def test_download_with_lock_blocks_others_and_checkin_releases(world, as_user, d
     assert admin.post(f"/api/v2/files/{fid}/checkin", files={"file": ("ch01.docx", data)}).status_code == 409
 
     # The holder checks in: new version, time recorded, lock released, history on the stage.
-    r = emp.post(f"/api/v2/files/{fid}/checkin", files={"file": ("my-edit.docx", data)}, data={"note": "CE done"})
+    r = emp.post(f"/api/v2/files/{fid}/checkin", files={"file": ("ch01.docx", data)}, data={"note": "CE done"})
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["version"] == 4
@@ -98,7 +98,7 @@ def test_download_with_lock_blocks_others_and_checkin_releases(world, as_user, d
     assert events and events[-1]["end_reason"] == "checked_in" and events[-1]["to_version"] == 4
 
 
-def test_checkin_requires_lock_and_matching_extension(world, as_user):
+def test_checkin_requires_lock_and_matching_filename_and_extension(world, as_user):
     fid = world["file"].id
     emp = as_user(world["emp"])
     r = emp.post(f"/api/v2/files/{fid}/checkin", files={"file": ("ch01.docx", b"PK..")})
@@ -106,6 +106,46 @@ def test_checkin_requires_lock_and_matching_extension(world, as_user):
     emp.post(f"/api/v2/files/{fid}/download-with-lock")
     r = emp.post(f"/api/v2/files/{fid}/checkin", files={"file": ("ch01.pdf", b"%PDF")})
     assert r.status_code == 400 and r.json()["detail"]["code"] == "EXTENSION_MISMATCH"
+    r = emp.post(f"/api/v2/files/{fid}/checkin", files={"file": ("other.docx", b"PK..")})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "FILENAME_MISMATCH"
+    r = emp.post(f"/api/v2/files/{fid}/checkin", files={"file": ("ch01 (1).docx", b"PK..")})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "FILENAME_MISMATCH"
+    # Case-insensitive match with exact same name and extension succeeds.
+    r = emp.post(f"/api/v2/files/{fid}/checkin", files={"file": ("CH01.DOCX", b"PK..")})
+    assert r.status_code == 200 and r.json()["lock"]["is_checked_out"] is False
+
+
+def test_checkin_rejects_unchanged_file(world, as_user):
+    fid = world["file"].id
+    emp = as_user(world["emp"])
+    emp.post(f"/api/v2/files/{fid}/download-with-lock")
+    with open(world["file"].path, "rb") as fh:
+        unchanged = fh.read()
+    chk = emp.get(f"/api/v2/files/{fid}/checksum")
+    assert chk.status_code == 200 and chk.json()["size"] == len(unchanged) and chk.json()["sha256"]
+    assert len(chk.json()["candidates"]) >= 1
+    dl = emp.get(f"/api/v2/files/{fid}/download")
+    assert dl.status_code == 200
+    r = emp.post(f"/api/v2/files/{fid}/checkin", files={"file": ("ch01.docx", dl.content)})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "NO_CHANGES"
+    f = _fresh(world["db"], world["file"])
+    assert f.version == 3 and f.is_checked_out is True
+
+
+def test_bulk_upload_skips_unchanged_file(world, as_user):
+    emp = as_user(world["emp"])
+    with open(world["file"].path, "rb") as fh:
+        unchanged = fh.read()
+    r = emp.post(
+        f"/api/v2/projects/{world['project'].id}/chapters/{world['chapter'].id}/files/upload",
+        data={"category": "Manuscript"},
+        files={"files": ("ch01.docx", unchanged)},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["uploaded"] == []
+    assert len(body["skipped"]) == 1 and body["skipped"][0]["code"] == "NO_CHANGES"
+    assert _fresh(world["db"], world["file"]).version == 3
 
 
 def test_read_only_user_cannot_lock(world, as_user):

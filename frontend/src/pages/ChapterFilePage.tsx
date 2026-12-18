@@ -2388,6 +2388,11 @@ export function ChapterFilePage({
           : (activeFolderConfig[activeFolder]?.label || activeFolder)}
         stageName={resolvedStageName}
         existingFileNames={folderCategory ? chapterFileNames : rows.map(r => r.file_name)}
+        existingFiles={(filesQuery.data?.files ?? []).map(f => ({
+          id: f.id,
+          filename: f.filename,
+          version: f.version ?? 1,
+        }))}
         folderId={folderCategory ? currentSubFolderId : null}
         folderLabel={folderCategory ? currentFolderLabel : undefined}
         onComplete={() => {
