@@ -2471,6 +2471,23 @@ def get_job_findings(
         .all()
     )
 
+    # Defense-in-depth for the PU / CA false-positive gate (engine-side
+    # module: ``pu_ca_validator``). The gate runs at emit time for every
+    # new analyze, but Language-Edit findings are persisted to the DB —
+    # rows from analyses run BEFORE the gate landed will still carry
+    # identity shapes (``original_text == suggestion``) that surface as
+    # ``PU-017 | ( | Ignore`` with nothing for the reviewer to Accept.
+    # Drop those at display time so the UI never shows them even when
+    # ``CACHE_VERSION`` hasn't yet invalidated the stale job (eg. the
+    # user is viewing an existing job rather than re-triggering analyze).
+    def _is_stale_pu_ca_identity(f: LanguageEditFinding) -> bool:
+        rid = (f.rule_id or "")
+        if not (rid.startswith("PU-") or rid.startswith("CA-")):
+            return False
+        return (f.original_text or "").strip() == (f.suggestion or "").strip()
+
+    findings = [f for f in findings if not _is_stale_pu_ca_identity(f)]
+
     t0 = time.perf_counter()
     first_def_map = _build_first_definition_map(job, db)
     ambiguous_scan_map = _build_ambiguous_scan_map(job, db, findings)

@@ -536,6 +536,60 @@ def _pu017_excluded_positions(text: str) -> set[int]:
     return skip
 
 
+# Characters that end a sentence for the purposes of PU-017 rewrite
+# synthesis. Sentence-end punctuation is where a trailing closer is
+# most plausibly inserted; sentence-start is where a leading opener
+# goes. Whitespace also counts as a terminator at paragraph boundaries.
+_PU017_SENTENCE_TERMINATORS = ".!?"
+
+
+def _find_sentence_end(text: str, pos: int, skip: set[int]) -> Optional[int]:
+    """Return the index of the sentence-terminator that closes the
+    sentence containing ``pos``. Scans forward, skipping any index in
+    ``skip`` (URL / markup / list-marker content) so a period inside a
+    URL doesn't count. Returns None when no terminator is found
+    before end-of-paragraph — the detector then stays silent (requirement
+    9: don't synthesize a finding without confident placement)."""
+    for j in range(pos + 1, len(text)):
+        if j in skip:
+            continue
+        if text[j] in _PU017_SENTENCE_TERMINATORS:
+            return j
+    return None
+
+
+def _find_sentence_start(text: str, pos: int, skip: set[int]) -> Optional[int]:
+    """Return the index just AFTER the sentence-terminator that
+    precedes ``pos``. Scans backward, skipping masked spans. Returns
+    None when no prior terminator is found UNLESS the paragraph has
+    at least one sentence terminator somewhere (evidence it's
+    structured prose). In the fragment case (paragraph has no ``.``
+    / ``?`` / ``!`` at all) we stay silent — the system cannot
+    confidently place the missing opener, and a bogus rewrite is
+    worse than no finding (requirement #9)."""
+    for j in range(pos - 1, -1, -1):
+        if j in skip:
+            continue
+        if text[j] in _PU017_SENTENCE_TERMINATORS:
+            # Insert the opener just AFTER the terminator + any
+            # whitespace that follows, so the opener attaches to the
+            # new sentence's first non-space character.
+            k = j + 1
+            while k < len(text) and text[k].isspace():
+                k += 1
+            return k
+    # No prior terminator. Only fall back to the paragraph start when
+    # we have evidence the paragraph is structured prose (contains a
+    # terminator somewhere — the orphan simply lives in the first
+    # sentence). In a pure fragment ("(]"), stay silent.
+    if any(
+        text[i] in _PU017_SENTENCE_TERMINATORS and i not in skip
+        for i in range(len(text))
+    ):
+        return 0
+    return None
+
+
 def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str, Any], document_variant: str) -> list[Finding]:
     """PU-017: flag unclosed / unopened brackets in the paragraph.
 
@@ -570,12 +624,19 @@ def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str
          already correct") and prevents the recurring ``(e.g.
          aspirin)`` complaint.
 
-      3. **Stack walk (per-class)** — only runs for a class whose
-         counts DO differ. Flags the excess openers (left on the
-         stack at end-of-paragraph) or closers (hit with an empty
-         stack during the walk). Emits one Finding per unmatched
-         bracket so the reviewer can see exactly which position
-         needs fixing.
+      3. **Stack walk (per-class) with concrete-rewrite synthesis** —
+         only runs for a class whose counts DO differ. For each
+         excess opener left on the stack at end-of-paragraph, find
+         the end of the sentence containing the opener and synthesise
+         a suggestion that inserts the matching closer just before
+         that sentence terminator. For each excess closer hit with an
+         empty stack, synthesise a suggestion that inserts the
+         matching opener at the start of the sentence containing the
+         closer. If no sentence boundary can be located confidently,
+         emit NO finding for that occurrence — the shared
+         ``pu_ca_validator`` would drop an identity row anyway, and a
+         silent rule is preferable to a no-op advisory the reviewer
+         cannot act on (requirement 9).
     """
     skip = _pu017_excluded_positions(text)
 
@@ -601,28 +662,52 @@ def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str
                 if stack:
                     stack.pop()
                 else:
+                    # Unmatched closer — propose inserting the matching
+                    # opener at the start of this sentence.
+                    sent_start = _find_sentence_start(text, i, skip)
+                    if sent_start is None or sent_start >= i:
+                        continue  # No safe insertion → stay silent.
+                    original_span = text[sent_start:i + 1]
+                    suggestion = opener + text[sent_start:i + 1]
+                    if original_span == suggestion:
+                        continue  # Degenerate — shouldn't happen but guard.
                     out.append(Finding(
                         rule_id=rule["rule_id"],
                         category=rule["_category"],
-                        start=i, end=i + 1,
-                        original=closer,
-                        suggestion=closer,  # kept — no safe auto-fix
-                        message=f"{_editor_message(rule)} Unmatched '{closer}'.",
+                        start=sent_start, end=i + 1,
+                        original=original_span,
+                        suggestion=suggestion,
+                        message=(
+                            f"{_editor_message(rule)} "
+                            f"Unmatched '{closer}' — add a matching "
+                            f"'{opener}' at the start of this sentence."
+                        ),
                         severity=_severity(rule.get("severity")),
                         autofixable=False,
-                        advisory=True,  # nothing to apply; highlight only
                     ))
         for pos in stack:
+            # Unmatched opener — propose inserting the matching closer
+            # just before the end of the enclosing sentence.
+            sent_end = _find_sentence_end(text, pos, skip)
+            if sent_end is None or sent_end <= pos:
+                continue  # No safe insertion → stay silent.
+            original_span = text[pos:sent_end + 1]
+            suggestion = text[pos:sent_end] + closer + text[sent_end]
+            if original_span == suggestion:
+                continue
             out.append(Finding(
                 rule_id=rule["rule_id"],
                 category=rule["_category"],
-                start=pos, end=pos + 1,
-                original=opener,
-                suggestion=opener,
-                message=f"{_editor_message(rule)} Unmatched '{opener}'.",
+                start=pos, end=sent_end + 1,
+                original=original_span,
+                suggestion=suggestion,
+                message=(
+                    f"{_editor_message(rule)} "
+                    f"Unmatched '{opener}' — add a matching '{closer}' "
+                    f"before the end of this sentence."
+                ),
                 severity=_severity(rule.get("severity")),
                 autofixable=False,
-                advisory=True,
             ))
     return out
 

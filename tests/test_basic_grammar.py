@@ -84,11 +84,22 @@ def test_gv005_silent_on_have_run():
 
 
 def test_pu017_unbalanced_brackets_flags_unmatched_open():
-    findings = bg.analyze_basic_grammar("The result (see table 1 was significant.")
+    """PU-017 now emits a concrete rewrite: the finding spans from the
+    unmatched '(' through the end of its sentence, and the suggestion
+    inserts the matching ')' just before the terminator. Legacy
+    identity-token shape was dropped per the PU/CA false-positive
+    gate — ``original == suggestion`` rows are no longer useful UI."""
+    text = "The result (see table 1 was significant."
+    findings = bg.analyze_basic_grammar(text)
     pu017 = [f for f in findings if f.rule_id == "PU-017"]
     assert pu017, "PU-017 should flag an unclosed '('"
-    # The unmatched open bracket is at position 11 in the string.
-    assert pu017[0].original == "("
+    f = pu017[0]
+    assert f.start == text.index("(")
+    assert f.original.startswith("(") and f.original.endswith(".")
+    assert f.suggestion != f.original  # concrete, actionable rewrite
+    # The suggestion must insert the matching ')' before the period.
+    assert f.suggestion.endswith(").")
+    assert f.advisory is False
 
 
 def test_pu017_silent_on_balanced_brackets():
@@ -97,10 +108,17 @@ def test_pu017_silent_on_balanced_brackets():
 
 
 def test_pu017_flags_unmatched_closing_bracket():
-    findings = bg.analyze_basic_grammar("The result see table 1) was significant.")
+    text = "The result see table 1) was significant."
+    findings = bg.analyze_basic_grammar(text)
     pu017 = [f for f in findings if f.rule_id == "PU-017"]
     assert pu017
-    assert pu017[0].original == ")"
+    f = pu017[0]
+    # Finding covers from the sentence start through the orphan ')'.
+    assert f.original.endswith(")")
+    # Suggestion prepends the missing '(' to the sentence.
+    assert f.suggestion.startswith("(")
+    assert f.suggestion != f.original
+    assert f.advisory is False
 
 
 # ─── PU-017 false-positive guards ──────────────────────────────────
@@ -153,10 +171,15 @@ def test_pu017_ignores_brackets_inside_markup_tags():
     t = '<ref type="(cf.)"/> See the note (page 4).'
     assert _pu017(t) == []
     # Without the markup mask, the tag's unclosed '[' could hide a real
-    # unmatched '(' elsewhere — this one still fires.
+    # unmatched '(' elsewhere — this one still fires with a concrete
+    # sentence-span rewrite that inserts the missing ')'.
     t = '<ref type="(cf.)"/> The dose (5 mg was given.'
     hits = _pu017(t)
-    assert hits and hits[0].original == "("
+    assert hits
+    f = hits[0]
+    assert f.start == t.index("(5")
+    assert f.original.startswith("(") and f.suggestion.endswith(").")
+    assert f.suggestion != f.original
 
 
 def test_pu017_ignores_leading_list_markers():
@@ -176,7 +199,9 @@ def test_pu017_ignores_leading_list_markers():
     # still gets flagged — the suppression is scoped to the marker, not
     # the whole paragraph.
     hits = _pu017("(1) The dose (5 mg was given.")
-    assert hits and hits[0].original == "("
+    assert hits
+    assert hits[0].start == "(1) The dose ".__len__()  # position of orphan '('
+    assert hits[0].original.startswith("(") and hits[0].suggestion.endswith(").")
 
 
 def test_pu017_fullwidth_parens_balance_as_their_own_class():
@@ -185,9 +210,12 @@ def test_pu017_fullwidth_parens_balance_as_their_own_class():
     class and never mixes them with ASCII parens."""
     assert _pu017("The dose （e.g. aspirin） is given.") == []
     # Mixed-class: one ASCII '(' unclosed, one fullwidth pair balanced.
+    # Exactly one finding on the ASCII orphan — never on the balanced
+    # fullwidth pair.
     hits = _pu017("The dose (5 mg was given — （verified） by nurse.")
-    kinds = sorted(f.original for f in hits)
-    assert kinds == ["("]
+    assert len(hits) == 1
+    assert hits[0].original.startswith("(")
+    assert hits[0].suggestion != hits[0].original
 
 
 def test_pu017_nested_brackets_balance_correctly():
@@ -195,11 +223,18 @@ def test_pu017_nested_brackets_balance_correctly():
     stack walk; different classes don't interfere."""
     assert _pu017("Range [1 to (5 or 6)] units.") == []
     assert _pu017("{outer [middle (inner) middle] outer}") == []
-    # Mismatched close-order ``(]`` is still flagged because each class
-    # balances independently, which is the correct Word-style read.
-    hits = _pu017("(]")
-    kinds = sorted(f.original for f in hits)
-    assert kinds == ["(", "]"]
+    # Mismatched close-order ``(].`` — each class is independently
+    # imbalanced AND a sentence terminator is present, so we can derive
+    # a concrete rewrite for each. Two findings: one for the unmatched
+    # '(' (needs matching ')'), one for the unmatched ']' (needs '[').
+    hits = _pu017("(].")
+    assert len(hits) == 2
+    for f in hits:
+        assert f.suggestion != f.original
+        assert f.advisory is False
+    # And when no sentence terminator exists, PU-017 is silent
+    # (requirement 9 — do not emit without confident placement).
+    assert _pu017("(]") == []
 
 
 def test_pu017_citation_shaped_parentheses_balance_silently():
@@ -270,20 +305,22 @@ def test_pu017_count_balanced_paragraph_is_silent_even_with_disorder():
 
 def test_pu017_still_flags_unbalanced_paragraphs():
     """Negative guard: the count short-circuit must NOT silence genuine
-    imbalance. If counts differ, the stack walk fires and flags each
-    excess bracket at the correct position."""
-    # One extra '(': stack walk flags it.
+    imbalance. If counts differ, the stack walk fires one concrete-
+    rewrite finding per unmatched bracket."""
+    # One extra '(': fires with a sentence-span rewrite that closes it.
     hits = _pu017("The dose (5 mg was prescribed.")
-    assert hits
-    assert all(f.original == "(" for f in hits)
-    # One extra ')'.
+    assert len(hits) == 1
+    f = hits[0]
+    assert f.original.startswith("(") and f.suggestion.endswith(").")
+    # One extra ')': fires with a rewrite that prepends '(' to the sentence.
     hits = _pu017("The dose 5 mg) was prescribed.")
-    assert hits
-    assert all(f.original == ")" for f in hits)
+    assert len(hits) == 1
+    f = hits[0]
+    assert f.original.endswith(")") and f.suggestion.startswith("(")
     # Mixed-class imbalance: only the deficient class fires.
     hits = _pu017("Range [1 to (5 or 6)] units (unclosed.")
-    kinds = sorted(f.original for f in hits)
-    assert kinds == ["("]  # the trailing '(unclosed.' alone
+    assert len(hits) == 1
+    assert hits[0].original.startswith("(") and hits[0].suggestion.endswith(").")
 
 
 # ─── Case-transform sentinels (⇧ / ⇪ / ⇩) ──────────────────────────
@@ -392,10 +429,12 @@ def test_pu017_balanced_eg_aspirin_still_silent_with_trailing_orphan_elsewhere()
     text = "The therapy (e.g. aspirin) was given; the alternate (unclosed drug name."
     hits = _pu017(text)
     assert len(hits) == 1
-    # The flagged position must be the orphan '(' of "(unclosed", not
-    # the opener of "(e.g. aspirin)".
-    assert hits[0].original == "("
+    # The flagged span must START at the orphan '(' of "(unclosed", not
+    # at the opener of "(e.g. aspirin)".
     assert hits[0].start == text.index("(unclosed")
+    assert hits[0].original.startswith("(unclosed")
+    assert hits[0].suggestion != hits[0].original
+    assert hits[0].suggestion.endswith(").")
 
 
 def test_pu010_quote_punct_us_only_fires_under_en_us():
