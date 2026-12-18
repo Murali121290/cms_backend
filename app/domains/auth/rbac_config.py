@@ -99,6 +99,32 @@ def has_post_prod_access(user) -> bool:
     is_accessibility_team = any(t == "Accessibility Team" for t in user_teams)
     return has_permission(user, "access_post_production") or is_accessibility_team
 
+# WKH EC Tool: the clients it is for (users.customer_access tokens: division code or company name)
+EC_TOOL_CLIENTS = {t.strip().lower() for t in os.getenv("EC_TOOL_CLIENTS", "KLUPA02,Wolters Kluwer Health").split(",") if t.strip()}
+_PM_WORDS = ("projectmanager", "accountmanager")
+
+
+def is_project_manager(user) -> bool:
+    """Role, designation or an additional role naming a Project / Account Manager ('Senior Project Manager' too)."""
+    names = [getattr(user, "role", None), getattr(user, "designation", None)]
+    names += [r.name for r in getattr(user, "roles", None) or [] if getattr(r, "name", None)]
+    names += [r for r in getattr(user, "additional_roles", None) or [] if isinstance(r, str)]
+    return any(w in n.lower().replace(" ", "").replace("-", "") for n in names if isinstance(n, str) for w in _PM_WORDS)
+
+
+def customer_tokens(user) -> set[str]:
+    return {c.strip().lower() for c in (getattr(user, "customer_access", None) or []) if isinstance(c, str) and c.strip()}
+
+
+def has_ec_tool_access(user) -> bool:
+    """WKH EC Tool: Admins, and Project / Account Managers mapped to the EC Tool's client in User details (client access)."""
+    if not user:
+        return False
+    if get_user_access_level(user) == "Admin":
+        return True
+    return is_project_manager(user) and bool(customer_tokens(user) & EC_TOOL_CLIENTS)
+
+
 def get_user_permissions(user) -> list[str]:
     if not user:
         return []
@@ -113,6 +139,7 @@ def get_user_permissions(user) -> list[str]:
             "access_bod",
             "access_post_production",
             "access_settings",
+            "access_ec_tool",
         ]
 
     user_teams = []
@@ -170,5 +197,8 @@ def get_user_permissions(user) -> list[str]:
 
     if has_bod_access:
         perms.add("access_bod")
+
+    if has_ec_tool_access(user):
+        perms.add("access_ec_tool")
 
     return sorted(list(perms))

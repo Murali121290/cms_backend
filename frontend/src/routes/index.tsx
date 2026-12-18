@@ -94,10 +94,20 @@ const BodCustomerReportPage = lazyPage(() => import('@/pages/books_on_demand/Bod
 const PostProdWebPdfProcessor = lazyPage(() => import('@/pages/PostProdWebPdfProcessor'), 'PostProdWebPdfProcessor')
 
 const EcTool = lazyPage(() => import('@/pages/EcTool'), 'EcTool')
+const EcProjects = lazyPage(() => import('@/pages/EcProjects'), 'EcProjects')
+const EcProjectDetail = lazyPage(() => import('@/pages/EcProjectDetail'), 'EcProjectDetail')
+const EcBatch = lazyPage(() => import('@/pages/EcBatch'), 'EcBatch')
+const EcDashboard = lazyPage(() => import('@/pages/EcDashboard'), 'EcDashboard')
+
+/** The workbench on a project's chapters (/ec-tool/projects/:id/work). */
+function EcProjectWork() {
+  const { id } = useParams()
+  return <EcTool key={id} projectId={Number(id)} />
+}
 
 function EcToolGuard({ children }: { children: React.ReactNode }) {
   const { hasPermission } = useRBAC()
-  if (!(hasPermission('access_books_production') || hasPermission('access_journal_production'))) {
+  if (!hasPermission('access_ec_tool')) {
     return <Navigate to="/" replace />
   }
   return <>{children}</>
@@ -167,7 +177,12 @@ export const router = createBrowserRouter([
 
       { path: 'clients', element: <Clients /> },
       { path: 'journal-production', element: <JournalClientsPage /> },
-      { path: 'ec-tool', element: <EcToolGuard><EcTool /></EcToolGuard> },
+      { path: 'ec-tool', element: <EcToolGuard><EcProjects /></EcToolGuard> },
+      { path: 'ec-tool/run', element: <EcToolGuard><EcTool /></EcToolGuard> },
+      { path: 'ec-tool/dashboard', element: <EcToolGuard><EcDashboard /></EcToolGuard> },
+      { path: 'ec-tool/projects/:id', element: <EcToolGuard><EcProjectDetail /></EcToolGuard> },
+      { path: 'ec-tool/projects/:id/batch', element: <EcToolGuard><EcBatch /></EcToolGuard> },
+      { path: 'ec-tool/projects/:id/work', element: <EcToolGuard><EcProjectWork /></EcToolGuard> },
       { path: 'journal-production/clients/:clientId', element: <JournalClientPage /> },
       { path: 'journal-production/clients/:clientId/journals/new', element: <CreateJournalPage /> },
       { path: 'journal-production/journals/:journalId', element: <JournalArticlesPage /> },

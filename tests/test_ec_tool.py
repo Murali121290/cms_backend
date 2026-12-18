@@ -577,3 +577,52 @@ def test_pickup_suggestions():
     assert by["1.1 A-D"]["text"] == "Pick up from Hall 9781496329936 ch 01 -1.1 (A-D)" and by["1.1 A-D"]["strong"]
     assert by["1.3"]["from"] == "1.2" and "renumbered" in by["1.3"]["why"]
     assert "1.4" not in by and s["unmatched_prev"] == {"1": ["1.3"]}
+
+# ---- Barnum (18-Dec-2026): en-space captions, unclosed credit bracket, bare-citation table credits, illustration sheets
+
+def test_barnum_caption_and_credit_shapes():
+    from app.domains.post_prod.ec_tool.extract import CAP_STRICT, TABLE_CAP, captions, open_bracket_credit, _one_para, _bare_cite
+
+    t = "<TN>TABLE 11.2\u2002Review of Systems"  # en space, no full stop; title starts with 'Review'
+    assert TABLE_CAP.match(t) and CAP_STRICT.match(t)
+    assert captions([t])[0]["num"] == "11.2"
+    assert captions(["Table 11.2 reviews the systems."]) == []  # running text is still left out
+    legend = "CDC Workplace Health Model. (From Materials developed by the CDC Division of Population Health. CDC. Workplace health model."
+    cap, credit = open_bracket_credit(legend)
+    assert cap == "CDC Workplace Health Model." and credit.startswith("From Materials developed by the CDC")
+    assert open_bracket_credit("Knee (arrows) and the (left side)")[1] == ""
+    assert _one_para("CDC Workplace Health Model. Box Legends <BXT>Box 5.1 Cardiovascular Red Flags") == "CDC Workplace Health Model."
+    assert _bare_cite("Conroy VM, Murray B, Alexopulos Q, McCreary J. Kendall's Muscles: Testing and Function. 6th ed. Philadelphia, PA: Wolters Kluwer; 2026.")
+    assert not _bare_cite("ROM, range of motion; AROM, active range of motion.")
+
+
+def test_barnum_table_credit_without_lead_word(tmp_path):
+    body = [_p("<CN>Chapter 11"), _p("<CT>Assessment"), _p("Table Legends"),
+            _p("<TN>TABLE 11.1\u2002Factors to Consider"),
+            _table([["Purpose", "Notes"], ["Screen", "Soriano RP, Szilagyi PG, eds. Bates' Guide to Physical Examination. 13th ed. Wolters Kluwer; 2023."]]),
+            _p("<TN>TABLE 11.2\u2002Review of Systems"), _table([["System", "Question"], ["Heart", "Pain?"]]),
+            _p("<TFN>ROM, range of motion.")]
+    ch = analyze_files([_docx(tmp_path / "Chapter 11.docx", body)])[0]
+    assert ch["tables"] == 2
+    t1 = next(p for p in ch["perms"] if p["type"] == "Table" and p["num"] == "11.1")
+    assert t1["credit"].startswith("Soriano RP")
+    assert not any(p["num"] == "11.2" for p in ch["perms"])  # an abbreviation footnote is not a credit
+
+
+def test_illustration_sheets_and_art_file_chapter():
+    from types import SimpleNamespace
+    from app.domains.post_prod.ec_tool.extract import _illustration_sheets
+    from app.domains.post_prod.ec_tool.grouping import group
+
+    rows = [("ILLUSTRATION SHEET", 0), ("Author(s):", 1), ("Marcia K Anderson", 1), ("CDC Workplace Health Model.", 0), ("Renumber as Fig. 5.2", 0),
+            ("ILLUSTRATION SHEET", 0), ("Reduce excessive force.", 0), ("Credit: (From OSHA. Ergonomics.)", 1),
+            ("<Fig05-03> use in CH_5_Ergonomics Guidelines document on Lippincott Connect", 0),
+            ("ILLUSTRATION SHEET", 0), ("Location:", 1), ("Anderson/ART/CH005/Links/Anderson-ch005-image013.eps", 1)]
+    paras = [SimpleNamespace(table_nesting=k) for _, k in rows]
+    out = _illustration_sheets([t for t, _ in rows], None, paras)
+    assert [(x["num"], x["cap"]) for x in out[:2]] == [("5.2", "CDC Workplace Health Model."), ("5.3", "Reduce excessive force.")]
+    assert out[1]["credit"] == "From OSHA. Ergonomics." and "Lippincott Connect" in out[1]["note"]
+    assert out[-1] == {"num": None, "unplaced": ["5.13"]}  # file name only: reported, not logged
+    g = group([{"rel": "Barnum/Chapter 10/ch_10_art_ms_1 revised.docx", "file": "x", "n": None},
+               {"rel": "Barnum/Chapter 33/ch_33_artwork_mgb edits.docx", "file": "y", "n": None}], "ch")
+    assert [(r["role"], r["sheet"]) for r in g["rows"]] == [("figures", "Ch 10"), ("figures", "Ch 33")]

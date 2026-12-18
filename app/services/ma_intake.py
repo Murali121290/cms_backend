@@ -25,6 +25,14 @@ from app.utils.timezone import now_ist_naive
 def parse_ma_due(ma_due_str: Optional[str], sla_days: int = 2) -> datetime:
     if ma_due_str and ma_due_str.strip():
         cleaned = ma_due_str.strip().replace("Z", "+00:00")
+        if len(cleaned) == 10 and "T" not in cleaned:
+            # A date only ("2026-12-18") = the end of that working day, local time — not midnight UTC
+            # (05:30 IST), which is already past on the due day and breaks planned_end >= planned_start.
+            try:
+                from app.services import tat_replan
+                return tat_replan.at_local(date.fromisoformat(cleaned))
+            except ValueError:
+                pass
         try:
             dt = datetime.fromisoformat(cleaned)
             if dt.tzinfo is None:
@@ -237,7 +245,7 @@ def ingest_inputs_for_ma(
             project_manager_name=project.project_manager,
             assignee_name=owner_username,
             planned_start_date=now_utc,
-            planned_end_date=ma_due_dt,
+            planned_end_date=max(ma_due_dt, now_utc),  # a due date already past (or earlier today) can't end before the start
             actual_start_date=now_utc if owner_username else None,
             stage_name="Manuscript Analysis",
             workflow="",
