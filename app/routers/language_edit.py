@@ -3298,15 +3298,18 @@ def restore_finding(
 ):
     """Restore an ignored finding back to the pending list.
 
-    Reverses the decide_finding('rejected', …) call. Only rejected
-    findings can be restored — accepted / edited / highlighted rows
-    are no-ops (the Ignored Terms panel never offers Restore for them,
-    but the guard keeps a stray POST safe). When the finding being
-    restored was ignored with scope='always', every other finding in
-    the same job that shares (rule_id, original_text) AND is also
-    'rejected' with scope='always' is restored too — that's the
-    semantic partner to the decide-endpoint's always cascade. 'once'
-    restores affect a single row.
+    This endpoint is the undo for ``decide_finding('rejected', …)``
+    ONLY. Highlighted-finding removal has its own dedicated endpoint
+    (``/unhighlight``) with its own validation path — the two flows
+    are intentionally separate so a bug in one can't surface via the
+    other's error messages.
+
+    Only ``rejected`` findings are accepted here. When the finding
+    being restored was ignored with scope='always', every other
+    finding in the same job that shares (rule_id, original_text)
+    AND is also 'rejected' with scope='always' is restored too —
+    the semantic partner to the decide-endpoint's always cascade.
+    'once' restores affect a single row.
 
     Response mirrors decide_finding on shape so the frontend can
     reuse its atomic-replace flow (``findings`` payload when the
@@ -3402,6 +3405,92 @@ def restore_finding(
             finding, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
         )
     return response
+
+
+@router.post("/language-edit/findings/{finding_id}/unhighlight")
+def unhighlight_finding(
+    finding_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Remove a reviewer-applied highlight from a finding.
+
+    Dedicated to the Highlighted Terms → Remove action. Reverses
+    ``decide_finding('highlighted', …)`` — flips the finding's
+    status from ``highlighted`` back to ``pending`` and clears the
+    decision metadata (``reviewer`` / ``decided_at``) so the row is
+    indistinguishable from a never-decided finding.
+
+    Isolation guarantees:
+
+      * ONLY accepts findings whose current status is ``highlighted``.
+        Any other status raises 400 — this endpoint can't be used to
+        restore an ignored row, accept a pending one, or otherwise
+        shortcut a different decision path.
+      * Never cascades across siblings. The ``ignore_scope`` /
+        'always' semantic does not exist on highlighted rows, so one
+        click removes exactly one highlight (requirement #4 / #7).
+      * Never calls the ``restore_finding`` codepath, never reads
+        the ``ignore_scope`` column, never emits the "Only ignored
+        findings can be restored" error. Separation is guaranteed
+        structurally, not by convention.
+      * Does not touch document text, Track Changes markers, or any
+        other finding in the job.
+
+    Response mirrors the single-finding shape of ``decide_finding``
+    and ``restore_finding`` so the frontend's atomic-replace flow
+    keeps working without a second serializer path.
+    """
+    _require_language_user(current_user)
+    finding = db.query(LanguageEditFinding).filter(LanguageEditFinding.id == finding_id).first()
+    if not finding:
+        raise HTTPException(status_code=404, detail=f"Finding ID {finding_id} not found.")
+    wf_access.ensure_can_write_file_id(db, current_user, finding.file_id)
+
+    if finding.status != "highlighted":
+        raise HTTPException(
+            status_code=400,
+            detail="Only highlighted findings can be removed via this endpoint.",
+        )
+
+    finding.status = "pending"
+    finding.edited_text = None
+    finding.reviewer = None
+    finding.decided_at = None
+    # ``ignore_scope`` is a rejected-only column but we clear it
+    # defensively so no stale value survives if a future migration
+    # populates it for a non-rejected row.
+    finding.ignore_scope = None
+
+    # ``highlighted`` has no job counter bucket today, so nothing on
+    # ``LanguageEditJob`` needs to change. Keeping the write to the
+    # single row minimises the surface area that could affect
+    # unrelated findings (requirement #9).
+    db.commit()
+
+    job = db.query(LanguageEditJob).filter(LanguageEditJob.job_id == finding.job_id).first()
+    first_def_map = _build_first_definition_map(job, db) if job else {}
+    ambiguous_scan_map = (
+        _build_ambiguous_scan_map(job, db, [finding]) if job else {}
+    )
+    ab03_pair_map = _build_ab03_pair_map(job, db) if job else {}
+    idx_translator = _build_para_index_translator_for_job(job, db) if job else {}
+
+    return {
+        "ok": True,
+        "finding_id": finding.id,
+        "status": finding.status,
+        "job": {
+            "job_id": job.job_id,
+            "total_findings": job.total_findings,
+            "accepted_count": job.accepted_count,
+            "edited_count": job.edited_count,
+            "rejected_count": job.rejected_count,
+        } if job else None,
+        "finding": _serialize_finding_row(
+            finding, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
+        ),
+    }
 
 
 @router.post("/language-edit/jobs/{job_id}/batch-decide")
@@ -3707,4 +3796,3 @@ def search_medical_term_umls(
     from app.services.umls_service import validate_medical_term
     result = validate_medical_term(term, api_key=api_key)
     return {"ok": True, "data": result}
-
