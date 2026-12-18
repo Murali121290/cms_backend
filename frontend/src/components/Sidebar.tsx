@@ -81,7 +81,8 @@ export function Sidebar() {
     ...(hasPermission('access_journal_production')
       ? [{ to: '/journal-production', icon: NAV_ICONS.journalProduction, label: 'Journal Production' }]
       : []),
-    ...(hasPermission('access_books_production') || hasPermission('access_journal_production')
+    // Admins, and Project / Account Managers mapped to WKH in User details (client access)
+    ...(hasPermission('access_ec_tool')
       ? [{ to: '/ec-tool', icon: FileSpreadsheet, label: 'WKH EC Tool' }]
       : []),
     ...(hasPermission('access_books_production') || hasPermission('view_books_dashboard')

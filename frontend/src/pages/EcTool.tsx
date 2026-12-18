@@ -4,7 +4,9 @@ import {
 } from 'lucide-react'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { toast } from '@/store/useToastStore'
-import { BookDetails, loadBook, resolveBook, type Book } from '@/features/ecTool/BookDetails'
+import { BookDetails, emptyBook, loadBook, resolveBook, type Book } from '@/features/ecTool/BookDetails'
+import { Link } from 'react-router-dom'
+import { API, bookName, type Project } from '@/features/ecTool/projects'
 import { XlWorkbook, type Grids } from '@/features/ecTool/XlPreview'
 import { Castoff, castoffSummary, type CastoffData, type TrimEstimate } from '@/features/ecTool/Castoff'
 import { readArtFiles, type ArtFileMeta, type ArtHeader } from '@/features/ecTool/artHeaders'
@@ -281,8 +283,16 @@ function EvidenceLine({ ev }: { ev?: Evidence }) {
   )
 }
 
-export function EcTool() {
+/**
+ * The EC Tool workbench. Without projectId: a one-off run (nothing saved). With projectId: the project's chapters
+ * (every merged batch) are loaded, step 2 edits are saved to the project, and step 3 saves the next output version.
+ */
+export function EcTool({ projectId }: { projectId?: number } = {}) {
   useDocumentTitle('WKH EC Tool — S4Carlisle CMS')
+  const [proj, setProj] = useState<Project | null>(null)
+  const [saved, setSaved] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [version, setVersion] = useState<number | null>(null)
+  const loadedRef = useRef(false)
   const [step, setStep] = useState(1)
   const [template, setTemplate] = useState<File[]>([])
   const [docs, setDocs] = useState<File[]>([])
@@ -319,7 +329,65 @@ export function EcTool() {
   const setSetup = (s: Setup) => {
     setSetupState(s)
     saveSetup(book.title, s)
+    if (projectId && proj?.can_edit) {
+      // the project keeps its setup: the server reads structure / naming / msp for every batch
+      fetch(`${API}/projects/${projectId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ setup: { ...(proj.setup || {}), ui: s, structure: s.structure, naming: s.naming, msp: mspPayload(s) } }),
+      }).then(async (r) => r.ok && setProj(await r.json())).catch(() => {})
+    }
   }
+
+  // project mode: load the project's merged chapters and its saved edits
+  useEffect(() => {
+    if (!projectId) return
+    loadedRef.current = false
+    fetch(`${API}/projects/${projectId}/state`)
+      .then(async (r) => {
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `Could not load the project (${r.status})`)
+        return r.json()
+      })
+      .then((d: { project: Project; chapters: Chapter[]; files: Chapter[]; grouping: Grouping | null; overrides: Overrides; art_meta: ArtFileMeta[]; pickups: PickupResult | null; book: Partial<Book> }) => {
+        setProj(d.project)
+        setChapters(d.chapters)
+        setPerFile(d.files)
+        setGrouping(d.grouping)
+        setOverrides(d.overrides || {})
+        setArtMeta(d.art_meta || [])
+        setPickups(d.pickups)
+        setBookState({ ...emptyBook(), ...(d.book || {}) } as Book)
+        setSetupState({ ...loadSetup(''), ...((d.project.setup || {}).ui || {}) })
+        setVersion(d.project.latest_version || null)
+        setSel(0)
+        setStep(d.chapters.length ? 2 : 1)
+        setTimeout(() => (loadedRef.current = true), 0)
+      })
+      .catch((e) => setError(e.message))
+  }, [projectId])
+
+  // project mode: step 2 edits are saved to the project as the user works
+  useEffect(() => {
+    if (!projectId || !loadedRef.current || !proj?.can_edit || !chapters.length) return
+    setSaved('saving')
+    const t = setTimeout(() => {
+      fetch(`${API}/projects/${projectId}/state`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chapters, art_meta: artMeta, pickups, book }),
+      })
+        .then(async (r) => {
+          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Not saved')
+          setSaved('saved')
+        })
+        .catch((e) => {
+          setSaved('error')
+          toast.error(`Project not saved: ${e.message}`)
+        })
+    }, 800)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapters, artMeta, pickups, book])
   const setBook = (b: Book) => {
     setBookState(b)
     if (result) setStale(true)
@@ -436,11 +504,18 @@ export function EcTool() {
     setOverrides(o)
     setRegrouping(true)
     try {
-      const res = await fetch('/api/v2/ec-tool/regroup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ files: perFile, structure: setup.structure, overrides: o, naming: setup.naming, msp: mspPayload(setup) }),
-      })
+      // project mode: the server regroups the project's files and moves the edits with their sheets
+      const res = projectId
+        ? await fetch(`${API}/projects/${projectId}/regroup`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ overrides: o, structure: setup.structure }),
+          })
+        : await fetch('/api/v2/ec-tool/regroup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ files: perFile, structure: setup.structure, overrides: o, naming: setup.naming, msp: mspPayload(setup) }),
+          })
       if (!res.ok) throw new Error(`Regrouping failed (${res.status})`)
       const d = (await res.json()) as { grouping: Grouping; chapters: Chapter[] }
       let chs = d.chapters
@@ -500,7 +575,25 @@ export function EcTool() {
     if (template[0]) fd.append('template', template[0])
     if (expected[0]) fd.append('expected', expected[0])
     try {
-      const data = await postForm<BuildResult>('/api/v2/ec-tool/build', fd)
+      let data: BuildResult
+      if (projectId) {
+        // project mode: all the project's chapters (edits saved first), the project's template; saved as the next version
+        await fetch(`${API}/projects/${projectId}/state`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chapters, art_meta: artMeta, pickups, book }),
+        })
+        const pf = new FormData()
+        pf.append('book', JSON.stringify(resolveBook(book)))
+        pf.append('size_to_g', String(sizeToG))
+        const res = await postForm<BuildResult & { version: number }>(`${API}/projects/${projectId}/build`, pf)
+        setVersion(res.version)
+        setProj((p) => (p ? { ...p, latest_version: res.version, output_stale: false } : p))
+        toast.success(`Output v${res.version} saved to the project.`)
+        data = res
+      } else {
+        data = await postForm<BuildResult>('/api/v2/ec-tool/build', fd)
+      }
       setResult(data)
       setCo(data.castoff ?? null)
       setStale(false)
@@ -545,6 +638,23 @@ export function EcTool() {
 
   return (
     <div className="space-y-5 max-w-[1400px] mx-auto p-6 text-text">
+      <div className="flex items-center gap-2 text-xs text-muted -mb-3" data-testid="ec-crumbs">
+        <Link to="/ec-tool" className="hover:text-primary">Projects</Link> ›
+        {projectId ? (
+          <>
+            <Link to={`/ec-tool/projects/${projectId}`} className="hover:text-primary">{proj ? bookName(proj) : '…'}</Link> › Workbench
+            {proj && !proj.can_edit && <span className={pill('gr')}>view only — your changes are not saved</span>}
+            {proj?.can_edit && saved !== 'idle' && (
+              <span className={pill(saved === 'error' ? 'rd' : 'gr')}>{{ saving: 'Saving…', saved: 'Saved to the project', error: 'Not saved', idle: '' }[saved]}</span>
+            )}
+            {version != null && <span className={pill('pr')}>latest output v{version}</span>}
+          </>
+        ) : (
+          <span>Quick run — nothing is saved; use a project to keep files, batches and outputs</span>
+        )}
+        <span className="flex-1" />
+        <Link to="/ec-tool/dashboard" className="hover:text-primary">Dashboard</Link>
+      </div>
       <div className="flex items-center gap-3 border-b border-border/60 pb-4">
         <div className="flex-shrink-0 bg-white rounded-lg px-2 py-1.5 border border-border/60">
           <img src="/portal-assets/s4c-logo.png" alt="S4Carlisle Publishing Services" className="h-9 w-auto block" />
@@ -555,7 +665,7 @@ export function EcTool() {
             Read tagged chapter Word files and fill the WK Manuscript, Art &amp; Permissions Log: chapter sheets, MS LOG and Permissions Log.
           </p>
         </div>
-        {step > 1 && (
+        {step > 1 && !projectId && (
           <button type="button" onClick={reset} className={btn}>
             <RefreshCw size={14} /> New run
           </button>
@@ -594,7 +704,39 @@ export function EcTool() {
       )}
 
       {/* 1 · INPUT */}
-      {step === 1 && (
+      {step === 1 && projectId && (
+        <div className="bg-card border border-border rounded-xl p-5 shadow-sm flex items-center gap-4 flex-wrap" data-testid="project-input">
+          <div className="flex-1 min-w-[280px]">
+            <div className="font-semibold">Chapters come in batches</div>
+            <div className="text-sm text-muted">
+              {proj ? `${proj.chapters} chapter sheet(s) in this project.` : ''} New or revised chapter files are added as a batch: only those files are read, and the chapters you
+              already reviewed keep their edits. The template is the one in the project's Setup tab.
+            </div>
+          </div>
+          {proj?.can_edit && <Link to={`/ec-tool/projects/${projectId}/batch`} className={btnPrimary}><Upload size={16} /> Add a batch</Link>}
+          {chapters.length > 0 && <button type="button" className={btn} onClick={() => setStep(2)}>Values of all chapters →</button>}
+        </div>
+      )}
+      {step === 1 && projectId && (
+        <>
+          <div className="bg-card border border-border rounded-xl p-5 shadow-sm">
+            <BookDetails book={book} setBook={setBook} files={chapters.length} />
+          </div>
+          <div className="bg-card border border-border rounded-xl p-5 shadow-sm space-y-3">
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="font-semibold">Book setup</div>
+              <span className="text-xs text-muted">Kept with the project and used for every batch.</span>
+              {perFile.length > 0 && proj?.can_edit && (
+                <button type="button" className={btn} disabled={regrouping} onClick={() => regroup(overrides).then(() => setStep(2))}>
+                  Apply to the project's {perFile.length} file(s)
+                </button>
+              )}
+            </div>
+            <BookSetup setup={setup} setSetup={setSetup} methods={mspMethods} prevFile={prevFile} setPrevFile={setPrevFile} />
+          </div>
+        </>
+      )}
+      {step === 1 && !projectId && (
         <>
         <div className="bg-card border border-border rounded-xl p-5 shadow-sm space-y-5">
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
@@ -612,8 +754,8 @@ export function EcTool() {
             <FilePick
               testId="docs-input"
               label="Chapter Word files"
-              hint="Drop tagged .docx / .doc chapters (or a .zip)"
-              accept=".docx,.doc,.zip"
+              hint="Drop tagged .docx / .doc chapters, .rtf art manuscripts (or a .zip)"
+              accept=".docx,.doc,.rtf,.zip"
               multiple
               files={docs}
               setFiles={setDocs}
@@ -722,7 +864,7 @@ export function EcTool() {
               {...({ webkitdirectory: '' } as Record<string, string>)}
               onChange={(e) => {
                 // the whole book folder: Word files only, with their folder paths (sections / topic folders)
-                const picked = Array.from(e.target.files || []).filter((f) => /\.(docx?|zip)$/i.test(f.name) && !/^~\$/.test(f.name))
+                const picked = Array.from(e.target.files || []).filter((f) => /\.(docx?|rtf|zip)$/i.test(f.name) && !/^~\$/.test(f.name))
                 setDocs([...docs.filter((f) => !picked.some((p) => (p as any).webkitRelativePath === (f as any).webkitRelativePath && p.name === f.name)), ...picked])
               }}
             />
@@ -1232,6 +1374,7 @@ export function EcTool() {
             <div className="flex-1 min-w-[200px]">
               <div className="font-semibold">{result.filename}</div>
               <div className="text-sm text-muted">
+                {projectId && version != null && <span className="font-semibold text-emerald-700 dark:text-emerald-400">Saved to the project as v{version}. </span>}
                 {chapters.length} chapter sheet(s), MS LOG and {permCount} Permissions Log row(s).
                 {stale && ' Values were edited after this fill: fill again to include them.'}
               </div>

@@ -37,10 +37,11 @@ ROLE_RULES = [  # (role, file-name pattern) — first match wins
     ("index", re.compile(r"(?i)^index\b|\bbook[\s_-]*index\b")),
     ("notes", re.compile(r"(?i)\bauthor[\s_-]*(?:notes?|queries|query)\b|\bqueries\b|\bresponse\b|\bnotes?[\s_-]*to\b|\bcover[\s_-]*letter\b|"
                          r"\btransmittal\b|\bchecklist\b")),
-    ("figures", re.compile(r"(?i)\bfig(?:ure)?s?\b|(?:^|[\s_-])art(?:$|[\s_-])|\blegends?\b|\bimages?\b|\bphotos?\b")),
+    ("figures", re.compile(r"(?i)\bfig(?:ure)?s?\b|(?:^|[\s_-])art(?:work)?(?:$|[\s_-])|\blegends?\b|\bimages?\b|\bphotos?\b")),
     ("references", re.compile(r"(?i)\breferences?\b|\bbibliograph|(?:^|[\s_-])refs?(?:$|[\s_-])")),
     ("tables", re.compile(r"(?i)(?:^|[\s_-])tables?(?:$|[\s_-])")),
 ]
+CH_NAME = re.compile(r"(?i)(?:^|[\s_\-])(?:ch(?:apter)?|chap)[\s_\-.]*0*(\d{1,3})(?![\d.])")
 ROLE_LABEL = {"chapter": "Chapter", "topic": "Topic", "figures": "Figures doc", "references": "References", "tables": "Tables",
               "front": "Front matter", "glossary": "Glossary", "appendix": "Appendix", "index": "Index", "notes": "Notes", "skip": "Skip"}
 LOGGED_ROLES = {"chapter", "topic", "figures", "references", "tables", "glossary", "appendix"}
@@ -144,8 +145,17 @@ def group(files: list[dict], structure: str | None = None, overrides: dict | Non
                 sheet = sid
                 rwhy += f"; section {sid}"
         else:
-            if f.get("n") is not None:
-                key, sheet = f"ch:{int(f['n']):04d}", f"Ch {f['n']}"
+            n = f.get("n")
+            if n is None and role != "chapter":
+                # Barnum 'Chapter 10/ch_10_art_ms_1 revised.rtf': no chapter number inside — take it from the name / folder
+                for part in reversed(_parts(rel)):
+                    mm = CH_NAME.search(part)
+                    if mm:
+                        n = int(mm.group(1))
+                        rwhy += f"; chapter {n} from “{part}”"
+                        break
+            if n is not None:
+                key, sheet = f"ch:{int(n):04d}", f"Ch {n}"
         if role in OWN_SHEET:
             key, sheet = f"own:{_stem(rel).lower()}", _clean_sheet(_stem(rel).title() if _stem(rel).islower() else _stem(rel))
         o = overrides.get(rel) or {}
