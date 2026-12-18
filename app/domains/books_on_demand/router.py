@@ -1235,7 +1235,11 @@ def get_customer_report(
             "version": getattr(job, "version", None) or job.revision,
             "reopen_history": job.reopen_history or [],
             "due_date_history": job.due_date_history,
-            "hold_support_history": job.hold_support_history or []
+            "hold_support_history": job.hold_support_history or [],
+            "bod_review_status": getattr(job, "bod_review_status", None),
+            "bod_assignee": getattr(job, "bod_assignee", None),
+            "bod_assignee_history": getattr(job, "bod_assignee_history", None) or [],
+            "approved_on": getattr(job, "approved_on", None),
         })
     return {"jobs": report}
 
@@ -1528,6 +1532,74 @@ def edit_open_hold_support_query(
     db.commit()
     db.refresh(job)
     return {"message": "Open query updated", "job": job}
+
+
+@router.put("/jobs/{job_id}/review-status")
+def update_bod_review_status(
+    job_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    new_status = (payload.get("status") or "").strip()
+    if new_status not in ("WIP", "Revise", "Approved"):
+        raise HTTPException(status_code=400, detail="Invalid review status")
+    job.bod_review_status = new_status
+    if new_status == "Approved":
+        job.approved_on = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(job)
+    return {"message": "Review status updated", "bod_review_status": job.bod_review_status, "approved_on": job.approved_on}
+
+
+@router.get("/customer-assignees")
+def get_bod_customer_assignees(
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    from app.domains.auth.models import User
+    from app.domains.auth.rbac_config import get_user_access_level
+    users = db.query(User).filter(User.active_status == True).all()
+    result = []
+    for u in users:
+        is_cust = (get_user_access_level(u) or "").lower() == "customer" or (getattr(u, "role", "") or "").lower() == "customer"
+        cust_access = getattr(u, "customer_access", None) or []
+        if is_cust and "BOD" in cust_access:
+            full_name = " ".join(p for p in [getattr(u, "first_name", None), getattr(u, "last_name", None)] if p).strip()
+            result.append({
+                "username": u.username,
+                "name": full_name or u.username,
+            })
+    return {"assignees": result}
+
+
+@router.put("/jobs/{job_id}/bod-assignee")
+def update_bod_assignee(
+    job_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    assignee = (payload.get("assignee") or "").strip() or None
+    job.bod_assignee = assignee
+    history = list(getattr(job, "bod_assignee_history", None) or [])
+    by_name = getattr(current_user, "username", "Unknown") if current_user else "Unknown"
+    history.append({
+        "assignee": assignee,
+        "assigned_by": by_name,
+        "assigned_at": datetime.now(timezone.utc).isoformat(),
+    })
+    job.bod_assignee_history = history
+    flag_modified(job, "bod_assignee_history")
+    db.commit()
+    db.refresh(job)
+    return {"message": "BOD assignee updated", "bod_assignee": job.bod_assignee}
 
 
 @router.put("/jobs/{job_id}/hold-support")
@@ -2351,6 +2423,7 @@ def reopen_job(
     flag_modified(job, "reopen_history")
 
     job.revision = new_version
+    job.bod_review_status = "Revise"
 
     # Move job to stage: QC, status: Active, current_assignee: None (YTS)
     settings = get_settings()
@@ -3170,6 +3243,7 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     # If moving to Archive, status becomes Completed
     if job.current_stage_index == len(stages) - 1:
         job.status = "Completed"
+        job.bod_review_status = "WIP"
         new_stage_data["end_time"] = now_iso
         
     db.commit()
@@ -3256,6 +3330,7 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
     job.current_stage_index = archive_index
     job.current_stage_name = "Archive"
     job.status = "Completed"
+    job.bod_review_status = "WIP"
 
     new_stage_data = history.get("Archive", {})
     new_stage_data["start_time"] = now_iso
@@ -3362,6 +3437,7 @@ def manual_dispatch_job(
     job.current_stage_index = archive_index
     job.current_stage_name = "Archive"
     job.status = "Completed"
+    job.bod_review_status = "WIP"
 
     new_stage_data = history.get("Archive", {})
     new_stage_data["start_time"] = now_iso
@@ -3534,6 +3610,7 @@ def bulk_manual_dispatch_jobs(
         job.current_stage_index = archive_index
         job.current_stage_name = "Archive"
         job.status = "Completed"
+        job.bod_review_status = "WIP"
 
         new_stage_data = history.get("Archive", {})
         new_stage_data["start_time"] = now_iso

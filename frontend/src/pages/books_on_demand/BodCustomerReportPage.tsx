@@ -25,6 +25,7 @@ export function BodCustomerReportPage() {
   const [fastrackExpectedDate, setFastrackExpectedDate] = useState('')
   const [fastrackReason, setFastrackReason] = useState('')
   const [savingFastrack, setSavingFastrack] = useState(false)
+  const [bodCustomerAssignees, setBodCustomerAssignees] = useState<{ username: string; name: string }[]>([])
 
   // Customer Hold Response Modal state
   const [holdAnswerJob, setHoldAnswerJob] = useState<any | null>(null)
@@ -112,7 +113,9 @@ export function BodCustomerReportPage() {
     qcStatus: 'all',
     qcTiming: '',
     finalStatus: 'all',
-    fastrack: 'all'
+    fastrack: 'all',
+    bodAssignee: 'all',
+    reviewStatus: 'all'
   })
   const [sortField, setSortField] = useState<string | null>(null)
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
@@ -156,7 +159,9 @@ export function BodCustomerReportPage() {
       qcStatus: 'all',
       qcTiming: '',
       finalStatus: 'all',
-      fastrack: 'all'
+      fastrack: 'all',
+      bodAssignee: 'all',
+      reviewStatus: 'all'
     })
     setSortField(null)
     setSortDirection('asc')
@@ -166,6 +171,9 @@ export function BodCustomerReportPage() {
 
   useEffect(() => {
     fetchReport()
+    api.get<{ assignees: { username: string; name: string }[] }>('/bod/customer-assignees')
+      .then(res => setBodCustomerAssignees(res.data?.assignees || []))
+      .catch(() => { })
   }, [])
 
   const fetchReport = async () => {
@@ -940,8 +948,8 @@ export function BodCustomerReportPage() {
 
     // 11. Final Status
     if (colFilters.finalStatus !== 'all') {
-      if (colFilters.finalStatus === 'Completed') {
-        if (!finalStatus.startsWith('Completed')) return false
+      if (colFilters.finalStatus === 'Completed' || colFilters.finalStatus === 'Delivered') {
+        if (!finalStatus.startsWith('Delivered') && !finalStatus.startsWith('Completed')) return false
       } else if (colFilters.finalStatus === 'Ahead') {
         if (finalStatus !== 'Delivered (Ahead)') return false
       } else if (colFilters.finalStatus === 'On-time') {
@@ -949,6 +957,18 @@ export function BodCustomerReportPage() {
       } else if (colFilters.finalStatus === 'Delay') {
         if (finalStatus !== 'Delivered (Delay)') return false
       } else if (finalStatus !== colFilters.finalStatus) {
+        return false
+      }
+    }
+    if (colFilters.bodAssignee !== 'all') {
+      if (colFilters.bodAssignee === 'unassigned') {
+        if (job.bod_assignee) return false
+      } else if (job.bod_assignee !== colFilters.bodAssignee) {
+        return false
+      }
+    }
+    if (colFilters.reviewStatus !== 'all') {
+      if ((job.bod_review_status || '') !== colFilters.reviewStatus) {
         return false
       }
     }
@@ -1661,7 +1681,7 @@ export function BodCustomerReportPage() {
             </div>
             <div className="flex items-baseline justify-between mt-2">
               <span className="text-xl font-bold text-amber-600 leading-none">{ytsJobs}</span>
-              <span className="text-[9px] text-amber-600/80 truncate">Source files pending</span>
+              <span className="text-[9px] text-amber-600/80 truncate">Incomplete Assets</span>
             </div>
           </div>
 
@@ -2161,18 +2181,24 @@ export function BodCustomerReportPage() {
                     <th className="px-2 py-2.5 select-none w-[10%]">
                       <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Delivered On</span>
                     </th>
-                    <th onClick={() => handleSort('finalStatus')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[15%]">
+                    <th onClick={() => handleSort('finalStatus')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[105px]">
                       <div className="flex items-center gap-1">
                         <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Status</span>
                         {renderSortIcon('finalStatus')}
                       </div>
+                    </th>
+                    <th className="px-1.5 py-2.5 text-left whitespace-nowrap">
+                      <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Assignee</span>
+                    </th>
+                    <th className="px-1.5 py-2.5 text-left whitespace-nowrap">
+                      <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Review Status</span>
                     </th>
                   </tr>
 
                   {/* Filter Row */}
                   <tr className="border-b border-border/50 bg-muted/20 font-normal normal-case tracking-normal">
                     {/* Job */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <div className="relative">
                         <input
                           type="text"
@@ -2194,7 +2220,7 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Fastrack filter */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <Dropdown
                         variant="inline"
                         value={colFilters.fastrack}
@@ -2231,7 +2257,7 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Type */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <Dropdown
                         variant="inline"
                         value={colFilters.type}
@@ -2245,7 +2271,7 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Language */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <Dropdown
                         variant="inline"
                         value={colFilters.language}
@@ -2260,13 +2286,13 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Created At */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <div className="relative">
                         <input
                           type="date"
                           value={colFilters.created}
                           onChange={(e) => setColFilters(prev => ({ ...prev, created: e.target.value }))}
-                          className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
+                          className="w-[95px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
                           style={{ colorScheme: 'light dark' }}
                         />
                         {colFilters.created && (
@@ -2282,13 +2308,13 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Due Date */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <div className="relative">
                         <input
                           type="date"
                           value={colFilters.dueDate}
                           onChange={(e) => setColFilters(prev => ({ ...prev, dueDate: e.target.value }))}
-                          className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
+                          className="w-[95px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
                           style={{ colorScheme: 'light dark' }}
                         />
                         {colFilters.dueDate && (
@@ -2304,7 +2330,7 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Delivered */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
                       <div className="relative">
                         <input
                           type="date"
@@ -2325,12 +2351,12 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Final Status */}
-                    <th className="px-1.5 py-1.5 font-normal">
+                    <th className="px-1.5 py-1.5 font-normal w-[110px] max-w-[110px]">
                       <Dropdown
                         variant="inline"
                         value={colFilters.finalStatus}
                         onChange={(v) => setColFilters(prev => ({ ...prev, finalStatus: v }))}
-                        className="w-full text-[11px] h-6 px-1.5"
+                        className="w-[110px] text-[11px] h-6 px-1.5"
                         options={[
                           { value: 'all', label: 'All' },
                           { value: 'Completed', label: 'Delivered (All)' },
@@ -2346,12 +2372,39 @@ export function BodCustomerReportPage() {
                         ]}
                       />
                     </th>
+                    <th className="px-1.5 py-1.5 font-normal">
+                      <Dropdown
+                        variant="inline"
+                        value={colFilters.bodAssignee}
+                        onChange={(v) => setColFilters(prev => ({ ...prev, bodAssignee: v }))}
+                        className="w-[95px] text-[11px] h-6 px-1.5"
+                        options={[
+                          { value: 'all', label: 'All' },
+                          { value: 'unassigned', label: 'Unassigned' },
+                          ...bodCustomerAssignees.map(a => ({ value: a.username, label: a.name })),
+                        ]}
+                      />
+                    </th>
+                    <th className="px-1.5 py-1.5 font-normal">
+                      <Dropdown
+                        variant="inline"
+                        value={colFilters.reviewStatus}
+                        onChange={(v) => setColFilters(prev => ({ ...prev, reviewStatus: v }))}
+                        className="w-[90px] text-[11px] h-6 px-1.5"
+                        options={[
+                          { value: 'all', label: 'All' },
+                          { value: 'WIP', label: 'WIP' },
+                          { value: 'Revise', label: 'Revise' },
+                          { value: 'Approved', label: 'Approved' },
+                        ]}
+                      />
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50">
                   {loading ? (
                     <tr>
-                      <td colSpan={9} className="px-6 py-12 text-center">
+                      <td colSpan={11} className="px-6 py-12 text-center">
                         <div className="flex flex-col items-center justify-center text-muted">
                           <Loader2 className="h-8 w-8 animate-spin mb-2 text-primary" />
                           <p>Loading report data...</p>
@@ -2373,10 +2426,11 @@ export function BodCustomerReportPage() {
                         if (s === 'Delivered (On-time)' || s === 'On-time') return 'bg-blue-500/10 text-blue-600 border-blue-500/30 font-bold'
                         if (s === 'Delivered (Delay)' || s === 'Delay') return 'bg-rose-500/10 text-rose-600 border-rose-500/30 font-bold'
                         if (s === 'Completed') return 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-bold'
-                        if (s === 'In-progress') return 'bg-amber-500/10 text-amber-600 border-amber-500/20'
+                        if (s === 'In-progress' || s === 'WIP') return 'bg-purple-500/10 text-purple-600 border-purple-500/20 font-bold'
                         if (s === 'Hold') return 'bg-[#E0F2FE] text-sky-900 border-sky-300 font-bold'
                         if (s === 'Revise') return 'bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B] font-bold'
                         if (s === 'Overdue') return 'bg-red-500/10 text-red-600 border-red-500/20'
+                        if (s === 'YTS') return 'bg-amber-50 text-amber-700 border-amber-200 font-bold'
                         return 'bg-muted/10 text-muted-foreground border-border/50'
                       }
 
@@ -2486,17 +2540,28 @@ export function BodCustomerReportPage() {
                           </td>
                           <td className="px-2 py-3 whitespace-nowrap">
                             <div className="flex items-center gap-2">
-                              <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border shadow-sm ${getStatusColor(finalStatus)}`}>
-                                {(finalStatus === 'Delivered (Ahead)' || finalStatus === 'Ahead') && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
-                                {(finalStatus === 'Delivered (On-time)' || finalStatus === 'On-time') && <CheckCircle2 size={10} className="mr-1 text-blue-500" />}
-                                {(finalStatus === 'Delivered (Delay)' || finalStatus === 'Delay') && <AlertCircle size={10} className="mr-1 text-rose-500" />}
-                                {finalStatus === 'Completed' && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
-                                {finalStatus === 'In-progress' && <RefreshCw size={10} className="mr-1 animate-spin-slow" />}
-                                {finalStatus === 'Revise' && <RotateCcw size={10} className="mr-1 text-[#EA580C]" />}
-                                {finalStatus === 'Hold' && <PauseCircle size={10} className="mr-1 text-sky-600" />}
-                                {finalStatus === 'Overdue' && <AlertCircle size={10} className="mr-1" />}
-                                {finalStatus}
-                              </span>
+                              <div className="flex flex-col items-start gap-0.5">
+                                <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border shadow-sm ${getStatusColor(finalStatus)}`}>
+                                  {(finalStatus === 'Delivered (Ahead)' || finalStatus === 'Ahead') && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
+                                  {(finalStatus === 'Delivered (On-time)' || finalStatus === 'On-time') && <CheckCircle2 size={10} className="mr-1 text-blue-500" />}
+                                  {(finalStatus === 'Delivered (Delay)' || finalStatus === 'Delay') && <AlertCircle size={10} className="mr-1 text-rose-500" />}
+                                  {finalStatus === 'Completed' && <CheckCircle2 size={10} className="mr-1 text-emerald-500" />}
+                                  {(finalStatus === 'In-progress' || finalStatus === 'WIP') && <RefreshCw size={10} className="mr-1 animate-spin-slow" />}
+                                  {finalStatus === 'Revise' && <RotateCcw size={10} className="mr-1 text-[#EA580C]" />}
+                                  {finalStatus === 'Hold' && <PauseCircle size={10} className="mr-1 text-sky-600" />}
+                                  {finalStatus === 'Overdue' && <AlertCircle size={10} className="mr-1" />}
+                                  {finalStatus === 'In-progress' ? 'WIP' : finalStatus}
+                                </span>
+                                {finalStatus === 'YTS' && (
+                                  <span className="text-[10px] font-medium text-amber-700 pl-0.5 leading-tight whitespace-normal break-words max-w-[115px]">
+                                    {(job.pdf_size === 0 || job.file_size === 0 || job.is_empty_pdf)
+                                      ? 'PDF is 0 KB. Please upload a valid PDF via FTP.'
+                                      : (!job.pdf_filename || job.awaiting_pdf)
+                                        ? 'PDF missing. Please provide it via FTP.'
+                                        : 'CSV missing. Please provide it via FTP.'}
+                                  </span>
+                                )}
+                              </div>
                               {job.status === 'Hold' && (
                                 <button
                                   type="button"
@@ -2509,19 +2574,84 @@ export function BodCustomerReportPage() {
                                 </button>
                               )}
 
-                              {/* Customer Reopen / Revise Button for Completed jobs */}
-                              {isJobCompleted(job) && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleOpenReopenModal(e, job)}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/40 text-[#9A3412] border border-[#F8B88B] shadow-xs transition-all cursor-pointer"
-                                  title="Reopen completed job for correction / revise"
-                                >
-                                  <RotateCcw size={10} className="text-[#C2410C]" />
-                                  <span>Revise</span>
-                                </button>
-                              )}
                             </div>
+                          </td>
+                          <td className="px-1.5 py-3 text-[10px] font-medium text-text whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            {(job.status === 'Hold' || isJobCompleted(job) || finalStatus === 'YTS') ? (
+                              <Dropdown
+                                variant="inline"
+                                value={job.bod_assignee || ''}
+                                onChange={async (val) => {
+                                  try {
+                                    await api.put(`/bod/jobs/${job.id}/bod-assignee`, { assignee: val })
+                                    setReport(prev => prev.map(j => j.id === job.id ? { ...j, bod_assignee: val || null } : j))
+                                    const assigneeName = bodCustomerAssignees.find(a => a.username === val)?.name || val
+                                    const isbnLabel = resolveBodJobIsbn(job) || job.pdf_filename || `Job #${job.id}`
+                                    toast.success(val ? `${isbnLabel} assigned to ${assigneeName}` : `${isbnLabel} unassigned`)
+                                  } catch (err: any) {
+                                    toast.error(err?.response?.data?.detail || 'Failed to update assignee')
+                                  }
+                                }}
+                                className="h-7 px-1.5 text-[10px] min-w-[100px]"
+                                options={[
+                                  { value: '', label: 'Unassigned' },
+                                  ...bodCustomerAssignees.map(a => ({ value: a.username, label: a.name })),
+                                ]}
+                              />
+                            ) : (
+                              <span className="text-muted">-</span>
+                            )}
+                          </td>
+                          <td className="px-1.5 py-3 text-[10px] font-medium whitespace-nowrap">
+                            {isJobCompleted(job) ? (
+                              <div className="flex items-center gap-1.5">
+                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${job.bod_review_status === 'Approved'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : job.bod_review_status === 'Revise'
+                                    ? 'bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B]'
+                                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                                  }`}>
+                                  {job.bod_review_status || '-'}
+                                </span>
+                                {job.bod_review_status !== 'Approved' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={async (e) => {
+                                        e.stopPropagation()
+                                        try {
+                                          await api.put(`/bod/jobs/${job.id}/review-status`, { status: 'Approved' })
+                                          setReport(prev => prev.map(j => j.id === job.id ? { ...j, bod_review_status: 'Approved' } : j))
+                                          toast.success(`${resolveBodJobIsbn(job) || job.pdf_filename || `Job #${job.id}`} approved`)
+                                        } catch (err: any) {
+                                          toast.error(err?.response?.data?.detail || 'Failed to approve')
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 shadow-xs transition-all cursor-pointer"
+                                      title="Approve delivered book"
+                                    >
+                                      <CheckCircle2 size={10} />
+                                      <span>Approve</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => handleOpenReopenModal(e, job)}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/40 text-[#9A3412] border border-[#F8B88B] shadow-xs transition-all cursor-pointer"
+                                      title="Reopen completed job for correction / revise"
+                                    >
+                                      <RotateCcw size={10} className="text-[#C2410C]" />
+                                      <span>Revise</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            ) : job.bod_review_status === 'Revise' ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border bg-[#FCE4D6] text-[#9A3412] border-[#F8B88B]">
+                                Revise
+                              </span>
+                            ) : (
+                              <span className="text-muted">-</span>
+                            )}
                           </td>
                         </tr>
                       )
