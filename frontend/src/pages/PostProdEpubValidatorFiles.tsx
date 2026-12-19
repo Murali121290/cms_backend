@@ -979,6 +979,8 @@ export function PostProdEpubValidatorFiles() {
   const [revealedStage, setRevealedStage] = useState<number>(0);
 
   const [bodJob, setBodJob] = useState<any>(null);
+  const [reviseFixNotes, setReviseFixNotes] = useState<Record<string, string>>({});
+  const [reviseConfirmed, setReviseConfirmed] = useState(false);
 
   // Fetch BOD job details if navigating from BOD
   useEffect(() => {
@@ -1584,9 +1586,87 @@ export function PostProdEpubValidatorFiles() {
                   </div>
                   )}
 
-                  {modalStep === 'manual' && (
+                  {modalStep === 'manual' && (() => {
+                    const history = Array.isArray(bodJob?.reopen_history) ? bodJob.reopen_history : [];
+                    const allRevisePoints = history.flatMap((rev: any) =>
+                      Array.isArray(rev.points) ? rev.points.map((pt: any) => ({ ...pt, revision: rev.revision })) : []
+                    );
+                    const hasRevisePoints = allRevisePoints.length > 0;
+                    const fixedCount = allRevisePoints.filter((p: any) => p.status === 'fixed').length;
+                    const allFixed = fixedCount === allRevisePoints.length;
+
+                    if (hasRevisePoints && !reviseConfirmed) {
+                      return (
+                        <div className="space-y-3 bg-background/60 border border-border/60 rounded-xl p-3.5">
+                          <div className="p-3 rounded-lg border bg-card/60 border-rose-500/30 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-foreground">
+                                Revise Points Verification
+                              </span>
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${allFixed
+                                  ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30'
+                                  : 'bg-amber-500/10 text-amber-600 border-amber-500/30'
+                                }`}>
+                                {fixedCount} / {allRevisePoints.length} Fixed
+                              </span>
+                            </div>
+                            <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                              {allRevisePoints.map((pt: any, idx: number) => (
+                                <div key={pt.id || idx} className="p-2 rounded border border-border/50 bg-background text-xs space-y-1.5">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-bold">#{idx + 1}</span>
+                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${pt.status === 'fixed' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
+                                          {pt.status === 'fixed' ? 'Fixed' : 'Open'}
+                                        </span>
+                                      </div>
+                                      <p className="m-0 text-foreground break-words">{pt.description}</p>
+                                      {pt.fix_note && (
+                                        <p className="m-0 text-[10px] text-emerald-700 bg-emerald-500/10 px-1.5 py-0.5 rounded">
+                                          Note: {pt.fix_note}
+                                        </p>
+                                      )}
+                                    </div>
+                                    {pt.status !== 'fixed' && (
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <input
+                                          type="text"
+                                          placeholder="Note (optional)"
+                                          value={reviseFixNotes[pt.id] || ''}
+                                          onChange={(e) => setReviseFixNotes(prev => ({ ...prev, [pt.id]: e.target.value }))}
+                                          className="px-2 py-1 text-[11px] bg-card border border-border rounded w-28 focus:outline-none"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              const { data } = await api.put(`/bod/jobs/${bodJobId}/revise-points/${pt.id}`, {
+                                                status: 'fixed',
+                                                fix_note: (reviseFixNotes[pt.id] || '').trim() || undefined,
+                                              });
+                                              setBodJob((prev: any) => prev ? { ...prev, reopen_history: data.reopen_history } : prev);
+                                            } catch (err) {
+                                              console.error(err);
+                                            }
+                                          }}
+                                          className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                                        >
+                                          Mark Fixed
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
                   <div className="space-y-2.5 bg-background/60 border border-border/60 rounded-xl p-3.5">
-                    {/* ── Stage 6: Manual Verification checklist ── */}
                     <div className="p-3 rounded-lg border bg-card/60 border-border/40">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 text-xs text-foreground">
@@ -1651,7 +1731,8 @@ export function PostProdEpubValidatorFiles() {
                       </div>
                     </div>
                   </div>
-                  )}
+                    );
+                  })()}
 
                 </div>
 
@@ -1686,6 +1767,26 @@ export function PostProdEpubValidatorFiles() {
                   >
                     Back
                   </Button>
+                  {(() => {
+                    const history = Array.isArray(bodJob?.reopen_history) ? bodJob.reopen_history : [];
+                    const allRevisePoints = history.flatMap((rev: any) =>
+                      Array.isArray(rev.points) ? rev.points : []
+                    );
+                    const hasRevisePoints = allRevisePoints.length > 0;
+                    const allFixed = allRevisePoints.every((p: any) => p.status === 'fixed');
+                    if (hasRevisePoints && !reviseConfirmed) {
+                      return (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={!allFixed}
+                          onClick={() => setReviseConfirmed(true)}
+                        >
+                          Continue to Manual Verification
+                        </Button>
+                      );
+                    }
+                    return (
                   <Button
                     variant="primary"
                     size="sm"
@@ -1705,6 +1806,8 @@ export function PostProdEpubValidatorFiles() {
                       ? (isCheckQcOnly ? 'Returning to BOD…' : (isProductionStage ? 'Completing Production…' : 'Completing QC…'))
                       : (isCheckQcOnly ? 'Verified & Back to BOD' : (isProductionStage ? 'Yes, Complete Production' : 'Yes, Complete QC'))}
                   </Button>
+                    );
+                  })()}
                   </>
                   )}
                 </div>

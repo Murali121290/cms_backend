@@ -49,6 +49,7 @@ export function BodCustomerReportPage() {
   const [reopenModalJob, setReopenModalJob] = useState<any | null>(null)
   const [reopenReason, setReopenReason] = useState('')
   const [reopenFiles, setReopenFiles] = useState<File[]>([])
+  const [reopenPoints, setReopenPoints] = useState<{ description: string; files: File[] }[]>([{ description: '', files: [] }])
   const [submittingReopen, setSubmittingReopen] = useState(false)
 
   // Customer Revise Info Modal (view submitted corrections & attachments)
@@ -212,22 +213,29 @@ export function BodCustomerReportPage() {
     setReopenModalJob(job)
     setReopenReason('')
     setReopenFiles([])
+    setReopenPoints([{ description: '', files: [] }])
   }
 
   const submitReopenJob = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!reopenModalJob || !reopenReason.trim()) return
+    const validPoints = reopenPoints.filter(p => p.description.trim())
+    if (!reopenModalJob || validPoints.length === 0) return
 
     setSubmittingReopen(true)
     try {
       const formData = new FormData()
-      formData.append('reason', reopenReason.trim())
+      const combinedReason = validPoints.map((p, idx) => `${idx + 1}. ${p.description.trim()}`).join('\n')
+      formData.append('reason', combinedReason)
+      formData.append('points_json', JSON.stringify(validPoints.map(p => ({
+        description: p.description.trim(),
+        file_count: p.files.length,
+      }))))
 
-      if (reopenFiles && reopenFiles.length > 0) {
-        reopenFiles.forEach((file) => {
+      validPoints.forEach((pt) => {
+        pt.files.forEach((file) => {
           formData.append('files', file)
         })
-      }
+      })
 
       const { data } = await api.post(`/bod/jobs/${reopenModalJob.id}/reopen`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
@@ -2049,7 +2057,7 @@ export function BodCustomerReportPage() {
             {chartPage === 2 && (
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
                 {/* Donut Chart: Current Work Distribution */}
-                <div className="xl:col-span-2 bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
                   <div className="mb-2">
                     <h3 className="text-base font-bold font-serif text-text">Current Work Status Breakdown</h3>
                     <p className="text-xs text-muted mt-0.5">Overall distribution of all books by operational status.</p>
@@ -2113,6 +2121,87 @@ export function BodCustomerReportPage() {
                     </div>
                   )}
                 </div>
+
+                {/* Donut Chart: Delivered Review Status Breakdown */}
+                {(() => {
+                  const deliveredJobs = baseJobs.filter(j => isJobCompleted(j))
+                  const wipCount = deliveredJobs.filter(j => (j.bod_review_status || 'WIP') === 'WIP').length
+                  const reviseCount = baseJobs.filter(j => j.bod_review_status === 'Revise').length
+                  const approvedCount = deliveredJobs.filter(j => j.bod_review_status === 'Approved').length
+                  const reviewPieData = [
+                    { name: 'WIP', value: wipCount, color: '#f59e0b' },
+                    { name: 'Revise', value: reviseCount, color: '#ea580c' },
+                    { name: 'Approved', value: approvedCount, color: '#10b981' },
+                  ].filter(d => d.value > 0)
+                  const totalDelivered = wipCount + reviseCount + approvedCount
+
+                  return (
+                    <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-2">
+                        <h3 className="text-base font-bold font-serif text-text">Review Status Breakdown</h3>
+                        <p className="text-xs text-muted mt-0.5">Distribution of delivered books by customer review status.</p>
+                      </div>
+                      {reviewPieData.length > 0 ? (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
+                          <div className="relative h-[205px] w-full flex items-center justify-center">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <PieChart>
+                                <Pie
+                                  data={reviewPieData}
+                                  dataKey="value"
+                                  nameKey="name"
+                                  cx="50%"
+                                  cy="50%"
+                                  innerRadius={56}
+                                  outerRadius={84}
+                                  paddingAngle={3}
+                                >
+                                  {reviewPieData.map((entry, idx) => (
+                                    <Cell key={`review-cell-${idx}`} fill={entry.color} />
+                                  ))}
+                                </Pie>
+                                <Tooltip
+                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
+                                />
+                              </PieChart>
+                            </ResponsiveContainer>
+                            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                              <span className="text-2xl font-bold text-text">{totalDelivered}</span>
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Delivered</span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {reviewPieData.map((item) => {
+                              const pct = totalDelivered > 0 ? Math.round((item.value / totalDelivered) * 100) : 0
+                              return (
+                                <div key={item.name} className="px-2.5 py-1.5 rounded-lg bg-background/70 border border-border/60">
+                                  <div className="flex items-center justify-between text-xs mb-1">
+                                    <div className="flex items-center gap-2 font-semibold text-text">
+                                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                                      <span>{item.name}</span>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-bold text-text">{item.value}</span>
+                                      <span className="text-[11px] font-medium text-muted">({pct}%)</span>
+                                    </div>
+                                  </div>
+                                  <div className="w-full h-1.5 rounded-full bg-muted/30 overflow-hidden">
+                                    <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, backgroundColor: item.color }} />
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="h-[220px] flex items-center justify-center text-xs text-muted">
+                          No delivered books to review
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
               </div>
             )}
           </div>
@@ -2952,7 +3041,7 @@ export function BodCustomerReportPage() {
                   <div className="min-w-0">
                     <h3 className="font-bold text-text text-sm m-0">Customer Support Queries</h3>
                     <p className="text-[11px] text-muted m-0 truncate" title={holdAnswerJob.pdf_filename}>
-                      {holdAnswerJob.pdf_filename}
+                      {resolveBodJobIsbn(holdAnswerJob) || holdAnswerJob.pdf_filename}
                     </p>
                   </div>
                 </div>
@@ -3138,83 +3227,88 @@ export function BodCustomerReportPage() {
             </div>
 
             <form onSubmit={submitReopenJob}>
-              <div className="p-6 space-y-4">
+              <div className="p-6 space-y-4 max-h-[65vh] overflow-y-auto">
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
-                    Correction Reason / Revision Note <span className="text-rose-500">*</span>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted">
+                    Revise Points / Issues <span className="text-rose-500">*</span>
                   </label>
-                  <textarea
-                    rows={4}
-                    required
-                    placeholder="Specify the correction or revision request required for this job (Mandatory)..."
-                    value={reopenReason}
-                    onChange={(e) => setReopenReason(e.target.value)}
-                    className="w-full p-3 bg-background border border-border rounded-lg text-sm text-text placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-[#F8B88B]/40 focus:border-[#F8B88B] resize-y"
-                  />
                 </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-bold uppercase tracking-wider text-muted">
-                      Attach Supporting Files (Images, PDF, Excel, DOCX)
-                    </label>
-                    <span className="text-[11px] text-muted">Optional</span>
-                  </div>
-
-                  <div className="border border-dashed border-border rounded-lg p-3 bg-accent/20 hover:bg-accent/40 transition-colors text-center">
-                    <input
-                      type="file"
-                      id="customer-reopen-file-input"
-                      multiple
-                      accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx"
-                      onChange={(e) => {
-                        if (e.target.files) {
-                          const newFiles = Array.from(e.target.files)
-                          setReopenFiles(prev => [...prev, ...newFiles])
-                          e.target.value = ''
-                        }
-                      }}
-                      className="hidden"
-                    />
-                    <label
-                      htmlFor="customer-reopen-file-input"
-                      className="cursor-pointer flex flex-col items-center justify-center gap-1.5 text-xs text-muted hover:text-text"
-                    >
-                      <Paperclip size={20} className="text-[#EA580C]" />
-                      <span>
-                        <span className="font-semibold text-[#EA580C]">Click to browse</span> or drag and drop files
-                      </span>
-                      <span className="text-[10px] text-muted">
-                        Supports images, PDF, Excel (.xlsx, .xls, .csv), Word (.doc, .docx)
-                      </span>
-                    </label>
-                  </div>
-
-                  {reopenFiles.length > 0 && (
-                    <div className="mt-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                      {reopenFiles.map((file, fIdx) => (
-                        <div
-                          key={fIdx}
-                          className="flex items-center justify-between gap-2 p-2 rounded-md bg-background border border-border text-xs"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <File size={14} className="text-[#EA580C] shrink-0" />
-                            <span className="font-medium text-text truncate max-w-[260px]">{file.name}</span>
-                            <span className="text-[10px] text-muted shrink-0">({(file.size / 1024).toFixed(1)} KB)</span>
-                          </div>
+                <div className="space-y-3">
+                  {reopenPoints.map((pt, pIdx) => (
+                    <div key={pIdx} className="p-3.5 rounded-lg border border-border bg-background space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-[#9A3412]">Issue #{pIdx + 1}</span>
+                        {reopenPoints.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => setReopenFiles(prev => prev.filter((_, i) => i !== fIdx))}
-                            className="text-muted hover:text-rose-600 p-1 rounded transition-colors"
-                            title="Remove file"
+                            onClick={() => setReopenPoints(prev => prev.filter((_, i) => i !== pIdx))}
+                            className="text-[11px] text-rose-500 hover:underline cursor-pointer"
                           >
-                            <X size={14} />
+                            Remove
                           </button>
-                        </div>
-                      ))}
+                        )}
+                      </div>
+                      <textarea
+                        rows={2}
+                        required
+                        placeholder={`Describe issue #${pIdx + 1}...`}
+                        value={pt.description}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, description: val } : item))
+                        }}
+                        className="w-full p-2.5 bg-card border border-border rounded-lg text-xs text-text placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-[#F8B88B]/40 focus:border-[#F8B88B] resize-y"
+                      />
+                      <div>
+                        <input
+                          type="file"
+                          id={`reopen-pt-file-${pIdx}`}
+                          multiple
+                          accept="image/*,.pdf,.txt,.xlsx,.xls,.csv,.doc,.docx"
+                          onChange={(e) => {
+                            if (e.target.files) {
+                              const newFiles = Array.from(e.target.files)
+                              setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, files: [...item.files, ...newFiles] } : item))
+                              e.target.value = ''
+                            }
+                          }}
+                          className="hidden"
+                        />
+                        <label
+                          htmlFor={`reopen-pt-file-${pIdx}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border border-dashed border-border bg-accent/20 hover:bg-accent/40 text-muted hover:text-text cursor-pointer"
+                        >
+                          <Paperclip size={12} className="text-[#EA580C]" />
+                          <span>Attach files (.txt, .pdf, img)</span>
+                        </label>
+                        {pt.files.length > 0 && (
+                          <div className="mt-2 space-y-1">
+                            {pt.files.map((file, fIdx) => (
+                              <div key={fIdx} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-muted/20 text-[11px]">
+                                <span className="truncate max-w-[240px] text-text">{file.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, files: item.files.filter((_, fi) => fi !== fIdx) } : item))}
+                                  className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  )}
+                  ))}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setReopenPoints(prev => [...prev, { description: '', files: [] }])}
+                  className="w-full py-2 rounded-lg text-xs font-bold bg-[#FCE4D6]/60 hover:bg-[#FCE4D6] text-[#9A3412] border border-dashed border-[#F8B88B] transition-colors cursor-pointer"
+                >
+                  + Add Issue
+                </button>
               </div>
 
               <div className="px-6 py-4 border-t border-border flex justify-end gap-3 bg-muted/5 rounded-b-xl">
@@ -3228,7 +3322,7 @@ export function BodCustomerReportPage() {
                 </Button>
                 <Button
                   type="submit"
-                  disabled={submittingReopen || !reopenReason.trim()}
+                  disabled={submittingReopen || reopenPoints.every(p => !p.description.trim())}
                   className="bg-[#EA580C] hover:bg-[#C2410C] text-white min-w-[130px]"
                 >
                   {submittingReopen ? (
@@ -3265,7 +3359,7 @@ export function BodCustomerReportPage() {
                     )}
                   </div>
                   <p className="text-[10px] text-muted m-0 truncate max-w-[280px]" title={viewReviseJob.pdf_filename}>
-                    {viewReviseJob.pdf_filename}
+                    {resolveBodJobIsbn(viewReviseJob) || viewReviseJob.pdf_filename}
                   </p>
                 </div>
               </div>
@@ -3300,6 +3394,57 @@ export function BodCustomerReportPage() {
                         </span>
                       </div>
 
+                      {record.points && Array.isArray(record.points) && record.points.length > 0 ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0">
+                              Revise Points ({record.points.filter((p: any) => p.status === 'fixed').length} / {record.points.length} Fixed)
+                            </p>
+                            <p className="text-[10px] text-muted m-0">
+                              Submitted by <strong className="text-text/90">{record.reopened_by || 'Customer'}</strong>
+                            </p>
+                          </div>
+                          <div className="space-y-2">
+                            {record.points.map((pt: any, ptIdx: number) => (
+                              <div key={pt.id || ptIdx} className="p-2.5 rounded-lg border border-border bg-background space-y-1.5 text-xs">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-text">#{ptIdx + 1}</span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${pt.status === 'fixed' ? 'bg-emerald-500/15 text-emerald-700' : 'bg-amber-500/15 text-amber-700'}`}>
+                                    {pt.status === 'fixed' ? 'Fixed' : 'Open'}
+                                  </span>
+                                </div>
+                                <p className="m-0 text-text break-words whitespace-pre-wrap">{pt.description}</p>
+                                {pt.fix_note && (
+                                  <p className="m-0 text-[11px] text-emerald-700 bg-emerald-500/10 px-2 py-1 rounded">
+                                    Note: {pt.fix_note}
+                                  </p>
+                                )}
+                                {pt.fixed_by && (
+                                  <p className="m-0 text-[10px] text-muted">
+                                    Fixed by {pt.fixed_by} {pt.fixed_at ? `on ${fmtUtcDateTime(pt.fixed_at)}` : ''}
+                                  </p>
+                                )}
+                                {Array.isArray(pt.attachments) && pt.attachments.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-border/40">
+                                    {pt.attachments.map((att: any, aIdx: number) => (
+                                      <a
+                                        key={aIdx}
+                                        href={`/api/v2/bod/jobs/${viewReviseJob.id}/reopen-attachments/${record.revision}/${encodeURIComponent(att.saved_filename || att.filename)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-card border border-border hover:border-[#F8B88B] text-[11px] text-text no-underline"
+                                      >
+                                        <Paperclip size={10} className="text-[#EA580C] shrink-0" />
+                                        <span className="truncate max-w-[180px]">{att.filename}</span>
+                                      </a>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
                       <div className="space-y-1">
                         <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0">Correction Reason / Request</p>
                         <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans whitespace-pre-wrap">
@@ -3309,9 +3454,10 @@ export function BodCustomerReportPage() {
                           Submitted by <strong className="text-text/90">{record.reopened_by || 'Customer'}</strong>
                         </p>
                       </div>
+                      )}
 
-                      {/* Attached Files */}
-                      {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                      {/* Attached Files (only when no structured points) */}
+                      {(!record.points || record.points.length === 0) && record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
                         <div className="space-y-1.5 pt-1 border-t border-border/40">
                           <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
                             <Paperclip size={11} className="text-[#EA580C]" />
