@@ -2057,7 +2057,7 @@ export function BodCustomerReportPage() {
             {chartPage === 2 && (
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
                 {/* Donut Chart: Current Work Distribution */}
-                <div className="xl:col-span-2 bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
                   <div className="mb-2">
                     <h3 className="text-base font-bold font-serif text-text">Current Work Status Breakdown</h3>
                     <p className="text-xs text-muted mt-0.5">Overall distribution of all books by operational status.</p>
@@ -2121,6 +2121,87 @@ export function BodCustomerReportPage() {
                     </div>
                   )}
                 </div>
+
+                {/* Donut Chart: Delivered Review Status Breakdown */}
+                {(() => {
+                  const deliveredJobs = baseJobs.filter(j => isJobCompleted(j))
+                  const wipCount = deliveredJobs.filter(j => (j.bod_review_status || 'WIP') === 'WIP').length
+                  const reviseCount = baseJobs.filter(j => j.bod_review_status === 'Revise').length
+                  const approvedCount = deliveredJobs.filter(j => j.bod_review_status === 'Approved').length
+                  const reviewPieData = [
+                    { name: 'WIP', value: wipCount, color: '#f59e0b' },
+                    { name: 'Revise', value: reviseCount, color: '#ea580c' },
+                    { name: 'Approved', value: approvedCount, color: '#10b981' },
+                  ].filter(d => d.value > 0)
+                  const totalDelivered = wipCount + reviseCount + approvedCount
+
+                  return (
+                    <div className="bg-card border border-border/70 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="mb-2">
+                        <h3 className="text-base font-bold font-serif text-text">Review Status Breakdown</h3>
+                        <p className="text-xs text-muted mt-0.5">Distribution of delivered books by customer review status.</p>
+                      </div>
+                      {reviewPieData.length > 0 ? (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
+                          <div className="relative h-[205px] w-full flex items-center justify-center">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <PieChart>
+                                <Pie
+                                  data={reviewPieData}
+                                  dataKey="value"
+                                  nameKey="name"
+                                  cx="50%"
+                                  cy="50%"
+                                  innerRadius={56}
+                                  outerRadius={84}
+                                  paddingAngle={3}
+                                >
+                                  {reviewPieData.map((entry, idx) => (
+                                    <Cell key={`review-cell-${idx}`} fill={entry.color} />
+                                  ))}
+                                </Pie>
+                                <Tooltip
+                                  contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', color: '#0f172a', boxShadow: '0 4px 20px rgba(0,0,0,0.12)' }}
+                                />
+                              </PieChart>
+                            </ResponsiveContainer>
+                            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                              <span className="text-2xl font-bold text-text">{totalDelivered}</span>
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Delivered</span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {reviewPieData.map((item) => {
+                              const pct = totalDelivered > 0 ? Math.round((item.value / totalDelivered) * 100) : 0
+                              return (
+                                <div key={item.name} className="px-2.5 py-1.5 rounded-lg bg-background/70 border border-border/60">
+                                  <div className="flex items-center justify-between text-xs mb-1">
+                                    <div className="flex items-center gap-2 font-semibold text-text">
+                                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                                      <span>{item.name}</span>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-bold text-text">{item.value}</span>
+                                      <span className="text-[11px] font-medium text-muted">({pct}%)</span>
+                                    </div>
+                                  </div>
+                                  <div className="w-full h-1.5 rounded-full bg-muted/30 overflow-hidden">
+                                    <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, backgroundColor: item.color }} />
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="h-[220px] flex items-center justify-center text-xs text-muted">
+                          No delivered books to review
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
               </div>
             )}
           </div>
