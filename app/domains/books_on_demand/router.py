@@ -1548,8 +1548,24 @@ def update_bod_review_status(
     if new_status not in ("WIP", "Revise", "Approved"):
         raise HTTPException(status_code=400, detail="Invalid review status")
     job.bod_review_status = new_status
+    now_utc = datetime.now(timezone.utc)
     if new_status == "Approved":
-        job.approved_on = datetime.now(timezone.utc)
+        job.approved_on = now_utc
+    notes = (payload.get("notes") or "").strip()
+    actor_name = " ".join(
+        p for p in [getattr(current_user, "first_name", None), getattr(current_user, "last_name", None)] if p
+    ).strip() or getattr(current_user, "username", None)
+    review_hist = list(getattr(job, "bod_review_history", None) or [])
+    entry = {
+        "status": new_status,
+        "updated_by": actor_name,
+        "updated_at": now_utc.isoformat(),
+    }
+    if notes:
+        entry["notes"] = notes
+    review_hist.append(entry)
+    job.bod_review_history = review_hist
+    flag_modified(job, "bod_review_history")
     db.commit()
     db.refresh(job)
     return {"message": "Review status updated", "bod_review_status": job.bod_review_status, "approved_on": job.approved_on}

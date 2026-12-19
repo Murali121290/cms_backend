@@ -1185,6 +1185,7 @@ def send_inputs_to_ma(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail=f"{stage_service.batch_display(open_batch['batch_no'])} is still with the MA team.")
 
+    ma_due = ma_intake.fixed_ma_due_iso()  # MA due is always 2 working days
     res = ma_intake.ingest_ma_batch(
         db, project, uploads=uploads, ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username,
     )

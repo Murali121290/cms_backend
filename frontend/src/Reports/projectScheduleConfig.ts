@@ -11,6 +11,7 @@ export const projectScheduleColumns: ColumnConfig[] = [
   { id: "project_code", label: "Project Code", source: "project", fieldKey: "projectCode", visible: true },
   { id: "project_title", label: "Project Title", source: "project", fieldKey: "projectTitle", visible: false },
   { id: "manuscript_pages", label: "Manuscript Pages", source: "project", fieldKey: "manuscriptPages", visible: true },
+  { id: "proof_pages", label: "Proof Pages", source: "project", fieldKey: "proofPages", visible: true },
   { id: "chapter_count", label: "Chapter Count", source: "project", fieldKey: "chapterCount", visible: true },
   { id: "chapters_status", label: "Chapters Status", source: "custom", fieldKey: "chaptersStatus", visible: false },
   { id: "start_date", label: "Start Date", source: "project", fieldKey: "startDate", visible: true },

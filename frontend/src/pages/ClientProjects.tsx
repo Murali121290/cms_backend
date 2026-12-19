@@ -43,6 +43,7 @@ import {
   ChapterStatusBlock, PageChips, ExtraTableCells, EXTRA_TABLE_HEADERS, RowLink,
   HISTORY_TOOLTIP, PAGES_TOOLTIP, blockedByPlanning,
 } from '@/components/projects/ProjectListExtras'
+import { PROJECT_TYPE_LABEL_MAP } from '@/utils/projectTypes'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -54,16 +55,6 @@ function clientDisplayName(c: Client): string {
   return `Client #${c.id}`
 }
 
-const PROJECT_TYPE_LABEL_MAP: Record<string, string> = {
-  TX: 'Text-TX',
-  FB: 'Full Book-FB',
-  ANC: 'Ancillary content - ANC',
-  PPT: 'PPT',
-  ART: 'ART',
-  'Text-TX': 'Text-TX',
-  'Full Book-FB': 'Full Book-FB',
-  'Ancillary content - ANC': 'Ancillary content - ANC',
-}
 
 function projectLabel(p: Project): string {
   return p.project_title || p.project_code || `Project #${p.id}`

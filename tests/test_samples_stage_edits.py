@@ -445,3 +445,62 @@ def test_add_after_last_stage_can_reopen_completed_chapters(world, as_user):
 def test_stage_edits_need_pm_manager_or_admin(world, as_user):
     r = _edit(as_user(world["pm"]), world["project"].id, "/preview", action="remove", stage="Indexing", track="manuscript")
     assert r.status_code == 403
+
+
+def test_add_after_a_finished_current_stage_moves_the_chapter_and_unskips(world, as_user):
+    """Chapter 02 finished Language Editing but did not move yet; Fact Check was skipped in Step A."""
+    db, pid = world["db"], world["project"].id
+    le = db.query(StageDetail).filter_by(project="BK1", chapters="02", stage_name="Language Editing").one()
+    le.stage_status, le.actual_end_date, le.custody_status = "Completed", NOW, "transitioned"
+    p = db.get(Project, pid)
+    p.file_details = {**p.file_details, "skipped_stages": {"manuscript": ["Fact Check", "Indexing"]}}
+    db.commit()
+    c = as_user(world["admin"])
+    body = {"action": "add", "stage": "Fact Check", "after": "Language Editing", "chapters": ["02"]}
+    pv = _edit(c, pid, "/preview", **body).json()
+    assert [a["chapter"] for a in pv["affected"]] == ["02"]
+    r = _edit(c, pid, **body, reason="Client wants a fact check")
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    ci = db.query(ChapterInfo).filter_by(project="BK1", chapters="02").one()
+    assert ci.stage_name == "Fact Check" and ci.status == "In-progress"
+    fc = db.query(StageDetail).filter_by(project="BK1", chapters="02", stage_name="Fact Check").one()
+    assert fc.actual_start_date is not None
+    assert db.get(Project, pid).file_details["skipped_stages"]["manuscript"] == ["Indexing"]
+    assert stage_service.next_stage_name(db, ci.workflow, "Fact Check", project_code="BK1", chapter="02") == "Typesetting"
+
+
+def _finish_language_editing(db, custody_status):
+    le = db.query(StageDetail).filter_by(project="BK1", chapters="02", stage_name="Language Editing").one()
+    le.stage_status, le.actual_end_date, le.custody_status = "Completed", NOW, custody_status
+    db.commit()
+
+
+def test_any_edit_moves_on_a_chapter_left_on_a_finished_stage(world, as_user):
+    """Blakey_190874: the last stage was finished (transitioned, nowhere to go), stages came later; the next
+    Edit stages — even further down the chain — moves the chapter into its next stage."""
+    db, pid = world["db"], world["project"].id
+    _finish_language_editing(db, "transitioned")
+    r = _edit(as_user(world["admin"]), pid, action="add", stage="Fact Check", after="Typesetting", chapters=["02"],
+              reason="PM review at the end")
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    ci = db.query(ChapterInfo).filter_by(project="BK1", chapters="02").one()
+    assert ci.stage_name == "Typesetting" and ci.status == "In-progress"
+    ts = db.query(StageDetail).filter_by(project="BK1", chapters="02", stage_name="Typesetting").one()
+    assert ts.actual_start_date is not None and ts.custody_status == "unassigned"
+    assert any(e.get("action") == "arrived" for e in ts.history or [])
+
+
+def test_ready_to_move_chapter_is_left_for_the_pm(world, as_user):
+    db, pid = world["db"], world["project"].id
+    _finish_language_editing(db, "qa_approved")
+    r = _edit(as_user(world["admin"]), pid, action="add", stage="Fact Check", after="Language Editing",
+              chapters=["02"], reason="Fact check before typesetting")
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    ci = db.query(ChapterInfo).filter_by(project="BK1", chapters="02").one()
+    assert ci.stage_name == "Language Editing"                       # the PM's move takes it on
+    assert stage_service.next_stage_name(db, ci.workflow, "Language Editing") == "Fact Check"
+    fc = db.query(StageDetail).filter_by(project="BK1", chapters="02", stage_name="Fact Check").one()
+    assert fc.actual_start_date is None

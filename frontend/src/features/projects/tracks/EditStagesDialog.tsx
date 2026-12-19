@@ -6,6 +6,7 @@ import { projectTracksApi, type StageEditRequest, type StageEditResult } from '@
 import { toast } from '@/store/useToastStore'
 import { formatDmy } from './format'
 import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
+import { nextRound, parseRound, roundBase } from '@/utils/stageRounds'
 
 type Track = 'manuscript' | 'art' | 'design' | 'sample'
 const TRACK_LABEL: Record<Track, string> = { manuscript: 'Manuscripts', art: 'Art Tracks', design: 'Design', sample: 'Samples' }
@@ -54,7 +55,9 @@ export function EditStagesDialog({
     setKeepDates(false); setReopen(false); setReason(''); setPreview(null); setStageQuery('')
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const addable = useMemo(() => allStageNames.filter(s => !stages.includes(s)).sort((a, b) => a.localeCompare(b)), [allStageNames, stages])
+  // rounds are added with ↻ Repeat, not picked from the list
+  const addable = useMemo(() => allStageNames.filter(s => !stages.includes(s) && !parseRound(s)).sort((a, b) => a.localeCompare(b)), [allStageNames, stages])
+  const repeating = action === 'add' && Boolean(parseRound(stage)) && !stages.includes(stage)
   const filteredAddable = useMemo(() => {
     const words = stageQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
     return words.length ? addable.filter(s => words.every(w => s.toLowerCase().includes(w))) : addable
@@ -109,6 +112,9 @@ export function EditStagesDialog({
             <span key={s} className="inline-flex items-center gap-1">
               <span className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs ${action === 'remove' && stage === s ? 'border-red-300 bg-red-50 text-red-700 line-through' : 'border-border bg-card'}`}>
                 {s}
+                <button type="button" aria-label={`Repeat ${s}`} title={`Repeat ${s} — adds ${nextRound(s, stages)} (same owner & TAT)`}
+                  onClick={() => { setAction('add'); setStage(nextRound(s, stages)); if (!after) setAfter(stages[stages.length - 1] ?? s) }}
+                  className="text-muted hover:text-violet-700">↻</button>
                 <button type="button" aria-label={`Remove ${s}`} title={`Remove ${s}`}
                   onClick={() => { setAction('remove'); setStage(s) }}
                   className="text-muted hover:text-red-600"><X size={12} /></button>
@@ -121,6 +127,13 @@ export function EditStagesDialog({
             </span>
           ))}
         </div>
+
+        {repeating && (
+          <p className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-800" data-testid="repeat-note">
+            ↻ Repeat <b>{roundBase(stage)}</b>: adds <b>{stage}</b> after <b>{after || '…'}</b>, with the same owner and TAT.
+            Only this project changes; the completed round keeps its dates and history.
+          </p>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block">

@@ -34,6 +34,9 @@ export function BodCustomerReportPage() {
   const [bulkAssignSelectedIds, setBulkAssignSelectedIds] = useState<number[]>([])
   const [bulkAssignAssignee, setBulkAssignAssignee] = useState('')
   const [bulkAssignSaving, setBulkAssignSaving] = useState(false)
+  const [approveModalJob, setApproveModalJob] = useState<BodJob | null>(null)
+  const [approveNotes, setApproveNotes] = useState('')
+  const [approveSaving, setApproveSaving] = useState(false)
   const [sendingReviewEmail, setSendingReviewEmail] = useState(false)
 
   // Customer Hold Response Modal state
@@ -2742,15 +2745,10 @@ export function BodCustomerReportPage() {
                                       <>
                                         <button
                                           type="button"
-                                          onClick={async (e) => {
+                                          onClick={(e) => {
                                             e.stopPropagation()
-                                            try {
-                                              await api.put(`/bod/jobs/${job.id}/review-status`, { status: 'Approved' })
-                                              setReport(prev => prev.map(j => j.id === job.id ? { ...j, bod_review_status: 'Approved' } : j))
-                                              toast.success(`${resolveBodJobIsbn(job) || job.pdf_filename || `Job #${job.id}`} approved`)
-                                            } catch (err: any) {
-                                              toast.error(err?.response?.data?.detail || 'Failed to approve')
-                                            }
+                                            setApproveModalJob(job)
+                                            setApproveNotes('')
                                           }}
                                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 shadow-xs transition-all cursor-pointer"
                                           title="Approve delivered book"
@@ -3586,6 +3584,83 @@ export function BodCustomerReportPage() {
           </div>
         )
       })()}
+
+      {approveModalJob && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4" onClick={() => !approveSaving && setApproveModalJob(null)}>
+          <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted/20">
+              <h3 className="text-sm font-bold text-text flex items-center gap-1.5">
+                <CheckCircle2 size={15} className="text-emerald-600" />
+                <span>Confirm Approval</span>
+              </h3>
+              <button
+                type="button"
+                disabled={approveSaving}
+                onClick={() => setApproveModalJob(null)}
+                className="text-muted hover:text-text cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-text">
+                Are you sure you want to mark{' '}
+                <span className="font-semibold">
+                  {resolveBodJobIsbn(approveModalJob) || approveModalJob.pdf_filename || `Job #${approveModalJob.id}`}
+                </span>{' '}
+                as <span className="font-semibold text-emerald-700">Approved</span>?
+              </p>
+              <div>
+                <label className="block text-[11px] font-semibold text-muted uppercase tracking-wider mb-1.5">
+                  Notes (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={approveNotes}
+                  onChange={(e) => setApproveNotes(e.target.value)}
+                  placeholder="Add optional approval notes..."
+                  className="w-full px-3 py-2 text-xs bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-border bg-muted/10 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={approveSaving}
+                onClick={() => setApproveModalJob(null)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-muted hover:text-text hover:bg-muted/30 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={approveSaving}
+                onClick={async () => {
+                  setApproveSaving(true)
+                  try {
+                    const trimmedNotes = approveNotes.trim()
+                    await api.put(`/bod/jobs/${approveModalJob.id}/review-status`, {
+                      status: 'Approved',
+                      ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+                    })
+                    setReport(prev => prev.map(j => j.id === approveModalJob.id ? { ...j, bod_review_status: 'Approved' } : j))
+                    toast.success(`${resolveBodJobIsbn(approveModalJob) || approveModalJob.pdf_filename || `Job #${approveModalJob.id}`} approved`)
+                    setApproveModalJob(null)
+                  } catch (err: any) {
+                    toast.error(err?.response?.data?.detail || 'Failed to approve')
+                  } finally {
+                    setApproveSaving(false)
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 shadow-xs transition-colors cursor-pointer"
+              >
+                {approveSaving ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
+                <span>Confirm Approve</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {reviewEmailModalOpen && (() => {
         const selectedJobs = report.filter(j => selectedReviewJobIds.includes(j.id) && j.bod_assignee)

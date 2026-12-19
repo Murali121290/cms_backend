@@ -79,7 +79,13 @@ export interface PlanEmailDraft {
   html: string
   /** "Schedule revised" mail of a stage added / removed after approval (Edit stages) */
   stage_edit?: boolean
+  /** The plan has stage groups: the popup offers "Groups → stages" (html) or "Groups only" (html_groups_only). */
+  has_groups?: boolean
+  html_groups_only?: string
 }
+
+/** Schedule table of a plan email: group rows with their stages under them, or group rows only. */
+export type PlanEmailLayout = 'grouped' | 'groups_only'
 
 export interface SendPlanEmailPayload {
   project_code: string
@@ -90,6 +96,7 @@ export interface SendPlanEmailPayload {
   to?: string[]
   cc?: string[]
   stage_edit?: boolean
+  layout?: PlanEmailLayout
 }
 
 export interface SendPlanEmailResponse {

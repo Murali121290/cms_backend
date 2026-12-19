@@ -77,7 +77,7 @@ export function StageImportDialog({ isOpen, onClose, onDone, clients, users, rol
         prefix: preview.prefix, workflow_name: workflowName.trim(), client_code: preview.client_code,
         replace_workflow: replaceWorkflow,
         rows: rows.map(r => ({ sheet_name: r.sheet_name, stage_name: r.stage_name, action: r.action, owner_username: r.owner_username,
-          rule: r.rule, roles: r.roles, in_workflow: r.in_workflow })),
+          rule: r.rule, roles: r.roles, in_workflow: r.in_workflow, stage_group: r.stage_group ?? null })),
       })
       setResult(res)
       toast.success(`${res.created.length} stages created${res.workflow_name ? ` · workflow ${res.workflow_name}` : ''}`)
@@ -191,6 +191,14 @@ export function StageImportDialog({ isOpen, onClose, onDone, clients, users, rol
                               <td className="px-2 py-2">
                                 <b>{r.action === 'shared' || r.action === 'duplicate' ? r.sheet_name : r.stage_name}</b>
                                 {r.action !== 'shared' && r.action !== 'duplicate' && <div className="text-[10.5px] text-muted">sheet: {r.sheet_name}</div>}
+                                {r.stage_group && (
+                                  <div className="mt-0.5 text-[10.5px]" data-testid={`import-group-${r.row}`}>
+                                    <span className="rounded-full border border-primary/25 bg-primary/5 px-1.5 text-primary font-medium">{r.stage_group}</span>
+                                    {r.current_group && r.current_group !== r.stage_group && (
+                                      <span className="ml-1 text-muted">(Stage Master: {r.current_group} — this workflow only)</span>
+                                    )}
+                                  </div>
+                                )}
                               </td>
                               <td className="px-2 py-2 min-w-[200px]">
                                 <div className="text-muted">{r.owner_text || '—'} →</div>
