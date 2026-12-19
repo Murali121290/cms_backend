@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from app.domains.auth.rbac_config import has_permission
+from app.domains.auth.rbac_config import has_ec_tool_access
 from app.domains.auth.security import get_current_user_from_cookie
 
 from . import ai_credits, convert, prev_log
@@ -40,8 +40,9 @@ router = APIRouter(prefix="/ec-tool", tags=["EC Tool"])
 
 
 def check_access(user=Depends(get_current_user_from_cookie)):
-    if not user or not (has_permission(user, "access_books_production") or has_permission(user, "access_journal_production")):
-        raise HTTPException(status_code=403, detail="Access denied to the EC Tool.")
+    # Admins, and Project / Account Managers with the EC Tool's client (WKH) in their client access (User details)
+    if not has_ec_tool_access(user):
+        raise HTTPException(status_code=403, detail="The EC Tool is for Project Managers mapped to the WKH client in User details (client access).")
     return user
 
 
@@ -88,7 +89,7 @@ def _word_files(uploads: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes
         low = base.lower()
         if low.endswith(".docx"):
             docx.append((rel, data))
-        elif low.endswith(".doc"):
+        elif low.endswith((".doc", ".rtf")):  # .rtf: art manuscripts with the figure legends (Barnum)
             doc.append((rel, data))
 
     for name, data in uploads:
@@ -132,7 +133,7 @@ def _analyze(docs: list[tuple[str, bytes]], ai: bool = False, converted: list[st
     for f in files:
         f["converted"] = f.get("rel") in conv
         if f["converted"]:
-            f["flags"].append({"area": "Chapter list", "msg": "Converted from .doc to .docx before reading — check the counts", "done": False})
+            f["flags"].append({"area": "Chapter list", "msg": "Converted from .doc / .rtf to .docx before reading — check the counts", "done": False})
     return files
 
 

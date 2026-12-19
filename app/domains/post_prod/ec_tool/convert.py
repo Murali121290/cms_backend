@@ -35,7 +35,8 @@ def doc_to_docx(items: list[tuple[str, bytes]], timeout: int = 900) -> tuple[lis
         dst.mkdir()
         names = {}
         for k, (rel, data) in enumerate(items):
-            p = src / f"f{k:04d}.doc"  # flat, unique, ASCII names: LibreOffice is picky about paths
+            ext = ".rtf" if rel.lower().endswith(".rtf") else ".doc"  # .rtf art manuscripts too (Barnum ch_5_art_ms.rtf)
+            p = src / f"f{k:04d}{ext}"  # flat, unique, ASCII names: LibreOffice is picky about paths
             p.write_bytes(data)
             names[p.stem] = rel
         try:
@@ -50,7 +51,7 @@ def doc_to_docx(items: list[tuple[str, bytes]], timeout: int = 900) -> tuple[lis
         for stem, rel in names.items():
             q = dst / f"{stem}.docx"
             if q.exists() and q.stat().st_size:
-                out.append((rel[: -len(".doc")] + ".docx", q.read_bytes()))
+                out.append((os.path.splitext(rel)[0] + ".docx", q.read_bytes()))
             else:
-                errors.append(f"{rel}: LibreOffice could not convert this .doc file")
+                errors.append(f"{rel}: LibreOffice could not convert this file")
     return out, errors

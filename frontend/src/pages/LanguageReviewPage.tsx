@@ -63,6 +63,7 @@ import { referenceHighlightKey } from '@/features/editor/ReferenceHighlight'
 import { AbbreviationGroupCard } from '@/features/language_edit/AbbreviationGroupCard'
 import { computeCategoryWorkflow, isInclusiveFinding, type UnlockCategory } from '@/features/language_edit/categoryWorkflow'
 import { IgnoredTermsPanel } from '@/features/language_edit/IgnoredTermsPanel'
+import { HighlightedTermsPanel } from '@/features/language_edit/HighlightedTermsPanel'
 import { scanForChosenExpansion, extractParagraphsFromEditor } from '@/features/language_edit/ambiguousScan'
 import { computeReplacementDisplay } from '@/features/language_edit/replacementLabel'
 
@@ -312,7 +313,7 @@ export function LanguageReviewPage() {
   // Punctuation and Capitalization tab. ``hyphenation`` is labelled
   // "Hyphenated Words" in the UI. Backend finding categories stay the
   // same — this change is presentation + grouping only.
-  const [activeRightTab, setActiveRightTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules' | 'ignored'>('all')
+  const [activeRightTab, setActiveRightTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules' | 'ignored' | 'highlights'>('all')
   // Remembers which tab the reviewer was on when they clicked the
   // ``Ignored Items`` button, so the panel's Back affordance returns
   // them exactly where they came from. Falls back to 'all' when the
@@ -337,6 +338,87 @@ export function LanguageReviewPage() {
   const [ignoredSearchQuery, setIgnoredSearchQuery] = useState<string>('')
   const [ignoredCategoryFilter, setIgnoredCategoryFilter] = useState<string>('all')
   const [restoringFindingIds, setRestoringFindingIds] = useState<Set<number>>(new Set())
+
+  // Highlighted Terms — mirrors the Ignored Items architecture but
+  // keeps its OWN removal path. A finding reaches this list when
+  // the reviewer clicks its per-row Highlight action
+  // (``handleDecide(id, 'highlighted')``). The panel then surfaces
+  // the whole set, scoped to this job. "Remove" calls the dedicated
+  // ``/unhighlight`` endpoint — it does NOT share the Ignored Items
+  // Restore flow, so a bug in one can't surface via the other's
+  // validation or error messages.
+  const [highlightsSearchQuery, setHighlightsSearchQuery] = useState<string>('')
+  const [highlightsCategoryFilter, setHighlightsCategoryFilter] = useState<string>('all')
+  const [removingHighlightIds, setRemovingHighlightIds] = useState<Set<number>>(new Set())
+  const [preHighlightsTab, setPreHighlightsTab] = useState<
+    'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules'
+  >('all')
+  const openHighlightsPanel = useCallback(() => {
+    setActiveRightTab(prev => {
+      if (prev !== 'highlights') {
+        setPreHighlightsTab(prev as any)
+      }
+      return 'highlights'
+    })
+  }, [])
+  const closeHighlightsPanel = useCallback(() => {
+    setActiveRightTab(preHighlightsTab)
+  }, [preHighlightsTab])
+
+  // Dedicated removal handler for manually-highlighted findings.
+  // Hits ``/language-edit/findings/{id}/unhighlight`` — never the
+  // Restore endpoint. On success it patches the finding in local
+  // state so the badge count and the panel list update
+  // synchronously, matching the Ignored Items optimistic shape
+  // without sharing its code path.
+  const executeUnhighlight = useCallback(async (finding: Finding) => {
+    if (removingHighlightIds.has(finding.id)) return
+    setRemovingHighlightIds(prev => {
+      const next = new Set(prev); next.add(finding.id); return next
+    })
+    try {
+      const resp = await apiClient.post(
+        `/language-edit/findings/${finding.id}/unhighlight`,
+      )
+      const data = resp?.data as any
+      if (data?.finding) {
+        setFindings(prev =>
+          prev.map(f => (f.id === data.finding.id ? (data.finding as Finding) : f)),
+        )
+      } else {
+        // Defensive local flip — the backend always returns ``finding``
+        // today, but if a future response omits it we still want the
+        // badge count and list to drop the row.
+        setFindings(prev =>
+          prev.map(f => (f.id === finding.id
+            ? { ...f, status: 'pending', reviewer: undefined, decided_at: undefined }
+            : f)),
+        )
+      }
+      if (data?.job) {
+        setJob(prev => prev ? {
+          ...prev,
+          total_findings: data.job.total_findings ?? prev.total_findings,
+          accepted_count: data.job.accepted_count ?? prev.accepted_count,
+          edited_count: data.job.edited_count ?? prev.edited_count,
+          rejected_count: data.job.rejected_count ?? prev.rejected_count,
+        } : prev)
+      }
+      toast.success('Highlight removed.')
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to remove highlight'))
+    } finally {
+      setRemovingHighlightIds(prev => {
+        if (!prev.has(finding.id)) return prev
+        const next = new Set(prev); next.delete(finding.id); return next
+      })
+    }
+  }, [removingHighlightIds])
+
+  const isRemovingHighlight = useCallback(
+    (id: number) => removingHighlightIds.has(id),
+    [removingHighlightIds],
+  )
   // Auto-spell-check-on-close flow state. ``idle`` → nothing happening;
   // ``saving`` → persisting dirty editor content before analyze;
   // ``analyzing`` → analyze request in flight; ``results`` → modal is
@@ -2095,6 +2177,35 @@ export function LanguageReviewPage() {
     return Array.from(set).sort()
   }, [ignoredFindings])
 
+  // Highlighted Terms list — every finding the reviewer has marked
+  // with the per-row Highlight action (``status === 'highlighted'``).
+  // Mirrors ``ignoredFindings`` exactly so the two sections render in
+  // parallel shape.
+  const highlightedFindings = useMemo(
+    () => findings.filter(f => f.status === 'highlighted'),
+    [findings],
+  )
+  const filteredHighlightedFindings = useMemo(() => {
+    const q = highlightsSearchQuery.trim().toLowerCase()
+    return highlightedFindings.filter(f => {
+      if (highlightsCategoryFilter !== 'all' && f.category !== highlightsCategoryFilter) return false
+      if (!q) return true
+      return (
+        (f.original_text || '').toLowerCase().includes(q) ||
+        (f.suggestion || '').toLowerCase().includes(q) ||
+        (f.rule_id || '').toLowerCase().includes(q) ||
+        (f.message || '').toLowerCase().includes(q)
+      )
+    })
+  }, [highlightedFindings, highlightsSearchQuery, highlightsCategoryFilter])
+  const highlightsCategoryOptions = useMemo(() => {
+    const set = new Set<string>()
+    for (const f of highlightedFindings) {
+      if (f.category) set.add(f.category)
+    }
+    return Array.from(set).sort()
+  }, [highlightedFindings])
+
   const activeCategoryFindings = useMemo(() => {
     let list: Finding[] = []
     if (activeRightTab === 'all') list = pendingFindings
@@ -2204,9 +2315,17 @@ export function LanguageReviewPage() {
   // returns the reviewer to the always-accessible "All" view so no
   // orphan content keeps rendering under a hidden chip. With the
   // current always-visible policy this effect is a no-op.
+  //
+  // ``highlights`` is exempted alongside ``ignored``: both are
+  // meta-views, not categories gated by ``computeCategoryWorkflow``,
+  // so ``categoryWorkflow.visible.has('highlights')`` would always
+  // be ``false`` and the panel would immediately snap the reviewer
+  // back to ``all`` the instant they opened it. Field report:
+  // clicking the "Highlighted Terms (N)" badge opened the list and
+  // then auto-switched to All.
   useEffect(() => {
     const t = activeRightTab
-    if (t === 'all' || t === 'rules' || t === 'ignored') return
+    if (t === 'all' || t === 'rules' || t === 'ignored' || t === 'highlights') return
     if (t === 'bias' || t === 'comments') {
       if (!categoryWorkflow.allActionableCategoriesComplete) {
         setActiveRightTab('all')
@@ -4145,6 +4264,30 @@ export function LanguageReviewPage() {
                   isRestoring={isRestoringFinding}
                   onBack={closeIgnoredPanel}
                 />
+              ) : activeRightTab === 'highlights' ? (
+                <HighlightedTermsPanel
+                  findings={filteredHighlightedFindings}
+                  totalCount={highlightedFindings.length}
+                  categoryOptions={highlightsCategoryOptions}
+                  searchQuery={highlightsSearchQuery}
+                  onSearchChange={setHighlightsSearchQuery}
+                  categoryFilter={highlightsCategoryFilter}
+                  onCategoryFilterChange={setHighlightsCategoryFilter}
+                  onNavigate={(h) => {
+                    scrollEditorToParaIndex(h.para_index, h.start_offset, h.end_offset)
+                  }}
+                  onRemove={(highlighted) => {
+                    // Dedicated ``/unhighlight`` path — never the
+                    // Ignored Items Restore endpoint. The panel's
+                    // ``HighlightedFinding`` shape is a structural
+                    // subset of ``Finding`` so we look up the full
+                    // record to keep the handler signature stable.
+                    const full = findings.find(f => f.id === highlighted.id)
+                    if (full) executeUnhighlight(full)
+                  }}
+                  isRemoving={isRemovingHighlight}
+                  onBack={closeHighlightsPanel}
+                />
               ) : activeRightTab !== 'rules' ? (
                 loading ? (
                   <div
@@ -4209,20 +4352,20 @@ export function LanguageReviewPage() {
                       if (pendingIds.length === 0) return null
                       return (
                         <div
-                          className="sticky top-0 z-10 mb-3 flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-sm shadow-sm"
+                          className="sticky top-0 z-10 mb-3 flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-sm shadow-sm"
                           data-testid="category-action-bar"
                         >
-                          <div className="flex items-center gap-2 text-xs text-slate-600">
-                            <span className="font-semibold text-slate-800">
+                          <div className="flex items-center gap-2 text-xs text-slate-600 flex-wrap min-w-0">
+                            <span className="font-semibold text-slate-800 whitespace-nowrap">
                               {pendingIds.length} pending
                             </span>
                             {selectedInCategory.length > 0 && (
-                              <span className="text-indigo-600 font-medium">
+                              <span className="text-indigo-600 font-medium whitespace-nowrap">
                                 · {selectedInCategory.length} selected
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap justify-end min-w-0">
                             {selectedInCategory.length > 0 ? (
                               <>
                                 <button
@@ -4263,7 +4406,7 @@ export function LanguageReviewPage() {
                                 <button
                                   type="button"
                                   onClick={() => handleBulkDecide(pendingIds, 'accepted')}
-                                  className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                  className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold whitespace-nowrap"
                                   data-testid="category-accept-all"
                                 >
                                   Accept All ({pendingIds.length})
@@ -4279,31 +4422,46 @@ export function LanguageReviewPage() {
                                       handleBulkDecide(pendingIds, 'rejected')
                                     }
                                   }}
-                                  className="px-2.5 py-1 rounded-full border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-slate-600"
+                                  className="px-2.5 py-1 rounded-full border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-slate-600 whitespace-nowrap"
                                   data-testid="category-ignore-all"
                                 >
                                   Ignore All ({pendingIds.length})
                                 </button>
-                                {/* Ignored Items — the ignored queue lives
-                                    on this bar per the revised spec, not
-                                    the category-chip row. Count reflects
-                                    every ignored finding across the whole
-                                    document (not just this category) so
-                                    the reviewer sees the full backlog from
-                                    any actionable tab. Muted-indigo fill
-                                    distinguishes it from the emerald
-                                    Accept All and the outline-only Ignore
-                                    All without reusing the amber reserved
-                                    for Highlight actions. */}
+                                {/* Ignored Items + Highlighted Terms — the
+                                    two review queues live on this bar per
+                                    the revised spec. Counts reflect the
+                                    whole document (not just this category)
+                                    so the reviewer sees the full backlog
+                                    from any actionable tab. Muted-indigo
+                                    for Ignored vs. amber for Highlighted
+                                    mirrors the colour used on each
+                                    finding card's Ignore / Highlight
+                                    buttons so the toolbar entries connect
+                                    visually to the per-row action that
+                                    populates them. ``whitespace-nowrap``
+                                    keeps each button's text un-broken so
+                                    the surrounding ``flex-wrap`` parent
+                                    can move buttons to the next line as
+                                    whole units instead of mid-label. */}
                                 <button
                                   type="button"
                                   onClick={openIgnoredPanel}
-                                  className="px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[11px] font-semibold text-indigo-700 flex items-center gap-1 transition-colors"
+                                  className="px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[11px] font-semibold text-indigo-700 flex items-center gap-1 whitespace-nowrap transition-colors"
                                   data-testid="category-ignored-items"
                                   title="Review and restore ignored findings"
                                 >
                                   <XCircle size={11} />
                                   Ignored Items ({ignoredFindings.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={openHighlightsPanel}
+                                  className="px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[11px] font-semibold text-amber-800 flex items-center gap-1 whitespace-nowrap transition-colors"
+                                  data-testid="category-highlighted-terms"
+                                  title="Review and remove highlighted terms"
+                                >
+                                  <Highlighter size={11} />
+                                  Highlighted Terms ({highlightedFindings.length})
                                 </button>
                               </>
                             )}

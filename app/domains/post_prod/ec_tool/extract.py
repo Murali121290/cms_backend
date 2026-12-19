@@ -48,9 +48,12 @@ REF_ENTRY_STYLE = re.compile(r"^REF(?:-?(?:N|U|NUM|UN|TXT|TEXT|ENTRY|BIB|LIST)\d
 REF_HEADING = re.compile(
     r"(?i)^(?:references?|bibliography|suggested readings?|selected references|further readings?|readings|literature cited)\s*:?$"
 )
-CAP = re.compile(r"^\s*(?:<[^>]+>)?\s*(Table|Box)\s+(\d+(?:[.\-]\d+)+[A-Za-z]?)\b", re.I)
-CAP_STRICT = re.compile(r"^\s*(?:<[^>]+>)?\s*(Table|Box)\s+\d+(?:[.\-]\d+)+[A-Za-z]?\s*(?:[.:](?!\d)|$)", re.I)
-TABLE_CAP = re.compile(r"^\s*(?:<[^>]+>)?\s*Table\s+(\d+(?:[.\-]\d+)+[A-Za-z]?)\s*[.:](?!\d)", re.I)
+CAP = re.compile(r"^\s*(?:<[^>]+>)?\s*(Table|Box)\s+(\d+(?:[.\-–]\d+)+[A-Za-z]?)\b", re.I)
+# caption separator after the number: '.', ':', end of line, or a typographic space / tab
+# (Barnum: 'TABLE 11.1<en space>Factors …', 'Figure 1-1.<em space>Projected …')
+CAP_SEP = r"(?:\s*[.:](?!\d)|\s*$|[\u2002\u2003\u2009]|\t)"
+CAP_STRICT = re.compile(r"^\s*(?:<[^>]+>)?\s*(Table|Box)\s+\d+(?:[.\-–]\d+)+[A-Za-z]?" + CAP_SEP, re.I)
+TABLE_CAP = re.compile(r"^\s*(?:<[^>]+>)?\s*Table\s+(\d+(?:[.\-–]\d+)+[A-Za-z]?)" + CAP_SEP, re.I)
 CREDIT_START = re.compile(
     r"^\(?\s*(?:(?:from|adapted|modified|redrawn|source|sources|data from|compiled|taken from|reprinted|reproduced|courtesy|used with permission)\b|"
     r"(?:created|made|drawn|generated|designed|produced|rendered)\s+(?:with|using|in|on)\s+\S)",
@@ -162,7 +165,9 @@ def captions(texts: list[str]) -> list[dict]:
         if not mm:
             continue
         rest = mm.group(3).strip()
-        if CALLOUT_VERB.match(rest):
+        # 'Table 11.2 reviews the …' is running text; '<TN>TABLE 11.2 Review of Systems' (Barnum) is a caption:
+        # a callout verb counts only in lower case on an untagged line
+        if CALLOUT_VERB.match(rest) and rest[:1].islower() and not re.match(r"^\s*<[^<>]+>", t):
             continue
         kind = {"fig": "Figure", "fig.": "Figure"}.get(mm.group(1).lower(), mm.group(1).capitalize())
         num = re.sub(r"\s+", "", mm.group(2)).replace("–", "-")
@@ -233,6 +238,92 @@ def credit_ok(credit: str) -> bool:
         if word in ("from", "based on", "data", "source") and (nxt[:1].islower() or nxt[:1].isdigit()) and caps < 2:
             return False  # 'From 3 beats up to 30 s', 'based on anatomical sites', 'From the first movement …'
     return cite or caps >= 1 or "©" in c
+
+
+def open_bracket_credit(text: str) -> tuple[str, str]:
+    """(legend, credit) when the legend ends in a credit bracket that is never closed — Barnum Figure 5-2:
+    '… Health Model. (From Materials developed by the CDC … Workplace health model.' — else (text, '')."""
+    t = norm(text)
+    for mm in reversed(list(re.finditer(r"\(", t))):
+        rest = t[mm.start():]
+        if ")" in rest:
+            break  # a closed bracket after it: not an open credit
+        credit = rest[1:].strip(" .;")
+        if (CREDIT_START.match(credit) or CREDIT_LEAD.match(credit)) and credit_ok(credit):
+            return t[:mm.start()].strip(), credit
+    return t, ""
+
+
+PARA_END = re.compile(  # where a legend has run on into the next block: 'Box Legends', '<BXT>', the next 'Figure 5-3.'
+    r"\s(?:figure|table|box|photo)\s+legends\b|<[A-Za-z][\w/-]*>|\s(?:figure|fig\.|table|box)\s+\d+[\-–.]\d+[A-Za-z]?[.:\u2002\u2003]", re.I)
+
+
+def _one_para(text) -> str:
+    """Text from the legacy inline scanner cut back to its own legend (it can run on past an unclosed bracket)."""
+    t = norm(text)
+    mm = PARA_END.search(t, 1)
+    return (t[:mm.start()] if mm else t).strip()[:600]
+
+
+def _illustration_sheets(texts: list[str], n, paras: list | None = None) -> list[dict]:
+    """Figures of an art-program illustration-sheet file: [{num, parts, cap, credit, note}].
+
+    Each sheet starts with 'ILLUSTRATION SHEET'. Its number: the '<Fig05-03>' placement tag, else
+    'Renumber as Fig. 5.2', else the image file in 'Location' ('…-ch005-image003.eps'; 'unimage' = unnumbered, skipped).
+    """
+    starts = [j for j, t in enumerate(texts) if re.fullmatch(r"\s*illustration\s+sheet\s*", t or "", re.I)]
+    if len(starts) < 2:
+        return []
+    found: dict[str, dict] = {}
+    unplaced: list[str] = []
+    for a, b in zip(starts, starts[1:] + [len(texts)]):
+        seg = [norm(t) for t in texts[a + 1:b] if t and norm(t)]
+        # the legend is a body paragraph of the sheet; the form fields (author, title, asset id) are table cells
+        body = [norm(texts[k]) for k in range(a + 1, b) if texts[k] and norm(texts[k])
+                and not (paras is not None and k < len(paras) and getattr(paras[k], "table_nesting", 0))]
+        blob = " ".join(seg)
+        num, parts = None, ""
+        if mm := re.search(r"<\s*fig\.?\s*0*(\d+)\s*[-.–]\s*0*(\d+)([a-z]?)\s*>", blob, re.I):
+            num, parts = f"{int(mm.group(1))}.{int(mm.group(2))}", mm.group(3).upper()
+        elif mm := re.search(r"(?i)renumber\s+as\s+fig(?:ure)?\.?\s*(\d+)\s*[-.–]\s*(\d+)", blob):
+            num = f"{int(mm.group(1))}.{int(mm.group(2))}"
+        elif mm := re.search(r"(?i)\bch0*(\d+)-image0*(\d+)([a-z]?)\.", blob):
+            # the image file name alone is not a figure number: in Barnum such sheets are art dropped from the edition
+            unplaced.append(f"{int(mm.group(1))}.{int(mm.group(2))}{mm.group(3).upper()}")
+            continue
+        if num is None or (n is not None and num.split(".")[0] != str(n) and n):
+            continue
+        cap = next((t for t in body if not re.match(r"(?i)^(requested modifications|revision information|title/edition|author|"
+                                                    r"new fig|chapter:|convert|credit:|<fig|renumber|location|asset|proj|restrictions|"
+                                                    r"pick\s*-?up from|new art|title:|anderson/|foundations of)", t)
+                    and len(t) > 3 and ":" not in t[:18] and not re.search(r"\d{9,}|/", t)), "")
+        credit = next((re.sub(r"(?i)^credit:\s*", "", t).strip().strip("()").strip() for t in seg if re.match(r"(?i)^credit:\s*\S", t)), "")
+        note = next((t for t in seg if re.match(r"(?i)^<\s*fig", t)), "")
+        x = found.setdefault(num, {"num": num, "parts": set(), "cap": cap, "credit": credit, "note": note})
+        if parts:
+            x["parts"].add(parts)
+        x["cap"] = x["cap"] or cap
+        x["credit"] = x["credit"] or credit
+    out = []
+    for x in found.values():
+        p = sorted(x["parts"])
+        x["parts"] = f" {p[0]}-{p[-1]}" if len(p) > 1 else ""
+        x["note"] = re.sub(r"^<[^<>]+>\s*", "", x["note"])[:200]
+        out.append(x)
+    out.sort(key=lambda x: [int(v) for v in x["num"].split(".")])
+    if unplaced:  # reported by the caller, not logged
+        out.append({"num": None, "unplaced": sorted(set(unplaced), key=_num_key)})
+    return out
+
+
+BARE_CITE = re.compile(  # 'Soriano RP, Szilagyi PG, …', 'Conroy VM, Murray B, …', 'Smith, A. B., …'
+    r"^(?:(?:van|von|der|den|de|da|del|di|du|le|la)\s+)*[A-Z][\w'’\-]+,?\s+(?:[A-Z]{1,3}|[A-Z]\.(?:\s?[A-Z]\.)*)[,;.]\s")
+
+
+def _bare_cite(text: str) -> bool:
+    """A citation with no lead word: author list + a source shape (ed., year, publisher, journal)."""
+    t = norm(text)
+    return bool(BARE_CITE.match(t)) and bool(CITE_SHAPE.search(t)) and credit_ok(t) and len(t) >= 30
 
 
 def legend_note(text: str) -> str:
@@ -755,6 +846,9 @@ def _chapter(m, cfg) -> dict:
         if not credit:
             cap, credit = trailing_credit(cap)
             src = "Legend section (last sentence)"
+        if not credit:
+            cap, credit = open_bracket_credit(cap)
+            src = "Legend section (bracket not closed)"
         if lg.kind == "Figure":
             figs.append(lg.number)
             art.append({"label": lg.number + figure_parts(lg.caption), "type": "", "note": "", "legend": norm(lg.caption)[:300]})
@@ -771,6 +865,8 @@ def _chapter(m, cfg) -> dict:
         credit = _gate("Figure", c["num"], credit)
         if not credit:  # '… arrow). Image courtesy of X.' / 'Reprinted with permission by Y.'
             cap_text, credit = trailing_credit(cap_text)
+        if not credit:  # '… (From Materials developed by …' — the bracket is never closed
+            cap_text, credit = open_bracket_credit(cap_text)
         if not credit:  # credit printed as its own paragraph under the legend (FIG-CRED, '(From …)')
             j = c["i"] + 1
             while j < len(texts) and not texts[j]:
@@ -790,6 +886,26 @@ def _chapter(m, cfg) -> dict:
             cls, likely = classify_credit(x["credit"])
             perms.append({"type": "Figure", "num": num, "cap": x["cap"], "credit": x["credit"],
                           "cls": cls, "likely": likely, "src": "Figure legend", "include": True})
+    # art-program illustration sheets (Barnum 'ch_5_art_ms_1.rtf'): one form per figure, no 'Figure N.x' caption
+    sheets = _illustration_sheets(texts, n, paras)
+    if sheets and sheets[-1]["num"] is None:
+        _flag(flags, "Art", "Illustration sheets with no figure number (no <Fig> tag or 'Renumber as' note), not logged: image "
+              + ", ".join(sheets.pop()["unplaced"][:15]) + " — add them if they are used in this edition")
+    for x in sheets:
+        if x["num"] in figs:
+            continue
+        figs.append(x["num"])
+        extra[x["num"]] = x
+        art.append({"label": x["num"] + x["parts"], "type": "", "note": x["note"], "legend": x["cap"][:300]})
+        if x["credit"] and credit_ok(x["credit"]):
+            cls, likely = classify_credit(x["credit"])
+            online = bool(re.search(r"(?i)lippincott\s+connect|\bon\s+LC\b|online\s+only", x["note"]))
+            perms.append({"type": "Figure", "num": x["num"], "cap": x["cap"], "credit": x["credit"],
+                          "cls": cls, "likely": likely, "include": not online,
+                          "src": "Illustration sheet" + (" (online only: " + x["note"][:80] + " — switched off)" if online else "")})
+    if sheets:
+        _flag(flags, "Art", f"{len(sheets)} figure(s) read from illustration sheets (number from the <Fig> tag, the "
+              "'Renumber as' note or the image file name) — check the numbering")
     if extra and len(extra) != len(figs):
         order_ = sorted(range(len(figs)), key=lambda k: _num_key(figs[k]))
         figs[:] = [figs[k] for k in order_]
@@ -854,7 +970,15 @@ def _chapter(m, cfg) -> dict:
                 outside += 1
                 if outside > 8 or ITEM_STOP.match(nt) or (TAG.match(nt) and TAG.match(nt).group(1).upper() == "H1"):
                     break
-            if CREDIT_START.match(plain(nt)) and credit_ok(plain(nt)):
+            lead = CREDIT_START.match(plain(nt)) and credit_ok(plain(nt))
+            if not lead and _bare_cite(plain(nt)):
+                # Barnum Table 11.1 / 11.5: 'Soriano RP, … eds. Bates' Guide …' with no 'From' — accepted only as the
+                # table's last cell or a table footnote / source-note line, where a source line sits
+                sty = (getattr(paras[x], "style_name", None) or "") + " " + ((TAG.match(nt).group(1)) if TAG.match(nt) else "")
+                nxt = next((k for k in range(x + 1, len(texts)) if texts[k]), None)
+                last_cell = getattr(paras[x], "table_nesting", 0) and (nxt is None or not getattr(paras[nxt], "table_nesting", 0))
+                lead = bool(last_cell or re.search(r"(?i)TFN|TSN|SN\b|source|foot", sty))
+            if lead:
                 nt = plain(nt)
                 cls, likely = classify_credit(nt)
                 cm = CAPTION.match(tt)
@@ -910,8 +1034,9 @@ def _chapter(m, cfg) -> dict:
         for x in extract_from_file(str(path)):
             key = (x.get("item_type") or "Figure", str(x.get("item_no")))
             if x.get("credit") and key not in have and not key[1].lower().startswith("unnum") and _gate(key[0], key[1], norm(x["credit"])):
-                cls, likely = classify_credit(x["credit"])
-                perms.append({"type": key[0], "num": key[1], "cap": norm(x.get("caption")), "credit": norm(x["credit"]),
+                cap_x, cred_x = _one_para(x.get("caption")), _one_para(x["credit"])
+                cls, likely = classify_credit(cred_x)
+                perms.append({"type": key[0], "num": key[1], "cap": cap_x, "credit": cred_x,
                               "cls": cls, "likely": likely, "src": "Inline text", "include": True})
                 have.add(key)
     except Exception as exc:  # the legacy extractor is a bonus source; never fail the chapter on it

@@ -7,6 +7,7 @@ import { clientsApi } from '@/api/clients'
 import { toast } from '@/store/useToastStore'
 import { Badge, statusToBadge } from '@/components/ui/Badge'
 import { Toggle } from '@/components/ui/Toggle'
+import { Dropdown } from '@/components/ui/Dropdown'
 import { Modal, ConfirmDialog } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
@@ -118,7 +119,8 @@ function CreateUserModal({ isOpen, onClose, onCreated, roles, users, teams, cust
     setLoading(true)
     try {
       const user = await usersApi.create(payload as CreateUserPayload)
-      toast.success(`User "${user.user_name}" created successfully`)
+      const displayName = [user.first_name, user.last_name].filter(Boolean).join(' ') || user.user_name
+      toast.success(`User "${displayName}" created successfully`)
       onCreated(user)
       onClose()
       setForm({ customer_access: [], additional_roles: [], active_status: true, access_level: 'standard' })
@@ -168,6 +170,28 @@ function CreateUserModal({ isOpen, onClose, onCreated, roles, users, teams, cust
           <MultiSelect label="Customer Access" options={customerOptions} value={form.customer_access ?? []}
             onChange={v => set('customer_access', v)} placeholder="Select customers..." />
         </div>
+        <div className="sm:col-span-2">
+          <MultiSelect
+            label="Languages (Optional)"
+            options={[
+              { value: 'English', label: 'English' },
+              { value: 'German', label: 'German' },
+              { value: 'French', label: 'French' },
+              { value: 'Spanish', label: 'Spanish' },
+              { value: 'Italian', label: 'Italian' },
+              { value: 'Dutch', label: 'Dutch' },
+              { value: 'Portuguese', label: 'Portuguese' },
+              { value: 'Swedish', label: 'Swedish' },
+              { value: 'Danish', label: 'Danish' },
+              { value: 'Finnish', label: 'Finnish' },
+              { value: 'Norwegian', label: 'Norwegian' },
+              { value: 'Polish', label: 'Polish' },
+            ]}
+            value={form.languages ?? []}
+            onChange={v => set('languages', v)}
+            placeholder="Select languages..."
+          />
+        </div>
       </div>
     </Modal>
   )
@@ -198,6 +222,7 @@ function EditUserModal({ isOpen, onClose, onUpdated, user, roles, teams, custome
         team: user.team,
         additional_roles: user.additional_roles || [],
         customer_access: user.customer_access,
+        languages: user.languages ?? [],
         active_status: user.active_status,
         access_level: user.access_level ?? 'standard',
         password: ''
@@ -258,7 +283,8 @@ function EditUserModal({ isOpen, onClose, onUpdated, user, roles, teams, custome
       const payload: UpdateUserPayload = { ...form }
       if (!payload.password) delete payload.password
       const updated = await usersApi.update(user.id, payload)
-      toast.success(`User "${updated.user_name}" updated successfully`)
+      const displayName = [updated.first_name, updated.last_name].filter(Boolean).join(' ') || updated.user_name
+      toast.success(`User "${displayName}" updated successfully`)
       onUpdated(updated)
       onClose()
     } catch (err: unknown) {
@@ -309,6 +335,28 @@ function EditUserModal({ isOpen, onClose, onUpdated, user, roles, teams, custome
           <MultiSelect label="Customer Access" options={customerOptions} value={form.customer_access ?? []}
             onChange={v => set('customer_access', v)} placeholder="Select customers..." />
         </div>
+        <div className="sm:col-span-2">
+          <MultiSelect
+            label="Languages (Optional)"
+            options={[
+              { value: 'English', label: 'English' },
+              { value: 'German', label: 'German' },
+              { value: 'French', label: 'French' },
+              { value: 'Spanish', label: 'Spanish' },
+              { value: 'Italian', label: 'Italian' },
+              { value: 'Dutch', label: 'Dutch' },
+              { value: 'Portuguese', label: 'Portuguese' },
+              { value: 'Swedish', label: 'Swedish' },
+              { value: 'Danish', label: 'Danish' },
+              { value: 'Finnish', label: 'Finnish' },
+              { value: 'Norwegian', label: 'Norwegian' },
+              { value: 'Polish', label: 'Polish' },
+            ]}
+            value={form.languages ?? []}
+            onChange={v => set('languages', v)}
+            placeholder="Select languages..."
+          />
+        </div>
       </div>
     </Modal>
   )
@@ -325,6 +373,7 @@ export function UserManagement() {
   const [filterRole, setFilterRole]   = useState('')
   const [filterTeam, setFilterTeam]   = useState('')
   const [filterStatus, setFilterStatus] = useState('')
+  const [filterCustomer, setFilterCustomer] = useState('')
   const [page, setPage]         = useState(1)
   const [createOpen, setCreateOpen] = useState(false)
   const [editUser, setEditUser]     = useState<User | null>(null)
@@ -347,14 +396,15 @@ export function UserManagement() {
       (!q || u.user_name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)) &&
       (!filterRole   || u.role === filterRole) &&
       (!filterTeam   || u.team === filterTeam) &&
-      (!filterStatus || (filterStatus === 'active' ? u.active_status : !u.active_status))
+      (!filterStatus || (filterStatus === 'active' ? u.active_status : !u.active_status)) &&
+      (!filterCustomer || (u.customer_access || []).includes(filterCustomer))
     )
-  }, [users, search, filterRole, filterTeam, filterStatus])
+  }, [users, search, filterRole, filterTeam, filterStatus, filterCustomer])
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const pageData   = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
-  useEffect(() => { setPage(1) }, [search, filterRole, filterTeam, filterStatus])
+  useEffect(() => { setPage(1) }, [search, filterRole, filterTeam, filterStatus, filterCustomer])
 
   async function handleToggleStatus(user: User) {
     if (!user.active_status) {
@@ -402,8 +452,8 @@ export function UserManagement() {
 
       {/* Filters */}
       <Card className="p-4">
-        <div className="flex flex-wrap gap-3 items-end">
-          <div className="flex-1 min-w-[200px]">
+        <div className="flex flex-nowrap gap-3 items-center justify-between">
+          <div className="w-[280px] shrink-0">
             <div className="relative">
               <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
               <input
@@ -422,29 +472,58 @@ export function UserManagement() {
             <span className="text-xs text-muted font-medium">Filters:</span>
           </div>
 
-          <select value={filterRole} onChange={e => setFilterRole(e.target.value)}
-            className="px-3 py-2 text-sm bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30 w-[140px]">
-            <option value="">All Roles</option>
-            {roles.map(r => <option key={r.role_name} value={r.role_name}>{r.role_name}</option>)}
-          </select>
+          <Dropdown
+            variant="inline"
+            searchable
+            value={filterRole}
+            onChange={setFilterRole}
+            className="w-[150px] h-9 px-3 text-sm"
+            options={[
+              { value: '', label: 'All Roles' },
+              ...roles.map(r => ({ value: r.role_name, label: r.role_name })),
+            ]}
+          />
 
-          <select value={filterTeam} onChange={e => setFilterTeam(e.target.value)}
-            className="px-3 py-2 text-sm bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30 w-[140px]">
-            <option value="">All Teams</option>
-            {teamOptions.map(t => <option key={t} value={t}>{t}</option>)}
-          </select>
+          <Dropdown
+            variant="inline"
+            searchable
+            value={filterTeam}
+            onChange={setFilterTeam}
+            className="w-[150px] h-9 px-3 text-sm"
+            options={[
+              { value: '', label: 'All Teams' },
+              ...teamOptions.map(t => ({ value: t, label: t })),
+            ]}
+          />
 
-          <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)}
-            className="px-3 py-2 text-sm bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30 w-[130px]">
-            <option value="">All Status</option>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-          </select>
+          <Dropdown
+            variant="inline"
+            value={filterStatus}
+            onChange={setFilterStatus}
+            className="w-[130px] h-9 px-3 text-sm"
+            options={[
+              { value: '', label: 'All Status' },
+              { value: 'active', label: 'Active' },
+              { value: 'inactive', label: 'Inactive' },
+            ]}
+          />
+
+          <Dropdown
+            variant="inline"
+            searchable
+            value={filterCustomer}
+            onChange={setFilterCustomer}
+            className="w-[160px] h-9 px-3 text-sm"
+            options={[
+              { value: '', label: 'All Customers' },
+              ...customerOptions,
+            ]}
+          />
 
           <button
-            onClick={() => { setSearch(''); setFilterRole(''); setFilterTeam(''); setFilterStatus('') }}
+            onClick={() => { setSearch(''); setFilterRole(''); setFilterTeam(''); setFilterStatus(''); setFilterCustomer('') }}
             className={`flex items-center gap-1 text-xs text-danger hover:underline transition-opacity ${
-              search || filterRole || filterTeam || filterStatus ? 'visible opacity-100' : 'invisible opacity-0 pointer-events-none'
+              search || filterRole || filterTeam || filterStatus || filterCustomer ? 'visible opacity-100' : 'invisible opacity-0 pointer-events-none'
               }`}
           >
             <RefreshCw size={12} /> Clear

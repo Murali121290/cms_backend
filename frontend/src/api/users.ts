@@ -13,6 +13,7 @@ export interface User {
   additional_roles?: string[]
   additional_teams?: string[]
   customer_access: string[]
+  languages?: string[]
   access_level?: string
 }
 
@@ -27,6 +28,7 @@ export interface CreateUserPayload {
   team: string
   additional_roles?: string[]
   customer_access: string[]
+  languages?: string[]
   active_status?: boolean
   access_level?: string
 }
@@ -70,6 +72,7 @@ const mapUser = (u: any): User => {
     additional_roles: u.additional_roles ?? [],
     additional_teams: u.additional_teams ?? [],
     customer_access: u.customer_access ?? [],
+    languages: u.languages ?? [],
     access_level: lvl,
   }
 }
@@ -91,6 +94,7 @@ export const usersApi = {
       team: data.team,
       additional_roles: data.additional_roles || [],
       customer_access: data.customer_access,
+      languages: data.languages || [],
       active_status: data.active_status ?? true,
     })
     return mapUser(response.data)
@@ -106,6 +110,7 @@ export const usersApi = {
     if (data.additional_roles !== undefined) payload.additional_roles = data.additional_roles
     if (data.password) payload.password = data.password
     if (data.customer_access !== undefined) payload.customer_access = data.customer_access
+    if (data.languages !== undefined) payload.languages = data.languages
     if (data.active_status !== undefined) payload.active_status = data.active_status
 
     const response = await api.put<any>(`/users/${id}`, payload)
