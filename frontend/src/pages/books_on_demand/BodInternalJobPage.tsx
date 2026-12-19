@@ -2758,8 +2758,87 @@ export function BodInternalJobPage() {
                           </p>
                         </div>
 
-                        {/* Attached Files (if any) */}
-                        {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                        {/* Revise Points Checklist */}
+                        {record.points && Array.isArray(record.points) && record.points.length > 0 && (
+                          <div className="space-y-2 pt-2 border-t border-border/40">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0">
+                                Revise Points ({record.points.filter((p: any) => p.status === 'fixed').length} / {record.points.length} Fixed)
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => window.open(`/bod/internal/${job.id}/reopen`, '_blank')}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-accent hover:bg-accent/80 text-text border border-border/60 cursor-pointer"
+                              >
+                                <ExternalLink size={10} />
+                                <span>Open in New Tab</span>
+                              </button>
+                            </div>
+                            <div className="space-y-1.5">
+                              {record.points.map((pt: any, ptIdx: number) => (
+                                <div key={pt.id || ptIdx} className="p-2.5 rounded border border-border/50 bg-card text-xs space-y-2">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="space-y-1 min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-bold text-text">#{ptIdx + 1}</span>
+                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${pt.status === 'fixed' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
+                                          {pt.status === 'fixed' ? 'Fixed' : 'Open'}
+                                        </span>
+                                      </div>
+                                      <p className="m-0 text-text break-words">{pt.description}</p>
+                                      {pt.fix_note && (
+                                        <p className="m-0 text-[11px] text-emerald-700 bg-emerald-500/10 px-2 py-1 rounded">
+                                          Note: {pt.fix_note}
+                                        </p>
+                                      )}
+                                      {pt.fixed_by && (
+                                        <p className="m-0 text-[10px] text-muted">
+                                          Fixed by {pt.fixed_by} {pt.fixed_at ? `on ${formatDateTime(pt.fixed_at)}` : ''}
+                                        </p>
+                                      )}
+                                    </div>
+                                    {pt.status !== 'fixed' && (
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          try {
+                                            const { data } = await api.put(`/bod/jobs/${job.id}/revise-points/${pt.id}`, { status: 'fixed' })
+                                            setJob((prev: any) => prev ? { ...prev, reopen_history: data.reopen_history } : prev)
+                                            toast.success(`Point #${ptIdx + 1} marked as fixed`)
+                                          } catch (err: any) {
+                                            toast.error(err?.response?.data?.detail || 'Failed to mark fixed')
+                                          }
+                                        }}
+                                        className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 shrink-0 cursor-pointer"
+                                      >
+                                        Mark Fixed
+                                      </button>
+                                    )}
+                                  </div>
+                                  {Array.isArray(pt.attachments) && pt.attachments.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-border/30">
+                                      {pt.attachments.map((att: any, aIdx: number) => (
+                                        <a
+                                          key={aIdx}
+                                          href={`/api/v2/bod/jobs/${job.id}/reopen-attachments/${record.revision}/${encodeURIComponent(att.saved_filename || att.filename)}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-background border border-border/60 hover:border-primary/50 text-[11px] text-text no-underline"
+                                        >
+                                          <Paperclip size={10} className="text-rose-500 shrink-0" />
+                                          <span className="truncate max-w-[180px]">{att.filename}</span>
+                                        </a>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Attached Files (if any, only when no structured points) */}
+                        {(!record.points || record.points.length === 0) && record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
                           <div className="space-y-1.5 pt-1 border-t border-border/40">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
                               <Paperclip size={11} className="text-rose-500" />
