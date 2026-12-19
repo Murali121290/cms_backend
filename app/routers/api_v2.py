@@ -2603,6 +2603,7 @@ def api_v2_project_bootstrap(
 
     if ma_first:
         from app.services import ma_intake
+        ma_due = ma_intake.fixed_ma_due_iso()  # MA due is always 2 working days
         all_ma_uploads = ([zip_file] if zip_file and zip_file.filename else []) + [
             u for u in (files or []) if u and u.filename
         ]
@@ -10764,6 +10765,7 @@ def api_v2_create_chapter_with_manuscript(
 
     if ma_first:
         from app.services import ma_intake
+        ma_due = ma_intake.fixed_ma_due_iso()  # MA due is always 2 working days
         from app.domains.workflow.api_v1 import queue_ma_triggered_email
         res = ma_intake.ingest_ma_batch(
             db, project, uploads=[file], ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username
@@ -11093,6 +11095,7 @@ def api_v2_create_chapters_with_manuscript_zip(
 
     if ma_first:
         from app.services import ma_intake
+        ma_due = ma_intake.fixed_ma_due_iso()  # MA due is always 2 working days
         from app.domains.workflow.api_v1 import queue_ma_triggered_email
         res = ma_intake.ingest_ma_batch(
             db, project, uploads=[file], ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username
@@ -11706,6 +11709,7 @@ def api_v2_create_weekly_batch_chapter(
 
     if ma_first:
         from app.services import ma_intake
+        ma_due = ma_intake.fixed_ma_due_iso()  # MA due is always 2 working days
         from app.domains.workflow.api_v1 import queue_ma_triggered_email
         res = ma_intake.ingest_ma_batch(
             db, project, uploads=files, ma_due_str=ma_due or due_date, uploaded_by_id=viewer.id, actor_username=viewer.username
@@ -12343,6 +12347,7 @@ def api_v2_create_chapters_with_art_zip(
 
     if ma_first:
         from app.services import ma_intake
+        ma_due = ma_intake.fixed_ma_due_iso()  # MA due is always 2 working days
         from app.domains.workflow.api_v1 import queue_ma_triggered_email
         res = ma_intake.ingest_ma_batch(
             db, project, uploads=[file], ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username

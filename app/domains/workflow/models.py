@@ -104,6 +104,8 @@ class StageMaster(Base):
     handback_checklist = Column(JSON,            nullable=False, default=list, server_default="[]")
     # Single-person stage: no assign / hand back / QA — the stage owner moves chapters straight on (alembic 0082)
     direct_move      = Column(Boolean,           nullable=False, default=False, server_default=false())
+    # Default stage group on the planning page (e.g. "Revise 1"); a workflow can override it (alembic 0101)
+    stage_group      = Column(String(100),       nullable=True)
     active_status    = Column(Boolean,           nullable=False, default=True)
     created_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -204,6 +206,10 @@ class WorkflowMaster(Base):
     # (hidden from Workflow Management and the pickers). alembic 0096
     project_code   = Column(String(100), nullable=True, index=True)
     base_workflow  = Column(String(255), nullable=True)
+    # This workflow's group for the stage; NULL = StageMaster.stage_group (alembic 0101)
+    stage_group    = Column(String(100), nullable=True)
+    # Project types this workflow is chosen for after MA, e.g. ["FULL_SERVICE", "REPRINT"]; same on every row (0101)
+    project_types  = Column(JSON,        nullable=False, default=list, server_default="[]")
     created_at     = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at     = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 

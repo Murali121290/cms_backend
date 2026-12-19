@@ -147,6 +147,7 @@ def delete_stage_detail(db: Session, detail_id: int) -> bool:
 def create_workflow(db: Session, data: WorkflowCreate) -> List[WorkflowMaster]:
     workflow_records = []
     division_codes = [str(dc).strip() for dc in (data.division_codes or []) if str(dc).strip()]
+    project_types = list(getattr(data, "project_types", None) or [])
     for stage in data.stages:
         db_workflow = WorkflowMaster(
             workflow_name=data.workflow_name,
@@ -157,6 +158,8 @@ def create_workflow(db: Session, data: WorkflowCreate) -> List[WorkflowMaster]:
             division_codes=division_codes,
             active_status=data.active_status,
             track=getattr(data, "track", None) or None,
+            stage_group=getattr(stage, "stage_group", None) or None,
+            project_types=project_types,
         )
         db.add(db_workflow)
         workflow_records.append(db_workflow)

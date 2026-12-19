@@ -16,6 +16,8 @@ export interface Stage {
   owner_username?: string | null
   /** Owner by client: client code (`clients.division`) → username. Overrides the default owner for that client. */
   client_owners?: Record<string, string> | null
+  /** Stage group shown as one row on the planning page (e.g. "Copyediting"); a workflow may override it. */
+  stage_group?: string | null
   group_email?: string | null
   sla_level1: number | null
   sla_level2: number | null
@@ -41,6 +43,8 @@ export interface StagePayload {
   owner_designation?: string | null
   owner_username?: string | null
   client_owners?: Record<string, string>
+  /** Blank/null clears the group; omitted keeps it. */
+  stage_group?: string | null
   group_email?: string | null
   sla_level1?: number | null
   sla_level2?: number | null
@@ -124,6 +128,10 @@ export interface StageImportRow {
   roles_from: string | null
   same_name_stage: boolean
   in_workflow: boolean
+  /** "Stage Group" column of the sheet (null when the sheet has none) */
+  stage_group?: string | null
+  /** group the existing stage already has in Stage Master (reuse / shared rows) */
+  current_group?: string | null
 }
 
 export interface StageImportPreview {
@@ -165,7 +173,7 @@ export const stageImportApi = {
     workflow_name: string
     client_code: string
     replace_workflow: boolean
-    rows: Pick<StageImportRow, 'sheet_name' | 'stage_name' | 'action' | 'owner_username' | 'rule' | 'roles' | 'in_workflow'>[]
+    rows: Pick<StageImportRow, 'sheet_name' | 'stage_name' | 'action' | 'owner_username' | 'rule' | 'roles' | 'in_workflow' | 'stage_group'>[]
   }) => api.post<StageImportResult>('/stages/import/apply', payload).then(r => r.data),
   templateUrl: '/api/v2/stages/import/template',
 }

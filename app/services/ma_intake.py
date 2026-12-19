@@ -52,6 +52,20 @@ def parse_ma_due(ma_due_str: Optional[str], sla_days: int = 2) -> datetime:
     return tat_replan.at_local(due_day)
 
 
+# The MA team's due date is fixed: always 2 working days from today (no due-date input; the MA TAT rule
+# and any date sent by an older page are not used).
+MA_DUE_WORKING_DAYS = 2
+
+
+def fixed_ma_due() -> datetime:
+    """End of the 2nd working day from today (today = day 1), local time, same calendar as Planning."""
+    return parse_ma_due(None, sla_days=MA_DUE_WORKING_DAYS)
+
+
+def fixed_ma_due_iso() -> str:
+    return fixed_ma_due().date().isoformat()
+
+
 def get_ma_stage(db: Session) -> Optional[StageMaster]:
     return (
         db.query(StageMaster)
@@ -182,18 +196,7 @@ def ingest_inputs_for_ma(
     chapter_label = "Inputs"
 
     ma_stage = get_ma_stage(db)
-    sla_days = 2
-    if ma_stage:
-        from app.services import tat as _tat
-
-        _days, _how, _est = _tat.stage_days(
-            _tat.effective_rule(ma_stage, project.division_code),
-            _tat.level_index(getattr(project, "composition", None)),
-            {},
-        )
-        if _days:
-            sla_days = int(-(-_days // 1))
-    ma_due_dt = parse_ma_due(ma_due_str, sla_days=sla_days)
+    ma_due_dt = fixed_ma_due()  # always 2 working days; ma_due_str is ignored (kept for older callers)
 
     owner_user = stage_service.stage_owner_user(
         db,
@@ -1011,6 +1014,18 @@ def complete_inputs_task(
 
     db.commit()
 
+    # Service project types (Full service, Only typesetting…): choose and apply the workflows now, so the PM opens
+    # Planning with stage groups, stages and end dates. Older types: the PM chooses in Step A as before.
+    auto_wf: Optional[dict] = None
+    if effective_batch == 1:
+        try:
+            from app.services import auto_workflows
+            auto_wf = auto_workflows.apply_after_ma(db, project, actor_username)
+        except Exception as exc:  # noqa: BLE001 — never break MA completion
+            import logging
+            logging.getLogger(__name__).warning("auto workflows failed for %s: %s", project_code, exc)
+            db.rollback()
+
     email_result: Optional[dict] = None
     if send_mail:
         try:
@@ -1038,6 +1053,7 @@ def complete_inputs_task(
         "chapter": ch_label,
         "email_sent": bool(email_result and email_result.get("to")),
         "notified_to": (email_result or {}).get("to") or [],
+        "auto_workflows": auto_wf,
     }
 
 

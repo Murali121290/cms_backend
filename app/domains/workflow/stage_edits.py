@@ -93,6 +93,8 @@ def _write_copy(db: Session, *, source: str, name: str, names: list[str], projec
     src = ordered_rows(db, source)
     proto = src[0] if src else None
     base = (getattr(proto, "base_workflow", None) or source) if proto else source
+    groups = {r.stage_name: getattr(r, "stage_group", None) for r in src}
+    project_types = list(getattr(proto, "project_types", None) or [])
     for i, st in enumerate(names):
         db.add(WorkflowMaster(
             workflow_name=name,
@@ -105,6 +107,8 @@ def _write_copy(db: Session, *, source: str, name: str, names: list[str], projec
             track=getattr(proto, "track", None),
             project_code=project_code,
             base_workflow=base,
+            stage_group=groups.get(st),
+            project_types=project_types,
         ))
 
 

@@ -132,10 +132,19 @@ interface StageModalProps {
   users?: User[]
   /** Clients for "Owner by client" (code = `clients.division`). */
   clients?: ClientOption[]
+  /** Stage groups already used by other stages (for the Stage group dropdown). */
+  groupOptions?: string[]
 }
+
+/** Value of the Stage group <select> that opens the "new group" text box. */
+const NEW_GROUP = '__new_group__'
+/** Stage group filter value for stages without a group. */
+const NO_GROUP_FILTER = '__none__'
 
 interface StageForm {
   stage_name: string
+  /** Planning-page row this stage sits under; '' = none (the stage shows as its own row). */
+  stage_group: string
   owner_designation: string
   owner_username: string
   client_owners: Record<string, string>
@@ -158,7 +167,7 @@ interface StageForm {
 }
 
 const EMPTY_FORM: StageForm = {
-  stage_name: '', owner_designation: '', owner_username: '', client_owners: {}, group_email: '', sla_level1: '', sla_level2: '', sla_level3: '',
+  stage_name: '', stage_group: '', owner_designation: '', owner_username: '', client_owners: {}, group_email: '', sla_level1: '', sla_level2: '', sla_level3: '',
   pages_level1: '', pages_level2: '', pages_level3: '',
   description: '', active_status: true, role_names: [], processing_actions: [], handback_checklist: [], direct_move: false,
   tat_rule: emptyTatRule(), client_tat: {},
@@ -174,8 +183,16 @@ function StageModal({
   availableRoles = [],
   users = [],
   clients = [],
+  groupOptions = [],
 }: StageModalProps) {
   const [form, setForm] = useState<StageForm>(EMPTY_FORM)
+  const [newGroupMode, setNewGroupMode] = useState(false)
+  // The saved group stays selectable even if no other stage uses it.
+  const groupChoices = useMemo(() => {
+    const all = new Set(groupOptions)
+    if (form.stage_group.trim() && !newGroupMode) all.add(form.stage_group.trim())
+    return Array.from(all).sort((a, b) => a.localeCompare(b))
+  }, [groupOptions, form.stage_group, newGroupMode])
   const [errors, setErrors] = useState<Partial<Record<keyof StageForm | 'general', string>>>({})
   const [saving, setSaving] = useState(false)
   const [roleSearch, setRoleSearch] = useState('')
@@ -288,6 +305,7 @@ function StageModal({
     if (initial) {
       setForm({
         stage_name:   initial.stage_name,
+        stage_group:  initial.stage_group ?? '',
         owner_designation: initial.owner_designation ?? '',
         owner_username: initial.owner_username ?? '',
         client_owners: cleanClientOwners(initial.client_owners),
@@ -311,6 +329,7 @@ function StageModal({
       setForm({ ...EMPTY_FORM, tat_rule: emptyTatRule(), client_tat: {} })
     }
     setErrors({})
+    setNewGroupMode(false)
     setRoleSearch('')
     setActionSearch('')
     setRoleDropOpen(false)
@@ -351,6 +370,7 @@ function StageModal({
     try {
       const payload: StagePayload = {
         stage_name:   form.stage_name.trim(),
+        stage_group:  form.stage_group.trim() || (initial ? null : undefined),
         owner_designation: form.owner_designation.trim() || (initial ? null : undefined),
         owner_username: form.owner_username.trim() || (initial ? null : undefined),
         client_owners: cleanClientOwners(form.client_owners),
@@ -479,6 +499,50 @@ function StageModal({
                 }`}
               />
               {errors.stage_name && <p className="text-xs text-red-500 mt-1">{errors.stage_name}</p>}
+            </div>
+
+            {/* Stage group */}
+            <div>
+              <label htmlFor="stage-group" className="block text-xs font-semibold text-text mb-1 uppercase tracking-wider">
+                Stage group
+              </label>
+              {newGroupMode ? (
+                <div className="flex gap-2">
+                  <input
+                    id="stage-group"
+                    data-testid="stage-group-new"
+                    type="text"
+                    autoFocus
+                    maxLength={100}
+                    value={form.stage_group}
+                    onChange={e => setForm(f => ({ ...f, stage_group: e.target.value }))}
+                    placeholder="New group name, e.g. Copyediting"
+                    className="flex-1 px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                  />
+                  <button type="button" onClick={() => { setNewGroupMode(false); setForm(f => ({ ...f, stage_group: initial?.stage_group ?? '' })) }}
+                    className="px-3 py-2 text-xs border border-border rounded-lg hover:bg-surface-hover">
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <select
+                  id="stage-group"
+                  data-testid="stage-group-select"
+                  value={form.stage_group}
+                  onChange={e => {
+                    if (e.target.value === NEW_GROUP) { setNewGroupMode(true); setForm(f => ({ ...f, stage_group: '' })); return }
+                    setForm(f => ({ ...f, stage_group: e.target.value }))
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                >
+                  <option value="">No group (shows as its own row)</option>
+                  {groupChoices.map(g => <option key={g} value={g}>{g}</option>)}
+                  <option value={NEW_GROUP}>+ New group…</option>
+                </select>
+              )}
+              <p className="text-[11px] text-muted mt-1">
+                The planning page shows one row per group; expand it to see its stages. A workflow can put this stage in a different group.
+              </p>
             </div>
 
             {/* Owner Role */}
@@ -1055,7 +1119,7 @@ function ExpandedStageRow({ stage, definitions, users }: { stage: Stage; definit
 
   return (
     <tr>
-      <td colSpan={8} className="bg-background/40 border-b border-border/50">
+      <td colSpan={9} className="bg-background/40 border-b border-border/50">
         <div className="px-12 py-3.5 space-y-3">
           {stage.owner_designation && (
             <div>
@@ -1198,6 +1262,7 @@ export function StageManagement() {
   // Stages table state
   const [stageSearch, setStageSearch] = useState('')
   const [stageStatusFilter, setStageStatusFilter] = useState('')
+  const [stageGroupFilter, setStageGroupFilter] = useState('')
   const [expandedStage, setExpandedStage] = useState<number | null>(null)
 
   // Modals
@@ -1270,10 +1335,24 @@ export function StageManagement() {
     setSearchParams(next, { replace: true })
   }, [editParam, loading, stages, searchParams, setSearchParams])
 
+  // Stage groups in use (Stage group filter + the editor's dropdown)
+  const groupNames = useMemo(() => {
+    const byKey = new Map<string, string>()
+    for (const s of stages) {
+      const g = (s.stage_group ?? '').trim()
+      if (g && !byKey.has(g.toLowerCase())) byKey.set(g.toLowerCase(), g)
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.localeCompare(b))
+  }, [stages])
+
   // Filtered stages
   const filteredStages = stages.filter(s =>
     s.stage_name.toLowerCase().includes(stageSearch.toLowerCase()) &&
-    (!stageStatusFilter || (stageStatusFilter === 'active' ? s.active_status : !s.active_status))
+    (!stageStatusFilter || (stageStatusFilter === 'active' ? s.active_status : !s.active_status)) &&
+    (!stageGroupFilter
+      || (stageGroupFilter === NO_GROUP_FILTER
+        ? !(s.stage_group ?? '').trim()
+        : (s.stage_group ?? '').trim().toLowerCase() === stageGroupFilter.toLowerCase()))
   )
 
   const handleToggleStageStatus = async (stage: Stage) => {
@@ -1375,10 +1454,18 @@ export function StageManagement() {
               <option value="inactive">Inactive</option>
             </select>
 
+            <select value={stageGroupFilter} onChange={e => setStageGroupFilter(e.target.value)}
+              data-testid="stage-group-filter" aria-label="Stage group"
+              className="px-3 py-2 text-sm bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30 w-[170px]">
+              <option value="">All groups</option>
+              <option value={NO_GROUP_FILTER}>No group</option>
+              {groupNames.map(g => <option key={g} value={g}>{g}</option>)}
+            </select>
+
             <button
-              onClick={() => { setStageSearch(''); setStageStatusFilter('') }}
+              onClick={() => { setStageSearch(''); setStageStatusFilter(''); setStageGroupFilter('') }}
               className={`flex items-center gap-1 text-xs text-danger hover:underline transition-opacity ${
-                stageSearch || stageStatusFilter ? 'visible opacity-100' : 'invisible opacity-0 pointer-events-none'
+                stageSearch || stageStatusFilter || stageGroupFilter ? 'visible opacity-100' : 'invisible opacity-0 pointer-events-none'
               }`}
             >
               <RefreshCw size={12} /> Clear
@@ -1391,6 +1478,7 @@ export function StageManagement() {
                 <tr className="border-b border-border">
                   <th className="w-8"></th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Stage Name</th>
+                  <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Group</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">SLA & Page Norms</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Owner</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Roles</th>
@@ -1402,9 +1490,9 @@ export function StageManagement() {
               <tbody>
                 {filteredStages.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-6 py-12 text-center text-sm text-muted">
+                    <td colSpan={9} className="px-6 py-12 text-center text-sm text-muted">
                       <Layers size={28} className="mx-auto mb-2 opacity-30" />
-                      {stageSearch || stageStatusFilter ? 'No stages match your filters' : 'No stages yet — create your first stage'}
+                      {stageSearch || stageStatusFilter || stageGroupFilter ? 'No stages match your filters' : 'No stages yet — create your first stage'}
                     </td>
                   </tr>
                 ) : (
@@ -1438,6 +1526,11 @@ export function StageManagement() {
                                 </p>
                               </div>
                             </div>
+                          </td>
+                          <td className="px-4 py-3" data-testid={`stage-group-cell-${stage.stage_name}`}>
+                            {stage.stage_group
+                              ? <span className="inline-block rounded-full border border-primary/30 bg-primary/5 px-2 py-0.5 text-[11px] font-medium text-primary whitespace-nowrap">{stage.stage_group}</span>
+                              : <span className="text-xs text-muted">—</span>}
                           </td>
                           <td className="px-4 py-3">
                             {stage.tat_rule ? (
@@ -1598,6 +1691,7 @@ export function StageManagement() {
         availableRoles={roleOptions}
         users={users}
         clients={clientOptions}
+        groupOptions={groupNames}
       />
     </div>
   )

@@ -42,7 +42,8 @@ describe('IntakePanel', () => {
     fireEvent.change(screen.getByLabelText(/note for the ma team/i), { target: { value: 'Ch 7 later' } })
     fireEvent.click(send)
     await waitFor(() => expect(onSent).toHaveBeenCalled())
-    expect(inputsApi.sendToMa).toHaveBeenCalledWith(5, { files: undefined, path: '\\\\nas\\in', note: 'Ch 7 later', ma_due: undefined })
+    expect(inputsApi.sendToMa).toHaveBeenCalledWith(5, { files: undefined, path: '\\\\nas\\in', note: 'Ch 7 later' })
+    expect(screen.getByTestId('ma-due-fixed').textContent).toContain('2 working days')
   })
 
   it('the Estimation Team only sees the state', () => {

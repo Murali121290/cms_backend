@@ -122,9 +122,11 @@ class StageMasterBase(BaseModel):
     handback_checklist: List[ChecklistItem] = []
     # Single-person stage: no assign / hand back / QA, the stage owner just moves chapters to the next stage
     direct_move: bool = False
+    # Default group on the planning page (e.g. "Revise 1"); a workflow can override it per stage
+    stage_group: Optional[str] = None
     active_status: bool = True
 
-    @field_validator("owner_username", mode="before")
+    @field_validator("owner_username", "stage_group", mode="before")
     @classmethod
     def _owner_username(cls, v: Any) -> Any:
         return _blank_to_none(v)
@@ -173,12 +175,20 @@ class StageMasterUpdate(BaseModel):
     processing_actions: Optional[List[str]] = None
     handback_checklist: Optional[List[ChecklistItem]] = None
     direct_move: Optional[bool] = None
+    # Omitted keeps the current group; "" or null clears it
+    stage_group: Optional[str] = None
     active_status: Optional[bool] = None
 
     @field_validator("owner_username", mode="before")
     @classmethod
     def _owner_username(cls, v: Any) -> Any:
         return _blank_to_none(v)
+
+    @field_validator("stage_group", mode="before")
+    @classmethod
+    def _stage_group(cls, v: Any) -> Any:
+        # Sent but blank → None (clears it); omitted stays unset and keeps the current group
+        return " ".join(str(v or "").split())[:100] or None
 
     @field_validator("client_owners", mode="before")
     @classmethod
@@ -313,9 +323,22 @@ class StageEntry(BaseModel):
     stage_name: str
     previous_stage: Optional[str] = None
     next_stage: Optional[str] = None
+    # This workflow's group for the stage; None = the Stage Master group
+    stage_group: Optional[str] = None
+
+    @field_validator("stage_group", mode="before")
+    @classmethod
+    def _stage_group(cls, v: Any) -> Any:
+        s = " ".join(str(v or "").split())[:100]
+        return s or None
 
 
 WORKFLOW_TRACKS = ("manuscript", "art", "design", "sample")
+
+
+def _clean_types(v: Any) -> Any:
+    from app.domains.workflow.project_types import clean_project_types
+    return v if v is None else clean_project_types(v)
 
 
 def _clean_track(v: Optional[str]) -> Optional[str]:
@@ -333,12 +356,19 @@ class WorkflowCreate(BaseModel):
     division_codes: List[str] = []
     active_status: bool = True
     track: Optional[str] = None  # manuscript | art | design | sample; None = any
+    # Project types this workflow is chosen for after MA (app.domains.workflow.project_types.SERVICE_TYPES)
+    project_types: List[str] = []
     stages: List[StageEntry]
 
     @field_validator("track")
     @classmethod
     def _track(cls, v):
         return _clean_track(v)
+
+    @field_validator("project_types", mode="before")
+    @classmethod
+    def _types(cls, v):
+        return _clean_types(v or [])
 
 
 class WorkflowUpdate(BaseModel):
@@ -347,12 +377,18 @@ class WorkflowUpdate(BaseModel):
     division_codes: Optional[List[str]] = None
     active_status: Optional[bool] = None
     track: Optional[str] = None  # omitted keeps the current track; "" clears it
+    project_types: Optional[List[str]] = None  # omitted keeps the current types
     stages: List[StageEntry]
 
     @field_validator("track")
     @classmethod
     def _track(cls, v):
         return v if v is None else (_clean_track(v) or "")
+
+    @field_validator("project_types", mode="before")
+    @classmethod
+    def _types(cls, v):
+        return _clean_types(v)
 
 
 class WorkflowStageUpdate(BaseModel):
@@ -375,6 +411,14 @@ class WorkflowStageResponse(BaseModel):
     track: Optional[str] = None
     project_code: Optional[str] = None   # set on a project's private copy (stage edits after approval)
     base_workflow: Optional[str] = None
+    stage_group: Optional[str] = None    # this workflow's own group for the stage (None = Stage Master's)
+    project_types: List[str] = []
+
+    @field_validator("project_types", mode="before")
+    @classmethod
+    def _types_list(cls, v):
+        return list(v or [])
+
     created_at: datetime
     updated_at: datetime
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Mail } from 'lucide-react'
-import { stageDetailsApi, isHoldEmailKind, type PlanEmailDraft, type PlanEmailKind } from '@/api/stageDetails'
+import { stageDetailsApi, isHoldEmailKind, type PlanEmailDraft, type PlanEmailKind, type PlanEmailLayout } from '@/api/stageDetails'
 import { chaptersApi } from '@/api/chapters'
 import { getApiErrorMessage } from '@/api/client'
 import { toast } from '@/store/useToastStore'
@@ -20,6 +20,20 @@ export const PLAN_EMAIL_KIND_LABELS: Record<PlanEmailKind, string> = {
 
 const splitEmails = (s: string) => s.split(/[,;]/).map(x => x.trim()).filter(Boolean)
 
+/** Last schedule layout chosen in the popup (this browser). */
+export const PLAN_EMAIL_LAYOUT_KEY = 'planEmail.layout'
+function readLayout(): PlanEmailLayout {
+  try {
+    return localStorage.getItem(PLAN_EMAIL_LAYOUT_KEY) === 'groups_only' ? 'groups_only' : 'grouped'
+  } catch {
+    return 'grouped'
+  }
+}
+const LAYOUT_OPTIONS: { value: PlanEmailLayout; label: string }[] = [
+  { value: 'grouped', label: 'Groups → stages' },
+  { value: 'groups_only', label: 'Groups only' },
+]
+
 interface PlanEmailApprovalModalProps {
   drafts: PlanEmailDraft[]
   /** Called once every draft has been approved or skipped. */
@@ -32,6 +46,7 @@ export function PlanEmailApprovalModal({ drafts, onFinished }: PlanEmailApproval
   const [sending, setSending] = useState(false)
   // Hold / resume emails: To, CC and subject can be changed before sending.
   const [edit, setEdit] = useState<{ to: string; cc: string; subject: string } | null>(null)
+  const [layout, setLayout] = useState<PlanEmailLayout>(readLayout)
   const current = drafts[index]
   useEffect(() => {
     setEdit(current && isHoldEmailKind(current.kind)
@@ -43,6 +58,14 @@ export function PlanEmailApprovalModal({ drafts, onFinished }: PlanEmailApproval
   const draft = drafts[index]
   const label = PLAN_EMAIL_KIND_LABELS[draft.kind] ?? 'Plan email'
   const isHold = isHoldEmailKind(draft.kind)
+  // The layout choice is offered only when the plan has stage groups (and the server built the short version).
+  const canPickLayout = !isHold && !!draft.has_groups && !!draft.html_groups_only
+  const shownHtml = canPickLayout && layout === 'groups_only' ? draft.html_groups_only! : draft.html
+
+  function chooseLayout(next: PlanEmailLayout) {
+    setLayout(next)
+    try { localStorage.setItem(PLAN_EMAIL_LAYOUT_KEY, next) } catch { /* private mode */ }
+  }
 
   function next() {
     if (index + 1 >= drafts.length) {
@@ -75,6 +98,7 @@ export function PlanEmailApprovalModal({ drafts, onFinished }: PlanEmailApproval
         chapters: draft.chapters ?? [],
         reason: draft.reason ?? null,
         ...(draft.stage_edit ? { stage_edit: true } : {}),
+        ...(canPickLayout ? { layout } : {}),
       })
       toast.success('Email sent')
       next()
@@ -134,9 +158,36 @@ export function PlanEmailApprovalModal({ drafts, onFinished }: PlanEmailApproval
           <div><span className="font-semibold text-muted">Subject:</span> <span className="text-text">{draft.subject}</span></div>
         </div>
         )}
+        {canPickLayout && (
+          <div
+            className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2"
+            data-testid="plan-email-layout"
+          >
+            <span className="text-xs font-semibold text-muted">Schedule layout</span>
+            <div role="radiogroup" aria-label="Schedule layout" className="inline-flex overflow-hidden rounded-md border border-border">
+              {LAYOUT_OPTIONS.map(o => (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={layout === o.value}
+                  onClick={() => chooseLayout(o.value)}
+                  className={`px-3 py-1 text-xs font-medium transition-colors ${
+                    layout === o.value ? 'bg-primary text-white' : 'bg-background text-text hover:bg-surface'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[11px] text-muted">
+              {layout === 'grouped' ? 'Each stage group with its stages listed under it' : 'Stage group rows only — shorter email'}
+            </span>
+          </div>
+        )}
         <iframe
           title={`${label} email draft`}
-          srcDoc={draft.html}
+          srcDoc={shownHtml}
           sandbox=""
           className="w-full h-[440px] rounded-lg border border-border bg-background"
         />

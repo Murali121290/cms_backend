@@ -14,16 +14,27 @@ export interface WorkflowStage {
   /** set on a project's private copy (stages added / removed after approval) */
   project_code?: string | null
   base_workflow?: string | null
+  /** this workflow's group for the stage; null = the Stage Master group */
+  stage_group?: string | null
+  /** project types this workflow is chosen for after MA (same on every row) */
+  project_types?: ProjectServiceType[]
   created_at: string
   updated_at: string
 }
 
 export type WorkflowTrack = 'manuscript' | 'art' | 'design' | 'sample'
 
+/** Project types (app/domains/workflow/project_types.py SERVICE_TYPES). */
+export type ProjectServiceType =
+  | 'FULL_SERVICE' | 'TYPESETTING' | 'COPYEDITING' | 'ART_PROCESS' | 'REPRINT' | 'RE_EDITION' | 'DESIGN_ONLY'
+
+
 export interface StageEntry {
   stage_name: string
   previous_stage: string | null
   next_stage: string | null
+  /** group override for this workflow; omitted keeps the saved one, null/'' = use the Stage Master group */
+  stage_group?: string | null
 }
 
 export interface WorkflowCreate {
@@ -32,6 +43,7 @@ export interface WorkflowCreate {
   division_codes?: string[]
   active_status?: boolean
   track?: WorkflowTrack | null
+  project_types?: ProjectServiceType[]
   stages: StageEntry[]
 }
 
@@ -42,6 +54,8 @@ export interface WorkflowUpdate {
   active_status?: boolean
   /** omitted keeps the current track; '' clears it */
   track?: WorkflowTrack | '' | null
+  /** omitted keeps the current types */
+  project_types?: ProjectServiceType[]
   stages: StageEntry[]
 }
 
