@@ -235,6 +235,24 @@ def _validate_stage_client_owners(db: Session, value: Optional[dict],
     return out
 
 
+def _validate_stage_clients(db: Session, value: Optional[list]) -> list[str]:
+    """Stage clients: every code an existing client (clients.division), stored canonical. 422 otherwise."""
+    from app.domains.clients.models import Client
+    from app.domains.workflow.access import client_code_key
+    if not value:
+        return []
+    canonical = {client_code_key(d): d.strip()
+                 for (d,) in db.query(Client.division).filter(Client.division.isnot(None)).all()}
+    out: list[str] = []
+    for code in value:
+        real = canonical.get(client_code_key(code))
+        if not real:
+            raise HTTPException(status_code=422, detail=f"Client '{code}' does not exist.")
+        if real not in out:
+            out.append(real)
+    return out
+
+
 def _validate_stage_tat(db: Session, data, fields_set: Optional[set] = None) -> None:
     """tat_rule / client_tat: each rule cleaned by app.services.tat.normalize_rule (422 on a bad rule);
     client_tat keys must be existing client codes (stored canonical, like client_owners)."""
@@ -277,6 +295,7 @@ def _sync_stage_legacy_sla(db: Session, stage: StageMaster) -> StageMaster:
 def create_stage(data: StageMasterCreate, db: Session = Depends(get_db)):
     _validate_stage_owner_username(db, data.owner_username)
     data.client_owners = _validate_stage_client_owners(db, data.client_owners)
+    data.clients = _validate_stage_clients(db, data.clients)
     _validate_stage_tat(db, data)
     return _sync_stage_legacy_sla(db, crud.create_stage(db, data))
 
@@ -392,10 +411,19 @@ def update_stage(stage_id_or_name: str, data: StageMasterUpdate, db: Session = D
         _validate_stage_owner_username(db, data.owner_username)
     if "client_owners" in data.model_fields_set:
         data.client_owners = _validate_stage_client_owners(db, data.client_owners, stage.client_owners)
+    if "clients" in data.model_fields_set:
+        data.clients = _validate_stage_clients(db, data.clients)
     _validate_stage_tat(db, data, data.model_fields_set)
     updated = crud.update_stage(db, stage.id, data)
     if "tat_rule" in data.model_fields_set:
         _sync_stage_legacy_sla(db, updated)
+    # Rounds of this stage ("… · Round 2") follow its owner / TAT / group / clients
+    from app.domains.workflow import rounds
+    fields = set(data.model_fields_set) | ({"sla_level1", "sla_level2", "sla_level3", "pages_level1", "pages_level2",
+                                             "pages_level3"} if "tat_rule" in data.model_fields_set else set())
+    if rounds.follow_original(db, updated, fields):
+        db.commit()
+        db.refresh(updated)
     return updated
 
 
@@ -2689,8 +2717,22 @@ def shift_planned_dates(project: str, payload: ShiftDatesPayload, db: Session = 
 
 # ── WorkflowMaster Endpoints ──────────────────────────────────────────────────
 
+def _with_rounds(db: Session, stages: list) -> list:
+    """A stage listed more than once becomes a round ("Design correction · Round 2", created from the original
+    with the same owner / TAT). With a repeat the list order is the stage order, so the links are rebuilt."""
+    from app.domains.workflow import rounds
+    names = [st.stage_name for st in stages]
+    named = rounds.name_rounds(db, names)
+    if named == names:
+        return stages
+    return [st.model_copy(update={"stage_name": n, "previous_stage": named[i - 1] if i else None,
+                                  "next_stage": named[i + 1] if i < len(named) - 1 else None})
+            for i, (st, n) in enumerate(zip(stages, named))]
+
+
 @router.post("/workflows", response_model=List[WorkflowStageResponse], status_code=status.HTTP_201_CREATED)
 def create_workflow(data: WorkflowCreate, db: Session = Depends(get_db)):
+    data = data.model_copy(update={"stages": _with_rounds(db, list(data.stages))})
     return crud.create_workflow(db, data)
 
 
@@ -2730,6 +2772,7 @@ def update_workflow(workflow_name: str, data: WorkflowUpdate, db: Session = Depe
         st if "stage_group" in st.model_fields_set else st.model_copy(update={"stage_group": old_groups.get(st.stage_name)})
         for st in data.stages
     ]
+    stages = _with_rounds(db, stages)
     crud.delete_workflow(db, workflow_name)
     division_codes = data.division_codes if data.division_codes is not None else (existing[0].division_codes if (existing and hasattr(existing[0], 'division_codes')) else [])
     new_data = WorkflowCreate(

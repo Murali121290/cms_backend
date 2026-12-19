@@ -9,6 +9,7 @@ import { PROJECT_SERVICE_TYPES } from '@/utils/projectTypes'
 import type { WorkflowStage, StageEntry, WorkflowTrack, ProjectServiceType } from '@/api/workflows'
 import { groupStages, stageGroupOf, blockTitle } from '@/utils/stageGroups'
 import { stagesApi } from '@/api/stages'
+import { nextRound, roundBase } from '@/utils/stageRounds'
 import type { Stage } from '@/api/stages'
 import { clientsApi } from '@/api/clients'
 import type { Client } from '@/api/clients'
@@ -129,14 +130,17 @@ function WorkflowModal({
 
   const filteredAvailable = useMemo(() =>
     masterStages
-      .filter(s => s.active_status && !selectedSet.has(s.stage_name))
+      // a stage already in the workflow stays listed: adding it again adds its next round
+      .filter(s => s.active_status && !s.round_of)
       .filter(s => !search || s.stage_name.toLowerCase().includes(search.toLowerCase()))
     , [masterStages, selectedSet, search])
 
-  const masterGroupMap = useMemo(
-    () => new Map(masterStages.map(s => [s.stage_name, s.stage_group ?? null])),
-    [masterStages],
-  )
+  const masterGroupMap = useMemo(() => {
+    const m = new Map(masterStages.map(s => [s.stage_name, s.stage_group ?? null]))
+    // a round not saved yet sits in its original's group
+    for (const st of selectedStages) if (!m.has(st)) m.set(st, m.get(roundBase(st)) ?? null)
+    return m
+  }, [masterStages, selectedStages])
   const groupNames = useMemo(() => {
     const all = new Set<string>()
     for (const s of masterStages) if (s.stage_group?.trim()) all.add(s.stage_group.trim())
@@ -169,6 +173,12 @@ function WorkflowModal({
   // ── Stage manipulation ──────────────────────────────────────────────────────
 
   function addStage(name: string, at?: number) {
+    // already in the workflow → the next round ("Design correction · Round 2"), same owner & TAT
+    if (selectedStages.some(n => roundBase(n) === roundBase(name))) {
+      const round = nextRound(name, selectedStages)
+      toast.success(`${roundBase(name)} is already in this workflow — added as ${round.slice(roundBase(name).length + 3)} (same owner & TAT)`)
+      name = round
+    }
     setSelectedStages(prev => {
       if (prev.includes(name)) return prev
       const next = [...prev]
@@ -498,6 +508,12 @@ function WorkflowModal({
                 >
                   <GripVertical size={11} className="text-muted group-hover:text-primary flex-shrink-0" />
                   <span className="flex-1 truncate">{stage.stage_name}</span>
+                  {selectedSet.has(stage.stage_name) && (
+                    <span className="text-[9.5px] px-1.5 rounded-full bg-violet-50 text-violet-700 border border-violet-200 flex-shrink-0"
+                      title="Already in this workflow — adding it again adds the next round">
+                      ↻ {nextRound(stage.stage_name, selectedStages).slice(stage.stage_name.length + 3)}
+                    </span>
+                  )}
                   <Plus size={11} className="text-primary flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
                 </div>
               ))}

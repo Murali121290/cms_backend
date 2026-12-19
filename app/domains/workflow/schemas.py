@@ -81,6 +81,20 @@ def _blank_to_none(v: Any) -> Any:
     return v
 
 
+def _clean_clients(v: Any) -> Any:
+    """Client codes: None -> [], trimmed, blanks and repeats dropped (existence is checked by the stage API)."""
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        return v
+    out: list[str] = []
+    for c in v:
+        s = str(c).strip() if c is not None else ""
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
 def _clean_client_owners(v: Any) -> Any:
     """{client_code: username}: None -> {}, keys/values trimmed, entries with an empty key or value dropped.
     Whether the usernames / client codes exist is checked by the stage API (422)."""
@@ -124,7 +138,14 @@ class StageMasterBase(BaseModel):
     direct_move: bool = False
     # Default group on the planning page (e.g. "Revise 1"); a workflow can override it per stage
     stage_group: Optional[str] = None
+    # Client codes this stage is for; [] = every client
+    clients: List[str] = []
     active_status: bool = True
+
+    @field_validator("clients", mode="before")
+    @classmethod
+    def _clients(cls, v: Any) -> Any:
+        return _clean_clients(v)
 
     @field_validator("owner_username", "stage_group", mode="before")
     @classmethod
@@ -177,7 +198,13 @@ class StageMasterUpdate(BaseModel):
     direct_move: Optional[bool] = None
     # Omitted keeps the current group; "" or null clears it
     stage_group: Optional[str] = None
+    clients: Optional[List[str]] = None
     active_status: Optional[bool] = None
+
+    @field_validator("clients", mode="before")
+    @classmethod
+    def _clients(cls, v: Any) -> Any:
+        return _clean_clients(v)
 
     @field_validator("owner_username", mode="before")
     @classmethod
@@ -217,6 +244,8 @@ class ProcessingActionsMappingUpdate(BaseModel):
 class StageMasterResponse(StageMasterBase):
     id: int
     created_at: datetime
+    round_of: Optional[str] = None     # a repeated stage: the original's name
+    round_no: Optional[int] = None
 
     model_config = {"from_attributes": True}
 

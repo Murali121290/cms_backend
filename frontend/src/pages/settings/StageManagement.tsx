@@ -140,6 +140,8 @@ interface StageModalProps {
 const NEW_GROUP = '__new_group__'
 /** Stage group filter value for stages without a group. */
 const NO_GROUP_FILTER = '__none__'
+/** Client filter value for stages not limited to any client. */
+const ANY_CLIENT_FILTER = '__all_clients__'
 
 interface StageForm {
   stage_name: string
@@ -148,6 +150,8 @@ interface StageForm {
   owner_designation: string
   owner_username: string
   client_owners: Record<string, string>
+  /** Clients this stage is for; [] = every client. */
+  clients: string[]
   group_email: string
   sla_level1: string
   sla_level2: string
@@ -167,7 +171,7 @@ interface StageForm {
 }
 
 const EMPTY_FORM: StageForm = {
-  stage_name: '', stage_group: '', owner_designation: '', owner_username: '', client_owners: {}, group_email: '', sla_level1: '', sla_level2: '', sla_level3: '',
+  stage_name: '', stage_group: '', owner_designation: '', owner_username: '', client_owners: {}, clients: [], group_email: '', sla_level1: '', sla_level2: '', sla_level3: '',
   pages_level1: '', pages_level2: '', pages_level3: '',
   description: '', active_status: true, role_names: [], processing_actions: [], handback_checklist: [], direct_move: false,
   tat_rule: emptyTatRule(), client_tat: {},
@@ -309,6 +313,7 @@ function StageModal({
         owner_designation: initial.owner_designation ?? '',
         owner_username: initial.owner_username ?? '',
         client_owners: cleanClientOwners(initial.client_owners),
+        clients: Array.isArray(initial.clients) ? initial.clients : [],
         group_email:  initial.group_email ?? '',
         sla_level1:   initial.sla_level1 != null ? String(initial.sla_level1) : '',
         sla_level2:   initial.sla_level2 != null ? String(initial.sla_level2) : '',
@@ -374,6 +379,7 @@ function StageModal({
         owner_designation: form.owner_designation.trim() || (initial ? null : undefined),
         owner_username: form.owner_username.trim() || (initial ? null : undefined),
         client_owners: cleanClientOwners(form.client_owners),
+        clients: form.clients,
         group_email: form.group_email.trim() || (initial ? null : undefined),
         sla_level1:   form.sla_level1 ? Number(form.sla_level1) : (initial ? null : undefined),
         sla_level2:   form.sla_level2 ? Number(form.sla_level2) : (initial ? null : undefined),
@@ -543,6 +549,48 @@ function StageModal({
               <p className="text-[11px] text-muted mt-1">
                 The planning page shows one row per group; expand it to see its stages. A workflow can put this stage in a different group.
               </p>
+            </div>
+
+            {/* Clients */}
+            <div data-testid="stage-clients">
+              <label htmlFor="stage-clients-add" className="block text-xs font-semibold text-text uppercase tracking-wider mb-1">
+                Clients
+              </label>
+              <p className="text-[11px] text-muted mb-1.5">
+                Which clients use this stage. Their projects can add it with Edit stages. Leave empty for every client.
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                {form.clients.length === 0 && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-background border border-border text-muted">All clients</span>
+                )}
+                {form.clients.map(code => (
+                  <span key={code} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+                    {code}{clientNameOf(code) ? ` · ${clientNameOf(code)}` : ''}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${code}`}
+                      onClick={() => setForm(f => ({ ...f, clients: f.clients.filter(x => x !== code) }))}
+                      className="hover:text-danger"
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <select
+                id="stage-clients-add"
+                value=""
+                onChange={e => {
+                  const code = e.target.value
+                  if (code) setForm(f => (f.clients.some(x => normClient(x) === normClient(code)) ? f : { ...f, clients: [...f.clients, code] }))
+                }}
+                className="w-full px-3 py-2 text-sm bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+              >
+                <option value="">+ Add client…</option>
+                {clients.filter(c => c.code.trim() && !form.clients.some(x => normClient(x) === normClient(c.code))).map(c => (
+                  <option key={c.code} value={c.code}>{c.code}{c.name ? ` · ${c.name}` : ''}</option>
+                ))}
+              </select>
             </div>
 
             {/* Owner Role */}
@@ -1119,7 +1167,7 @@ function ExpandedStageRow({ stage, definitions, users }: { stage: Stage; definit
 
   return (
     <tr>
-      <td colSpan={9} className="bg-background/40 border-b border-border/50">
+      <td colSpan={10} className="bg-background/40 border-b border-border/50">
         <div className="px-12 py-3.5 space-y-3">
           {stage.owner_designation && (
             <div>
@@ -1263,6 +1311,7 @@ export function StageManagement() {
   const [stageSearch, setStageSearch] = useState('')
   const [stageStatusFilter, setStageStatusFilter] = useState('')
   const [stageGroupFilter, setStageGroupFilter] = useState('')
+  const [stageClientFilter, setStageClientFilter] = useState('')
   const [expandedStage, setExpandedStage] = useState<number | null>(null)
 
   // Modals
@@ -1352,8 +1401,26 @@ export function StageManagement() {
     (!stageGroupFilter
       || (stageGroupFilter === NO_GROUP_FILTER
         ? !(s.stage_group ?? '').trim()
-        : (s.stage_group ?? '').trim().toLowerCase() === stageGroupFilter.toLowerCase()))
+        : (s.stage_group ?? '').trim().toLowerCase() === stageGroupFilter.toLowerCase())) &&
+    (!stageClientFilter
+      || (stageClientFilter === ANY_CLIENT_FILTER
+        ? !(s.clients ?? []).length
+        : (s.clients ?? []).some(c => normClient(c) === normClient(stageClientFilter))))
   )
+
+  // Rounds ("Design correction · Round 2") right after their original
+  const listedStages = useMemo(() => {
+    const rounds = new Map<string, Stage[]>()
+    for (const s of filteredStages) if (s.round_of) rounds.set(s.round_of, [...(rounds.get(s.round_of) ?? []), s])
+    const shown = new Set(filteredStages.map(s => s.stage_name))
+    const out: Stage[] = []
+    for (const s of filteredStages) {
+      if (s.round_of && shown.has(s.round_of)) continue
+      out.push(s)
+      out.push(...(rounds.get(s.stage_name) ?? []).sort((a, b) => (a.round_no ?? 0) - (b.round_no ?? 0)))
+    }
+    return out
+  }, [filteredStages])
 
   const handleToggleStageStatus = async (stage: Stage) => {
     setStageStatusLoading(stage.id)
@@ -1462,10 +1529,18 @@ export function StageManagement() {
               {groupNames.map(g => <option key={g} value={g}>{g}</option>)}
             </select>
 
+            <select value={stageClientFilter} onChange={e => setStageClientFilter(e.target.value)}
+              data-testid="stage-client-filter" aria-label="Client"
+              className="px-3 py-2 text-sm bg-background border border-border rounded-lg text-text focus:outline-none focus:ring-2 focus:ring-primary/30 w-[170px]">
+              <option value="">Any client</option>
+              <option value={ANY_CLIENT_FILTER}>For all clients</option>
+              {clientOptions.filter(c => c.code.trim()).map(c => <option key={c.code} value={c.code}>{c.code}{c.name ? ` · ${c.name}` : ''}</option>)}
+            </select>
+
             <button
-              onClick={() => { setStageSearch(''); setStageStatusFilter(''); setStageGroupFilter('') }}
+              onClick={() => { setStageSearch(''); setStageStatusFilter(''); setStageGroupFilter(''); setStageClientFilter('') }}
               className={`flex items-center gap-1 text-xs text-danger hover:underline transition-opacity ${
-                stageSearch || stageStatusFilter || stageGroupFilter ? 'visible opacity-100' : 'invisible opacity-0 pointer-events-none'
+                stageSearch || stageStatusFilter || stageGroupFilter || stageClientFilter ? 'visible opacity-100' : 'invisible opacity-0 pointer-events-none'
               }`}
             >
               <RefreshCw size={12} /> Clear
@@ -1479,6 +1554,7 @@ export function StageManagement() {
                   <th className="w-8"></th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Stage Name</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Group</th>
+                  <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Clients</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">SLA & Page Norms</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Owner</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-muted uppercase tracking-wider">Roles</th>
@@ -1490,13 +1566,13 @@ export function StageManagement() {
               <tbody>
                 {filteredStages.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-6 py-12 text-center text-sm text-muted">
+                    <td colSpan={10} className="px-6 py-12 text-center text-sm text-muted">
                       <Layers size={28} className="mx-auto mb-2 opacity-30" />
-                      {stageSearch || stageStatusFilter || stageGroupFilter ? 'No stages match your filters' : 'No stages yet — create your first stage'}
+                      {stageSearch || stageStatusFilter || stageGroupFilter || stageClientFilter ? 'No stages match your filters' : 'No stages yet — create your first stage'}
                     </td>
                   </tr>
                 ) : (
-                  filteredStages.map(stage => {
+                  listedStages.map(stage => {
                     const actionCount = stage.processing_actions?.length || 0
                     return (
                       <React.Fragment key={stage.id}>
@@ -1518,6 +1594,12 @@ export function StageManagement() {
                               </div>
                               <div>
                                 <p className="font-medium text-text">{stage.stage_name}</p>
+                                {stage.round_of && (
+                                  <p className="text-[10.5px]" data-testid={`stage-round-of-${stage.stage_name}`}>
+                                    <span className="rounded-full border border-violet-200 bg-violet-50 px-1.5 text-violet-700">↻ Round {stage.round_no ?? ''} of {stage.round_of}</span>
+                                    <span className="text-muted"> · follows its owner &amp; TAT</span>
+                                  </p>
+                                )}
                                 {stage.description && <p className="text-xs text-muted truncate max-w-[160px]">{stage.description}</p>}
                                 <p className="text-[10.5px] text-muted">
                                   {stage.direct_move
@@ -1531,6 +1613,13 @@ export function StageManagement() {
                             {stage.stage_group
                               ? <span className="inline-block rounded-full border border-primary/30 bg-primary/5 px-2 py-0.5 text-[11px] font-medium text-primary whitespace-nowrap">{stage.stage_group}</span>
                               : <span className="text-xs text-muted">—</span>}
+                          </td>
+                          <td className="px-4 py-3" data-testid={`stage-clients-cell-${stage.stage_name}`}>
+                            {(stage.clients ?? []).length
+                              ? <div className="flex flex-wrap gap-1">{(stage.clients ?? []).map(c => (
+                                  <span key={c} className="inline-block rounded-full border border-sky-300 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 whitespace-nowrap">{c}</span>
+                                ))}</div>
+                              : <span className="text-xs text-muted">All</span>}
                           </td>
                           <td className="px-4 py-3">
                             {stage.tat_rule ? (

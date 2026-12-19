@@ -16,6 +16,11 @@ export interface Stage {
   owner_username?: string | null
   /** Owner by client: client code (`clients.division`) → username. Overrides the default owner for that client. */
   client_owners?: Record<string, string> | null
+  /** Clients this stage is for (client codes); [] = every client. Drives the Edit stages › Add list. */
+  clients?: string[] | null
+  /** A repeated stage ("Design correction · Round 2"): the original's name and the round number. */
+  round_of?: string | null
+  round_no?: number | null
   /** Stage group shown as one row on the planning page (e.g. "Copyediting"); a workflow may override it. */
   stage_group?: string | null
   group_email?: string | null
@@ -43,6 +48,7 @@ export interface StagePayload {
   owner_designation?: string | null
   owner_username?: string | null
   client_owners?: Record<string, string>
+  clients?: string[]
   /** Blank/null clears the group; omitted keeps it. */
   stage_group?: string | null
   group_email?: string | null

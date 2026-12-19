@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.domains.workflow import custody, stage_service
+from app.domains.workflow import custody, rounds, stage_service
 from app.domains.workflow.models import ChapterInfo, StageDetail, StageMaster, WorkflowMaster
 from app.services import tat, tat_replan
 
@@ -151,7 +151,8 @@ def _length(sd: StageDetail, cal: dict) -> int:
 
 
 def _tat_days(db: Session, project, ci: ChapterInfo, stage_name: str) -> int:
-    sm = db.execute(select(StageMaster).where(StageMaster.stage_name == stage_name)).scalars().first()
+    sm = db.execute(select(StageMaster).where(StageMaster.stage_name == stage_name)).scalars().first() or \
+        db.execute(select(StageMaster).where(StageMaster.stage_name == rounds.base_of(stage_name))).scalars().first()
     try:
         days, _how, _est = tat.stage_days(tat.effective_rule(sm, project.division_code),
                                           tat.level_index(getattr(project, "composition", None)),
@@ -186,6 +187,23 @@ def _rechain(names: list[str], rows: dict[str, StageDetail], start_after: Option
     return plan, old_finish, new_finish
 
 
+def start_stage(db: Session, code: str, ci: ChapterInfo, sd: StageDetail, *, from_stage: Optional[str],
+                actor: Optional[str], at, extra: Optional[dict] = None) -> None:
+    """Move the chapter into `sd`'s stage now: started, the Stage Management owner, an "arrived" event."""
+    sd.actual_start_date = at
+    sd.stage_status = "In-progress"
+    sd.custody_status = custody.UNASSIGNED
+    owner = stage_service.resolve_stage_owner_by_designation(db, sd.stage_name, project_code=code,
+                                                             client_identifier=sd.client)
+    if owner:
+        sd.assignee_name = owner.username
+        ci.current_assignee_name = owner.username
+    custody.record_event(sd, "arrived", actor, to_status=custody.UNASSIGNED,
+                         extra={"from_stage": from_stage, **(extra or {})}, at=at)
+    ci.stage_name = sd.stage_name
+    ci.status = "In-progress"
+
+
 # ── plan ──────────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -213,7 +231,9 @@ def plan_edit(db: Session, project, *, action: str, stage: str, after: Optional[
     if action == "add":
         if not after:
             _bad("Choose the stage the new stage comes after.")
-        if not db.execute(select(StageMaster.id).where(StageMaster.stage_name == stage)).first():
+        # a repeat ("Design correction · Round 2") is created from the original when it is saved
+        if not db.execute(select(StageMaster.id).where(StageMaster.stage_name == stage)).first() \
+                and not rounds.is_new_round(db, stage):
             _bad(f"Unknown stage {stage!r}.")
     code = project.project_code
     if chapters:
@@ -268,12 +288,23 @@ def plan_edit(db: Session, project, *, action: str, stage: str, after: Optional[
             if after not in names:
                 skipped.append({"chapter": label, "reason": f"its workflow has no {after}"})
                 continue
-            if _done(rows.get(after)):
+            i = names.index(after)
+            # Finished `after` but still sitting on it (nothing later started): it moves into the new stage now.
+            on_it = _done(rows.get(after)) and (ci.stage_name or "") == after and \
+                not any(_started(rows.get(n)) for n in names[i + 1:])
+            # moved on already with nowhere to go → starts the new stage now; in Ready to move → the PM's move
+            waiting = on_it and (rows[after].custody_status or "") == custody.TRANSITIONED
+            if _done(rows.get(after)) and not on_it:
                 skipped.append({"chapter": label, "reason": f"already past {after}"})
                 continue
-            i = names.index(after)
             new_names = names[:i + 1] + [stage] + names[i + 1:]
-            item = _Item(ci, wf, new_names)
+            item = _Item(ci, wf, new_names, reopen=waiting)
+            if waiting:
+                tail = new_names[i + 1:]
+                item.plan, item.old_finish, item.new_finish = _rechain(
+                    tail, rows, None, stage, _tat_days(db, project, ci, stage), cal)
+                items.append(item)
+                continue
             if not keep_dates:
                 prev = rows.get(after)
                 start_after = stage_service.local_date(prev.planned_end_date) if prev else None
@@ -362,6 +393,8 @@ def apply(db: Session, project, *, actor: str, reason: str, **kw) -> dict:
              if skipped else "No chapter can take this change.", status.HTTP_409_CONFLICT)
     code = project.project_code
     action, stage, after = kw["action"].strip().lower(), kw["stage"].strip(), (kw.get("after") or "").strip() or None
+    if action == "add":
+        rounds.ensure(db, stage)    # a new round: same owner / TAT as the original
 
     # one copy per (source workflow, resulting chain)
     taken: set[str] = set()
@@ -398,16 +431,7 @@ def apply(db: Session, project, *, actor: str, reason: str, **kw) -> dict:
             rows[stage] = sd
             if it.reopen:
                 # The completed chapter moves on to the new stage now: it waits in the owner's Inbound.
-                sd.actual_start_date = now
-                owner = stage_service.resolve_stage_owner_by_designation(db, stage, project_code=code,
-                                                                         client_identifier=sd.client)
-                if owner:
-                    sd.assignee_name = owner.username
-                    ci.current_assignee_name = owner.username
-                custody.record_event(sd, "arrived", actor, to_status=custody.UNASSIGNED,
-                                     extra={"from_stage": after, "reopened": True}, at=now)
-                ci.stage_name = stage
-                ci.status = "In-progress"
+                start_stage(db, code, ci, sd, from_stage=after, actor=actor, at=now, extra={"reopened": True})
         else:
             sd = rows.pop(stage, None)
             if sd is not None:
@@ -422,6 +446,19 @@ def apply(db: Session, project, *, actor: str, reason: str, **kw) -> dict:
         for idx, n in enumerate(it.names_after):
             if n in rows:
                 rows[n].stage_level = idx + 1
+        # A chapter that already finished its current stage with nowhere to go (it was the last stage then)
+        # moves on now that a later stage exists.
+        cur = ci.stage_name or ""
+        # (Only when it was already moved on — "transitioned"; a stage waiting in Ready to move stays for the PM.)
+        if not it.reopen and cur in it.names_after and _done(rows.get(cur)) \
+                and (rows[cur].custody_status or "") == custody.TRANSITIONED:
+            later = it.names_after[it.names_after.index(cur) + 1:]
+            if not any(_started(rows.get(n)) for n in later):
+                skip = stage_service.project_skipped_stages(db, code, ci.chapters)
+                nxt = next((n for n in later if n in rows and (n not in skip or n == stage)), None)
+                if nxt:
+                    start_stage(db, code, ci, rows[nxt], from_stage=cur, actor=actor, at=now)
+                    it.reopen = True
 
     fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
     tw = dict(fd.get("track_workflows") or {}) if isinstance(fd.get("track_workflows"), dict) else {}
@@ -436,6 +473,14 @@ def apply(db: Session, project, *, actor: str, reason: str, **kw) -> dict:
             fd["track_workflows"] = tw
             if track == "manuscript":
                 project.workflow_name = moved
+    if action == "add":
+        # A stage skipped in Step A and now added back must not stay skipped (the move would jump over it).
+        sk = dict(fd.get("skipped_stages") or {}) if isinstance(fd.get("skipped_stages"), dict) else {}
+        for trk in {stage_service.chapter_track(it.ci.chapters) for it in items}:
+            if stage in (sk.get(trk) or []):
+                sk[trk] = [x for x in sk[trk] if x != stage]
+        if sk != (fd.get("skipped_stages") or {}):
+            fd["skipped_stages"] = sk
     hist = list(fd.get("stage_edits_history") or [])
     hist.append({
         "action": action, "stage": stage, "after": after, "track": track,

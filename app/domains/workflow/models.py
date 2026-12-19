@@ -106,6 +106,11 @@ class StageMaster(Base):
     direct_move      = Column(Boolean,           nullable=False, default=False, server_default=false())
     # Default stage group on the planning page (e.g. "Revise 1"); a workflow can override it (alembic 0101)
     stage_group      = Column(String(100),       nullable=True)
+    # Client codes this stage is for (clients.division); [] = every client (alembic 0102)
+    clients          = Column(JSON,              nullable=False, default=list, server_default="[]")
+    # A repeated stage ("Design correction · Round 2"): the original's name and the round number (alembic 0103)
+    round_of         = Column(String(100),       nullable=True)
+    round_no         = Column(Integer,           nullable=True)
     active_status    = Column(Boolean,           nullable=False, default=True)
     created_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

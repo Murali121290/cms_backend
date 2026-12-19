@@ -1548,8 +1548,13 @@ export function ProjectWorkflow() {
             .filter(r => !r.project_code && !!div && (r.division_codes ?? []).some(d => d.trim().toLowerCase() === div))
             .map(r => r.stage_name)
             .filter(n => n && activeNames.has(n)),
-          // set up for this client (its own owner or TAT) or not in any workflow yet
+          // tagged for this client (Stage Management › Clients)
           ...activeStages
+            .filter(s => !!div && (s.clients ?? []).some(c => c.trim().toLowerCase() === div))
+            .map(s => s.stage_name),
+          // set up for this client (its own owner or TAT) or not in any workflow yet — unless tagged for other clients only
+          ...activeStages
+            .filter(s => !(s.clients ?? []).length)
             .filter(s => forClient(s.client_owners) || forClient(s.client_tat as Record<string, unknown> | null) || !inSomeWorkflow.has(s.stage_name))
             .map(s => s.stage_name),
         ])))
