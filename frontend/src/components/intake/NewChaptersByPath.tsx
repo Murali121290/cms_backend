@@ -40,10 +40,9 @@ const nextNo = (rows: ArtRow[]) => {
 
 /** New chapters whose files are at a path: Manuscript → next batch to the MA team; Art → chapter · art count ·
  *  path rows; Design → item + path. The system never reads the path — it is shown to the team with Copy. */
-export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo, defaultDue, onCancel, onDone }: Props) {
+export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo, onCancel, onDone }: Props) {
   const [path, setPath] = useState('')
   const [note, setNote] = useState('')
-  const [due, setDue] = useState(defaultDue || '')
   const [title, setTitle] = useState('')
   const [rows, setRows] = useState<ArtRow[]>([{ part: 'CH', no: '', art: '', path: '' }])
   const [busy, setBusy] = useState(false)
@@ -62,7 +61,7 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
     setBusy(true); setError('')
     try {
       if (track === 'manuscript') {
-        const res = await inputsApi.sendToMa(projectId, { path: path.trim(), note: note.trim() || undefined, ma_due: due || undefined })
+        const res = await inputsApi.sendToMa(projectId, { path: path.trim(), note: note.trim() || undefined })
         toast.success(`${batchLabel(res.batch_no)} sent to the MA team`)
         onDone({ track })
       } else {
@@ -137,9 +136,9 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
           <input className={`${INPUT} mt-1`} value={note} onChange={e => setNote(e.target.value)} aria-label="Note" />
         </label>
         {track === 'manuscript' && (
-          <label className="block text-xs font-medium text-muted">MA due
-            <input type="date" className={`${INPUT} mt-1`} value={due} onChange={e => setDue(e.target.value)} aria-label="MA due" />
-          </label>
+          <div className="block text-xs font-medium text-muted" data-testid="ma-due-fixed">MA due
+            <div className="mt-1 px-2.5 py-1.5 rounded-lg border border-border bg-surface/60 text-xs font-normal"><span className="font-semibold text-text">2 working days</span> <span className="text-muted">(fixed)</span></div>
+          </div>
         )}
       </div>
 

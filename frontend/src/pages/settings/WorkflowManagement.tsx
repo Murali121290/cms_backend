@@ -5,8 +5,11 @@ import {
   AlertCircle, Search, GripVertical, Copy, X,
 } from 'lucide-react'
 import { workflowsApi } from '@/api/workflows'
-import type { WorkflowStage, StageEntry, WorkflowTrack } from '@/api/workflows'
+import { PROJECT_SERVICE_TYPES } from '@/utils/projectTypes'
+import type { WorkflowStage, StageEntry, WorkflowTrack, ProjectServiceType } from '@/api/workflows'
+import { groupStages, stageGroupOf, blockTitle } from '@/utils/stageGroups'
 import { stagesApi } from '@/api/stages'
+import { nextRound, roundBase } from '@/utils/stageRounds'
 import type { Stage } from '@/api/stages'
 import { clientsApi } from '@/api/clients'
 import type { Client } from '@/api/clients'
@@ -53,11 +56,17 @@ function trackLabel(track: WorkflowTrack): string {
   return TRACK_OPTIONS.find(o => o.value === track)?.label ?? track
 }
 
-function buildLinkedList(names: string[]): StageEntry[] {
+function serviceTypeLabel(code: string): string {
+  return PROJECT_SERVICE_TYPES.find(t => t.code === code)?.label ?? code
+}
+
+/** Linked list of the stages; `groups` = this workflow's own group per stage ('' / missing = Stage Master group). */
+function buildLinkedList(names: string[], groups: Record<string, string> = {}): StageEntry[] {
   return names.map((name, i) => ({
     stage_name: name,
     previous_stage: i > 0 ? names[i - 1] : null,
     next_stage: i < names.length - 1 ? names[i + 1] : null,
+    stage_group: (groups[name] ?? '').trim() || null,
   }))
 }
 
@@ -85,6 +94,9 @@ function WorkflowModal({
   const [activeStatus, setActiveStatus] = useState(true)
   const [divisionCodes, setDivisionCodes] = useState<string[]>([])
   const [track, setTrack] = useState<WorkflowTrack | ''>('')
+  const [projectTypes, setProjectTypes] = useState<ProjectServiceType[]>([])
+  /** This workflow's own group per stage (overrides the Stage Master group); '' = use Stage Master. */
+  const [groupOverrides, setGroupOverrides] = useState<Record<string, string>>({})
   const [selectedStages, setSelectedStages] = useState<string[]>([])
   const [search, setSearch] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -105,6 +117,8 @@ function WorkflowModal({
     setActiveStatus(src[0]?.active_status ?? true)
     setDivisionCodes(src[0]?.division_codes ?? [])
     setTrack(src[0]?.track ?? '')
+    setProjectTypes([...(src[0]?.project_types ?? [])])
+    setGroupOverrides(Object.fromEntries(src.filter(s => s.stage_group).map(s => [s.stage_name, s.stage_group as string])))
     setSelectedStages(ordered.map(s => s.stage_name))
     setSearch('')
     setErrors({})
@@ -116,9 +130,40 @@ function WorkflowModal({
 
   const filteredAvailable = useMemo(() =>
     masterStages
-      .filter(s => s.active_status && !selectedSet.has(s.stage_name))
+      // a stage already in the workflow stays listed: adding it again adds its next round
+      .filter(s => s.active_status && !s.round_of)
       .filter(s => !search || s.stage_name.toLowerCase().includes(search.toLowerCase()))
     , [masterStages, selectedSet, search])
+
+  const masterGroupMap = useMemo(() => {
+    const m = new Map(masterStages.map(s => [s.stage_name, s.stage_group ?? null]))
+    // a round not saved yet sits in its original's group
+    for (const st of selectedStages) if (!m.has(st)) m.set(st, m.get(roundBase(st)) ?? null)
+    return m
+  }, [masterStages, selectedStages])
+  const groupNames = useMemo(() => {
+    const all = new Set<string>()
+    for (const s of masterStages) if (s.stage_group?.trim()) all.add(s.stage_group.trim())
+    for (const g of Object.values(groupOverrides)) if (g.trim()) all.add(g.trim())
+    return Array.from(all).sort((a, b) => a.localeCompare(b))
+  }, [masterStages, groupOverrides])
+  const planningBlocks = useMemo(
+    () => groupStages(selectedStages, st => stageGroupOf(st, groupOverrides[st], masterGroupMap)),
+    [selectedStages, groupOverrides, masterGroupMap],
+  )
+
+  function setGroupOverride(stageName: string, group: string) {
+    setGroupOverrides(prev => {
+      const next = { ...prev }
+      if (group) next[stageName] = group
+      else delete next[stageName]
+      return next
+    })
+  }
+
+  function toggleProjectType(code: ProjectServiceType) {
+    setProjectTypes(prev => prev.includes(code) ? prev.filter(c => c !== code) : [...prev, code])
+  }
 
   const activeCount = useMemo(
     () => masterStages.filter(s => s.active_status).length,
@@ -128,6 +173,12 @@ function WorkflowModal({
   // ── Stage manipulation ──────────────────────────────────────────────────────
 
   function addStage(name: string, at?: number) {
+    // already in the workflow → the next round ("Design correction · Round 2"), same owner & TAT
+    if (selectedStages.some(n => roundBase(n) === roundBase(name))) {
+      const round = nextRound(name, selectedStages)
+      toast.success(`${roundBase(name)} is already in this workflow — added as ${round.slice(roundBase(name).length + 3)} (same owner & TAT)`)
+      name = round
+    }
     setSelectedStages(prev => {
       if (prev.includes(name)) return prev
       const next = [...prev]
@@ -202,7 +253,7 @@ function WorkflowModal({
   async function handleSave() {
     if (!validate()) return
     setSaving(true)
-    const stages = buildLinkedList(selectedStages)
+    const stages = buildLinkedList(selectedStages, groupOverrides)
     try {
       let saved: WorkflowStage[]
       if (editName) {
@@ -212,6 +263,7 @@ function WorkflowModal({
           active_status: activeStatus,
           division_codes: divisionCodes,
           track,   // '' = Any → server clears it
+          project_types: projectTypes,
           stages,
         })
       } else {
@@ -221,6 +273,7 @@ function WorkflowModal({
           active_status: activeStatus,
           division_codes: divisionCodes,
           track: track || null,
+          project_types: projectTypes,
           stages,
         })
       }
@@ -330,6 +383,34 @@ function WorkflowModal({
           </p>
         </div>
 
+        {/* Project types */}
+        <div className="flex flex-col gap-1" data-testid="workflow-project-types">
+          <span className="text-xs font-medium text-text">Use for project types</span>
+          <div className="flex flex-wrap gap-1.5">
+            {PROJECT_SERVICE_TYPES.map(t => {
+              const on = projectTypes.includes(t.code)
+              return (
+                <button
+                  key={t.code}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => toggleProjectType(t.code)}
+                  className={`px-2.5 py-1 text-xs rounded-full border transition-colors ${on
+                    ? 'bg-primary text-white border-primary'
+                    : 'bg-card text-text border-border hover:border-primary/40'}`}
+                >
+                  {t.label}
+                </button>
+              )
+            })}
+          </div>
+          <p className="text-[11px] text-muted">
+            {projectTypes.length === 0
+              ? 'Not chosen automatically. After MA, projects of the clients above pick it only by hand.'
+              : `After MA, ${track ? `the ${trackLabel(track)} track of ` : ''}projects of these types (for the clients below) use this workflow automatically.`}
+          </p>
+        </div>
+
         {/* Client Access by Division */}
         <div className="flex flex-col gap-1">
           <MultiSelect
@@ -374,6 +455,24 @@ function WorkflowModal({
           </div>
         )}
 
+        {/* ── Planning preview: one row per stage group ─────────────────────── */}
+        {selectedStages.length > 0 && (
+          <div className="flex items-start flex-wrap gap-1 px-4 py-2.5 bg-background rounded-xl border border-border" data-testid="planning-shows">
+            <span className="text-xs font-semibold text-muted mr-1 flex-shrink-0 py-0.5">Planning shows:</span>
+            {planningBlocks.map((b, i) => (
+              <span
+                key={`${b.label}-${i}`}
+                title={b.stages.join(' → ')}
+                className={`text-xs px-2 py-0.5 rounded-lg border whitespace-nowrap ${b.group
+                  ? 'bg-primary/5 border-primary/25 text-primary font-medium'
+                  : 'bg-card border-dashed border-border text-muted'}`}
+              >
+                {blockTitle(b)}{b.group && <span className="opacity-70"> · {b.stages.length}</span>}
+              </span>
+            ))}
+          </div>
+        )}
+
         {/* ── Split panels ───────────────────────────────────────────────────── */}
         <div className="flex gap-3 h-[390px]">
 
@@ -409,6 +508,12 @@ function WorkflowModal({
                 >
                   <GripVertical size={11} className="text-muted group-hover:text-primary flex-shrink-0" />
                   <span className="flex-1 truncate">{stage.stage_name}</span>
+                  {selectedSet.has(stage.stage_name) && (
+                    <span className="text-[9.5px] px-1.5 rounded-full bg-violet-50 text-violet-700 border border-violet-200 flex-shrink-0"
+                      title="Already in this workflow — adding it again adds the next round">
+                      ↻ {nextRound(stage.stage_name, selectedStages).slice(stage.stage_name.length + 3)}
+                    </span>
+                  )}
                   <Plus size={11} className="text-primary flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
                 </div>
               ))}
@@ -477,6 +582,21 @@ function WorkflowModal({
                           {i + 1}
                         </span>
                         <span className="flex-1 text-text truncate">{stageName}</span>
+                        <select
+                          aria-label={`Group for ${stageName}`}
+                          value={groupOverrides[stageName] ?? ''}
+                          onChange={e => setGroupOverride(stageName, e.target.value)}
+                          onClick={e => e.stopPropagation()}
+                          onMouseDown={e => e.stopPropagation()}
+                          draggable={false}
+                          title="Planning-page group for this stage in this workflow"
+                          className={`max-w-[11rem] px-1.5 py-0.5 text-[11px] rounded-md border bg-card ${groupOverrides[stageName]
+                            ? 'border-primary/50 text-primary font-semibold'
+                            : 'border-border text-muted'}`}
+                        >
+                          <option value="">{masterGroupMap.get(stageName) ? `${masterGroupMap.get(stageName)} (Stage Master)` : 'No group'}</option>
+                          {groupNames.map(g => <option key={g} value={g}>{g}</option>)}
+                        </select>
                         <button
                           type="button"
                           onClick={e => { e.stopPropagation(); removeStage(i) }}
@@ -765,6 +885,15 @@ export function WorkflowManagement() {
                           </span>
                         )}
                       </div>
+                      {(stages[0]?.project_types?.length ?? 0) > 0 && (
+                        <div className="flex flex-wrap gap-1" data-testid={`workflow-types-${name}`}>
+                          {stages[0]!.project_types!.map(t => (
+                            <span key={t} className="text-[10px] px-1.5 py-0.5 rounded-full border border-primary/25 bg-primary/5 text-primary font-medium">
+                              {serviceTypeLabel(t)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {desc && <p className="text-xs text-muted truncate max-w-xs">{desc}</p>}
                       {usage > 0 && (
                         <p className="text-[10px] text-amber-600">

@@ -1536,11 +1536,28 @@ export function ProjectWorkflow() {
         }
         setClientWorkflows(Array.from(mappedWfs, ([name, track]) => ({ name, track }))
           .sort((a, b) => a.name.localeCompare(b.name)))
-        const activeNames = new Set((allStages || []).filter(s => s.active_status !== false).map(s => s.stage_name))
-        setClientStageNames(Array.from(new Set((allSystemWfs || [])
-          .filter(r => !r.project_code && !!div && (r.division_codes ?? []).some(d => d.trim().toLowerCase() === div))
-          .map(r => r.stage_name)
-          .filter(n => n && activeNames.has(n)))))
+        const activeStages = (allStages || []).filter(s => s.active_status !== false)
+        const activeNames = new Set(activeStages.map(s => s.stage_name))
+        // Stages in any shared workflow; a stage in none of them is new (just made in Stage Management).
+        const inSomeWorkflow = new Set((allSystemWfs || []).filter(r => !r.project_code).map(r => r.stage_name))
+        const forClient = (m?: Record<string, unknown> | null) =>
+          !!div && Object.keys(m ?? {}).some(k => k.trim().toLowerCase() === div)
+        setClientStageNames(Array.from(new Set([
+          // in this client's workflows
+          ...(allSystemWfs || [])
+            .filter(r => !r.project_code && !!div && (r.division_codes ?? []).some(d => d.trim().toLowerCase() === div))
+            .map(r => r.stage_name)
+            .filter(n => n && activeNames.has(n)),
+          // tagged for this client (Stage Management › Clients)
+          ...activeStages
+            .filter(s => !!div && (s.clients ?? []).some(c => c.trim().toLowerCase() === div))
+            .map(s => s.stage_name),
+          // set up for this client (its own owner or TAT) or not in any workflow yet — unless tagged for other clients only
+          ...activeStages
+            .filter(s => !(s.clients ?? []).length)
+            .filter(s => forClient(s.client_owners) || forClient(s.client_tat as Record<string, unknown> | null) || !inSomeWorkflow.has(s.stage_name))
+            .map(s => s.stage_name),
+        ])))
 
         // Find unique workflows across all chapters, default project workflow, and all system workflows
         const uniqueWfs = Array.from(new Set([
@@ -3596,7 +3613,7 @@ export function ProjectWorkflow() {
             ? (wfStagesMap[editStages.workflow] ?? []).map(s => s.stage_name)
             : orderedStages.map(s => s.stage_name)}
           allStageNames={clientStageNames.length > 0 ? clientStageNames : allStageNames}
-          stageScopeLabel={clientStageNames.length > 0 ? `${project.client_name || project.division_code || 'This client'}'s workflows` : undefined}
+          stageScopeLabel={clientStageNames.length > 0 ? `${project.client_name || project.division_code || 'This client'}'s workflows and new stages` : undefined}
           chapters={activeChapters.filter(c => !editStages.chapters || editStages.chapters.includes(c.chapters)).map(c => c.chapters)}
           initialChapters={editStages.chapters}
           onDone={() => { void reloadProjectSnapshot(); void refreshAfterGroupMove() }}
@@ -4210,16 +4227,9 @@ export function ProjectWorkflow() {
                         Send this batch to Manuscript Analysis first
                       </label>
                       {batchMaFirst && (
-                        <div>
-                          <label className="block text-[11px] text-muted mb-1">Manuscript Analysis due date</label>
-                          <input
-                            type="date"
-                            value={batchMaDue}
-                            onChange={e => setBatchMaDue(e.target.value)}
-                            disabled={addingChapter}
-                            className="w-full text-xs bg-background border border-border rounded-lg px-2.5 py-1.5 text-text"
-                          />
-                        </div>
+                        <p className="text-[11px] text-muted" data-testid="ma-due-fixed">
+                          Manuscript Analysis due: <span className="font-semibold text-text">2 working days</span> <span className="text-muted">(fixed)</span>
+                        </p>
                       )}
                     </div>
                   )}
@@ -4277,16 +4287,9 @@ export function ProjectWorkflow() {
                     </span>
                   </label>
                   {batchMaFirst && (
-                    <div className="pl-6">
-                      <label className="block text-[11px] text-muted mb-1">Manuscript Analysis due date</label>
-                      <input
-                        type="date"
-                        value={batchMaDue}
-                        onChange={e => setBatchMaDue(e.target.value)}
-                        disabled={addingChapter}
-                        className="w-full sm:w-48 text-xs bg-background border border-border rounded-lg px-2.5 py-1.5 text-text"
-                      />
-                    </div>
+                    <p className="pl-6 text-[11px] text-muted" data-testid="ma-due-fixed">
+                      Manuscript Analysis due: <span className="font-semibold text-text">2 working days</span> <span className="text-muted">(fixed)</span>
+                    </p>
                   )}
                 </div>
               )}

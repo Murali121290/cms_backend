@@ -13,6 +13,7 @@ import { useUsersStore } from '@/stores/usersStore'
 import { pmCandidates } from '@/utils/pmRoles'
 import { getUserDisplayName } from '@/utils/userUtils'
 import { formatDate, formatDateTime } from '@/utils/dateUtils'
+import { PROJECT_TYPE_LABEL_MAP, PROJECT_TYPE_OPTIONS } from '@/utils/projectTypes'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -35,16 +36,6 @@ function InfoField({ label, value }: { label: string; value: string | number | n
   )
 }
 
-const PROJECT_TYPE_LABEL_MAP: Record<string, string> = {
-  'TX': 'Text-TX',
-  'FB': 'Full Book-FB',
-  'ANC': 'Ancillary content - ANC',
-  'PPT': 'PPT',
-  'ART': 'ART',
-  'Text-TX': 'Text-TX',
-  'Full Book-FB': 'Full Book-FB',
-  'Ancillary content - ANC': 'Ancillary content - ANC',
-}
 
 function formatProjectType(val: string | null | undefined): string {
   if (!val) return '—'
@@ -514,13 +505,7 @@ export function ProjectInfoModal({ project, open, mode, onClose, onUpdated }: Pr
               label="Project Type"
               value={form.project_type}
               onChange={e => set('project_type', e.target.value)}
-              options={[
-                { value: 'TX', label: 'Text-TX' },
-                { value: 'FB', label: 'Full Book-FB' },
-                { value: 'ANC', label: 'Ancillary content - ANC' },
-                { value: 'PPT', label: 'PPT' },
-                { value: 'ART', label: 'ART' },
-              ]}
+              options={PROJECT_TYPE_OPTIONS}
               placeholder="Select project type"
             />
           </>

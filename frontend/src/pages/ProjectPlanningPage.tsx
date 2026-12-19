@@ -1,7 +1,7 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { Fragment, useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { batchLabel } from '@/utils/batchLabel'
 import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, Layers, Calendar, Flag, AlertTriangle, Edit3, X, History, Sliders, Lock, ChevronDown, ChevronRight } from 'lucide-react'
+import { ArrowLeft, Download, CheckCircle2, Layers, Calendar, Flag, AlertTriangle, Edit3, X, History, Sliders, Lock, ChevronDown, ChevronRight } from 'lucide-react'
 import { projectsApi } from '@/api/projects'
 import apiClient from '@/api/client'
 import type { Project } from '@/api/projects'
@@ -26,6 +26,9 @@ import { formatDateTime } from '@/utils/dateUtils'
 import { projectIntake } from '@/utils/intake'
 import { chapterTrack, isSampleChapter, workflowDisplayName } from '@/utils/chapterTrack'
 import { mainWorkflow, mergeStageOrders } from '@/utils/stageOrder'
+import { groupStages, stageGroupOf, blockTitle, type StageGroupBlock } from '@/utils/stageGroups'
+import { PROJECT_TYPE_LABEL_MAP } from '@/utils/projectTypes'
+import { downloadPlanWorkbook, type PlanExportTrack } from '@/utils/planExport'
 import { projectTracksApi, type SampleWorkflow } from '@/api/projectTracks'
 import { SampleWorkflowBar } from '@/features/projects/tracks/SampleWorkflowBar'
 import { uiPaths } from '@/utils/appPaths'
@@ -94,6 +97,20 @@ function fmt(d: Date): string {
 function fmtDateTime(dateStr: string): string {
   return formatDateTime(dateStr)
 }
+
+/** "Chapter 3", "Front matter", "Appendix A"… (same text as the planning rows). */
+function chapterLabel(name: string): string {
+  return name === '00' ? 'Book 00' : name === 'FM' ? 'Front matter' : name === 'BM' ? 'Back matter'
+    : /^[A-Za-z]$/.test(name) ? `Appendix ${name}` : /^\d+$/.test(name) ? `Chapter ${name}` : name
+}
+
+function serviceTypeLabel(code: string | null | undefined): string {
+  return PROJECT_TYPE_LABEL_MAP[(code ?? '').trim()] ?? (code || '—')
+}
+
+/** Planning layout: stage groups as rows × chapters as columns, or the classic chapter rows. Remembered per browser. */
+type PlanLayout = 'grouped' | 'classic'
+const PLAN_LAYOUT_KEY = 'planning.layout'
 
 function sortChapters(a: { chapters: string }, b: { chapters: string }) {
   function getOrderValue(ch: string) {
@@ -867,18 +884,20 @@ export function ProjectPlanningPage() {
         const inp = await inputsApi.get(id).catch(() => null)
         setMaInputsData(inp)
         const tw = (fd.track_workflows && typeof fd.track_workflows === 'object' ? fd.track_workflows : {}) as Record<string, string>
+        // Workflows chosen from the project type after MA (app/services/auto_workflows.py) fill blank picks
+        const autoPick = (t: string): string => String(fd.auto_workflows?.tracks?.[t]?.workflow || '')
         const hasDesignFiles = Boolean(inp?.files?.some(f => !f.not_needed && f.type === 'Design')) || chsRaw.some(c => c.chapters === 'Design')
         const hasArtChs = chsRaw.some(c => c.chapters.toLowerCase().includes('art'))
         const hasMsChs = chsRaw.some(c => chapterTrack(c.chapters) === 'manuscript')
 
         setStepADesignEnabled(Boolean(tw.design || hasDesignFiles))
-        setStepADesignWf(tw.design || '')
+        setStepADesignWf(tw.design || autoPick('design'))
         setStepAMsEnabled(Boolean(tw.manuscript || hasMsChs || (!tw.design && !tw.art)))
-        setStepAMsWf(tw.manuscript || proj.workflow_name || '')
+        setStepAMsWf(tw.manuscript || proj.workflow_name || autoPick('manuscript'))
         const maPlan = maFirstMeta?.art_plan && typeof maFirstMeta.art_plan === 'object' ? maFirstMeta.art_plan : null
         const maPlanRows: any[] = Array.isArray(maPlan?.rows) ? maPlan.rows : []
         setStepAArtEnabled(Boolean(tw.art || hasArtChs || maPlanRows.length > 0))
-        setStepAArtWf(tw.art || '')
+        setStepAArtWf(tw.art || autoPick('art'))
         setMaArtPlanBy(maPlanRows.length ? { by: maPlan?.saved_by || null, at: maPlan?.saved_at || null } : null)
         // Art chapters already planned keep their values; the MA art plan fills blanks and adds missing rows.
         const merged = new Map<string, StepAArtRow>()
@@ -1171,6 +1190,34 @@ export function ProjectPlanningPage() {
     baseSchedule.forEach(s => m.set(s.stageName, s.slaDays))
     return m
   }, [baseSchedule])
+
+  // ── Stage groups (planning rows): workflow override → Stage Master group → the stage on its own ──
+  const masterGroupMap = useMemo(
+    () => new Map(stageMasters.map(st => [st.stage_name, st.stage_group ?? null])),
+    [stageMasters],
+  )
+  const wfGroupMap = useMemo(
+    () => new Map(currentOrderedStages.map(st => [st.stage_name, st.stage_group ?? null])),
+    [currentOrderedStages],
+  )
+  const planBlocks = useMemo(
+    () => groupStages(baseSchedule.map(st => st.stageName), st => stageGroupOf(st, wfGroupMap.get(st), masterGroupMap)),
+    [baseSchedule, wfGroupMap, masterGroupMap],
+  )
+  const hasStageGroups = planBlocks.some(b => b.group)
+  const [planLayout, setPlanLayoutState] = useState<PlanLayout>(() => {
+    try { return localStorage.getItem(PLAN_LAYOUT_KEY) === 'classic' ? 'classic' : 'grouped' } catch { return 'grouped' }
+  })
+  const setPlanLayout = (v: PlanLayout) => {
+    setPlanLayoutState(v)
+    try { localStorage.setItem(PLAN_LAYOUT_KEY, v) } catch { /* private mode */ }
+  }
+  const showGrouped = hasStageGroups && planLayout === 'grouped'
+  /** Open group rows, keyed `${tab}:${block index}`. */
+  const [openBlocks, setOpenBlocks] = useState<Set<string>>(new Set())
+  /** "Show" filter: '' = all groups, else the block index. */
+  const [groupShow, setGroupShow] = useState('')
+  useEffect(() => { setGroupShow('') }, [activeTab, activeWorkflowName])
 
   const pageNormMap = useMemo(() => {
     const m = new Map<string, number | null>()
@@ -1746,9 +1793,6 @@ export function ProjectPlanningPage() {
   // approval must show editable SLA inputs even while the rest of the project is locked.
   function renderChapterRow(ch: Chapter, editable: boolean) {
     const chSched = chapterSchedules.get(ch.id) ?? baseSchedule
-    const chEffectivePages = ch.manuscript_pages != null
-      ? ch.manuscript_pages
-      : (ch.word_count ? Math.ceil(ch.word_count / 250) : null)
     const isSample = matchSampleChapter(ch.chapters, sampleChapterName)
     const isSelected = selectedChapterIds.has(ch.id)
 
@@ -1844,183 +1888,379 @@ export function ProjectPlanningPage() {
                 : 'no arts'}
           </td>
         )}
-        {(chapterSchedules.has(ch.id) ? baseSchedule : chSched).map(col => {
-          const s = chSched.find(x => x.stageName === col.stageName)
-          if (!s) {
-            return (
-              <td key={col.stageName} className="px-4 py-3 text-xs text-muted text-center border-l border-border"
-                title={`${col.stageName} is not in this chapter's workflow (${ch.workflow || '—'})`}>
-                —
-              </td>
-            )
-          }
-          const isCellEdited = s.slaDays !== (baseSlaMap.get(s.stageName) ?? null)
-          const delayInfo = delayMap.get(`${ch.chapters}||${s.stageName}`)
-          const delayDays = delayInfo ? delayInfo.days : (ch.delayed_stages?.[s.stageName] ?? 0)
-          const isOverdue = delayInfo ? delayInfo.isOverdue : false
-          const dbKey = `${ch.chapters}||${s.stageName}`
-          const isCompleted = isStageCompleted(ch, s.stageName)
-          const isCellEditable = editable && !isCompleted
-          const stageHist = stageHistoryMap.get(dbKey)
+        {(chapterSchedules.has(ch.id) ? baseSchedule : chSched).map(col => renderStageTd(ch, col.stageName, editable))}
+      </tr>
+    )
+  }
 
-          const displayStart = dbDates[dbKey] && (!editable || isCompleted) ? dbDates[dbKey].start : s.start
-          const startStr = toLocalDateStr(displayStart)
-          const displayDue = dbDates[dbKey] && (!editable || isCompleted) ? dbDates[dbKey].due : s.due
-          const dueStr = toLocalDateStr(displayDue)
-          const cellExceedsDue = projectDueDateStr ? dueStr > projectDueDateStr : false
-          return (
-            <td
-              key={s.stageName}
-              className={`px-4 py-3 border-r border-border/50 last:border-r-0 ${isCompleted ? 'bg-surface/40' : ''
-                }`}
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="w-9 text-[10px] font-semibold text-muted uppercase tracking-wide">Start</span>
-                  {isCompleted || !isCellEditable ? (
-                    <span className="text-text font-medium">{fmt(displayStart)}</span>
-                  ) : (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="date"
-                        value={startStr}
-                        max={projectDueDateStr || undefined}
-                        onChange={e => handleStartDateChange(ch.id, s.stageName, e.target.value, s.slaDays)}
-                        className="w-[124px] text-[11px] border rounded px-1.5 py-0.5 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 bg-background border-border"
-                        title={projectDueDateStr ? `Cannot be above ${projectDueDateStr}` : undefined}
-                      />
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="w-9 text-[10px] font-semibold text-muted uppercase tracking-wide">Due</span>
-                  {isCompleted ? (
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-text font-medium">{fmt(displayDue)}</span>
-                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50">
-                        <CheckCircle2 size={10} className="text-emerald-600 flex-shrink-0" />
-                      </span>
-                      {delayDays > 0 && (
-                        <span
-                          className="inline-flex items-center text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-red-50 text-red-700 border border-red-200"
-                          title={`Completed with ${delayDays} day${delayDays > 1 ? 's' : ''} delay`}
-                        >
-                          +{delayDays}d delayed
-                        </span>
-                      )}
-                    </div>
-                  ) : !isCellEditable ? (
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className={`font-medium ${cellExceedsDue ? 'text-red-600 font-bold' : isCellEdited ? 'text-primary font-bold' : 'text-text'}`}>
-                        {fmt(displayDue)}
-                        {cellExceedsDue && (
-                          <span className="text-[10px] ml-1 text-red-500 font-bold" title={`Exceeds project due date (${projectDueDateStr})`}>⚠️</span>
-                        )}
-                      </span>
-                      {delayDays > 0 && (
-                        <span
-                          className="inline-flex items-center text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-red-50 text-red-700 border border-red-200"
-                          title={isOverdue ? `${delayDays} day${delayDays > 1 ? 's' : ''} overdue` : `Delayed by ${delayDays} day${delayDays > 1 ? 's' : ''}`}
-                        >
-                          {isOverdue ? `${delayDays}d overdue` : `+${delayDays}d delayed`}
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="date"
-                        value={dueStr}
-                        max={projectDueDateStr || undefined}
-                        onChange={e => handleDueDateChange(ch.id, s.stageName, s.start, e.target.value)}
-                        className={`w-[124px] text-[11px] border rounded px-1.5 py-0.5 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 ${cellExceedsDue
-                          ? 'border-red-400 bg-red-50 text-red-700 font-semibold'
-                          : isCellEdited
-                            ? 'border-amber-400 bg-amber-50/60 text-amber-800'
-                            : 'bg-background border-border'
-                          }`}
-                        title={projectDueDateStr ? `Cannot be above ${projectDueDateStr}` : undefined}
-                      />
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="w-9 text-[10px] font-semibold text-muted uppercase tracking-wide">SLA</span>
-                  {isCompleted ? (
-                    <span className="text-[10px] font-medium text-muted">
-                      {s.slaDays != null ? `${s.slaDays}d` : '—'}
-                    </span>
-                  ) : !isCellEditable ? (
-                    <>
-                      {s.slaDays != null && (
-                        <span className="text-[10px] font-bold text-primary" title={s.how || undefined}>{s.slaDays}d</span>
-                      )}
-                      {s.estimated && <EstChip />}
-                      {s.tatNow && <TatNowChip tatNow={s.tatNow} />}
-                      {s.pageNorm != null && chEffectivePages != null && chEffectivePages > 0 && (
-                        <span
-                          className="text-[9px] text-muted/70 ml-1 whitespace-nowrap"
-                          title={s.week
-                            ? `Weekly group ${s.week.n}: ${s.week.pages} pages of ${s.week.rate}/week → ${s.week.weeks} week${s.week.weeks !== 1 ? 's' : ''}, due ${s.week.weeks * 5} working days after the group starts`
-                            : `${chEffectivePages} pages ÷ ${s.pageNorm} pgs/day norm = ${Math.ceil(chEffectivePages / s.pageNorm)}d`}
-                        >
-                          {s.week
-                            ? `(group ${s.week.n}: ${s.week.pages}p of ${s.week.rate}/wk · ${s.week.weeks} wk)`
-                            : `(${chEffectivePages}p ÷ ${s.pageNorm})`}
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        value={s.slaDays ?? ''}
-                        onChange={e => handleCellSlaChange(ch.id, s.stageName, e.target.value)}
-                        placeholder="—"
-                        className={`w-12 text-[11px] border rounded px-1.5 py-0.5 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 ${cellExceedsDue
-                          ? 'border-red-400 bg-red-50 text-red-700 font-semibold'
-                          : isCellEdited
-                            ? 'border-amber-400 bg-amber-50/60 text-amber-800'
-                            : 'bg-background border-border'
-                          }`}
-                      />
-                      <span className="text-[10px] text-muted" title={s.how || undefined}>d</span>
-                      {s.estimated && <EstChip />}
-                      {s.tatNow && <TatNowChip tatNow={s.tatNow} onUse={() => handleCellSlaChange(ch.id, s.stageName, String(s.tatNow!.days))} />}
-                      {s.pageNorm != null && chEffectivePages != null && chEffectivePages > 0 && (
-                        <span
-                          className="text-[9px] text-muted/70 ml-0.5 whitespace-nowrap"
-                          title={s.week
-                            ? `Weekly group ${s.week.n}: ${s.week.pages} pages of ${s.week.rate}/week → ${s.week.weeks} week${s.week.weeks !== 1 ? 's' : ''}, due ${s.week.weeks * 5} working days after the group starts`
-                            : `${chEffectivePages} pages ÷ ${s.pageNorm} pgs/day norm = ${Math.ceil(chEffectivePages / s.pageNorm)}d`}
-                        >
-                          {s.week
-                            ? `(group ${s.week.n}: ${s.week.pages}p of ${s.week.rate}/wk · ${s.week.weeks} wk)`
-                            : `(${chEffectivePages}p ÷ ${s.pageNorm})`}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-                {stageHist && stageHist.length > 0 && (
-                  <div className="pt-1 border-t border-border/40 flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => setViewingHistory({ chapter: ch.chapters, stageName: s.stageName, history: stageHist })}
-                      className="inline-flex items-center gap-1 text-[10px] font-medium text-primary hover:text-primary-hover hover:underline transition-colors"
-                      title="View adjustment history"
-                    >
-                      <History size={10} className="flex-shrink-0" />
-                      <span>{stageHist.length} adjustment{stageHist.length !== 1 ? 's' : ''}</span>
-                    </button>
-                  </div>
+  /** One stage × chapter planning cell (dates, SLA, history). Used by the classic rows and the stage-group view. */
+  function renderStageTd(ch: Chapter, stageName: string, editable: boolean) {
+    const chSched = chapterSchedules.get(ch.id) ?? baseSchedule
+    const chEffectivePages = ch.manuscript_pages != null
+      ? ch.manuscript_pages
+      : (ch.word_count ? Math.ceil(ch.word_count / 250) : null)
+    const s = chSched.find(x => x.stageName === stageName)
+    if (!s) {
+      return (
+        <td key={stageName} className="px-4 py-3 text-xs text-muted text-center border-l border-border"
+          title={`${stageName} is not in this chapter's workflow (${ch.workflow || '—'})`}>
+          —
+        </td>
+      )
+    }
+    const isCellEdited = s.slaDays !== (baseSlaMap.get(s.stageName) ?? null)
+    const delayInfo = delayMap.get(`${ch.chapters}||${s.stageName}`)
+    const delayDays = delayInfo ? delayInfo.days : (ch.delayed_stages?.[s.stageName] ?? 0)
+    const isOverdue = delayInfo ? delayInfo.isOverdue : false
+    const dbKey = `${ch.chapters}||${s.stageName}`
+    const isCompleted = isStageCompleted(ch, s.stageName)
+    const isCellEditable = editable && !isCompleted
+    const stageHist = stageHistoryMap.get(dbKey)
+
+    const displayStart = dbDates[dbKey] && (!editable || isCompleted) ? dbDates[dbKey].start : s.start
+    const startStr = toLocalDateStr(displayStart)
+    const displayDue = dbDates[dbKey] && (!editable || isCompleted) ? dbDates[dbKey].due : s.due
+    const dueStr = toLocalDateStr(displayDue)
+    const cellExceedsDue = projectDueDateStr ? dueStr > projectDueDateStr : false
+    return (
+      <td
+        key={s.stageName}
+        className={`px-4 py-3 border-r border-border/50 last:border-r-0 ${isCompleted ? 'bg-surface/40' : ''
+          }`}
+      >
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="w-9 text-[10px] font-semibold text-muted uppercase tracking-wide">Start</span>
+            {isCompleted || !isCellEditable ? (
+              <span className="text-text font-medium">{fmt(displayStart)}</span>
+            ) : (
+              <div className="flex items-center gap-1">
+                <input
+                  type="date"
+                  value={startStr}
+                  max={projectDueDateStr || undefined}
+                  onChange={e => handleStartDateChange(ch.id, s.stageName, e.target.value, s.slaDays)}
+                  className="w-[124px] text-[11px] border rounded px-1.5 py-0.5 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 bg-background border-border"
+                  title={projectDueDateStr ? `Cannot be above ${projectDueDateStr}` : undefined}
+                />
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="w-9 text-[10px] font-semibold text-muted uppercase tracking-wide">Due</span>
+            {isCompleted ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-text font-medium">{fmt(displayDue)}</span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50">
+                  <CheckCircle2 size={10} className="text-emerald-600 flex-shrink-0" />
+                </span>
+                {delayDays > 0 && (
+                  <span
+                    className="inline-flex items-center text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-red-50 text-red-700 border border-red-200"
+                    title={`Completed with ${delayDays} day${delayDays > 1 ? 's' : ''} delay`}
+                  >
+                    +{delayDays}d delayed
+                  </span>
                 )}
               </div>
-            </td>
-          )
-        })}
-      </tr>
+            ) : !isCellEditable ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className={`font-medium ${cellExceedsDue ? 'text-red-600 font-bold' : isCellEdited ? 'text-primary font-bold' : 'text-text'}`}>
+                  {fmt(displayDue)}
+                  {cellExceedsDue && (
+                    <span className="text-[10px] ml-1 text-red-500 font-bold" title={`Exceeds project due date (${projectDueDateStr})`}>⚠️</span>
+                  )}
+                </span>
+                {delayDays > 0 && (
+                  <span
+                    className="inline-flex items-center text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-red-50 text-red-700 border border-red-200"
+                    title={isOverdue ? `${delayDays} day${delayDays > 1 ? 's' : ''} overdue` : `Delayed by ${delayDays} day${delayDays > 1 ? 's' : ''}`}
+                  >
+                    {isOverdue ? `${delayDays}d overdue` : `+${delayDays}d delayed`}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1">
+                <input
+                  type="date"
+                  value={dueStr}
+                  max={projectDueDateStr || undefined}
+                  onChange={e => handleDueDateChange(ch.id, s.stageName, s.start, e.target.value)}
+                  className={`w-[124px] text-[11px] border rounded px-1.5 py-0.5 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 ${cellExceedsDue
+                    ? 'border-red-400 bg-red-50 text-red-700 font-semibold'
+                    : isCellEdited
+                      ? 'border-amber-400 bg-amber-50/60 text-amber-800'
+                      : 'bg-background border-border'
+                    }`}
+                  title={projectDueDateStr ? `Cannot be above ${projectDueDateStr}` : undefined}
+                />
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="w-9 text-[10px] font-semibold text-muted uppercase tracking-wide">SLA</span>
+            {isCompleted ? (
+              <span className="text-[10px] font-medium text-muted">
+                {s.slaDays != null ? `${s.slaDays}d` : '—'}
+              </span>
+            ) : !isCellEditable ? (
+              <>
+                {s.slaDays != null && (
+                  <span className="text-[10px] font-bold text-primary" title={s.how || undefined}>{s.slaDays}d</span>
+                )}
+                {s.estimated && <EstChip />}
+                {s.tatNow && <TatNowChip tatNow={s.tatNow} />}
+                {s.pageNorm != null && chEffectivePages != null && chEffectivePages > 0 && (
+                  <span
+                    className="text-[9px] text-muted/70 ml-1 whitespace-nowrap"
+                    title={s.week
+                      ? `Weekly group ${s.week.n}: ${s.week.pages} pages of ${s.week.rate}/week → ${s.week.weeks} week${s.week.weeks !== 1 ? 's' : ''}, due ${s.week.weeks * 5} working days after the group starts`
+                      : `${chEffectivePages} pages ÷ ${s.pageNorm} pgs/day norm = ${Math.ceil(chEffectivePages / s.pageNorm)}d`}
+                  >
+                    {s.week
+                      ? `(group ${s.week.n}: ${s.week.pages}p of ${s.week.rate}/wk · ${s.week.weeks} wk)`
+                      : `(${chEffectivePages}p ÷ ${s.pageNorm})`}
+                  </span>
+                )}
+              </>
+            ) : (
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={0}
+                  value={s.slaDays ?? ''}
+                  onChange={e => handleCellSlaChange(ch.id, s.stageName, e.target.value)}
+                  placeholder="—"
+                  className={`w-12 text-[11px] border rounded px-1.5 py-0.5 text-text focus:outline-none focus:ring-1 focus:ring-primary/40 ${cellExceedsDue
+                    ? 'border-red-400 bg-red-50 text-red-700 font-semibold'
+                    : isCellEdited
+                      ? 'border-amber-400 bg-amber-50/60 text-amber-800'
+                      : 'bg-background border-border'
+                    }`}
+                />
+                <span className="text-[10px] text-muted" title={s.how || undefined}>d</span>
+                {s.estimated && <EstChip />}
+                {s.tatNow && <TatNowChip tatNow={s.tatNow} onUse={() => handleCellSlaChange(ch.id, s.stageName, String(s.tatNow!.days))} />}
+                {s.pageNorm != null && chEffectivePages != null && chEffectivePages > 0 && (
+                  <span
+                    className="text-[9px] text-muted/70 ml-0.5 whitespace-nowrap"
+                    title={s.week
+                      ? `Weekly group ${s.week.n}: ${s.week.pages} pages of ${s.week.rate}/week → ${s.week.weeks} week${s.week.weeks !== 1 ? 's' : ''}, due ${s.week.weeks * 5} working days after the group starts`
+                      : `${chEffectivePages} pages ÷ ${s.pageNorm} pgs/day norm = ${Math.ceil(chEffectivePages / s.pageNorm)}d`}
+                  >
+                    {s.week
+                      ? `(group ${s.week.n}: ${s.week.pages}p of ${s.week.rate}/wk · ${s.week.weeks} wk)`
+                      : `(${chEffectivePages}p ÷ ${s.pageNorm})`}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          {stageHist && stageHist.length > 0 && (
+            <div className="pt-1 border-t border-border/40 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setViewingHistory({ chapter: ch.chapters, stageName: s.stageName, history: stageHist })}
+                className="inline-flex items-center gap-1 text-[10px] font-medium text-primary hover:text-primary-hover hover:underline transition-colors"
+                title="View adjustment history"
+              >
+                <History size={10} className="flex-shrink-0" />
+                <span>{stageHist.length} adjustment{stageHist.length !== 1 ? 's' : ''}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </td>
+    )
+  }
+
+  /** Dates / status of one stage × chapter as the cell shows them (null when the stage is not in the chapter's workflow). */
+  function stageCellInfo(ch: Chapter, stageName: string, editable: boolean, useBase = true) {
+    const chSched = chapterSchedules.get(ch.id) ?? (useBase ? baseSchedule : [])
+    const s = chSched.find(x => x.stageName === stageName)
+    if (!s) return null
+    const dbKey = `${ch.chapters}||${stageName}`
+    const completed = isStageCompleted(ch, stageName)
+    const fromDb = Boolean(dbDates[dbKey]) && (!editable || completed)
+    const delayInfo = delayMap.get(dbKey)
+    return {
+      start: fromDb ? dbDates[dbKey].start : s.start,
+      due: fromDb ? dbDates[dbKey].due : s.due,
+      completed,
+      delayDays: delayInfo ? delayInfo.days : (ch.delayed_stages?.[stageName] ?? 0),
+      days: s.slaDays,
+    }
+  }
+
+  /** Whole plan (Manuscript, Art, Design, Sample) as an Excel workbook: one sheet per track + Summary + All stages. */
+  function handleDownloadPlan() {
+    if (!project) return
+    const tracks: [string, string, Chapter[]][] = [
+      ['Manuscript', 'manuscript', manuscriptChapters], ['Art', 'art', artChapters],
+      ['Design', 'design', designChapters], ['Sample', 'sample', sampleChapters],
+    ]
+    const out: PlanExportTrack[] = tracks.map(([name, key, list]) => {
+      const chs = [...list].sort(sortChapters)
+      const wfs = Array.from(new Set(chs.map(c => (c.workflow || '').trim()).filter(Boolean)))
+      const skipped = new Set(localSkippedStages[key] || [])
+      const stages = mergeStageOrders(wfs.map(w => (wfStagesMap[w] ?? []).map(st => st.stage_name)))
+        .filter(st => !skipped.has(st))
+      const rowGroup = new Map<string, string | null>()
+      for (const w of wfs) for (const st of wfStagesMap[w] ?? []) if (!rowGroup.has(st.stage_name)) rowGroup.set(st.stage_name, st.stage_group ?? null)
+      return {
+        name,
+        workflows: wfs.map(w => workflowDisplayName(w)),
+        chapters: chs.map(c => ({ label: chapterLabel(c.chapters), title: c.chapter_title || '', workflow: c.workflow || '' })),
+        stages,
+        groupOf: st => stageGroupOf(st, rowGroup.get(st), masterGroupMap),
+        cell: (i, st) => {
+          const info = stageCellInfo(chs[i], st, isEditable, false)
+          return info ? { start: info.start, due: info.due, days: info.days, done: info.completed, delayDays: info.delayDays } : null
+        },
+      }
+    })
+    if (!out.some(t => t.chapters.length && t.stages.length)) {
+      toast.warning('Nothing planned yet — choose the workflows first.')
+      return
+    }
+    downloadPlanWorkbook({
+      project: {
+        code: project.project_code || '', title: project.project_title || '', client: project.client_name || '',
+        pm: project.project_manager || '', status: project.status || '',
+        due: projectDueDateStr || '', composition: previewComposition || project.composition || '',
+        startDate: planningStartDate || '',
+      },
+      tracks: out,
+    })
+  }
+
+  /** Group row cell: first start → last due of the group's stages for this chapter, with progress. */
+  function renderGroupSummaryTd(ch: Chapter, b: StageGroupBlock, editable: boolean, onOpen: () => void) {
+    const infos = b.stages.map(st => stageCellInfo(ch, st, editable)).filter((x): x is NonNullable<typeof x> => x !== null)
+    if (infos.length === 0) {
+      return <td key={ch.id} className="px-3 py-2 text-xs text-muted text-center border-l border-border">—</td>
+    }
+    const start = infos.reduce((m, x) => (x.start < m ? x.start : m), infos[0].start)
+    const due = infos.reduce((m, x) => (x.due > m ? x.due : m), infos[0].due)
+    const done = infos.filter(x => x.completed).length
+    const delay = Math.max(0, ...infos.map(x => x.delayDays))
+    const exceeds = projectDueDateStr ? toLocalDateStr(due) > projectDueDateStr : false
+    return (
+      <td key={ch.id} className="px-3 py-2 border-l border-border align-top cursor-pointer" onClick={onOpen}
+        data-testid={`group-cell-${b.label}-${ch.chapters}`}
+        title={`${blockTitle(b)} · ${chapterLabel(ch.chapters)}: ${infos.length} stage${infos.length !== 1 ? 's' : ''} — click to see them`}>
+        <div className="text-xs whitespace-nowrap">
+          <span className="text-muted">{fmt(start)} → </span>
+          <span className={`font-semibold ${exceeds ? 'text-red-600' : 'text-text'}`}>{fmt(due)}</span>
+        </div>
+        <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
+          {done === infos.length
+            ? <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-700"><CheckCircle2 size={10} /> Done</span>
+            : <span className="text-muted">{done > 0 ? `${done}/${infos.length} done` : `${infos.length} stage${infos.length !== 1 ? 's' : ''}`}</span>}
+          {delay > 0 && (
+            <span className="font-bold px-1.5 rounded-full bg-red-50 text-red-700 border border-red-200">+{delay}d</span>
+          )}
+        </div>
+      </td>
+    )
+  }
+
+  /** Stage groups as rows × chapters as columns; a group row opens to its stages (same cells as the classic view). */
+  function renderGroupedTable(chapters: Chapter[], editable: boolean, selectable: boolean) {
+    const visible = planBlocks
+      .map((b, i) => ({ b, i }))
+      .filter(({ i }) => groupShow === '' || String(i) === groupShow)
+    const allSel = chapters.length > 0 && chapters.every(ch => selectedChapterIds.has(ch.id))
+    const toggle = (key: string) => setOpenBlocks(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+    const stickyCell = 'sticky left-0 z-10 w-[280px] min-w-[280px] max-w-[280px] shadow-[inset_-2px_0_0_var(--color-border)]'
+    return (
+      <table className="border-collapse text-sm min-w-max" data-testid="planning-grouped">
+        <thead className="sticky top-0 z-20 bg-surface">
+          <tr className="border-b border-border">
+            <th className={`${stickyCell} bg-surface px-4 py-2.5 text-left text-xs font-semibold text-muted uppercase tracking-wider`}>
+              <div className="flex items-center gap-2">
+                {selectable && (
+                  <input type="checkbox" aria-label="Select all chapters" checked={allSel}
+                    onChange={() => setSelectedChapterIds(allSel ? new Set() : new Set(chapters.map(c => c.id)))}
+                    className="rounded border-border text-primary h-3.5 w-3.5 cursor-pointer" />
+                )}
+                Stage group
+              </div>
+            </th>
+            {chapters.map(ch => {
+              const isSample = matchSampleChapter(ch.chapters, sampleChapterName)
+              return (
+                <th key={ch.id} className={`px-3 py-2.5 text-left border-l border-border min-w-[200px] align-top ${isSample ? 'bg-amber-50' : ''}`}>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-text cursor-pointer whitespace-nowrap">
+                    {selectable && (
+                      <input type="checkbox" checked={selectedChapterIds.has(ch.id)}
+                        onChange={() => setSelectedChapterIds(prev => {
+                          const next = new Set(prev)
+                          if (next.has(ch.id)) next.delete(ch.id)
+                          else next.add(ch.id)
+                          return next
+                        })}
+                        className="rounded border-border text-primary h-3.5 w-3.5 cursor-pointer" />
+                    )}
+                    {chapterLabel(ch.chapters)}
+                    {isSample && <span className="text-[10px] font-bold px-1.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">★ Sample</span>}
+                  </label>
+                  {ch.chapter_title && <div className="text-[10.5px] font-normal text-muted truncate max-w-[190px]" title={ch.chapter_title}>{ch.chapter_title}</div>}
+                </th>
+              )
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {chapters.length === 0 ? (
+            <tr><td colSpan={1 + chapters.length} className="px-4 py-16 text-center text-sm text-muted">No active chapters found for this track.</td></tr>
+          ) : visible.map(({ b, i }) => {
+            const key = `${activeTab}:${i}`
+            const open = openBlocks.has(key)
+            if (!b.group) {
+              // ungrouped stage: shown as its own row, no expand
+              const st = b.stages[0]
+              return (
+                <tr key={key} className="border-b border-border bg-card">
+                  <td className={`${stickyCell} bg-card px-4 py-2 text-xs font-medium text-text`} title="Not in a stage group">
+                    <span className="pl-5">{st}</span>
+                  </td>
+                  {chapters.map(ch => renderStageTd(ch, st, editable))}
+                </tr>
+              )
+            }
+            return (
+              <Fragment key={key}>
+                <tr className="border-b border-border bg-primary/[0.04] hover:bg-primary/[0.07]">
+                  <td className={`${stickyCell} bg-surface px-3 py-2`}>
+                    <button type="button" onClick={() => toggle(key)} aria-expanded={open}
+                      className="flex items-center gap-1.5 text-left w-full text-sm font-semibold text-text">
+                      {open ? <ChevronDown size={14} className="text-primary flex-shrink-0" /> : <ChevronRight size={14} className="text-primary flex-shrink-0" />}
+                      <span className="truncate">{blockTitle(b)}</span>
+                      <span className="ml-auto text-[10px] font-medium text-muted whitespace-nowrap">{b.stages.length} stage{b.stages.length !== 1 ? 's' : ''}</span>
+                    </button>
+                  </td>
+                  {chapters.map(ch => renderGroupSummaryTd(ch, b, editable, () => { if (!open) toggle(key) }))}
+                </tr>
+                {open && b.stages.map(st => (
+                  <tr key={`${key}:${st}`} className="border-b border-border/60 bg-card">
+                    <td className={`${stickyCell} bg-card pl-9 pr-3 py-2 text-xs text-text`}>
+                      <span className="block truncate" title={st}>{st}</span>
+                    </td>
+                    {chapters.map(ch => renderStageTd(ch, st, editable))}
+                  </tr>
+                ))}
+              </Fragment>
+            )
+          })}
+        </tbody>
+      </table>
     )
   }
 
@@ -2041,6 +2281,14 @@ export function ProjectPlanningPage() {
     return (fd?.ma_first && typeof fd.ma_first === 'object') ? fd.ma_first as Record<string, any> : null
   }, [project])
   const maEnabled = Boolean(maMeta?.enabled)
+  /** Workflows chosen from the project type after MA (app/services/auto_workflows.py). */
+  const autoWorkflows = useMemo(() => {
+    const fd = project?.file_details as Record<string, any> | null | undefined
+    const a = fd?.auto_workflows
+    return a && typeof a === 'object'
+      ? a as { project_type: string; applied: boolean; error?: string | null; tracks?: Record<string, { workflow: string | null; reason?: string }> }
+      : null
+  }, [project])
   const maRootLocked = Boolean(maEnabled && (maMeta?.step === 'analysis' || maMeta?.step === 'prepare'))
   const maOpenBatch = useMemo(() => {
     const batches = (maMeta?.batches || {}) as Record<string, any>
@@ -2441,6 +2689,31 @@ export function ProjectPlanningPage() {
                   {activeWorkflowName ? `Current: ${activeWorkflowName}` : 'Choose workflows → Apply'}
                 </div>
               </div>
+
+              {autoWorkflows && (
+                <div
+                  data-testid="auto-workflows"
+                  className={`px-5 py-2.5 border-b text-xs flex flex-wrap items-center gap-x-3 gap-y-1 ${autoWorkflows.applied
+                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'}`}
+                >
+                  <span className="font-semibold">
+                    {autoWorkflows.applied ? 'Chosen from project type' : 'Project type'} · {serviceTypeLabel(autoWorkflows.project_type)}
+                  </span>
+                  {Object.entries(autoWorkflows.tracks || {}).map(([t, v]) => (
+                    <span key={t}>
+                      {t === 'manuscript' ? 'Manuscript' : t === 'art' ? 'Art' : 'Design'} →{' '}
+                      {v?.workflow ? <b>{workflowDisplayName(v.workflow)}</b> : <b className="text-red-700">Pick one</b>}
+                    </span>
+                  ))}
+                  {autoWorkflows.error && <span>{autoWorkflows.error}</span>}
+                  {!stepAExpanded && (
+                    <button type="button" onClick={() => setStepAExpanded(true)} className="ml-auto font-semibold text-primary hover:underline">
+                      Change
+                    </button>
+                  )}
+                </div>
+              )}
 
               {stepAExpanded && (
                 <div className="p-5 space-y-4">
@@ -2850,7 +3123,18 @@ export function ProjectPlanningPage() {
               </>
             )}
           </div>
-          <span>Chapters count: <strong>{activeChapters.length}</strong></span>
+          <div className="flex items-center gap-3">
+            <span>Chapters count: <strong>{activeChapters.length}</strong></span>
+            <button
+              type="button"
+              onClick={handleDownloadPlan}
+              data-testid="download-plan"
+              title="Manuscript, Art, Design and Sample plans — one sheet each, plus Summary and All stages"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-primary/40 text-primary bg-card hover:bg-primary/5 shadow-sm"
+            >
+              <Download size={12} /> Download plan (Excel)
+            </button>
+          </div>
         </div>
       )}
 
@@ -2901,6 +3185,42 @@ export function ProjectPlanningPage() {
                 </div>
               </div>
             )}
+            {hasStageGroups && (
+              <div className="sticky left-0 z-30 w-fit min-w-full px-4 py-2 flex flex-wrap items-center gap-2 border-b border-border bg-card text-xs" data-testid="planning-layout-bar">
+                <div className="inline-flex rounded-lg border border-border overflow-hidden" role="group" aria-label="Planning layout">
+                  {(['grouped', 'classic'] as const).map(v => (
+                    <button key={v} type="button" aria-pressed={planLayout === v} onClick={() => setPlanLayout(v)}
+                      className={`px-2.5 py-1 font-semibold ${planLayout === v ? 'bg-primary text-white' : 'bg-card text-text hover:bg-surface'}`}>
+                      {v === 'grouped' ? 'Stage groups' : 'Classic'}
+                    </button>
+                  ))}
+                </div>
+                {showGrouped && (
+                  <>
+                    <label className="flex items-center gap-1.5 text-muted">Show
+                      <select value={groupShow} onChange={e => setGroupShow(e.target.value)} aria-label="Show stage group"
+                        className="px-2 py-1 border border-border rounded-lg bg-background text-text">
+                        <option value="">All groups ({planBlocks.length})</option>
+                        {planBlocks.map((b, i) => <option key={i} value={String(i)}>{blockTitle(b)}</option>)}
+                      </select>
+                    </label>
+                    <button type="button" className="px-2 py-1 rounded-lg border border-border hover:bg-surface"
+                      onClick={() => setOpenBlocks(prev => new Set([...prev, ...planBlocks.map((_, i) => `${activeTab}:${i}`)]))}>
+                      Expand all
+                    </button>
+                    <button type="button" className="px-2 py-1 rounded-lg border border-border hover:bg-surface"
+                      onClick={() => setOpenBlocks(prev => new Set([...prev].filter(k => !k.startsWith(`${activeTab}:`))))}>
+                      Collapse all
+                    </button>
+                    <span className="text-muted">Click a group to see its stages and change their dates.</span>
+                  </>
+                )}
+              </div>
+            )}
+            {showGrouped ? renderGroupedTable(
+              [...activeChapters].filter(ch => !alreadyApproved || plannedChapterNumbers.has(ch.chapters)).sort(sortChapters),
+              isEditable, true,
+            ) : (
             <table className="w-full border-collapse text-sm min-w-max">
               <PlanningTableHeader
                 stages={baseSchedule}
@@ -2931,12 +3251,17 @@ export function ProjectPlanningPage() {
                 )}
               </tbody>
             </table>
+            )}
 
             {alreadyApproved && activeChapters.filter(ch => !plannedChapterNumbers.has(ch.chapters)).length > 0 && (
               <>
                 <div className="sticky left-0 z-30 w-fit min-w-full mt-6 px-4 py-2 text-left text-xs font-semibold text-amber-800 bg-amber-50 border-y border-amber-200">
                   New Chapters in {activeTab === 'manuscript' ? 'Manuscript' : activeTab === 'art' ? 'Art' : activeTab === 'sample' ? 'Sample' : 'Design'} Track — Pending Planning
                 </div>
+                {showGrouped ? renderGroupedTable(
+                  [...activeChapters].filter(ch => !plannedChapterNumbers.has(ch.chapters)).sort(sortChapters),
+                  true, false,
+                ) : (
                 <table className="w-full border-collapse text-sm min-w-max">
                   <PlanningTableHeader stages={baseSchedule} activeTab={activeTab} />
                   <tbody>
@@ -2946,6 +3271,7 @@ export function ProjectPlanningPage() {
                       .map(ch => renderChapterRow(ch, true))}
                   </tbody>
                 </table>
+                )}
               </>
             )}
           </>
