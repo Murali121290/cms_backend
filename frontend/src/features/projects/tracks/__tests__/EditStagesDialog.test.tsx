@@ -40,3 +40,14 @@ describe('EditStagesDialog · reopen completed chapters', () => {
     expect(screen.queryByText(/Reopen completed chapters/)).not.toBeInTheDocument()
   })
 })
+
+describe('EditStagesDialog · repeat a stage', () => {
+  it('↻ adds the next round of the stage, with a note', () => {
+    open(['SPC-Fact Check', 'Copyediting · Round 2'])
+    // rounds are not offered in the list
+    expect(screen.queryByRole('option', { name: 'Copyediting · Round 2' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Repeat Copyediting' }))
+    const note = screen.getByTestId('repeat-note')
+    expect(note).toHaveTextContent('adds Copyediting · Round 2 after Copyediting')
+  })
+})

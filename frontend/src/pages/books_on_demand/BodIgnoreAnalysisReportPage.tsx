@@ -13,6 +13,8 @@ export function BodIgnoreAnalysisReportPage() {
 
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
+  const [receivedStartDate, setReceivedStartDate] = useState('')
+  const [receivedEndDate, setReceivedEndDate] = useState('')
   const [isbnFilter, setIsbnFilter] = useState('')
   const [stageFilter, setStageFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
@@ -36,11 +38,21 @@ export function BodIgnoreAnalysisReportPage() {
     return true
   })
 
-  const fetchReport = async (start = startDate, end = endDate) => {
+  const fetchReport = async (
+    start = startDate,
+    end = endDate,
+    recStart = receivedStartDate,
+    recEnd = receivedEndDate
+  ) => {
     setLoading(true)
     try {
       const { data } = await api.get('/bod/ignored-issues-report', {
-        params: { start_date: start || undefined, end_date: end || undefined },
+        params: {
+          start_date: start || undefined,
+          end_date: end || undefined,
+          received_start_date: recStart || undefined,
+          received_end_date: recEnd || undefined,
+        },
       })
       setItems(data?.items || [])
     } catch (err: any) {
@@ -53,7 +65,13 @@ export function BodIgnoreAnalysisReportPage() {
   const downloadExcel = async () => {
     try {
       const response = await api.get('/bod/ignored-issues-report', {
-        params: { format: 'xlsx', start_date: startDate || undefined, end_date: endDate || undefined },
+        params: {
+          format: 'xlsx',
+          start_date: startDate || undefined,
+          end_date: endDate || undefined,
+          received_start_date: receivedStartDate || undefined,
+          received_end_date: receivedEndDate || undefined,
+        },
         responseType: 'blob',
       })
       const url = window.URL.createObjectURL(new Blob([response.data]))
@@ -82,7 +100,7 @@ export function BodIgnoreAnalysisReportPage() {
   ).sort((a, b) => b[1] - a[1])
 
   return (
-    <div className="p-6 max-w-7xl mx-auto h-[calc(100vh-4rem)] flex flex-col gap-4 overflow-hidden">
+    <div className="p-6 w-full h-[calc(100vh-4rem)] flex flex-col gap-4 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
@@ -105,9 +123,10 @@ export function BodIgnoreAnalysisReportPage() {
         </div>
       </div>
 
-      <div className="bg-card border border-border rounded-xl p-4 flex flex-wrap items-end gap-3">
+      <div className="bg-card border border-border rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-end gap-3">
         <div>
-          <label className="block text-[11px] font-semibold text-muted mb-1">Dispatch Start Date</label>
+          <label className="block text-[11px] font-semibold text-muted mb-1">Dispatch From</label>
           <input
             type="date"
             value={startDate}
@@ -116,7 +135,7 @@ export function BodIgnoreAnalysisReportPage() {
           />
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-muted mb-1">Dispatch End Date</label>
+          <label className="block text-[11px] font-semibold text-muted mb-1">Dispatch To</label>
           <input
             type="date"
             value={endDate}
@@ -124,7 +143,25 @@ export function BodIgnoreAnalysisReportPage() {
             className="px-2.5 py-1.5 text-xs rounded border border-border bg-background text-text"
           />
         </div>
-        <Button size="sm" onClick={() => fetchReport(startDate, endDate)} disabled={loading}>
+        <div>
+          <label className="block text-[11px] font-semibold text-muted mb-1">Received From</label>
+          <input
+            type="date"
+            value={receivedStartDate}
+            onChange={(e) => setReceivedStartDate(e.target.value)}
+            className="px-2.5 py-1.5 text-xs rounded border border-border bg-background text-text"
+          />
+        </div>
+        <div>
+          <label className="block text-[11px] font-semibold text-muted mb-1">Received To</label>
+          <input
+            type="date"
+            value={receivedEndDate}
+            onChange={(e) => setReceivedEndDate(e.target.value)}
+            className="px-2.5 py-1.5 text-xs rounded border border-border bg-background text-text"
+          />
+        </div>
+        <Button size="sm" onClick={() => fetchReport(startDate, endDate, receivedStartDate, receivedEndDate)} disabled={loading}>
           {loading ? 'Loading...' : 'Load Report'}
         </Button>
         <Button
@@ -133,7 +170,9 @@ export function BodIgnoreAnalysisReportPage() {
           onClick={() => {
             setStartDate('')
             setEndDate('')
-            fetchReport('', '')
+            setReceivedStartDate('')
+            setReceivedEndDate('')
+            fetchReport('', '', '', '')
           }}
           disabled={loading}
         >
@@ -142,6 +181,8 @@ export function BodIgnoreAnalysisReportPage() {
         <Button size="sm" variant="secondary" onClick={downloadExcel} leftIcon={<Download size={13} />}>
           Download Excel
         </Button>
+        </div>
+        <div className="flex flex-wrap items-end gap-3 pt-2 border-t border-border/50">
         <div>
           <label className="block text-[11px] font-semibold text-muted mb-1">ISBN</label>
           <input
@@ -187,6 +228,7 @@ export function BodIgnoreAnalysisReportPage() {
             placeholder="Filter Rule ID..."
             className="px-2.5 py-1.5 text-xs rounded border border-border bg-background text-text w-36"
           />
+        </div>
         </div>
       </div>
 

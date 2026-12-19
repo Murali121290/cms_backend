@@ -8,6 +8,8 @@ import re
 import os
 import fitz  # PyMuPDF
 import logging
+from app.domains.post_prod.web_pdf_processor.services.section_headings import heading_alternation, match_section_heading
+from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +170,7 @@ def _identify_toc_section(doc) -> set:
         toc = doc.get_toc()
         for idx, item in enumerate(toc):
             title = item[1].strip()
-            if re.match(r'^(?:Table\s+of\s+Contents|Contents|Brief\s+Contents|TOC)\b', title, re.IGNORECASE):
+            if re.match(r'^(?:' + heading_alternation("toc") + r'|TOC)\b', title, re.IGNORECASE):
                 start = max(0, item[2] - 1)
                 end = toc[idx + 1][2] - 1 if idx + 1 < len(toc) else min(start + 15, len(doc))
                 if end <= start:
@@ -185,7 +187,7 @@ def _identify_toc_section(doc) -> set:
     toc_start = None
     for page_idx in range(min(25, len(doc))):  # TOC is usually in first 25 pages
         text = doc[page_idx].get_text()
-        if re.search(r'^\s*(?:Table\s+of\s+Contents|Contents|Brief\s+Contents|TOC)\s*$', text, re.IGNORECASE | re.MULTILINE):
+        if re.search(r'^\s*(?:' + heading_alternation("toc") + r'|TOC)\s*$', text, re.IGNORECASE | re.MULTILINE):
             toc_start = page_idx
             logger.debug(f"Table of Contents found at page {page_idx + 1}")
             break
@@ -230,7 +232,8 @@ def _identify_bibliography_sections(doc) -> set:
         toc = doc.get_toc()
         for idx, item in enumerate(toc):
             title = item[1].strip().lower()
-            if re.match(r'^(?:references|bibliography|works\s+cited|notes\s+and\s+references)\b', title):
+            if re.match(r'^(?:references|bibliography|works\s+cited|notes\s+and\s+references)\b', title) \
+                    or match_section_heading(title, bookmark=True) == "references":
                 start = max(0, item[2] - 1)
                 # Next section determines end
                 end = max(start + 1, toc[idx + 1][2] - 1) if idx + 1 < len(toc) else min(start + 15, len(doc))
@@ -251,7 +254,8 @@ def _identify_bibliography_sections(doc) -> set:
 
         if re.search(r'^(?:CHAPTER|PART|APPENDIX|SECTION|UNIT|INDEX|GLOSSARY)\b', first_few, re.I):
             in_ref = False
-        elif re.search(r'^(?:References|Bibliography|Works\s+Cited|Notes\s+and\s+References)\b', first_few, re.I):
+        elif re.search(r'^(?:References|Bibliography|Works\s+Cited|Notes\s+and\s+References|'
+                       r'Literature\s+Cited|Further\s+Reading|Suggested\s+Readings?)\b', first_few, re.I):
             in_ref = True
         elif in_ref:
             # Stop if this page has substantial prose without citation/year/numbered-entry markers
@@ -751,7 +755,7 @@ def _create_crossref_link(doc, ref_page_idx: int, ref_rect, target_page_idx: int
                 if l.get("kind") == fitz.LINK_GOTO and l.get("from"):
                     if fitz.Rect(l["from"]).intersects(rr):
                         page.delete_link(l)
-            page.insert_link({
+            _insert_link_replacing(page, {
                 "kind": fitz.LINK_GOTO,
                 "from": rr,
                 "page": target_page_idx,

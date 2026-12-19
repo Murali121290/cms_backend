@@ -267,9 +267,9 @@ export function LoginPage() {
               </div>
 
               {/* Forgot password */}
-              {/* <div style={{ textAlign: 'right', fontSize: 12.5, marginBottom: 22 }}>
+              <div style={{ textAlign: 'right', fontSize: 12.5, marginBottom: 22 }}>
                 <Link to="/forgot-password" style={{ color: 'var(--accent)', textDecoration: 'none', fontWeight: 600 }}>Forgot password?</Link>
-              </div> */}
+              </div>
 
               {/* Sign in */}
               <button

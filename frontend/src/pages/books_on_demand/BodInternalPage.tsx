@@ -542,21 +542,11 @@ export function BodInternalPage() {
       return true
     }
 
-    // Include any job whose Receipt (created_at), Due Date (due_date), or Dispatch date falls in the selected date window
-    const matchesCreatedOrDue =
-      isDateInPreset(job.created_at, datePreset) ||
-      isDateInPreset(job.due_date, datePreset)
-
-    if (matchesCreatedOrDue) {
+    if (!isJobCompleted(job)) {
       return true
     }
 
-    if (isJobCompleted(job)) {
-      const compDateStr = getCompletedDate(job)
-      return isDateInPreset(compDateStr, datePreset)
-    }
-
-    return false
+    return isDateInPreset(job.created_at, datePreset)
   }
 
   const isDateFilterActive = datePreset !== 'all' || Boolean(customFromDate || customToDate)
@@ -905,7 +895,7 @@ export function BodInternalPage() {
       if (timing === 'Ahead') {
         return {
           label: 'Completed (Ahead)',
-          badgeClass: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-bold',
+          badgeClass: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 font-bold',
           timing: 'Ahead',
           isOverdue: false,
           isTomorrow: false,
@@ -913,7 +903,7 @@ export function BodInternalPage() {
       } else if (timing === 'Delay') {
         return {
           label: 'Completed (Delay)',
-          badgeClass: 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400 font-bold',
+          badgeClass: 'bg-rose-500/10 border-rose-500/30 text-rose-600 font-bold',
           timing: 'Delay',
           isOverdue: false,
           isTomorrow: false,
@@ -921,7 +911,7 @@ export function BodInternalPage() {
       } else {
         return {
           label: 'Completed (On-time)',
-          badgeClass: 'bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400 font-bold',
+          badgeClass: 'bg-blue-500/10 border-blue-500/30 text-blue-600 font-bold',
           timing: 'On-time',
           isOverdue: false,
           isTomorrow: false,
@@ -935,7 +925,7 @@ export function BodInternalPage() {
     if (job.status === 'Hold') {
       return {
         label: 'Hold',
-        badgeClass: 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200 font-bold',
+        badgeClass: 'bg-[#E0F2FE] border-sky-300 text-sky-900 font-bold',
         sublabel: 'Customer Query',
         isOverdue: isOverdueJob,
         isTomorrow: isTomorrowJob,
@@ -945,7 +935,7 @@ export function BodInternalPage() {
     if (job.status === 'Support') {
       return {
         label: 'Support',
-        badgeClass: 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200 font-bold',
+        badgeClass: 'bg-[#BFDBFE] border-blue-300 text-blue-900 font-bold',
         sublabel: 'Internal Help',
         isOverdue: isOverdueJob,
         isTomorrow: isTomorrowJob,
@@ -955,7 +945,7 @@ export function BodInternalPage() {
     if (job.status === 'Suspended') {
       return {
         label: 'Suspended',
-        badgeClass: 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400 font-bold',
+        badgeClass: 'bg-rose-500/10 border-rose-500/30 text-rose-600 font-bold',
         sublabel: 'Withdrawn',
         isOverdue: false,
         isTomorrow: false,
@@ -965,7 +955,7 @@ export function BodInternalPage() {
     if (job.current_stage_name === 'Add job') {
       return {
         label: 'Awaiting CSV',
-        badgeClass: 'bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400 font-bold',
+        badgeClass: 'bg-blue-500/10 border-blue-500/30 text-blue-600 font-bold',
         sublabel: 'Add job',
         isOverdue: false,
         isTomorrow: false,
@@ -977,8 +967,8 @@ export function BodInternalPage() {
       return {
         label: addedToday ? 'Analysis (Today)' : 'Analysis (Backlog)',
         badgeClass: addedToday
-          ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-600 dark:text-cyan-400 font-bold'
-          : 'bg-cyan-500/10 border-cyan-500/20 text-cyan-600 dark:text-cyan-400',
+          ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-600 font-bold'
+          : 'bg-cyan-500/10 border-cyan-500/20 text-cyan-600',
         sublabel: addedToday ? 'Added Today' : 'Backlog',
         isOverdue: isOverdueJob,
         isTomorrow: isTomorrowJob,
@@ -992,15 +982,15 @@ export function BodInternalPage() {
         return {
           label: hasEpub ? 'In-Progress (Accessibility)' : 'In-Progress (In-Form)',
           badgeClass: hasEpub
-            ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600 dark:text-indigo-400'
-            : 'bg-purple-500/10 border-purple-500/20 text-purple-600 dark:text-purple-400',
+            ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600'
+            : 'bg-purple-500/10 border-purple-500/20 text-purple-600',
           isOverdue: isOverdueJob,
           isTomorrow: isTomorrowJob,
         }
       } else {
         return {
           label: 'YTS',
-          badgeClass: 'bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400',
+          badgeClass: 'bg-amber-500/10 border-amber-500/20 text-amber-600',
           isOverdue: isOverdueJob,
           isTomorrow: isTomorrowJob,
         }
@@ -1011,14 +1001,14 @@ export function BodInternalPage() {
       if (job.stage_history?.QC?.qc_started) {
         return {
           label: 'In-Progress',
-          badgeClass: 'bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400',
+          badgeClass: 'bg-blue-500/10 border-blue-500/20 text-blue-600',
           isOverdue: isOverdueJob,
           isTomorrow: isTomorrowJob,
         }
       } else {
         return {
           label: 'YTS',
-          badgeClass: 'bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400',
+          badgeClass: 'bg-amber-500/10 border-amber-500/20 text-amber-600',
           isOverdue: isOverdueJob,
           isTomorrow: isTomorrowJob,
         }
@@ -1028,7 +1018,7 @@ export function BodInternalPage() {
     if (job.current_stage_name === 'Ready to Dispatch') {
       return {
         label: 'Ready to Dispatch',
-        badgeClass: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-bold',
+        badgeClass: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 font-bold',
         isOverdue: isOverdueJob,
         isTomorrow: isTomorrowJob,
       }
@@ -1614,15 +1604,13 @@ export function BodInternalPage() {
             </button>
           </div>
 
-          {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
-            <Button
-              variant="outline"
-              onClick={() => navigate('/bod/ignore-analysis-report')}
-              leftIcon={<AlertCircle size={15} />}
-            >
-              Ignored Errors Report
-            </Button>
-          )}
+          <Button
+            variant="outline"
+            onClick={() => navigate('/bod/ignore-analysis-report')}
+            leftIcon={<AlertCircle size={15} />}
+          >
+            Ignored Errors Report
+          </Button>
 
           {(isAdmin || hasRole('Accessibility Specialist Manager')) && (
             <Button onClick={() => setShowAddJobModal(true)} leftIcon={<Plus size={15} />}>
@@ -1655,12 +1643,12 @@ export function BodInternalPage() {
             >
               <div className="flex items-center justify-between">
                 <span className="text-[9px] text-red-500 font-bold uppercase tracking-wider">Overdue</span>
-                <div className="p-1 bg-red-500/10 text-red-600 dark:text-red-400 rounded">
+                <div className="p-1 bg-red-500/10 text-red-600 rounded">
                   <Clock size={12} />
                 </div>
               </div>
               <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-bold text-red-600 dark:text-red-400 leading-none">{overdueJobs}</span>
+                <span className="text-lg font-bold text-red-600 leading-none">{overdueJobs}</span>
                 <span className="text-[8px] text-red-500/80 truncate">Past due</span>
               </div>
             </div>
@@ -1672,24 +1660,24 @@ export function BodInternalPage() {
               title="Click to view all active Fastrack jobs"
             >
               <div className="flex items-center justify-between">
-                <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold uppercase tracking-wider truncate">Fastrack</span>
-                <div className="p-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded">
+                <span className="text-[9px] text-amber-600 font-bold uppercase tracking-wider truncate">Fastrack</span>
+                <div className="p-1 bg-amber-500/10 text-amber-600 rounded">
                   <Zap size={12} className="fill-amber-500 text-amber-500" />
                 </div>
               </div>
               <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-bold text-amber-600 dark:text-amber-400 leading-none">{fastrackJobsCount}</span>
-                <span className="text-[8px] text-amber-600/80 dark:text-amber-400/80 truncate">Priority</span>
+                <span className="text-lg font-bold text-amber-600 leading-none">{fastrackJobsCount}</span>
+                <span className="text-[8px] text-amber-600/80 truncate">Priority</span>
               </div>
             </div>
 
             {/* 3. Today / Selected Date Due (Light Butter #FEF3C7) */}
             <div
               onClick={() => setCardFilter(cardFilter === 'today_due' ? 'all' : 'today_due')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'today_due' ? 'border-[#FCD34D] ring-2 ring-[#FEF3C7]/60 bg-[#FEF3C7] dark:bg-[#78350F]/30' : 'border-border/80 hover:border-[#FCD34D]'}`}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'today_due' ? 'border-[#FCD34D] ring-2 ring-[#FEF3C7]/60 bg-[#FEF3C7]' : 'border-border/80 hover:border-[#FCD34D]'}`}
             >
               <div className="flex items-center justify-between">
-                <span className="text-[9px] text-[#B45309] dark:text-[#FDE68A] font-bold uppercase tracking-wider truncate">
+                <span className="text-[9px] text-[#B45309] font-bold uppercase tracking-wider truncate">
                   {datePreset === 'today' || datePreset === 'all'
                     ? 'Today Due'
                     : datePreset === 'tomorrow'
@@ -1700,13 +1688,13 @@ export function BodInternalPage() {
                           ? `${MONTH_NAMES[selectedMonth]} ${selectedYear} Due`
                           : 'Period Due'}
                 </span>
-                <div className="p-1 bg-[#FEF3C7] text-[#B45309] dark:bg-[#78350F]/50 dark:text-[#FDE68A] rounded">
-                  <Calendar size={12} className="text-[#D97706] dark:text-[#FBBF24]" />
+                <div className="p-1 bg-[#FEF3C7] text-[#B45309] rounded">
+                  <Calendar size={12} className="text-[#D97706]" />
                 </div>
               </div>
               <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-bold text-[#92400E] dark:text-[#FEF3C7] leading-none">{todayDueTotalJobs}</span>
-                <span className="text-[8px] text-[#B45309]/80 dark:text-[#FDE68A]/80 truncate">
+                <span className="text-lg font-bold text-[#92400E] leading-none">{todayDueTotalJobs}</span>
+                <span className="text-[8px] text-[#B45309]/80 truncate">
                   {/* {datePreset === 'today' || datePreset === 'all'
                     ? 'Due today'
                     : datePreset === 'tomorrow'
@@ -2027,17 +2015,17 @@ export function BodInternalPage() {
             {/* 1. Add Job Stage */}
             <div
               onClick={() => setCardFilter(cardFilter === 'add_job_all' ? 'all' : 'add_job_all')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'add_job_all' ? 'border-blue-400 ring-2 ring-blue-300/40 dark:bg-blue-950/40' : 'border-border/80 hover:border-blue-500/40'}`}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 min-h-[62px] ${cardFilter === 'add_job_all' ? 'border-blue-400 ring-2 ring-blue-300/40' : 'border-border/80 hover:border-blue-500/40'}`}
               title="Awaiting queue: PDFs received without a CSV match, and CSV rows without a PDF yet"
             >
               <div className="flex items-center justify-between pb-1 border-b border-border/50">
                 <div className="flex items-center gap-1">
-                  <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded">
+                  <div className="p-0.5 bg-blue-500/10 text-blue-600 rounded">
                     <FileText size={11} />
                   </div>
-                  <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider truncate">Add Job</span>
+                  <span className="text-[9px] font-bold text-blue-600 uppercase tracking-wider truncate">Add Job</span>
                 </div>
-                <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-blue-500/10 text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-blue-500/10 text-blue-600 whitespace-nowrap">
                   Total {addJobTotal}
                 </span>
               </div>
@@ -2046,14 +2034,14 @@ export function BodInternalPage() {
                   onClick={(e) => { e.stopPropagation(); setCardFilter(cardFilter === 'add_job_awaiting_csv' ? 'add_job_all' : 'add_job_awaiting_csv') }}
                   className={`flex items-center justify-between px-1 py-0.5 rounded bg-blue-500/5 cursor-pointer hover:bg-blue-500/15 ${cardFilter === 'add_job_awaiting_csv' ? 'ring-1 ring-blue-400' : ''}`}
                   title="PDF received, not in any CSV. Click to show only these">
-                  <span className="text-[8px] font-semibold text-blue-600 dark:text-blue-400 truncate">Awaiting CSV</span>
+                  <span className="text-[8px] font-semibold text-blue-600 truncate">Awaiting CSV</span>
                   <span className="text-[10px] font-bold text-text">{addJobPdfOnlyCount}</span>
                 </div>
                 <div
                   onClick={(e) => { e.stopPropagation(); setCardFilter(cardFilter === 'add_job_awaiting_pdf' ? 'add_job_all' : 'add_job_awaiting_pdf') }}
                   className={`flex items-center justify-between px-1 py-0.5 rounded bg-blue-500/5 cursor-pointer hover:bg-blue-500/15 ${cardFilter === 'add_job_awaiting_pdf' ? 'ring-1 ring-blue-400' : ''}`}
                   title="CSV row received, PDF not yet received. Click to show only these">
-                  <span className="text-[8px] font-semibold text-blue-600 dark:text-blue-400 truncate">Awaiting Book</span>
+                  <span className="text-[8px] font-semibold text-blue-600 truncate">Awaiting Book</span>
                   <span className="text-[10px] font-bold text-text">{addJobCsvOnlyCount}</span>
                 </div>
               </div>
@@ -2071,15 +2059,15 @@ export function BodInternalPage() {
                     className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
                     title="Show all Job Analysis jobs"
                   >
-                    <div className="p-0.5 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 rounded group-hover/title:bg-cyan-500/20 transition-colors shrink-0">
+                    <div className="p-0.5 bg-cyan-500/10 text-cyan-600 rounded group-hover/title:bg-cyan-500/20 transition-colors shrink-0">
                       <Plus size={11} />
                     </div>
-                    <span className="text-[9px] font-bold text-cyan-600 dark:text-cyan-400 uppercase tracking-wider group-hover/title:underline truncate">Job Analysis</span>
+                    <span className="text-[9px] font-bold text-cyan-600 uppercase tracking-wider group-hover/title:underline truncate">Job Analysis</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'analysis_all' ? 'all' : 'analysis_all')}
-                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'analysis_all' ? 'bg-cyan-600 text-white' : 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20'}`}
+                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'analysis_all' ? 'bg-cyan-600 text-white' : 'bg-cyan-500/10 text-cyan-600 hover:bg-cyan-500/20'}`}
                     title="Show all Job Analysis jobs"
                   >
                     Total {analysisTotal}
@@ -2094,7 +2082,7 @@ export function BodInternalPage() {
                     title="Job Analysis jobs added in previous days"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-cyan-600/80 dark:text-cyan-400/80 flex items-center gap-0.5 truncate">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-cyan-600/80 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-cyan-400/60 shrink-0"></span>
                         Backlog
                       </span>
@@ -2108,7 +2096,7 @@ export function BodInternalPage() {
                     title="Job Analysis jobs added today"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-cyan-600 dark:text-cyan-400 flex items-center gap-0.5 truncate">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-cyan-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-cyan-500 animate-pulse shrink-0"></span>
                         Today
                       </span>
@@ -2128,15 +2116,15 @@ export function BodInternalPage() {
                     className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
                     title="Show all Production jobs"
                   >
-                    <div className="p-0.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded group-hover/title:bg-purple-500/20 transition-colors shrink-0">
+                    <div className="p-0.5 bg-purple-500/10 text-purple-600 rounded group-hover/title:bg-purple-500/20 transition-colors shrink-0">
                       <RefreshCw size={11} />
                     </div>
-                    <span className="text-[9px] font-bold text-purple-600 dark:text-purple-400 uppercase tracking-wider group-hover/title:underline truncate">Production</span>
+                    <span className="text-[9px] font-bold text-purple-600 uppercase tracking-wider group-hover/title:underline truncate">Production</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'prod_all' ? 'all' : 'prod_all')}
-                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'prod_all' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20'}`}
+                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'prod_all' ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600 hover:bg-purple-500/20'}`}
                     title="Show all Production jobs"
                   >
                     Total {prodTotal}
@@ -2151,7 +2139,7 @@ export function BodInternalPage() {
                     title="Assigned, pending PDF download"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 dark:text-amber-400 flex items-center gap-0.5 truncate">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
                         YTS
                       </span>
@@ -2166,7 +2154,7 @@ export function BodInternalPage() {
                     title="Work started, PDF downloaded"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-purple-600 dark:text-purple-400 flex items-center gap-0.5 truncate">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-purple-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse shrink-0"></span>
                         IN PROGRESS
                       </span>
@@ -2186,15 +2174,15 @@ export function BodInternalPage() {
                     className="flex items-center gap-1 cursor-pointer select-none group/title min-w-0"
                     title="Show all QC jobs"
                   >
-                    <div className="p-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded group-hover/title:bg-blue-500/20 transition-colors shrink-0">
+                    <div className="p-0.5 bg-blue-500/10 text-blue-600 rounded group-hover/title:bg-blue-500/20 transition-colors shrink-0">
                       <CheckCircle2 size={11} />
                     </div>
-                    <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider group-hover/title:underline truncate">QC</span>
+                    <span className="text-[9px] font-bold text-blue-600 uppercase tracking-wider group-hover/title:underline truncate">QC</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'qc_all' ? 'all' : 'qc_all')}
-                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'qc_all' ? 'bg-blue-600 text-white' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20'}`}
+                    className={`px-1 py-0.5 rounded text-[8px] font-bold transition-colors shrink-0 whitespace-nowrap ${cardFilter === 'qc_all' ? 'bg-blue-600 text-white' : 'bg-blue-500/10 text-blue-600 hover:bg-blue-500/20'}`}
                     title="Show all QC jobs"
                   >
                     Total {qcTotal}
@@ -2209,7 +2197,7 @@ export function BodInternalPage() {
                     title="Unassigned in QC"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 dark:text-amber-400 flex items-center gap-0.5 truncate">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
                         YTS
                       </span>
@@ -2224,7 +2212,7 @@ export function BodInternalPage() {
                     title="Assigned in QC"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-blue-600 dark:text-blue-400 flex items-center gap-0.5 truncate">
+                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-blue-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0"></span>
                         IN PROGRESS
                       </span>
@@ -2238,22 +2226,22 @@ export function BodInternalPage() {
             {/* 5. Ready to Dispatch (Soft Emerald #D1FAE5) */}
             <div
               onClick={() => setCardFilter(cardFilter === 'ready_to_dispatch' ? 'all' : 'ready_to_dispatch')}
-              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 sm:col-span-2 lg:col-span-2 xl:col-span-2 min-h-[62px] ${cardFilter === 'ready_to_dispatch' ? 'border-[#6EE7B7] ring-2 ring-[#D1FAE5]/60 bg-[#D1FAE5] dark:bg-[#064E3B]/30' : 'border-border/80 hover:border-[#6EE7B7]'}`}
+              className={`bg-card border rounded-lg px-2.5 py-1.5 flex flex-col justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm col-span-1 sm:col-span-2 lg:col-span-2 xl:col-span-2 min-h-[62px] ${cardFilter === 'ready_to_dispatch' ? 'border-[#6EE7B7] ring-2 ring-[#D1FAE5]/60 bg-[#D1FAE5]' : 'border-border/80 hover:border-[#6EE7B7]'}`}
             >
               <div className="flex items-center justify-between pb-1 border-b border-border/50">
                 <div className="flex items-center gap-1">
-                  <div className="p-0.5 bg-[#D1FAE5] text-[#047857] dark:bg-[#064E3B]/50 dark:text-[#A7F3D0] rounded">
-                    <Send size={11} className="text-[#059669] dark:text-[#6EE7B7]" />
+                  <div className="p-0.5 bg-[#D1FAE5] text-[#047857] rounded">
+                    <Send size={11} className="text-[#059669]" />
                   </div>
-                  <span className="text-[9px] font-bold text-[#065F46] dark:text-[#A7F3D0] uppercase tracking-wider">Ready to Dispatch</span>
+                  <span className="text-[9px] font-bold text-[#065F46] uppercase tracking-wider">Ready to Dispatch</span>
                 </div>
-                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-[#D1FAE5] text-[#065F46] dark:bg-[#064E3B]/50 dark:text-[#A7F3D0]">
+                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-[#D1FAE5] text-[#065F46]">
                   Total {dispatchTotal}
                 </span>
               </div>
               <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                <span className="text-lg font-bold text-[#064E3B] dark:text-[#ECFDF5] leading-none">{dispatchTotal}</span>
-                <span className="text-[8px] text-[#047857]/80 dark:text-[#A7F3D0]/80 truncate">Awaiting FTP Delivery</span>
+                <span className="text-lg font-bold text-[#064E3B] leading-none">{dispatchTotal}</span>
+                <span className="text-[8px] text-[#047857]/80 truncate">Awaiting FTP Delivery</span>
               </div>
             </div>
 
@@ -2267,15 +2255,15 @@ export function BodInternalPage() {
                   className="flex items-center gap-1 cursor-pointer select-none group/title"
                   title="Show all Completed jobs"
                 >
-                  <div className="p-0.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded group-hover/title:bg-emerald-500/20 transition-colors">
+                  <div className="p-0.5 bg-emerald-500/10 text-emerald-600 rounded group-hover/title:bg-emerald-500/20 transition-colors">
                     <CheckCircle2 size={11} />
                   </div>
-                  <span className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider group-hover/title:underline">Dispatched</span>
+                  <span className="text-[9px] font-bold text-emerald-600 uppercase tracking-wider group-hover/title:underline">Dispatched</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => navigate('/bod/dispatched')}
-                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors ${(cardFilter === 'completed' || cardFilter === 'completed_all') ? 'bg-emerald-600 text-white' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'}`}
+                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors ${(cardFilter === 'completed' || cardFilter === 'completed_all') ? 'bg-emerald-600 text-white' : 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20'}`}
                   title="Show all Completed jobs"
                 >
                   Total {completedJobs}
@@ -2290,7 +2278,7 @@ export function BodInternalPage() {
                   title="Completed ahead of schedule"
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-[8px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1 truncate">
+                    <span className="text-[8px] font-bold uppercase tracking-wider text-emerald-600 flex items-center gap-1 truncate">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
                       Ahead
                     </span>
@@ -2305,7 +2293,7 @@ export function BodInternalPage() {
                   title="Completed on time"
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-[8px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-1 truncate">
+                    <span className="text-[8px] font-bold uppercase tracking-wider text-blue-600 flex items-center gap-1 truncate">
                       <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"></span>
                       On Time
                     </span>
@@ -2320,7 +2308,7 @@ export function BodInternalPage() {
                   title="Completed with delay"
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-[8px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-1 truncate">
+                    <span className="text-[8px] font-bold uppercase tracking-wider text-rose-600 flex items-center gap-1 truncate">
                       <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
                       Delay
                     </span>
@@ -2344,84 +2332,84 @@ export function BodInternalPage() {
             {/* 1. Hold */}
             <div
               onClick={() => setCardFilter(cardFilter === 'hold' ? 'all' : 'hold')}
-              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'hold' ? 'border-sky-400 ring-2 ring-sky-300/40 dark:bg-sky-950/30' : 'border-border/80 hover:border-sky-300'}`}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'hold' ? 'border-sky-400 ring-2 ring-sky-300/40' : 'border-border/80 hover:border-sky-300'}`}
               title="Click to view all active jobs on Hold (Customer Query)"
             >
               <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-[#E0F2FE] text-sky-800 dark:bg-sky-950/50 dark:text-sky-300 rounded-lg">
-                  <PauseCircle size={16} className="text-sky-600 dark:text-sky-400" />
+                <div className="p-2 bg-[#E0F2FE] text-sky-800 rounded-lg">
+                  <PauseCircle size={16} className="text-sky-600" />
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold text-sky-800 dark:text-sky-300 uppercase tracking-wider block">Hold</span>
+                  <span className="text-[10px] font-bold text-sky-800 uppercase tracking-wider block">Hold</span>
                   <span className="text-[9px] text-muted">Customer Query / Clarification</span>
                 </div>
               </div>
               <div className="text-right">
-                <span className="text-xl font-bold text-sky-900 dark:text-sky-200 leading-none">{holdJobsCount}</span>
-                <span className="text-[9px] text-sky-700/80 dark:text-sky-400/80 block mt-0.5">Customer</span>
+                <span className="text-xl font-bold text-sky-900 leading-none">{holdJobsCount}</span>
+                <span className="text-[9px] text-sky-700/80 block mt-0.5">Customer</span>
               </div>
             </div>
 
             {/* 3. Support (Powder Blue #BFDBFE theme) */}
             <div
               onClick={() => setCardFilter(cardFilter === 'support' ? 'all' : 'support')}
-              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'support' ? 'border-blue-400 ring-2 ring-blue-300/50 bg-[#BFDBFE] dark:bg-blue-950/30' : 'border-border/80 hover:border-blue-300'}`}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'support' ? 'border-blue-400 ring-2 ring-blue-300/50 bg-[#BFDBFE]' : 'border-border/80 hover:border-blue-300'}`}
               title="Click to view all active jobs on Support (Internal Help)"
             >
               <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-[#BFDBFE] text-blue-800 dark:bg-blue-950/50 dark:text-blue-300 rounded-lg">
-                  <HelpCircle size={16} className="text-blue-600 dark:text-blue-400" />
+                <div className="p-2 bg-[#BFDBFE] text-blue-800 rounded-lg">
+                  <HelpCircle size={16} className="text-blue-600" />
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold text-blue-900 dark:text-blue-300 uppercase tracking-wider block">Support</span>
+                  <span className="text-[10px] font-bold text-blue-900 uppercase tracking-wider block">Support</span>
                   <span className="text-[9px] text-muted">Internal Technical Help</span>
                 </div>
               </div>
               <div className="text-right">
-                <span className="text-xl font-bold text-blue-950 dark:text-blue-200 leading-none">{supportJobsCount}</span>
-                <span className="text-[9px] text-blue-700/80 dark:text-blue-400/80 block mt-0.5">Internal</span>
+                <span className="text-xl font-bold text-blue-950 leading-none">{supportJobsCount}</span>
+                <span className="text-[9px] text-blue-700/80 block mt-0.5">Internal</span>
               </div>
             </div>
 
             {/* 4. Reopen (Pastel Apricot #FCE4D6 theme - correction cycles R1, R2) */}
             <div
               onClick={() => setCardFilter(cardFilter === 'reopen' ? 'all' : 'reopen')}
-              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'reopen' ? 'border-[#F8B88B] ring-2 ring-[#FCE4D6]/60 bg-[#FCE4D6] dark:bg-[#7C2D12]/30' : 'border-border/80 hover:border-[#F8B88B]'}`}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'reopen' ? 'border-[#F8B88B] ring-2 ring-[#FCE4D6]/60 bg-[#FCE4D6]' : 'border-border/80 hover:border-[#F8B88B]'}`}
               title="Click to view all reopened jobs undergoing correction"
             >
               <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-[#FCE4D6] text-[#C2410C] dark:bg-[#7C2D12]/50 dark:text-[#FED7AA] rounded-lg">
-                  <RotateCcw size={16} className="text-[#EA580C] dark:text-[#FDBA74]" />
+                <div className="p-2 bg-[#FCE4D6] text-[#C2410C] rounded-lg">
+                  <RotateCcw size={16} className="text-[#EA580C]" />
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold text-[#9A3412] dark:text-[#FED7AA] uppercase tracking-wider block">Revise</span>
+                  <span className="text-[10px] font-bold text-[#9A3412] uppercase tracking-wider block">Revise</span>
                   <span className="text-[9px] text-muted">Revise Cycle</span>
                 </div>
               </div>
               <div className="text-right">
-                <span className="text-xl font-bold text-[#7C2D12] dark:text-[#FFEDD5] leading-none">{reopenJobsCount}</span>
-                <span className="text-[9px] text-[#C2410C]/80 dark:text-[#FDBA74]/80 block mt-0.5">Active</span>
+                <span className="text-xl font-bold text-[#7C2D12] leading-none">{reopenJobsCount}</span>
+                <span className="text-[9px] text-[#C2410C]/80 block mt-0.5">Active</span>
               </div>
             </div>
 
             {/* 5. Suspended */}
             <div
               onClick={() => navigate('/bod/suspended')}
-              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'suspended' ? 'border-rose-500/60 ring-2 ring-rose-500/20 bg-rose-500/5' : 'border-border/80 hover:border-rose-500/40'}`}
+              className={`bg-card border rounded-lg px-3 py-2 flex items-center justify-between cursor-pointer transition-all duration-200 shadow-xs hover:shadow-sm min-h-[58px] ${cardFilter === 'suspended' ? 'border-slate-500/60 ring-2 ring-slate-500/20 bg-slate-500/5' : 'border-border/80 hover:border-slate-500/40'}`}
               title="Click to view all suspended jobs"
             >
               <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-lg">
+                <div className="p-2 bg-slate-500/10 text-slate-600 rounded-lg">
                   <XCircle size={16} />
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider block">Suspended</span>
+                  <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider block">Suspended</span>
                   <span className="text-[9px] text-muted">Withdrawn</span>
                 </div>
               </div>
               <div className="text-right">
-                <span className="text-xl font-bold text-rose-600 dark:text-rose-400 leading-none">{suspendedJobsCount}</span>
-                <span className="text-[9px] text-rose-500/80 block mt-0.5">Suspended</span>
+                <span className="text-xl font-bold text-slate-600 leading-none">{suspendedJobsCount}</span>
+                <span className="text-[9px] text-slate-500/80 block mt-0.5">Suspended</span>
               </div>
             </div>
           </div>
@@ -2432,11 +2420,11 @@ export function BodInternalPage() {
       {selectedJobIds.length > 0 && (
         <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-4 py-2.5 flex items-center justify-between shadow-xs animate-fadeIn">
           <div className="flex items-center gap-2.5">
-            <div className="p-1.5 bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-md">
+            <div className="p-1.5 bg-emerald-500/20 text-emerald-600 rounded-md">
               <Send size={15} />
             </div>
             <div>
-              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+              <span className="text-xs font-bold text-emerald-700">
                 {selectedJobIds.length} job{selectedJobIds.length > 1 ? 's' : ''} selected for dispatch
               </span>
               <span className="hidden sm:inline text-[11px] text-muted ml-2">
@@ -2838,7 +2826,7 @@ export function BodInternalPage() {
                       {hasColFilters ? (
                         <button
                           onClick={clearColFilters}
-                          className="p-1 text-rose-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 rounded transition-colors inline-flex items-center justify-center"
+                          className="p-1 text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 rounded transition-colors inline-flex items-center justify-center"
                           title="Clear all column filters"
                         >
                           <X size={13} />
@@ -2927,7 +2915,7 @@ export function BodInternalPage() {
                           <td className="px-1 py-2 text-center overflow-hidden">
                             {(job.revision) ? (
                               <span
-                                className="inline-block font-mono font-bold px-2 py-0.5 rounded text-xs bg-[#FCE4D6] border border-[#F8B88B] text-[#9A3412] dark:bg-[#7C2D12]/40 dark:border-[#9A3412] dark:text-[#FED7AA] tracking-wider shadow-2xs"
+                                className="inline-block font-mono font-bold px-2 py-0.5 rounded text-xs bg-[#FCE4D6] border border-[#F8B88B] text-[#9A3412] tracking-wider shadow-2xs"
                                 title={`Revision: ${job.revision}`}
                               >
                                 {job.revision}
@@ -2947,10 +2935,10 @@ export function BodInternalPage() {
                                 disabled={completed || !bodPerms.can_fastrack || togglingFastrackId === job.id}
                                 className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-bold border transition-all select-none shadow-2xs ${completed
                                   ? job.is_fastrack
-                                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
+                                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 opacity-60 cursor-not-allowed'
                                     : 'bg-background/40 border-border/40 text-muted/50 opacity-50 cursor-not-allowed'
                                   : job.is_fastrack
-                                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
+                                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
                                     : 'bg-background/80 border-border/70 text-muted hover:text-text hover:border-border hover:bg-muted/30 cursor-pointer'
                                   }`}
                                 title={
@@ -2998,14 +2986,14 @@ export function BodInternalPage() {
                           >
                             {job.due_date ? (
                               <div>
-                                <p className={`text-[11px] font-medium m-0 truncate flex items-center gap-1 ${getJobStatusInfo(job).isOverdue ? 'text-red-600 dark:text-red-400 font-semibold' : getJobStatusInfo(job).isTomorrow ? 'text-orange-600 dark:text-orange-400 font-semibold' : ''}`}>
+                                <p className={`text-[11px] font-medium m-0 truncate flex items-center gap-1 ${getJobStatusInfo(job).isOverdue ? 'text-red-600 font-semibold' : getJobStatusInfo(job).isTomorrow ? 'text-orange-600 font-semibold' : ''}`}>
                                   {getJobStatusInfo(job).isOverdue && <Clock size={10} className="shrink-0" />}
                                   {getJobStatusInfo(job).isTomorrow && <Clock size={10} className="shrink-0" />}
                                   <span className="truncate">{formatDate(job.due_date)}</span>
                                 </p>
                                 {job.is_fastrack && job.fastrack_requested_date && (
                                   <p
-                                    className="text-[9px] font-semibold text-amber-600 dark:text-amber-400 m-0 truncate flex items-center gap-0.5 mt-0.5"
+                                    className="text-[9px] font-semibold text-amber-600 m-0 truncate flex items-center gap-0.5 mt-0.5"
                                     title={`Fastrack target: ${formatDate(job.fastrack_requested_date)}`}
                                   >
                                     <Clock size={8} className="shrink-0 text-amber-500" />
@@ -3018,7 +3006,7 @@ export function BodInternalPage() {
                                 {isManager ? <span className="text-primary text-[11px]">Set Date</span> : '-'}
                                 {job.is_fastrack && job.fastrack_requested_date && (
                                   <p
-                                    className="text-[9px] font-semibold text-amber-600 dark:text-amber-400 m-0 truncate flex items-center gap-0.5 mt-0.5"
+                                    className="text-[9px] font-semibold text-amber-600 m-0 truncate flex items-center gap-0.5 mt-0.5"
                                     title={`Fastrack target: ${formatDate(job.fastrack_requested_date)}`}
                                   >
                                     <Clock size={8} className="shrink-0 text-amber-500" />
@@ -3034,7 +3022,7 @@ export function BodInternalPage() {
                               if (!dispDate) return <span className="text-muted/60">-</span>
                               return (
                                 <div>
-                                  <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 m-0 truncate">
+                                  <p className="text-[11px] font-medium text-emerald-600 m-0 truncate">
                                     {formatDate(dispDate)}
                                   </p>
                                   <p className="text-[9px] text-muted m-0 truncate">
@@ -3084,7 +3072,7 @@ export function BodInternalPage() {
                                   <button
                                     onClick={(e) => handleSingleDispatch(e, job.id, job.project_name || job.pdf_filename)}
                                     disabled={dispatchingJobId === job.id}
-                                    className="p-1 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded transition-colors"
+                                    className="p-1 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 rounded transition-colors"
                                     title="Dispatch & Deliver to FTP"
                                   >
                                     {dispatchingJobId === job.id ? (
@@ -3095,7 +3083,7 @@ export function BodInternalPage() {
                                   </button>
                                   <button
                                     onClick={(e) => handleDownloadDispatchPackage(e, job.id, job.project_name || job.pdf_filename)}
-                                    className="p-1 text-muted hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded transition-colors"
+                                    className="p-1 text-muted hover:text-emerald-600 hover:bg-emerald-50 rounded transition-colors"
                                     title="Download Deliverables Package (.zip)"
                                   >
                                     <Download size={15} />
@@ -3116,7 +3104,7 @@ export function BodInternalPage() {
                               {canDeleteBodJob && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); setShowDeleteModal(job.id); }}
-                                  className="p-1 text-muted hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded transition-colors"
+                                  className="p-1 text-muted hover:text-red-500 hover:bg-red-50 rounded transition-colors"
                                   title="Delete Job"
                                 >
                                   <Trash2 size={15} />
@@ -3165,7 +3153,7 @@ export function BodInternalPage() {
                           </td>
                           {/* STATUS: same badge style as "Awaiting CSV" on PDF jobs */}
                           <td className="px-1.5 py-2 overflow-hidden">
-                            <span className="capitalize font-bold px-1.5 py-0.5 rounded text-[9px] border truncate inline-block max-w-full bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400">
+                            <span className="capitalize font-bold px-1.5 py-0.5 rounded text-[9px] border truncate inline-block max-w-full bg-blue-500/10 border-blue-500/30 text-blue-600">
                               Awaiting PDF
                             </span>
                           </td>
@@ -3184,7 +3172,7 @@ export function BodInternalPage() {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteCsvPending(item.id)}
-                                  className="p-1 text-muted hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded transition-colors"
+                                  className="p-1 text-muted hover:text-red-500 hover:bg-red-50 rounded transition-colors"
                                   title="Delete CSV row"
                                 >
                                   <Trash2 size={15} />
@@ -3304,7 +3292,7 @@ export function BodInternalPage() {
                           <button
                             onClick={(e) => handleSingleDispatch(e, job.id, job.project_name || job.pdf_filename)}
                             disabled={dispatchingJobId === job.id}
-                            className="p-1.5 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded transition-colors"
+                            className="p-1.5 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 rounded transition-colors"
                             title="Dispatch & Deliver to FTP"
                           >
                             {dispatchingJobId === job.id ? (
@@ -3359,10 +3347,10 @@ export function BodInternalPage() {
                             disabled={isJobCompleted(job) || !bodPerms.can_fastrack || togglingFastrackId === job.id}
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border transition-all select-none ${isJobCompleted(job)
                               ? job.is_fastrack
-                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 dark:text-amber-400/60 opacity-60 cursor-not-allowed'
+                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 opacity-60 cursor-not-allowed'
                                 : 'bg-background/40 border-border/40 text-muted/50 opacity-50 cursor-not-allowed'
                               : job.is_fastrack
-                                ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
+                                ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 hover:bg-amber-500/25 ring-1 ring-amber-500/30 cursor-pointer'
                                 : 'bg-background/80 border-border/70 text-muted hover:text-text hover:border-border hover:bg-muted/30 cursor-pointer'
                               }`}
                             title={
@@ -3382,7 +3370,7 @@ export function BodInternalPage() {
                           </button>
                           {job.is_fastrack && job.fastrack_requested_date && (
                             <span
-                              className="text-[8px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-0.5 whitespace-nowrap"
+                              className="text-[8px] font-semibold text-amber-600 flex items-center gap-0.5 whitespace-nowrap"
                               title={`Expected by customer: ${formatDate(job.fastrack_requested_date)}`}
                             >
                               <Clock size={8} className="shrink-0" />
@@ -3394,12 +3382,12 @@ export function BodInternalPage() {
                           {getStatusText(job)}
                         </span>
                         {getJobStatusInfo(job).isOverdue && (
-                          <span className="font-bold px-1.5 py-0.5 rounded text-[9px] bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400">
+                          <span className="font-bold px-1.5 py-0.5 rounded text-[9px] bg-red-500/10 border border-red-500/20 text-red-600">
                             Overdue
                           </span>
                         )}
                         {getJobStatusInfo(job).isTomorrow && (
-                          <span className="font-bold px-1.5 py-0.5 rounded text-[9px] bg-orange-500/10 border border-orange-500/20 text-orange-600 dark:text-orange-400">
+                          <span className="font-bold px-1.5 py-0.5 rounded text-[9px] bg-orange-500/10 border border-orange-500/20 text-orange-600">
                             Due Soon
                           </span>
                         )}
@@ -3442,7 +3430,7 @@ export function BodInternalPage() {
                         ) : (isManager ? 'Set Date' : '-')}
                       </span>
                       {job.is_fastrack && job.fastrack_requested_date && (
-                        <span className="text-[9px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
+                        <span className="text-[9px] font-semibold text-amber-600 flex items-center gap-0.5">
                           <Clock size={8} className="shrink-0 text-amber-500" />
                           <span>Fastrack: {formatDate(job.fastrack_requested_date)}</span>
                         </span>
@@ -3479,7 +3467,7 @@ export function BodInternalPage() {
               </div>
 
               {errorMsg && (
-                <div className="p-2.5 bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 rounded-lg text-xs flex items-center gap-1.5">
+                <div className="p-2.5 bg-red-500/10 border border-red-500/20 text-red-600 rounded-lg text-xs flex items-center gap-1.5">
                   <AlertCircle size={14} className="shrink-0" />
                   <span>{errorMsg}</span>
                 </div>
@@ -3536,7 +3524,7 @@ export function BodInternalPage() {
                   </div>
                   {coverFile && (
                     <div className="mt-2 bg-background border border-border rounded-lg p-2 text-xs text-muted flex items-center justify-between">
-                      <span className="truncate max-w-[280px] font-medium text-emerald-600 dark:text-emerald-400">{coverFile.name}</span>
+                      <span className="truncate max-w-[280px] font-medium text-emerald-600">{coverFile.name}</span>
                       <button
                         type="button"
                         onClick={() => setCoverFile(null)}
@@ -3623,7 +3611,7 @@ export function BodInternalPage() {
             <div className="bg-card border border-border rounded-xl max-w-md w-full p-5 shadow-2xl space-y-4">
               <div className="flex justify-between items-start border-b border-border/60 pb-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
                     <Send size={18} />
                   </div>
                   <div>
@@ -3654,11 +3642,11 @@ export function BodInternalPage() {
                   <div className="space-y-3">
                     {confirmDispatchModal.mode === 'manual' ? (
                       <p>
-                        Are you sure you want to manually dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> (skip FTP upload and download ZIP)?
+                        Are you sure you want to manually dispatch <span className="font-bold text-emerald-600">{confirmDispatchModal.jobIds?.length} selected job(s)</span> (skip FTP upload and download ZIP)?
                       </p>
                     ) : (
                       <p>
-                        Are you sure you want to dispatch <span className="font-bold text-emerald-600 dark:text-emerald-400">{confirmDispatchModal.jobIds?.length} selected job(s)</span> to the Books on Demand FTP server?
+                        Are you sure you want to dispatch <span className="font-bold text-emerald-600">{confirmDispatchModal.jobIds?.length} selected job(s)</span> to the Books on Demand FTP server?
                       </p>
                     )}
 
@@ -3863,7 +3851,7 @@ export function BodInternalPage() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-amber-500/5">
-              <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
+              <div className="flex items-center gap-2.5 text-amber-600">
                 <AlertCircle size={20} />
                 <h3 className="text-base font-bold m-0 text-text">Cover Missing</h3>
               </div>
@@ -3993,7 +3981,7 @@ export function BodInternalPage() {
           <div className="bg-card w-full max-w-sm rounded-xl shadow-2xl border border-border flex flex-col p-5 gap-4">
             <div className="flex items-center justify-between border-b border-border/60 pb-3">
               <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                <div className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600">
                   <Zap size={16} className="fill-amber-500 text-amber-500" />
                 </div>
                 <div>
@@ -4019,7 +4007,7 @@ export function BodInternalPage() {
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-text">Current Status:</span>
                   <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${fastrackModalJob.is_fastrack
-                    ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40'
+                    ? 'bg-amber-500/20 text-amber-600 border border-amber-500/40'
                     : 'bg-muted text-muted-foreground'
                     }`}>
                     {fastrackModalJob.is_fastrack ? 'Fastrack Active' : 'Normal Priority'}
@@ -4027,14 +4015,14 @@ export function BodInternalPage() {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-text">Current Due Date:</span>
-                  <span className="font-mono text-amber-600 dark:text-amber-400 font-bold">
+                  <span className="font-mono text-amber-600 font-bold">
                     {fastrackModalJob.due_date ? formatDate(fastrackModalJob.due_date) : 'No due date set'}
                   </span>
                 </div>
                 {fastrackModalJob.is_fastrack && fastrackModalJob.fastrack_requested_date && (
                   <div className="flex items-center justify-between border-t border-border/40 pt-1">
                     <span className="font-semibold text-text">Expected Date:</span>
-                    <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+                    <span className="font-mono text-emerald-600 font-bold">
                       {formatDate(fastrackModalJob.fastrack_requested_date)}
                     </span>
                   </div>
@@ -4084,7 +4072,7 @@ export function BodInternalPage() {
                     type="button"
                     onClick={handleTurnOffFastrack}
                     disabled={savingFastrack}
-                    className="px-2.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-semibold rounded-lg transition-colors text-xs flex items-center gap-1 shadow-xs disabled:opacity-50"
+                    className="px-2.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 border border-rose-500/30 font-semibold rounded-lg transition-colors text-xs flex items-center gap-1 shadow-xs disabled:opacity-50"
                     title="Turn off Fastrack and return job to normal priority"
                   >
                     {savingFastrack && <Loader2 size={11} className="animate-spin" />}
@@ -4233,7 +4221,7 @@ export function BodInternalPage() {
                   >
                     Reopen History
                     {historyJob.reopen_history && historyJob.reopen_history.length > 0 && (
-                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 font-mono font-bold">
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-rose-500/10 border border-rose-500/30 text-rose-600 font-mono font-bold">
                         {historyJob.reopen_history.length}
                       </span>
                     )}
@@ -4263,7 +4251,7 @@ export function BodInternalPage() {
                             />
                             <span className="text-xs font-bold text-text">{event.stageName}</span>
                             {event.cycleVersion && (
-                              <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400">
+                              <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600">
                                 {event.cycleVersion}
                               </span>
                             )}
@@ -4288,7 +4276,7 @@ export function BodInternalPage() {
 
                         {event.dispatchedBy ? (
                           <div className="mt-2 text-[11px] text-muted flex items-center gap-1.5">
-                            <Send size={12} className="text-emerald-600 dark:text-emerald-400" /> Dispatched by: <span className="font-medium text-text">{getUserDisplayName(event.dispatchedBy)}</span>
+                            <Send size={12} className="text-emerald-600" /> Dispatched by: <span className="font-medium text-text">{getUserDisplayName(event.dispatchedBy)}</span>
                           </div>
                         ) : event.assignee ? (
                           <div className="mt-2 text-[11px] text-muted">
@@ -4308,7 +4296,7 @@ export function BodInternalPage() {
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="p-2 bg-primary/10 text-primary rounded-lg shrink-0">
                           {assignment.action && assignment.action.toLowerCase().includes('dispatch') ? (
-                            <Send size={14} className="text-emerald-600 dark:text-emerald-400" />
+                            <Send size={14} className="text-emerald-600" />
                           ) : (
                             <User size={14} />
                           )}
@@ -4346,7 +4334,7 @@ export function BodInternalPage() {
                         <div key={idx} className="bg-background border border-border rounded-xl p-3.5 space-y-2">
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <div className="p-1.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-md">
+                              <div className="p-1.5 bg-amber-500/10 text-amber-600 rounded-md">
                                 <Calendar size={13} />
                               </div>
                               <span className="text-xs font-bold text-text">
@@ -4369,10 +4357,10 @@ export function BodInternalPage() {
                                     <>
                                       <span className="text-muted line-through text-[11px]">{String(change.old)}</span>
                                       <span className="text-muted text-[10px]">→</span>
-                                      <span className="font-semibold text-emerald-600 dark:text-emerald-400 text-[11px]">{String(change.new)}</span>
+                                      <span className="font-semibold text-emerald-600 text-[11px]">{String(change.new)}</span>
                                     </>
                                   ) : (
-                                    <span className="font-semibold text-emerald-600 dark:text-emerald-400 text-[11px]">set to {String(change.new)}</span>
+                                    <span className="font-semibold text-emerald-600 text-[11px]">set to {String(change.new)}</span>
                                   )}
                                 </div>
                               ))}
@@ -4403,7 +4391,7 @@ export function BodInternalPage() {
                       <div key={idx} className="bg-background border border-border rounded-xl p-3.5 space-y-2">
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <div className="p-1.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-md">
+                            <div className="p-1.5 bg-amber-500/10 text-amber-600 rounded-md">
                               <Zap size={13} className="fill-amber-500 text-amber-500" />
                             </div>
                             <span className="text-xs font-bold text-text">
@@ -4425,10 +4413,10 @@ export function BodInternalPage() {
                                 <>
                                   <span className="text-muted line-through text-[11px]">{String(change.old)}</span>
                                   <span className="text-muted text-[10px]">→</span>
-                                  <span className="font-semibold text-amber-600 dark:text-amber-400 text-[11px]">{String(change.new)}</span>
+                                  <span className="font-semibold text-amber-600 text-[11px]">{String(change.new)}</span>
                                 </>
                               ) : (
-                                <span className="font-semibold text-amber-600 dark:text-amber-400 text-[11px]">set to {String(change.new)}</span>
+                                <span className="font-semibold text-amber-600 text-[11px]">set to {String(change.new)}</span>
                               )}
                             </div>
                           ))}
@@ -4466,7 +4454,7 @@ export function BodInternalPage() {
                       </div>
                       {fItem.backup_filename && (
                         <p className="text-[10px] text-muted font-mono break-all m-0 bg-muted/20 p-1.5 rounded">
-                          Backed up: <span className="text-amber-600 dark:text-amber-400">{fItem.backup_filename}</span>
+                          Backed up: <span className="text-amber-600">{fItem.backup_filename}</span>
                         </p>
                       )}
                       <p className="text-[10px] text-muted m-0 pt-1">
@@ -4493,7 +4481,7 @@ export function BodInternalPage() {
                             onClick={() => setDrawerHoldSupportFilter(drawerHoldSupportFilter === 'Hold' ? 'all' : 'Hold')}
                             className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${drawerHoldSupportFilter === 'Hold'
                               ? 'bg-sky-600 text-white border-sky-600 shadow-xs ring-1 ring-sky-400'
-                              : 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200 hover:bg-sky-100'
+                              : 'bg-[#E0F2FE] border-sky-300 text-sky-900 hover:bg-sky-100'
                               }`}
                             title={drawerHoldSupportFilter === 'Hold' ? 'Click to show both Hold and Support' : 'Click to filter Hold only'}
                           >
@@ -4504,7 +4492,7 @@ export function BodInternalPage() {
                             onClick={() => setDrawerHoldSupportFilter(drawerHoldSupportFilter === 'Support' ? 'all' : 'Support')}
                             className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all border ${drawerHoldSupportFilter === 'Support'
                               ? 'bg-blue-600 text-white border-blue-600 shadow-xs ring-1 ring-blue-400'
-                              : 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200 hover:bg-blue-200'
+                              : 'bg-[#BFDBFE] border-blue-300 text-blue-900 hover:bg-blue-200'
                               }`}
                             title={drawerHoldSupportFilter === 'Support' ? 'Click to show both Hold and Support' : 'Click to filter Support only'}
                           >
@@ -4534,16 +4522,16 @@ export function BodInternalPage() {
                               <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
                                 <div className="flex items-center gap-2">
                                   <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${isHold
-                                    ? 'bg-[#E0F2FE] border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
+                                    ? 'bg-[#E0F2FE] border-sky-300 text-sky-900'
                                     : isSupport
-                                      ? 'bg-[#BFDBFE] border-blue-300 text-blue-900 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-200'
+                                      ? 'bg-[#BFDBFE] border-blue-300 text-blue-900'
                                       : 'bg-accent border-border text-text'
                                     }`}>
                                     {record.type}
                                   </span>
                                   <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${isOpen
-                                    ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 animate-pulse'
-                                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    ? 'bg-amber-500/20 text-amber-700 animate-pulse'
+                                    : 'bg-emerald-500/15 text-emerald-700'
                                     }`}>
                                     {isOpen ? '● Pending / Open' : '✓ Resolved'}
                                   </span>
@@ -4590,11 +4578,11 @@ export function BodInternalPage() {
                                           className="flex items-center justify-between gap-2 p-2 rounded-lg bg-background border border-border hover:border-amber-500/40 hover:bg-amber-500/5 transition-all group/att"
                                         >
                                           <div className="flex items-center gap-2 min-w-0">
-                                            <div className="p-1 rounded bg-muted/20 text-muted group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 group-hover/att:bg-amber-500/10 shrink-0">
+                                            <div className="p-1 rounded bg-muted/20 text-muted group-hover/att:text-amber-600 group-hover/att:bg-amber-500/10 shrink-0">
                                               {isImg ? <ImageIcon size={13} /> : isSheet ? <FileSpreadsheet size={13} /> : <FileText size={13} />}
                                             </div>
                                             <div className="min-w-0">
-                                              <p className="text-xs font-medium text-text group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 truncate m-0">
+                                              <p className="text-xs font-medium text-text group-hover/att:text-amber-600 truncate m-0">
                                                 {att.filename}
                                               </p>
                                               <p className="text-[10px] text-muted m-0">
@@ -4602,7 +4590,7 @@ export function BodInternalPage() {
                                               </p>
                                             </div>
                                           </div>
-                                          <Download size={13} className="text-muted group-hover/att:text-amber-600 dark:group-hover/att:text-amber-400 shrink-0" />
+                                          <Download size={13} className="text-muted group-hover/att:text-amber-600 shrink-0" />
                                         </a>
                                       )
                                     })}
@@ -4613,7 +4601,7 @@ export function BodInternalPage() {
                               {/* Resolution Details */}
                               {record.status === 'Resolved' && (
                                 <div className="space-y-1 bg-emerald-500/5 p-2.5 rounded border border-emerald-500/20">
-                                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
+                                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 m-0 flex items-center gap-1">
                                     <CheckCircle size={12} /> Resolution Notes
                                   </p>
                                   <p className="text-xs text-text leading-relaxed m-0 break-words font-sans">
@@ -4624,7 +4612,7 @@ export function BodInternalPage() {
                                   </p>
                                   {record.resolution_attachments && Array.isArray(record.resolution_attachments) && record.resolution_attachments.length > 0 && (
                                     <div className="space-y-1 pt-1.5 border-t border-emerald-500/20">
-                                      <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 m-0 flex items-center gap-1">
+                                      <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 m-0 flex items-center gap-1">
                                         <Paperclip size={11} /> Resolution Attachments ({record.resolution_attachments.length})
                                       </p>
                                       <div className="space-y-1">
@@ -4716,7 +4704,7 @@ export function BodInternalPage() {
                           Reopen ({historyJob.reopen_history.length})
                         </span>
                         <span className="text-[10px] text-muted font-medium">
-                          Current Revision: <strong className="text-rose-600 dark:text-rose-400 font-mono">{historyJob.revision || 'R0'}</strong>
+                          Current Revision: <strong className="text-rose-600 font-mono">{historyJob.revision || 'R0'}</strong>
                         </span>
                       </div>
 
@@ -4727,7 +4715,7 @@ export function BodInternalPage() {
                         >
                           <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
                             <div className="flex items-center gap-2">
-                              <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-400">
+                              <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-600">
                                 {record.revision}
                               </span>
                               <span className="text-[10px] font-semibold text-muted">
@@ -4777,11 +4765,11 @@ export function BodInternalPage() {
                                       className="flex items-center justify-between gap-2 p-2 rounded-lg bg-background border border-border hover:border-rose-500/40 hover:bg-rose-500/5 transition-all group/att"
                                     >
                                       <div className="flex items-center gap-2 min-w-0">
-                                        <div className="p-1 rounded bg-muted/20 text-muted group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 group-hover/att:bg-rose-500/10 shrink-0">
+                                        <div className="p-1 rounded bg-muted/20 text-muted group-hover/att:text-rose-600 group-hover/att:bg-rose-500/10 shrink-0">
                                           {isImg ? <ImageIcon size={13} /> : isSheet ? <FileSpreadsheet size={13} /> : <FileText size={13} />}
                                         </div>
                                         <div className="min-w-0">
-                                          <p className="text-xs font-medium text-text group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 truncate m-0">
+                                          <p className="text-xs font-medium text-text group-hover/att:text-rose-600 truncate m-0">
                                             {att.filename}
                                           </p>
                                           {att.size ? (
@@ -4791,7 +4779,7 @@ export function BodInternalPage() {
                                           ) : null}
                                         </div>
                                       </div>
-                                      <Download size={13} className="text-muted group-hover/att:text-rose-600 dark:group-hover/att:text-rose-400 shrink-0 mr-1" />
+                                      <Download size={13} className="text-muted group-hover/att:text-rose-600 shrink-0 mr-1" />
                                     </a>
                                   )
                                 })}

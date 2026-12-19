@@ -67,6 +67,7 @@ class ApplyRow(BaseModel):
     rule: Optional[dict[str, Any]] = None
     roles: list[str] = Field(default_factory=list)
     in_workflow: bool = True
+    stage_group: Optional[str] = None  # sheet's "Stage Group" (Stage Master group of a new stage; workflow override otherwise)
 
 
 class ApplyPayload(BaseModel):

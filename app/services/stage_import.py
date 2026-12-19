@@ -71,7 +71,9 @@ def _header_index(cells: list[Any]) -> Optional[dict[str, int]]:
             idx["owner"] = i
         elif "tat" not in idx and (re.search(r"\btat\b", t) or "turnaround" in t):
             idx["tat"] = i
-    return idx if len(idx) == 3 else None
+        elif "group" not in idx and "group" in t and "mail" not in t:
+            idx["group"] = i  # optional "Stage Group" column (planning-page rows)
+    return idx if {"stage", "owner", "tat"} <= idx.keys() else None
 
 
 def read_rows(filename: str, content: bytes, sheet: Optional[str] = None) -> tuple[str, list[dict]]:
@@ -121,13 +123,14 @@ def list_sheets(filename: str, content: bytes) -> list[tuple[str, list[dict]]]:
                 continue
             out = []
             for n, r in enumerate(rows[h + 1:], start=h + 2):
-                get = lambda k: r[idx[k]] if idx[k] < len(r) else None  # noqa: E731
+                get = lambda k: r[idx[k]] if k in idx and idx[k] < len(r) else None  # noqa: E731
                 stage = re.sub(r"\s+", " ", str(get("stage") or "")).strip()
                 if not stage:
                     continue
                 tat_cell = get("tat")
                 out.append({"row": n, "stage": stage, "owner": str(get("owner") or "").strip(),
-                            "tat": tat_cell if isinstance(tat_cell, (int, float)) else str(tat_cell or "").strip()})
+                            "tat": tat_cell if isinstance(tat_cell, (int, float)) else str(tat_cell or "").strip(),
+                            "group": re.sub(r"\s+", " ", str(get("group") or "")).strip()[:100]})
             if out:
                 found.append((title, out))
                 break
@@ -300,6 +303,9 @@ def preview(db: Session, filename: str, content: bytes, prefix: str = "SPC-", wo
             "roles_from": src.stage_name if src is not None else None,
             "same_name_stage": bool(src is not None and _norm(src.stage_name) == _norm(name)),
             "in_workflow": action != "duplicate",
+            "stage_group": r.get("group") or None,
+            # group the existing stage already has in Stage Master (reuse / shared rows keep it; the workflow overrides it)
+            "current_group": (by_exact[stage_name.lower()].stage_group if stage_name.lower() in by_exact else None),
         })
     counts = {k: sum(1 for x in rows if x["action"] == k) for k in ("create", "update", "reuse", "shared", "duplicate")}
     existing_wf = bool(workflow_name) and db.query(WorkflowMaster).filter(WorkflowMaster.workflow_name == workflow_name).first() is not None
@@ -315,6 +321,11 @@ def owner_role(owner_username: Optional[str], user_role: Optional[str], roles: l
     if user_role and user_role.lower() != "admin":
         return user_role
     return next((r for r in roles if r and r.lower() != "admin"), None)
+
+
+def _group(r: dict) -> Optional[str]:
+    g = re.sub(r"\s+", " ", str(r.get("stage_group") or "")).strip()[:100]
+    return g or None
 
 
 def apply(db: Session, payload: dict) -> dict:
@@ -347,7 +358,7 @@ def apply(db: Session, payload: dict) -> dict:
             if st is None:
                 errors.append(f"{r.get('stage_name')}: stage to reuse not found")
             elif r.get("in_workflow", True):
-                chain.append(st.stage_name)
+                chain.append((st.stage_name, _group(r)))
                 reused.append(st.stage_name)
             continue
         if action == "shared":
@@ -355,7 +366,7 @@ def apply(db: Session, payload: dict) -> dict:
             if st is None:
                 errors.append(f"{r.get('stage_name')}: shared stage not found")
             elif r.get("in_workflow", True):
-                chain.append(st.stage_name)
+                chain.append((st.stage_name, _group(r)))
             continue
         name = _prefixed(prefix, str(r.get("sheet_name") or "").strip())
         if not r.get("sheet_name"):
@@ -383,6 +394,7 @@ def apply(db: Session, payload: dict) -> dict:
                              client_owners={}, handback_checklist=_as_list(src.handback_checklist) if src else [],
                              processing_actions=_as_list(src.processing_actions) if src else [],
                              direct_move=True, owner_designation=None)
+            st.stage_group = _group(r)
             db.add(st)
             existing[name.lower()] = st
             created.append(name)
@@ -397,7 +409,7 @@ def apply(db: Session, payload: dict) -> dict:
         st.roles = roles
         st.active_status = bool(roles)
         if r.get("in_workflow", True):
-            chain.append(name)
+            chain.append((name, _group(r)))
     if errors:
         db.rollback()
         raise ImportError_("; ".join(errors[:8]) + (f" (+{len(errors) - 8} more)" if len(errors) > 8 else ""))
@@ -409,12 +421,16 @@ def apply(db: Session, payload: dict) -> dict:
             db.rollback()
             raise ImportError_(f"A workflow named “{wf_name}” already exists — use another workflow name.")
         codes = [client] if client else []
-        for i, s in enumerate(chain):
+        names = [n for n, _ in chain]
+        for i, (s, group) in enumerate(chain):
+            master = existing.get(s.lower())
+            # the sheet's group is kept on the workflow only where it differs from the stage's Stage Master group
+            override = group if group and group != (getattr(master, "stage_group", None) or None) else None
             db.add(WorkflowMaster(workflow_name=wf_name, stage_name=s,
-                                  previous_stage=chain[i - 1] if i > 0 else None,
-                                  next_stage=chain[i + 1] if i + 1 < len(chain) else None,
+                                  previous_stage=names[i - 1] if i > 0 else None,
+                                  next_stage=names[i + 1] if i + 1 < len(names) else None,
                                   description=f"Created from the {client or 'client'} stage sheet",
-                                  division_codes=codes, active_status=True))
+                                  division_codes=codes, active_status=True, stage_group=override))
             wf_rows += 1
     db.commit()
     return {"created": created, "updated": updated, "reused": reused, "workflow_name": wf_name if wf_rows else None,

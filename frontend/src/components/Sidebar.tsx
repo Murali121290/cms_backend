@@ -92,7 +92,7 @@ export function Sidebar() {
       ? [{ to: '/post-production', icon: Layers, label: 'Backlist Hub' }]
       : []),
     ...(hasPermission('access_bod')
-      ? [{ to: (isAdmin || hasRole('Accessibility Specialist Manager')) ? '/bod/report' : '/bod/internal', icon: BookOpen, label: 'BOD Production' }]
+      ? [{ to: (isAdmin || hasRole('Accessibility Specialist Manager')) ? '/bod/report' : '/bod/internal', icon: BookOpen, label: 'Books on Demand' }]
       : []),
     ...(hasPermission('access_settings')
       ? [{ to: '/settings', icon: Settings, label: 'Settings' }]

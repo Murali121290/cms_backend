@@ -25,7 +25,8 @@ describe('NewChaptersByPath', () => {
     fireEvent.change(screen.getByLabelText('Note'), { target: { value: '5 new' } })
     fireEvent.click(send)
     await waitFor(() => expect(onDone).toHaveBeenCalledWith({ track: 'manuscript' }))
-    expect(inputsApi.sendToMa).toHaveBeenCalledWith(7, { path: '\\\\nas\\CH31', note: '5 new', ma_due: undefined })
+    expect(inputsApi.sendToMa).toHaveBeenCalledWith(7, { path: '\\\\nas\\CH31', note: '5 new' })
+    expect(screen.getByTestId('ma-due-fixed').textContent).toContain('2 working days')
   })
 
   it('art: every row needs chapter, art count and path; then opens Art planning', async () => {

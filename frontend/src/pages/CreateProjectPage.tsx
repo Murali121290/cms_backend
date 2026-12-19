@@ -17,6 +17,7 @@ import { Select } from '@/components/ui/Select'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { useRBAC } from '@/hooks/useRBAC'
+import { PROJECT_TYPE_OPTIONS } from '@/utils/projectTypes'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -51,13 +52,6 @@ const PO_VENDOR_HINTS: Record<string, string> = {
   springer: 'Springer Publishing',
 }
 
-const PROJECT_TYPE_OPTIONS = [
-  { value: 'TX', label: 'Text-TX' },
-  { value: 'FB', label: 'Full Book-FB' },
-  { value: 'ANC', label: 'Ancillary content - ANC' },
-  { value: 'PPT', label: 'PPT' },
-  { value: 'ART', label: 'ART' },
-]
 
 const KLUPA02_CLIENT_PM_OPTIONS = [
   'Alicia Jackson',
@@ -105,11 +99,6 @@ function validate(f: Partial<ProjectCreate>, isWeeklyMode = false, maFirst = fal
   return e
 }
 
-function addDaysYmd(days: number): string {
-  const d = new Date()
-  d.setDate(d.getDate() + Math.max(0, days))
-  return d.toISOString().slice(0, 10)
-}
 
 function extractAuthorLast(raw: string): string {
   const primary = raw.split(/[;&]/)[0]?.split(',')[0]?.trim() ?? ''
@@ -480,7 +469,6 @@ export function CreateProjectPage() {
   const [allWorkflowStages, setAllWorkflowStages] = useState<WorkflowStage[]>([])
   const [maStage, setMaStage] = useState<Stage | null>(null)
   const [maFirst, setMaFirst] = useState(false)
-  const [maDue, setMaDue] = useState(() => addDaysYmd(2))
   // Inputs: "Upload now (ZIP)" or "PM adds later" (no inputs, no workflows; the PM sends to MA from the project).
   // The Estimation Team always creates "PM adds later".
   const { isEstimation } = useRBAC()
@@ -515,7 +503,6 @@ export function CreateProjectPage() {
         setMaStage(activeMa)
         if (activeMa) {
           setMaFirst(true)
-          setMaDue(addDaysYmd(activeMa.sla_level1 ?? 2))
         }
         if (namingRes?.formats) {
           setNamingFormats(namingRes.formats)
@@ -796,6 +783,16 @@ export function CreateProjectPage() {
     return namingFormats.find(f => f.is_general) ?? null
   }, [namingFormats, selectedDivisionCode])
 
+  /** A person (or the project's PM) is set as the MA stage owner for this client → the MA task is assigned on create. */
+  const maHasOwner = useMemo(() => {
+    if (!maStage) return false
+    const div = selectedDivisionCode.trim().toLowerCase()
+    const clientMatch = div
+      ? Object.entries(maStage.client_owners || {}).find(([k]) => k.toLowerCase() === div)?.[1]
+      : undefined
+    return Boolean(clientMatch || maStage.owner_username)
+  }, [maStage, selectedDivisionCode])
+
   const maOwnerDisplay = useMemo(() => {
     if (!maStage) return 'MA Team Lead'
     const div = selectedDivisionCode.trim()
@@ -863,7 +860,6 @@ export function CreateProjectPage() {
         formData.append('inputs_later', 'true')
       } else if (effectiveMaFirst) {
         formData.append('ma_first', 'true')
-        if (maDue) formData.append('ma_due', maDue)
         if (zipFile) formData.append('zip_file', zipFile)
       } else {
         // Set default workflow_name
@@ -1451,22 +1447,18 @@ export function CreateProjectPage() {
 
                       {maFirst && (
                         <div className="mt-3 pt-3 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                          <div>
-                            <label className="block text-xs font-medium text-muted mb-1 flex items-center gap-1">
-                              <Calendar size={12} /> Manuscript Analysis due date
-                            </label>
-                            <input
-                              type="date"
-                              value={maDue}
-                              onChange={e => setMaDue(e.target.value)}
-                              className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30"
-                            />
+                          <div className="text-xs text-muted bg-card/70 border border-border rounded-lg px-3 py-2" data-testid="ma-due-fixed">
+                            <span className="flex items-center gap-1"><Calendar size={12} /> Manuscript Analysis due:</span>{' '}
+                            <span className="font-semibold text-text">2 working days</span>
+                            <span className="ml-1 text-[11px]">(fixed — set when the project is created)</span>
                           </div>
-                          <div className="text-xs text-muted bg-card/70 border border-border rounded-lg px-3 py-2">
-                            <span className="text-muted">Manuscript Analysis task owner:</span>{' '}
+                          <div className={`text-xs rounded-lg px-3 py-2 border ${maHasOwner ? 'text-muted bg-card/70 border-border' : 'text-amber-800 bg-amber-50 border-amber-200'}`}>
+                            <span>Manuscript Analysis task owner (assigned automatically):</span>{' '}
                             <span className="font-semibold text-text">{maOwnerDisplay}</span>
-                            {maStage.sla_level1 != null && (
-                              <span className="ml-1.5 text-[11px] text-muted">({maStage.sla_level1}d SLA)</span>
+                            {!maHasOwner && (
+                              <span className="block mt-0.5" data-testid="ma-owner-missing">
+                                No owner is set on the Manuscript Analysis stage{selectedDivisionCode ? ' for this client' : ''} — set one in Stage Management so the task is assigned.
+                              </span>
                             )}
                           </div>
                         </div>

@@ -23,7 +23,6 @@ export function IntakePanel({ projectId, fileDetails, canSend, onSent }: Props) 
   const [mode, setMode] = useState<'path' | 'upload'>('path')
   const [path, setPath] = useState('')
   const [note, setNote] = useState('')
-  const [due, setDue] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [sending, setSending] = useState(false)
   const firstName = useFirstName()
@@ -42,7 +41,6 @@ export function IntakePanel({ projectId, fileDetails, canSend, onSent }: Props) 
         files: mode === 'upload' ? files : undefined,
         path: mode === 'path' ? path.trim() : undefined,
         note: note.trim() || undefined,
-        ma_due: due || undefined,
       })
       toast.success(`Sent to the MA team · Project Input/${res.folder}/`)
       onSent?.(res.intake)
@@ -121,10 +119,10 @@ export function IntakePanel({ projectId, fileDetails, canSend, onSent }: Props) 
               <span className="font-medium text-text">Note for the MA team</span>
               <input value={note} onChange={e => setNote(e.target.value)} className="w-full h-8 px-2.5 rounded-lg border border-border bg-surface" />
             </label>
-            <label className="block space-y-1">
+            <div className="block space-y-1" data-testid="ma-due-fixed">
               <span className="font-medium text-text">MA due</span>
-              <input type="date" value={due} onChange={e => setDue(e.target.value)} className="w-full h-8 px-2.5 rounded-lg border border-border bg-surface" />
-            </label>
+              <div className="h-8 px-2.5 flex items-center rounded-lg border border-border bg-surface/60 text-xs"><span className="font-semibold text-text">2 working days</span> <span className="text-muted">(fixed)</span></div>
+            </div>
           </div>
 
           <div className="flex justify-end">

@@ -13,6 +13,7 @@ export interface User {
   additional_roles?: string[]
   additional_teams?: string[]
   customer_access: string[]
+  languages?: string[]
   access_level?: string
 }
 
@@ -27,6 +28,7 @@ export interface CreateUserPayload {
   team: string
   additional_roles?: string[]
   customer_access: string[]
+  languages?: string[]
   active_status?: boolean
   access_level?: string
 }
@@ -52,6 +54,7 @@ const mapUser = (u: any): User => {
     if (l.includes('admin')) lvl = 'Admin'
     else if (l.includes('manager') || l.includes('gm')) lvl = 'Manager'
     else if (l.includes('teamlead') || l.includes('lead')) lvl = 'TeamLead'
+    else if (l.includes('customer')) lvl = 'Customer'
     else lvl = 'Employee'
   } else {
     lvl = ''
@@ -69,6 +72,7 @@ const mapUser = (u: any): User => {
     additional_roles: u.additional_roles ?? [],
     additional_teams: u.additional_teams ?? [],
     customer_access: u.customer_access ?? [],
+    languages: u.languages ?? [],
     access_level: lvl,
   }
 }
@@ -82,12 +86,15 @@ export const usersApi = {
     const response = await api.post<any>('/users', {
       username: data.user_name,
       email: data.email,
+      first_name: data.first_name,
+      last_name: data.last_name,
       password: data.password,
       role: data.role,
       designation: data.designation,
       team: data.team,
       additional_roles: data.additional_roles || [],
       customer_access: data.customer_access,
+      languages: data.languages || [],
       active_status: data.active_status ?? true,
     })
     return mapUser(response.data)
@@ -96,11 +103,14 @@ export const usersApi = {
   update: async (id: number, data: UpdateUserPayload) => {
     const payload: any = {}
     if (data.role !== undefined) payload.role = data.role
+    if (data.first_name !== undefined) payload.first_name = data.first_name
+    if (data.last_name !== undefined) payload.last_name = data.last_name
     if (data.designation !== undefined) payload.designation = data.designation
     if (data.team) payload.team = data.team
     if (data.additional_roles !== undefined) payload.additional_roles = data.additional_roles
     if (data.password) payload.password = data.password
     if (data.customer_access !== undefined) payload.customer_access = data.customer_access
+    if (data.languages !== undefined) payload.languages = data.languages
     if (data.active_status !== undefined) payload.active_status = data.active_status
 
     const response = await api.put<any>(`/users/${id}`, payload)

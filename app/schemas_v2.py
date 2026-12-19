@@ -25,6 +25,7 @@ class Viewer(BaseModel):
     additional_roles: list[str] = []
     additional_teams: list[str] = []
     customer_access: list[str] = []
+    languages: list[str] = []
     is_active: bool
     team: str | None = None
     designation: str | None = None
@@ -402,6 +403,7 @@ class AdminUser(BaseModel):
     additional_roles: list[str] = []
     additional_teams: list[str] = []
     customer_access: list[str] = []
+    languages: list[str] = []
     designation: str | None = None
     role: str | None = None
     access_level: str | None = None
@@ -426,6 +428,8 @@ class AdminRolesResponse(BaseModel):
 class UserCreate(BaseModel):
     username: str
     email: str
+    first_name: str | None = None
+    last_name: str | None = None
     password: str
     role: str | None = None
     designation: str | None = None
@@ -433,6 +437,7 @@ class UserCreate(BaseModel):
     additional_roles: list[str] = []
     additional_teams: list[str] = []
     customer_access: list[str] = []
+    languages: list[str] = []
     active_status: bool | None = True
 
 
@@ -444,6 +449,7 @@ class UserUpdate(BaseModel):
     additional_teams: list[str] | None = None
     password: str | None = None
     customer_access: list[str] | None = None
+    languages: list[str] | None = None
     active_status: bool | None = None
 
 
@@ -459,10 +465,13 @@ class AdminUserResponse(BaseModel):
 class AdminCreateUserRequest(BaseModel):
     username: str
     email: str
+    first_name: str | None = None
+    last_name: str | None = None
     password: str
     role_id: int
     team_name: str | None = None
     customer_access: list[str] = []
+    languages: list[str] = []
 
 
 class AdminCreateUserResponse(BaseModel):
@@ -501,6 +510,7 @@ class AdminUpdateStatusResponse(BaseModel):
 class AdminEditUserRequest(BaseModel):
     email: str | None = None
     customer_access: list[str] | None = None
+    languages: list[str] | None = None
 
 
 class AdminEditUserResponse(BaseModel):

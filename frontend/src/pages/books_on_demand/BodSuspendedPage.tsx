@@ -82,7 +82,7 @@ export const BodSuspendedPage: React.FC = () => {
             Back to Jobs
           </Button>
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
+            <div className="p-2 rounded-xl bg-rose-500/10 text-rose-600 border border-rose-500/20">
               <Ban size={20} />
             </div>
             <div>
@@ -179,13 +179,13 @@ export const BodSuspendedPage: React.FC = () => {
                         onClick={() => navigate(`/bod/internal/${job.id}?from=suspended`)}
                         className="hover:bg-accent/50 cursor-pointer transition-colors group"
                       >
-                        <td className="px-4 py-3 font-mono font-semibold text-text group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
+                        <td className="px-4 py-3 font-mono font-semibold text-text group-hover:text-rose-600 transition-colors">
                           {job.isbn || job.project_name || '—'}
                         </td>
                         <td className="px-4 py-3 font-mono text-muted-foreground">{job.eisbn || '—'}</td>
                         <td className="px-4 py-3 font-medium text-text max-w-xs truncate">{job.title || '—'}</td>
                         <td className="px-4 py-3">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/25">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/12 text-rose-700 border border-rose-500/25">
                             <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
                             {job.current_stage_name || '—'}
                           </span>
@@ -200,7 +200,7 @@ export const BodSuspendedPage: React.FC = () => {
                                   e.stopPropagation()
                                   setExpandedJobId(isExpanded ? null : job.id)
                                 }}
-                                className="shrink-0 px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 text-[10px] font-bold transition-colors"
+                                className="shrink-0 px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 text-[10px] font-bold transition-colors"
                                 title="Click to view all suspension reasons"
                               >
                                 {count}x
@@ -226,7 +226,7 @@ export const BodSuspendedPage: React.FC = () => {
                                     className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border/70"
                                   >
                                     <div className="flex items-center gap-2">
-                                      <span className="font-bold text-rose-600 dark:text-rose-400">#{idx + 1}</span>
+                                      <span className="font-bold text-rose-600">#{idx + 1}</span>
                                       <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-semibold text-muted-foreground">
                                         {s.stage}
                                       </span>
@@ -236,7 +236,7 @@ export const BodSuspendedPage: React.FC = () => {
                                       {s.suspended_by && <span>By: {s.suspended_by}</span>}
                                       {s.suspended_at && <span>At: {new Date(s.suspended_at).toLocaleString()}</span>}
                                       {s.revoked_at && (
-                                        <span className="text-emerald-600 dark:text-emerald-400">
+                                        <span className="text-emerald-600">
                                           Revoked: {new Date(s.revoked_at).toLocaleString()}
                                         </span>
                                       )}

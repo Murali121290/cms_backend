@@ -109,6 +109,48 @@ describe('PlanEmailApprovalModal', () => {
   })
 })
 
+describe('Schedule layout (stage groups)', () => {
+  beforeEach(() => localStorage.removeItem('planEmail.layout'))
+
+  it('no choice when the plan has no stage groups; nothing extra is sent', async () => {
+    apiMock.post.mockResolvedValue({ data: { sent: true, subject: 's', to: [], cc: [] } })
+    const onFinished = vi.fn()
+    render(<PlanEmailApprovalModal drafts={[draft()]} onFinished={onFinished} />)
+    expect(screen.queryByTestId('plan-email-layout')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve & send' }))
+    await waitFor(() => expect(onFinished).toHaveBeenCalled())
+    expect(apiMock.post.mock.calls[0][1]).not.toHaveProperty('layout')
+  })
+
+  it('switching to Groups only redraws the draft, is remembered and is sent with Approve & send', async () => {
+    apiMock.post.mockResolvedValue({ data: { sent: true, subject: 's', to: [], cc: [] } })
+    const onFinished = vi.fn()
+    const d = draft({ kind: 'launch', has_groups: true, html: '<p>groups and stages</p>', html_groups_only: '<p>groups only</p>' })
+    render(<PlanEmailApprovalModal drafts={[d]} onFinished={onFinished} />)
+
+    const frame = () => screen.getByTitle('Project launch email draft').getAttribute('srcdoc')
+    expect(screen.getByRole('radio', { name: 'Groups → stages' }).getAttribute('aria-checked')).toBe('true')
+    expect(frame()).toBe('<p>groups and stages</p>')
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Groups only' }))
+    expect(frame()).toBe('<p>groups only</p>')
+    expect(localStorage.getItem('planEmail.layout')).toBe('groups_only')
+    expect(apiMock.post).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve & send' }))
+    await waitFor(() => expect(onFinished).toHaveBeenCalled())
+    expect(apiMock.post.mock.calls[0][0]).toBe(SEND_URL)
+    expect(apiMock.post.mock.calls[0][1]).toMatchObject({ project_code: 'PRJ001', kind: 'launch', layout: 'groups_only' })
+  })
+
+  it('opens with the last layout chosen', () => {
+    localStorage.setItem('planEmail.layout', 'groups_only')
+    render(<PlanEmailApprovalModal drafts={[draft({ has_groups: true, html_groups_only: '<p>short</p>' })]} onFinished={vi.fn()} />)
+    expect(screen.getByRole('radio', { name: 'Groups only' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByTitle('New chapter batch email draft').getAttribute('srcdoc')).toBe('<p>short</p>')
+  })
+})
+
 describe('PlanEmailApprovalHost', () => {
   it('does nothing for absent or empty drafts', () => {
     render(<PlanEmailApprovalHost />)

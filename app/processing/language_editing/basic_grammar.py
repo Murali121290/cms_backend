@@ -536,6 +536,60 @@ def _pu017_excluded_positions(text: str) -> set[int]:
     return skip
 
 
+# Characters that end a sentence for the purposes of PU-017 rewrite
+# synthesis. Sentence-end punctuation is where a trailing closer is
+# most plausibly inserted; sentence-start is where a leading opener
+# goes. Whitespace also counts as a terminator at paragraph boundaries.
+_PU017_SENTENCE_TERMINATORS = ".!?"
+
+
+def _find_sentence_end(text: str, pos: int, skip: set[int]) -> Optional[int]:
+    """Return the index of the sentence-terminator that closes the
+    sentence containing ``pos``. Scans forward, skipping any index in
+    ``skip`` (URL / markup / list-marker content) so a period inside a
+    URL doesn't count. Returns None when no terminator is found
+    before end-of-paragraph — the detector then stays silent (requirement
+    9: don't synthesize a finding without confident placement)."""
+    for j in range(pos + 1, len(text)):
+        if j in skip:
+            continue
+        if text[j] in _PU017_SENTENCE_TERMINATORS:
+            return j
+    return None
+
+
+def _find_sentence_start(text: str, pos: int, skip: set[int]) -> Optional[int]:
+    """Return the index just AFTER the sentence-terminator that
+    precedes ``pos``. Scans backward, skipping masked spans. Returns
+    None when no prior terminator is found UNLESS the paragraph has
+    at least one sentence terminator somewhere (evidence it's
+    structured prose). In the fragment case (paragraph has no ``.``
+    / ``?`` / ``!`` at all) we stay silent — the system cannot
+    confidently place the missing opener, and a bogus rewrite is
+    worse than no finding (requirement #9)."""
+    for j in range(pos - 1, -1, -1):
+        if j in skip:
+            continue
+        if text[j] in _PU017_SENTENCE_TERMINATORS:
+            # Insert the opener just AFTER the terminator + any
+            # whitespace that follows, so the opener attaches to the
+            # new sentence's first non-space character.
+            k = j + 1
+            while k < len(text) and text[k].isspace():
+                k += 1
+            return k
+    # No prior terminator. Only fall back to the paragraph start when
+    # we have evidence the paragraph is structured prose (contains a
+    # terminator somewhere — the orphan simply lives in the first
+    # sentence). In a pure fragment ("(]"), stay silent.
+    if any(
+        text[i] in _PU017_SENTENCE_TERMINATORS and i not in skip
+        for i in range(len(text))
+    ):
+        return 0
+    return None
+
+
 def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str, Any], document_variant: str) -> list[Finding]:
     """PU-017: flag unclosed / unopened brackets in the paragraph.
 
@@ -570,12 +624,19 @@ def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str
          already correct") and prevents the recurring ``(e.g.
          aspirin)`` complaint.
 
-      3. **Stack walk (per-class)** — only runs for a class whose
-         counts DO differ. Flags the excess openers (left on the
-         stack at end-of-paragraph) or closers (hit with an empty
-         stack during the walk). Emits one Finding per unmatched
-         bracket so the reviewer can see exactly which position
-         needs fixing.
+      3. **Stack walk (per-class) with concrete-rewrite synthesis** —
+         only runs for a class whose counts DO differ. For each
+         excess opener left on the stack at end-of-paragraph, find
+         the end of the sentence containing the opener and synthesise
+         a suggestion that inserts the matching closer just before
+         that sentence terminator. For each excess closer hit with an
+         empty stack, synthesise a suggestion that inserts the
+         matching opener at the start of the sentence containing the
+         closer. If no sentence boundary can be located confidently,
+         emit NO finding for that occurrence — the shared
+         ``pu_ca_validator`` would drop an identity row anyway, and a
+         silent rule is preferable to a no-op advisory the reviewer
+         cannot act on (requirement 9).
     """
     skip = _pu017_excluded_positions(text)
 
@@ -601,28 +662,52 @@ def _detect_unbalanced_brackets(rule: dict[str, Any], text: str, state: dict[str
                 if stack:
                     stack.pop()
                 else:
+                    # Unmatched closer — propose inserting the matching
+                    # opener at the start of this sentence.
+                    sent_start = _find_sentence_start(text, i, skip)
+                    if sent_start is None or sent_start >= i:
+                        continue  # No safe insertion → stay silent.
+                    original_span = text[sent_start:i + 1]
+                    suggestion = opener + text[sent_start:i + 1]
+                    if original_span == suggestion:
+                        continue  # Degenerate — shouldn't happen but guard.
                     out.append(Finding(
                         rule_id=rule["rule_id"],
                         category=rule["_category"],
-                        start=i, end=i + 1,
-                        original=closer,
-                        suggestion=closer,  # kept — no safe auto-fix
-                        message=f"{_editor_message(rule)} Unmatched '{closer}'.",
+                        start=sent_start, end=i + 1,
+                        original=original_span,
+                        suggestion=suggestion,
+                        message=(
+                            f"{_editor_message(rule)} "
+                            f"Unmatched '{closer}' — add a matching "
+                            f"'{opener}' at the start of this sentence."
+                        ),
                         severity=_severity(rule.get("severity")),
                         autofixable=False,
-                        advisory=True,  # nothing to apply; highlight only
                     ))
         for pos in stack:
+            # Unmatched opener — propose inserting the matching closer
+            # just before the end of the enclosing sentence.
+            sent_end = _find_sentence_end(text, pos, skip)
+            if sent_end is None or sent_end <= pos:
+                continue  # No safe insertion → stay silent.
+            original_span = text[pos:sent_end + 1]
+            suggestion = text[pos:sent_end] + closer + text[sent_end]
+            if original_span == suggestion:
+                continue
             out.append(Finding(
                 rule_id=rule["rule_id"],
                 category=rule["_category"],
-                start=pos, end=pos + 1,
-                original=opener,
-                suggestion=opener,
-                message=f"{_editor_message(rule)} Unmatched '{opener}'.",
+                start=pos, end=sent_end + 1,
+                original=original_span,
+                suggestion=suggestion,
+                message=(
+                    f"{_editor_message(rule)} "
+                    f"Unmatched '{opener}' — add a matching '{closer}' "
+                    f"before the end of this sentence."
+                ),
                 severity=_severity(rule.get("severity")),
                 autofixable=False,
-                advisory=True,
             ))
     return out
 
@@ -816,6 +901,18 @@ def _run_regex_rule(rule: dict[str, Any], text: str) -> list[Finding]:
     category = rule["_category"]
     message = _editor_message(rule)
     severity = _severity(rule.get("severity"))
+    # A workbook row with no ``replacement`` column (e.g. every
+    # Subject-Verb Agreement rule, whose ``suggested_correction`` reads
+    # "Edit as in the corrected example; the editor decides") emits the
+    # matched span as its own suggestion — ``original == suggestion`` by
+    # design. The shared finding_sanitizer drops any non-advisory
+    # identity finding (see ``is_identity_after_normalisation``), so
+    # without this flag the sanitizer silently discards every finding
+    # from those rules and the reviewer never sees the highlight. Mark
+    # the finding advisory at emit-time; the sanitizer then preserves
+    # it and the GET /findings serializer surfaces the advisory flag so
+    # the UI renders a message-only highlight (no diff, no Accept).
+    null_replacement = replacement is None or (isinstance(replacement, str) and not replacement.strip())
     for m in main_re.finditer(text):
         start, end = m.start(), m.end()
         if start == end:
@@ -824,6 +921,18 @@ def _run_regex_rule(rule: dict[str, Any], text: str) -> list[Finding]:
         if _guards_block(compiled, text, start, end):
             continue
         suggestion = _apply_replacement(replacement, m)
+        advisory = null_replacement
+        # Subject-Verb Agreement: derive a concrete rewrite by swapping
+        # the aux verb's number per the rule's declared swap direction.
+        # This flips an advisory highlight into an actionable Accept-
+        # able finding without hardcoding any individual sentence —
+        # the swap is driven by a single verb-form table + a per-rule
+        # direction (sing_to_plural / plural_to_sing / special).
+        if null_replacement:
+            sv_sugg = _sv_concrete_suggestion(rid, m.group(0))
+            if sv_sugg is not None and sv_sugg != m.group(0):
+                suggestion = sv_sugg
+                advisory = False
         out.append(Finding(
             rule_id=rid,
             category=category,
@@ -833,8 +942,132 @@ def _run_regex_rule(rule: dict[str, Any], text: str) -> list[Finding]:
             message=message,
             severity=severity,
             autofixable=False,  # README safety: nothing verified → no auto-fix
+            advisory=advisory,
         ))
     return out
+
+
+# ────────────────────────────────────────────────────────────────────
+# Subject-Verb Agreement — generic verb-form swap
+# ────────────────────────────────────────────────────────────────────
+#
+# The Subject-Verb Agreement workbook rules match a (subject, aux-verb)
+# pair but ship ``replacement = null`` because the correct rewrite is a
+# single-word number swap — not something the workbook's literal
+# replacement template can express. The direction of the swap is
+# determined by the rule itself (e.g. SV-001 flags plural noun + sing
+# verb → swap to plural verb), so we encode that direction once per
+# rule and share one verb-form table.
+#
+# Adding a new SV-* rule is a one-line change here: give it a direction
+# and the executor produces concrete suggestions for free. No other
+# code touches a specific sentence.
+
+# Per-rule swap direction. See the workbook's ``rule_name`` /
+# ``incorrect_example`` for the English-side rationale; the direction
+# captures which way the aux verb must flip.
+_SV_RULE_DIRECTIONS: dict[str, str] = {
+    # Rules that detected a singular aux verb next to a plural subject —
+    # the aux must become plural (was → were, is → are, has → have, …).
+    "SV-001": "sing_to_plural",   # plural Latin/Greek noun + sing verb
+    "SV-003": "sing_to_plural",   # "data" treated as plural (House style)
+    "SV-004": "sing_to_plural",   # plural common noun + sing verb
+    "SV-009": "sing_to_plural",   # "a number of X" is plural → plural verb
+    "SV-010": "sing_to_plural",   # "N% of plural" takes plural verb
+    "SV-012": "sing_to_plural",   # we/you/they + was → were
+    "SV-014": "sing_to_plural",   # we/they + has → have
+    "SV-015": "sing_to_plural",   # "does + plural subject" → do
+    "SV-017": "sing_to_plural",   # "there is + plural" → are
+    # Rules that detected a plural aux verb next to a singular subject —
+    # the aux must become singular (were → was, are → is, have → has, …).
+    "SV-002": "plural_to_sing",   # singular Latin/Greek noun + plural verb
+    "SV-005": "plural_to_sing",   # singular common noun + plural verb
+    "SV-006": "plural_to_sing",   # each/every/one + plural verb
+    "SV-007": "plural_to_sing",   # anyone/everyone/… + plural verb
+    "SV-008": "plural_to_sing",   # "the number of X" takes singular verb
+    "SV-013": "plural_to_sing",   # he/she/it + have/don't/are → has/doesn't/is
+    "SV-016": "plural_to_sing",   # "do + singular subject" → does
+    "SV-018": "plural_to_sing",   # "there are + singular" → is
+    "SV-019": "plural_to_sing",   # US collective noun + plural verb → sing
+    # First-person singular 'I' with a mis-conjugated be-verb. Treated
+    # as its own direction because the target verb ('am' / 'was') does
+    # not sit in the standard swap table.
+    "SV-011": "special_I_am",
+}
+
+# Core verb-form table. Lookup is ``(lowercased_source_verb, direction)
+# → lowercased_target_verb``; the caller re-cases the result to match
+# the original surface form.
+_SV_VERB_SWAP: dict[tuple[str, str], str] = {
+    ("is",     "sing_to_plural"): "are",
+    ("was",    "sing_to_plural"): "were",
+    ("has",    "sing_to_plural"): "have",
+    ("does",   "sing_to_plural"): "do",
+    ("doesn't", "sing_to_plural"): "don't",
+    ("are",    "plural_to_sing"): "is",
+    ("were",   "plural_to_sing"): "was",
+    ("have",   "plural_to_sing"): "has",
+    ("do",     "plural_to_sing"): "does",
+    ("don't",  "plural_to_sing"): "doesn't",
+}
+
+# Aux verbs the swap table handles. Written with word boundaries so
+# ``doesn't`` matches even when the surrounding text uses a smart
+# apostrophe; the lookup normalises that character below.
+_SV_AUX_RE = re.compile(
+    r"\b(?:is|are|was|were|has|have|does|do|don['’]t|doesn['’]t)\b",
+    re.IGNORECASE,
+)
+
+
+def _match_case(source: str, target: str) -> str:
+    """Re-case ``target`` so it mirrors ``source`` (ALL CAPS, Capitalised,
+    or lower). Falls through to ``target`` unchanged for mixed-case
+    surfaces (``iS`` — unlikely in a workbook hit)."""
+    if not source:
+        return target
+    if source.isupper():
+        return target.upper()
+    if source[0].isupper():
+        return target[0].upper() + target[1:]
+    return target
+
+
+def _sv_concrete_suggestion(rule_id: str, original: str) -> Optional[str]:
+    """Return a concrete rewrite of ``original`` for a Subject-Verb
+    Agreement rule, or ``None`` when no deterministic swap applies.
+
+    Finds the first aux-verb token in the matched span and flips its
+    number per the rule's direction. Preserves the original case of the
+    swapped token. Returns ``None`` when the rule has no declared
+    direction, when no aux verb is present, or when the swap table does
+    not cover the source verb in the given direction (both are design-
+    time invariants; a ``None`` here is a signal to keep the finding
+    advisory rather than ship a wrong rewrite)."""
+    direction = _SV_RULE_DIRECTIONS.get(rule_id)
+    if direction is None:
+        return None
+    if direction == "special_I_am":
+        # 'I is' / 'I are' → 'I am'. Case of 'I' is preserved by the
+        # pattern anchor; 'am' is lowercase because it's an aux form,
+        # not a sentence start — the workbook example never capitalises.
+        swapped = re.sub(
+            r"\bI\s+(is|are|was|were)\b", "I am", original,
+            flags=re.IGNORECASE,
+        )
+        return swapped if swapped != original else None
+    m = _SV_AUX_RE.search(original)
+    if m is None:
+        return None
+    verb = m.group(0)
+    # Normalise smart apostrophe so ``doesn’t`` and ``doesn't`` hit the
+    # same table entry.
+    low = verb.lower().replace("’", "'")
+    target = _SV_VERB_SWAP.get((low, direction))
+    if target is None:
+        return None
+    cased = _match_case(verb, target)
+    return original[:m.start()] + cased + original[m.end():]
 
 
 # ────────────────────────────────────────────────────────────────────

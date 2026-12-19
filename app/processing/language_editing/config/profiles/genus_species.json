@@ -1,0 +1,813 @@
+{
+  "source_workbook": "Genus_species_database.xlsx",
+  "organisms": [
+    {
+      "group": "Bacteria",
+      "full": "Acinetobacter baumannii",
+      "genus": "Acinetobacter",
+      "species": "baumannii",
+      "abbreviation": "A. baumannii"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Acinetobacter lwoffii",
+      "genus": "Acinetobacter",
+      "species": "lwoffii",
+      "abbreviation": "A. lwoffii"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Actinomyces israelii",
+      "genus": "Actinomyces",
+      "species": "israelii",
+      "abbreviation": "A. israelii"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Bacillus anthracis",
+      "genus": "Bacillus",
+      "species": "anthracis",
+      "abbreviation": "B. anthracis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Bacillus cereus",
+      "genus": "Bacillus",
+      "species": "cereus",
+      "abbreviation": "B. cereus"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Bacillus subtilis",
+      "genus": "Bacillus",
+      "species": "subtilis",
+      "abbreviation": "B. subtilis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Bacteroides fragilis",
+      "genus": "Bacteroides",
+      "species": "fragilis",
+      "abbreviation": "B. fragilis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Bordetella pertussis",
+      "genus": "Bordetella",
+      "species": "pertussis",
+      "abbreviation": "B. pertussis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Borrelia burgdorferi",
+      "genus": "Borrelia",
+      "species": "burgdorferi",
+      "abbreviation": "B. burgdorferi"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Brucella abortus",
+      "genus": "Brucella",
+      "species": "abortus",
+      "abbreviation": "B. abortus"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Brucella melitensis",
+      "genus": "Brucella",
+      "species": "melitensis",
+      "abbreviation": "B. melitensis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Campylobacter jejuni",
+      "genus": "Campylobacter",
+      "species": "jejuni",
+      "abbreviation": "C. jejuni"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Campylobacter coli",
+      "genus": "Campylobacter",
+      "species": "coli",
+      "abbreviation": "C. coli"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Chlamydia trachomatis",
+      "genus": "Chlamydia",
+      "species": "trachomatis",
+      "abbreviation": "C. trachomatis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Chlamydia pneumoniae",
+      "genus": "Chlamydia",
+      "species": "pneumoniae",
+      "abbreviation": "C. pneumoniae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Clostridioides difficile",
+      "genus": "Clostridioides",
+      "species": "difficile",
+      "abbreviation": "C. difficile"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Clostridium botulinum",
+      "genus": "Clostridium",
+      "species": "botulinum",
+      "abbreviation": "C. botulinum"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Clostridium perfringens",
+      "genus": "Clostridium",
+      "species": "perfringens",
+      "abbreviation": "C. perfringens"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Clostridium tetani",
+      "genus": "Clostridium",
+      "species": "tetani",
+      "abbreviation": "C. tetani"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Corynebacterium diphtheriae",
+      "genus": "Corynebacterium",
+      "species": "diphtheriae",
+      "abbreviation": "C. diphtheriae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Coxiella burnetii",
+      "genus": "Coxiella",
+      "species": "burnetii",
+      "abbreviation": "C. burnetii"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Cutibacterium acnes",
+      "genus": "Cutibacterium",
+      "species": "acnes",
+      "abbreviation": "C. acnes"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Enterococcus faecalis",
+      "genus": "Enterococcus",
+      "species": "faecalis",
+      "abbreviation": "E. faecalis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Enterococcus faecium",
+      "genus": "Enterococcus",
+      "species": "faecium",
+      "abbreviation": "E. faecium"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Escherichia coli",
+      "genus": "Escherichia",
+      "species": "coli",
+      "abbreviation": "E. coli"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Francisella tularensis",
+      "genus": "Francisella",
+      "species": "tularensis",
+      "abbreviation": "F. tularensis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Haemophilus influenzae",
+      "genus": "Haemophilus",
+      "species": "influenzae",
+      "abbreviation": "H. influenzae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Helicobacter pylori",
+      "genus": "Helicobacter",
+      "species": "pylori",
+      "abbreviation": "H. pylori"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Klebsiella pneumoniae",
+      "genus": "Klebsiella",
+      "species": "pneumoniae",
+      "abbreviation": "K. pneumoniae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Klebsiella oxytoca",
+      "genus": "Klebsiella",
+      "species": "oxytoca",
+      "abbreviation": "K. oxytoca"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Lactobacillus acidophilus",
+      "genus": "Lactobacillus",
+      "species": "acidophilus",
+      "abbreviation": "L. acidophilus"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Legionella pneumophila",
+      "genus": "Legionella",
+      "species": "pneumophila",
+      "abbreviation": "L. pneumophila"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Leptospira interrogans",
+      "genus": "Leptospira",
+      "species": "interrogans",
+      "abbreviation": "L. interrogans"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Listeria monocytogenes",
+      "genus": "Listeria",
+      "species": "monocytogenes",
+      "abbreviation": "L. monocytogenes"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Moraxella catarrhalis",
+      "genus": "Moraxella",
+      "species": "catarrhalis",
+      "abbreviation": "M. catarrhalis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Mycobacterium tuberculosis",
+      "genus": "Mycobacterium",
+      "species": "tuberculosis",
+      "abbreviation": "M. tuberculosis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Mycobacterium leprae",
+      "genus": "Mycobacterium",
+      "species": "leprae",
+      "abbreviation": "M. leprae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Mycoplasma pneumoniae",
+      "genus": "Mycoplasma",
+      "species": "pneumoniae",
+      "abbreviation": "M. pneumoniae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Neisseria gonorrhoeae",
+      "genus": "Neisseria",
+      "species": "gonorrhoeae",
+      "abbreviation": "N. gonorrhoeae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Neisseria meningitidis",
+      "genus": "Neisseria",
+      "species": "meningitidis",
+      "abbreviation": "N. meningitidis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Pseudomonas aeruginosa",
+      "genus": "Pseudomonas",
+      "species": "aeruginosa",
+      "abbreviation": "P. aeruginosa"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Salmonella enterica",
+      "genus": "Salmonella",
+      "species": "enterica",
+      "abbreviation": "S. enterica"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Salmonella Typhi",
+      "genus": "Salmonella",
+      "species": "Typhi",
+      "abbreviation": "S. Typhi"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Salmonella Paratyphi",
+      "genus": "Salmonella",
+      "species": "Paratyphi",
+      "abbreviation": "S. Paratyphi"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Shigella dysenteriae",
+      "genus": "Shigella",
+      "species": "dysenteriae",
+      "abbreviation": "S. dysenteriae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Shigella flexneri",
+      "genus": "Shigella",
+      "species": "flexneri",
+      "abbreviation": "S. flexneri"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Shigella sonnei",
+      "genus": "Shigella",
+      "species": "sonnei",
+      "abbreviation": "S. sonnei"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Staphylococcus aureus",
+      "genus": "Staphylococcus",
+      "species": "aureus",
+      "abbreviation": "S. aureus"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Staphylococcus epidermidis",
+      "genus": "Staphylococcus",
+      "species": "epidermidis",
+      "abbreviation": "S. epidermidis"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Staphylococcus saprophyticus",
+      "genus": "Staphylococcus",
+      "species": "saprophyticus",
+      "abbreviation": "S. saprophyticus"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Streptococcus agalactiae",
+      "genus": "Streptococcus",
+      "species": "agalactiae",
+      "abbreviation": "S. agalactiae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Streptococcus pneumoniae",
+      "genus": "Streptococcus",
+      "species": "pneumoniae",
+      "abbreviation": "S. pneumoniae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Streptococcus pyogenes",
+      "genus": "Streptococcus",
+      "species": "pyogenes",
+      "abbreviation": "S. pyogenes"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Streptococcus mutans",
+      "genus": "Streptococcus",
+      "species": "mutans",
+      "abbreviation": "S. mutans"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Treponema pallidum",
+      "genus": "Treponema",
+      "species": "pallidum",
+      "abbreviation": "T. pallidum"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Vibrio cholerae",
+      "genus": "Vibrio",
+      "species": "cholerae",
+      "abbreviation": "V. cholerae"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Vibrio vulnificus",
+      "genus": "Vibrio",
+      "species": "vulnificus",
+      "abbreviation": "V. vulnificus"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Yersinia enterocolitica",
+      "genus": "Yersinia",
+      "species": "enterocolitica",
+      "abbreviation": "Y. enterocolitica"
+    },
+    {
+      "group": "Bacteria",
+      "full": "Yersinia pestis",
+      "genus": "Yersinia",
+      "species": "pestis",
+      "abbreviation": "Y. pestis"
+    },
+    {
+      "group": "Fungi",
+      "full": "Aspergillus fumigatus",
+      "genus": "Aspergillus",
+      "species": "fumigatus",
+      "abbreviation": "A. fumigatus"
+    },
+    {
+      "group": "Fungi",
+      "full": "Aspergillus flavus",
+      "genus": "Aspergillus",
+      "species": "flavus",
+      "abbreviation": "A. flavus"
+    },
+    {
+      "group": "Fungi",
+      "full": "Aspergillus niger",
+      "genus": "Aspergillus",
+      "species": "niger",
+      "abbreviation": "A. niger"
+    },
+    {
+      "group": "Fungi",
+      "full": "Candida albicans",
+      "genus": "Candida",
+      "species": "albicans",
+      "abbreviation": "C. albicans"
+    },
+    {
+      "group": "Fungi",
+      "full": "Candida glabrata",
+      "genus": "Candida",
+      "species": "glabrata",
+      "abbreviation": "C. glabrata"
+    },
+    {
+      "group": "Fungi",
+      "full": "Candida parapsilosis",
+      "genus": "Candida",
+      "species": "parapsilosis",
+      "abbreviation": "C. parapsilosis"
+    },
+    {
+      "group": "Fungi",
+      "full": "Candida tropicalis",
+      "genus": "Candida",
+      "species": "tropicalis",
+      "abbreviation": "C. tropicalis"
+    },
+    {
+      "group": "Fungi",
+      "full": "Candida auris",
+      "genus": "Candida",
+      "species": "auris",
+      "abbreviation": "C. auris"
+    },
+    {
+      "group": "Fungi",
+      "full": "Cryptococcus neoformans",
+      "genus": "Cryptococcus",
+      "species": "neoformans",
+      "abbreviation": "C. neoformans"
+    },
+    {
+      "group": "Fungi",
+      "full": "Cryptococcus gattii",
+      "genus": "Cryptococcus",
+      "species": "gattii",
+      "abbreviation": "C. gattii"
+    },
+    {
+      "group": "Fungi",
+      "full": "Histoplasma capsulatum",
+      "genus": "Histoplasma",
+      "species": "capsulatum",
+      "abbreviation": "H. capsulatum"
+    },
+    {
+      "group": "Fungi",
+      "full": "Coccidioides immitis",
+      "genus": "Coccidioides",
+      "species": "immitis",
+      "abbreviation": "C. immitis"
+    },
+    {
+      "group": "Fungi",
+      "full": "Coccidioides posadasii",
+      "genus": "Coccidioides",
+      "species": "posadasii",
+      "abbreviation": "C. posadasii"
+    },
+    {
+      "group": "Fungi",
+      "full": "Blastomyces dermatitidis",
+      "genus": "Blastomyces",
+      "species": "dermatitidis",
+      "abbreviation": "B. dermatitidis"
+    },
+    {
+      "group": "Fungi",
+      "full": "Pneumocystis jirovecii",
+      "genus": "Pneumocystis",
+      "species": "jirovecii",
+      "abbreviation": "P. jirovecii"
+    },
+    {
+      "group": "Fungi",
+      "full": "Sporothrix schenckii",
+      "genus": "Sporothrix",
+      "species": "schenckii",
+      "abbreviation": "S. schenckii"
+    },
+    {
+      "group": "Fungi",
+      "full": "Trichophyton rubrum",
+      "genus": "Trichophyton",
+      "species": "rubrum",
+      "abbreviation": "T. rubrum"
+    },
+    {
+      "group": "Fungi",
+      "full": "Trichophyton mentagrophytes",
+      "genus": "Trichophyton",
+      "species": "mentagrophytes",
+      "abbreviation": "T. mentagrophytes"
+    },
+    {
+      "group": "Fungi",
+      "full": "Microsporum canis",
+      "genus": "Microsporum",
+      "species": "canis",
+      "abbreviation": "M. canis"
+    },
+    {
+      "group": "Fungi",
+      "full": "Epidermophyton floccosum",
+      "genus": "Epidermophyton",
+      "species": "floccosum",
+      "abbreviation": "E. floccosum"
+    },
+    {
+      "group": "Fungi",
+      "full": "Fusarium solani",
+      "genus": "Fusarium",
+      "species": "solani",
+      "abbreviation": "F. solani"
+    },
+    {
+      "group": "Fungi",
+      "full": "Mucor circinelloides",
+      "genus": "Mucor",
+      "species": "circinelloides",
+      "abbreviation": "M. circinelloides"
+    },
+    {
+      "group": "Fungi",
+      "full": "Rhizopus arrhizus",
+      "genus": "Rhizopus",
+      "species": "arrhizus",
+      "abbreviation": "R. arrhizus"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Entamoeba histolytica",
+      "genus": "Entamoeba",
+      "species": "histolytica",
+      "abbreviation": "E. histolytica"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Giardia duodenalis",
+      "genus": "Giardia",
+      "species": "duodenalis",
+      "abbreviation": "G. duodenalis"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Trichomonas vaginalis",
+      "genus": "Trichomonas",
+      "species": "vaginalis",
+      "abbreviation": "T. vaginalis"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Toxoplasma gondii",
+      "genus": "Toxoplasma",
+      "species": "gondii",
+      "abbreviation": "T. gondii"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Plasmodium falciparum",
+      "genus": "Plasmodium",
+      "species": "falciparum",
+      "abbreviation": "P. falciparum"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Plasmodium vivax",
+      "genus": "Plasmodium",
+      "species": "vivax",
+      "abbreviation": "P. vivax"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Plasmodium malariae",
+      "genus": "Plasmodium",
+      "species": "malariae",
+      "abbreviation": "P. malariae"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Plasmodium ovale",
+      "genus": "Plasmodium",
+      "species": "ovale",
+      "abbreviation": "P. ovale"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Leishmania donovani",
+      "genus": "Leishmania",
+      "species": "donovani",
+      "abbreviation": "L. donovani"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Leishmania tropica",
+      "genus": "Leishmania",
+      "species": "tropica",
+      "abbreviation": "L. tropica"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Trypanosoma brucei",
+      "genus": "Trypanosoma",
+      "species": "brucei",
+      "abbreviation": "T. brucei"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Trypanosoma cruzi",
+      "genus": "Trypanosoma",
+      "species": "cruzi",
+      "abbreviation": "T. cruzi"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Cryptosporidium parvum",
+      "genus": "Cryptosporidium",
+      "species": "parvum",
+      "abbreviation": "C. parvum"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Cyclospora cayetanensis",
+      "genus": "Cyclospora",
+      "species": "cayetanensis",
+      "abbreviation": "C. cayetanensis"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Babesia microti",
+      "genus": "Babesia",
+      "species": "microti",
+      "abbreviation": "B. microti"
+    },
+    {
+      "group": "Protozoa",
+      "full": "Naegleria fowleri",
+      "genus": "Naegleria",
+      "species": "fowleri",
+      "abbreviation": "N. fowleri"
+    },
+    {
+      "group": "Helminths",
+      "full": "Ascaris lumbricoides",
+      "genus": "Ascaris",
+      "species": "lumbricoides",
+      "abbreviation": "A. lumbricoides"
+    },
+    {
+      "group": "Helminths",
+      "full": "Enterobius vermicularis",
+      "genus": "Enterobius",
+      "species": "vermicularis",
+      "abbreviation": "E. vermicularis"
+    },
+    {
+      "group": "Helminths",
+      "full": "Trichuris trichiura",
+      "genus": "Trichuris",
+      "species": "trichiura",
+      "abbreviation": "T. trichiura"
+    },
+    {
+      "group": "Helminths",
+      "full": "Ancylostoma duodenale",
+      "genus": "Ancylostoma",
+      "species": "duodenale",
+      "abbreviation": "A. duodenale"
+    },
+    {
+      "group": "Helminths",
+      "full": "Necator americanus",
+      "genus": "Necator",
+      "species": "americanus",
+      "abbreviation": "N. americanus"
+    },
+    {
+      "group": "Helminths",
+      "full": "Strongyloides stercoralis",
+      "genus": "Strongyloides",
+      "species": "stercoralis",
+      "abbreviation": "S. stercoralis"
+    },
+    {
+      "group": "Helminths",
+      "full": "Taenia solium",
+      "genus": "Taenia",
+      "species": "solium",
+      "abbreviation": "T. solium"
+    },
+    {
+      "group": "Helminths",
+      "full": "Taenia saginata",
+      "genus": "Taenia",
+      "species": "saginata",
+      "abbreviation": "T. saginata"
+    },
+    {
+      "group": "Helminths",
+      "full": "Echinococcus granulosus",
+      "genus": "Echinococcus",
+      "species": "granulosus",
+      "abbreviation": "E. granulosus"
+    },
+    {
+      "group": "Helminths",
+      "full": "Schistosoma haematobium",
+      "genus": "Schistosoma",
+      "species": "haematobium",
+      "abbreviation": "S. haematobium"
+    },
+    {
+      "group": "Helminths",
+      "full": "Schistosoma mansoni",
+      "genus": "Schistosoma",
+      "species": "mansoni",
+      "abbreviation": "S. mansoni"
+    },
+    {
+      "group": "Helminths",
+      "full": "Fasciola hepatica",
+      "genus": "Fasciola",
+      "species": "hepatica",
+      "abbreviation": "F. hepatica"
+    },
+    {
+      "group": "Helminths",
+      "full": "Wuchereria bancrofti",
+      "genus": "Wuchereria",
+      "species": "bancrofti",
+      "abbreviation": "W. bancrofti"
+    },
+    {
+      "group": "Helminths",
+      "full": "Brugia malayi",
+      "genus": "Brugia",
+      "species": "malayi",
+      "abbreviation": "B. malayi"
+    },
+    {
+      "group": "Helminths",
+      "full": "Onchocerca volvulus",
+      "genus": "Onchocerca",
+      "species": "volvulus",
+      "abbreviation": "O. volvulus"
+    },
+    {
+      "group": "Helminths",
+      "full": "Trichinella spiralis",
+      "genus": "Trichinella",
+      "species": "spiralis",
+      "abbreviation": "T. spiralis"
+    }
+  ],
+  "notes": [
+    "Guidance",
+    "Contains 113 commonly encountered medical and microbiology species across bacteria, fungi, protozoa and helminths. It is a practical reference list, not an exhaustive list of every described species.",
+    "At first mention, write the full binomial (for example, Escherichia coli). After that, the genus may usually be abbreviated (E. coli), provided the abbreviation is unambiguous.",
+    "Genus and species names are italicized. The genus begins with a capital letter; the specific epithet is lowercase.",
+    "Initial-plus-period abbreviations are not unique: several genera can share the same initial. If ambiguity is possible, retain the full genus name or follow the journal's preferred abbreviation.",
+    "Some organisms have undergone taxonomic renaming. Confirm accepted nomenclature and journal style at the time of publication. Salmonella serovar names are formatted according to the relevant nomenclature convention."
+  ],
+  "taxonomic_synonyms": {},
+  "journal_styles": {}
+}

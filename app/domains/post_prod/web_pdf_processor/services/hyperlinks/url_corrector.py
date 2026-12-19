@@ -14,6 +14,7 @@ import pymupdf
 from .models import ProcessedHyperlinkItem
 from ..stream_color_utils import recolor_url_in_stream
 from ..validation_diff_service import compare_pdfs
+from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,7 @@ def apply_corrections_and_verify(
                                 pass
 
                     if not has_correct_link:
-                        page.insert_link({
+                        _insert_link_replacing(page, {
                             "kind": pymupdf.LINK_URI,
                             "from": r,
                             "uri": target_uri

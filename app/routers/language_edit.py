@@ -37,6 +37,7 @@ from app.processing.language_editing import (
     docx_io,
     engine,
     finding_sanitizer,
+    genus_species,
     segmenter,
     spell_check,
 )
@@ -1190,6 +1191,33 @@ def start_language_edit_analysis(
         )
         basic_grammar_state = {}
 
+    # Genus-Species workbook pre-pass. Two pieces of state:
+    #   * first_full_use — earliest full-binomial per genus (powers
+    #     GS-001 "abbreviation before full").
+    #   * italic_spans_by_para — real italic character ranges from
+    #     each paragraph's ``w:r`` runs (powers GS-003 — a genus /
+    #     species span that is NOT fully italicised is a real
+    #     formatting violation; a span that IS italicised silently
+    #     passes). Without this map GS-003 stays silent rather than
+    #     firing a bogus reminder on correct text.
+    # Shares the same body-only paragraph filter as the basic grammar
+    # pre-pass so headings / tables / references don't count as
+    # "the genus was introduced here".
+    try:
+        from app.processing.language_editing import genus_species as _genus_species
+
+        italic_spans = docx_io.build_italic_spans_by_para(doc_obj)
+        genus_species_state = _genus_species.build_document_state(
+            _basic_grammar_input_paragraphs(),
+            italic_spans_by_para=italic_spans,
+        )
+    except Exception:
+        logger.exception(
+            "Failed to build genus_species document state; GS-001 and "
+            "GS-003 may over-flag on the first affected paragraph",
+        )
+        genus_species_state = {}
+
     # Paragraph-level exclusion: six document regions must bypass ALL
     # language-editing analysis — ``ref`` / ``epigraph`` / ``heading`` /
     # ``src`` / ``table`` / ``extract`` from the user's spec, plus
@@ -1287,6 +1315,7 @@ def start_language_edit_analysis(
             project_profile_keys=project_profile_keys,
             is_lww_ne_project=is_lww_ne_project,
             basic_grammar_state=basic_grammar_state,
+            genus_species_state=genus_species_state,
         )
         # Build exact-span dedup set: only (start, end) pairs from word-level
         # rules — so a Sentence finding covering a whole clause doesn't
@@ -2442,6 +2471,23 @@ def get_job_findings(
         .all()
     )
 
+    # Defense-in-depth for the PU / CA false-positive gate (engine-side
+    # module: ``pu_ca_validator``). The gate runs at emit time for every
+    # new analyze, but Language-Edit findings are persisted to the DB —
+    # rows from analyses run BEFORE the gate landed will still carry
+    # identity shapes (``original_text == suggestion``) that surface as
+    # ``PU-017 | ( | Ignore`` with nothing for the reviewer to Accept.
+    # Drop those at display time so the UI never shows them even when
+    # ``CACHE_VERSION`` hasn't yet invalidated the stale job (eg. the
+    # user is viewing an existing job rather than re-triggering analyze).
+    def _is_stale_pu_ca_identity(f: LanguageEditFinding) -> bool:
+        rid = (f.rule_id or "")
+        if not (rid.startswith("PU-") or rid.startswith("CA-")):
+            return False
+        return (f.original_text or "").strip() == (f.suggestion or "").strip()
+
+    findings = [f for f in findings if not _is_stale_pu_ca_identity(f)]
+
     t0 = time.perf_counter()
     first_def_map = _build_first_definition_map(job, db)
     ambiguous_scan_map = _build_ambiguous_scan_map(job, db, findings)
@@ -2545,7 +2591,10 @@ def _serialize_finding_row(
             if isinstance(f.rule_id, str) and f.rule_id.startswith("LWW-NE-")
             else None
         ),
-        "subcategory": basic_grammar.subcategory_for(f.rule_id),
+        "subcategory": (
+            basic_grammar.subcategory_for(f.rule_id)
+            or genus_species.subcategory_for(f.rule_id)
+        ),
         "rule_subcategory": basic_grammar.rule_subcategory_for(f.rule_id),
         "editorial_hint": basic_grammar.rule_editorial_hint_for(f.rule_id),
         "decided_at": (
@@ -3249,15 +3298,18 @@ def restore_finding(
 ):
     """Restore an ignored finding back to the pending list.
 
-    Reverses the decide_finding('rejected', …) call. Only rejected
-    findings can be restored — accepted / edited / highlighted rows
-    are no-ops (the Ignored Terms panel never offers Restore for them,
-    but the guard keeps a stray POST safe). When the finding being
-    restored was ignored with scope='always', every other finding in
-    the same job that shares (rule_id, original_text) AND is also
-    'rejected' with scope='always' is restored too — that's the
-    semantic partner to the decide-endpoint's always cascade. 'once'
-    restores affect a single row.
+    This endpoint is the undo for ``decide_finding('rejected', …)``
+    ONLY. Highlighted-finding removal has its own dedicated endpoint
+    (``/unhighlight``) with its own validation path — the two flows
+    are intentionally separate so a bug in one can't surface via the
+    other's error messages.
+
+    Only ``rejected`` findings are accepted here. When the finding
+    being restored was ignored with scope='always', every other
+    finding in the same job that shares (rule_id, original_text)
+    AND is also 'rejected' with scope='always' is restored too —
+    the semantic partner to the decide-endpoint's always cascade.
+    'once' restores affect a single row.
 
     Response mirrors decide_finding on shape so the frontend can
     reuse its atomic-replace flow (``findings`` payload when the
@@ -3353,6 +3405,92 @@ def restore_finding(
             finding, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
         )
     return response
+
+
+@router.post("/language-edit/findings/{finding_id}/unhighlight")
+def unhighlight_finding(
+    finding_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Remove a reviewer-applied highlight from a finding.
+
+    Dedicated to the Highlighted Terms → Remove action. Reverses
+    ``decide_finding('highlighted', …)`` — flips the finding's
+    status from ``highlighted`` back to ``pending`` and clears the
+    decision metadata (``reviewer`` / ``decided_at``) so the row is
+    indistinguishable from a never-decided finding.
+
+    Isolation guarantees:
+
+      * ONLY accepts findings whose current status is ``highlighted``.
+        Any other status raises 400 — this endpoint can't be used to
+        restore an ignored row, accept a pending one, or otherwise
+        shortcut a different decision path.
+      * Never cascades across siblings. The ``ignore_scope`` /
+        'always' semantic does not exist on highlighted rows, so one
+        click removes exactly one highlight (requirement #4 / #7).
+      * Never calls the ``restore_finding`` codepath, never reads
+        the ``ignore_scope`` column, never emits the "Only ignored
+        findings can be restored" error. Separation is guaranteed
+        structurally, not by convention.
+      * Does not touch document text, Track Changes markers, or any
+        other finding in the job.
+
+    Response mirrors the single-finding shape of ``decide_finding``
+    and ``restore_finding`` so the frontend's atomic-replace flow
+    keeps working without a second serializer path.
+    """
+    _require_language_user(current_user)
+    finding = db.query(LanguageEditFinding).filter(LanguageEditFinding.id == finding_id).first()
+    if not finding:
+        raise HTTPException(status_code=404, detail=f"Finding ID {finding_id} not found.")
+    wf_access.ensure_can_write_file_id(db, current_user, finding.file_id)
+
+    if finding.status != "highlighted":
+        raise HTTPException(
+            status_code=400,
+            detail="Only highlighted findings can be removed via this endpoint.",
+        )
+
+    finding.status = "pending"
+    finding.edited_text = None
+    finding.reviewer = None
+    finding.decided_at = None
+    # ``ignore_scope`` is a rejected-only column but we clear it
+    # defensively so no stale value survives if a future migration
+    # populates it for a non-rejected row.
+    finding.ignore_scope = None
+
+    # ``highlighted`` has no job counter bucket today, so nothing on
+    # ``LanguageEditJob`` needs to change. Keeping the write to the
+    # single row minimises the surface area that could affect
+    # unrelated findings (requirement #9).
+    db.commit()
+
+    job = db.query(LanguageEditJob).filter(LanguageEditJob.job_id == finding.job_id).first()
+    first_def_map = _build_first_definition_map(job, db) if job else {}
+    ambiguous_scan_map = (
+        _build_ambiguous_scan_map(job, db, [finding]) if job else {}
+    )
+    ab03_pair_map = _build_ab03_pair_map(job, db) if job else {}
+    idx_translator = _build_para_index_translator_for_job(job, db) if job else {}
+
+    return {
+        "ok": True,
+        "finding_id": finding.id,
+        "status": finding.status,
+        "job": {
+            "job_id": job.job_id,
+            "total_findings": job.total_findings,
+            "accepted_count": job.accepted_count,
+            "edited_count": job.edited_count,
+            "rejected_count": job.rejected_count,
+        } if job else None,
+        "finding": _serialize_finding_row(
+            finding, first_def_map, ambiguous_scan_map, ab03_pair_map, idx_translator,
+        ),
+    }
 
 
 @router.post("/language-edit/jobs/{job_id}/batch-decide")
@@ -3563,6 +3701,27 @@ def export_redlined_docx(
             if f.status == "highlighted":
                 color = "cyan" if f.category == "spelling" else "magenta" if f.category == "sentence" else "yellow"
                 docx_io.apply_highlight_change(para, start=f.start_offset, end=f.end_offset, color=color)
+            elif (
+                isinstance(f.rule_id, str)
+                and f.rule_id == "GS-003"
+                and (f.edited_text or f.suggestion) == f.original_text
+            ):
+                # GS-003 italic-violation: text is unchanged, the fix
+                # is a formatting change (apply w:i to the run). Using
+                # the standard text-replacement path would write the
+                # literal suggestion string into the document (and did
+                # write *asterisks* when a decorative wrapper was used
+                # as a visual cue). The formatting-only tracked-change
+                # helper wraps the existing span in w:del + w:ins with
+                # w:i on the inserted rPr — no character content
+                # changes, but Word shows the italic as a tracked
+                # revision the reviewer can Accept or Reject in Word.
+                docx_io.apply_italic_tracked_change(
+                    para,
+                    start=f.start_offset,
+                    end=f.end_offset,
+                    author="S4c_LE",
+                )
             else:
                 target_text = f.edited_text if f.status == "edited" and f.edited_text else f.suggestion
                 from app.core.review_stages import stage_author
@@ -3637,4 +3796,3 @@ def search_medical_term_umls(
     from app.services.umls_service import validate_medical_term
     result = validate_medical_term(term, api_key=api_key)
     return {"ok": True, "data": result}
-

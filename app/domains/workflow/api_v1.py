@@ -235,6 +235,24 @@ def _validate_stage_client_owners(db: Session, value: Optional[dict],
     return out
 
 
+def _validate_stage_clients(db: Session, value: Optional[list]) -> list[str]:
+    """Stage clients: every code an existing client (clients.division), stored canonical. 422 otherwise."""
+    from app.domains.clients.models import Client
+    from app.domains.workflow.access import client_code_key
+    if not value:
+        return []
+    canonical = {client_code_key(d): d.strip()
+                 for (d,) in db.query(Client.division).filter(Client.division.isnot(None)).all()}
+    out: list[str] = []
+    for code in value:
+        real = canonical.get(client_code_key(code))
+        if not real:
+            raise HTTPException(status_code=422, detail=f"Client '{code}' does not exist.")
+        if real not in out:
+            out.append(real)
+    return out
+
+
 def _validate_stage_tat(db: Session, data, fields_set: Optional[set] = None) -> None:
     """tat_rule / client_tat: each rule cleaned by app.services.tat.normalize_rule (422 on a bad rule);
     client_tat keys must be existing client codes (stored canonical, like client_owners)."""
@@ -277,6 +295,7 @@ def _sync_stage_legacy_sla(db: Session, stage: StageMaster) -> StageMaster:
 def create_stage(data: StageMasterCreate, db: Session = Depends(get_db)):
     _validate_stage_owner_username(db, data.owner_username)
     data.client_owners = _validate_stage_client_owners(db, data.client_owners)
+    data.clients = _validate_stage_clients(db, data.clients)
     _validate_stage_tat(db, data)
     return _sync_stage_legacy_sla(db, crud.create_stage(db, data))
 
@@ -392,10 +411,19 @@ def update_stage(stage_id_or_name: str, data: StageMasterUpdate, db: Session = D
         _validate_stage_owner_username(db, data.owner_username)
     if "client_owners" in data.model_fields_set:
         data.client_owners = _validate_stage_client_owners(db, data.client_owners, stage.client_owners)
+    if "clients" in data.model_fields_set:
+        data.clients = _validate_stage_clients(db, data.clients)
     _validate_stage_tat(db, data, data.model_fields_set)
     updated = crud.update_stage(db, stage.id, data)
     if "tat_rule" in data.model_fields_set:
         _sync_stage_legacy_sla(db, updated)
+    # Rounds of this stage ("… · Round 2") follow its owner / TAT / group / clients
+    from app.domains.workflow import rounds
+    fields = set(data.model_fields_set) | ({"sla_level1", "sla_level2", "sla_level3", "pages_level1", "pages_level2",
+                                             "pages_level3"} if "tat_rule" in data.model_fields_set else set())
+    if rounds.follow_original(db, updated, fields):
+        db.commit()
+        db.refresh(updated)
     return updated
 
 
@@ -1686,10 +1714,44 @@ def _render_event_body(raw_body: str, inline: dict, blocks: dict) -> tuple[str, 
     return "\n".join(text_lines), "".join(html_parts)
 
 
+PLAN_EMAIL_LAYOUTS = ("grouped", "groups_only")
+_ROW_GROUP = "#eef2ff"
+
+
+def _group_blocks(entries: list) -> list[dict]:
+    """entries: dicts with "stage" and "group" in flow order -> blocks {group, title, entries}. Next stages with the
+    same group form one block; a group that comes back later is numbered "(1)", "(2)" (as on the planning page).
+    A stage with no group is a block of its own with group None."""
+    out: list[dict] = []
+    for e in entries:
+        g = e.get("group")
+        if g and out and out[-1]["group"] == g:
+            out[-1]["entries"].append(e)
+        else:
+            out.append({"group": g, "entries": [e]})
+    totals: dict = {}
+    for b in out:
+        if b["group"]:
+            totals[b["group"]] = totals.get(b["group"], 0) + 1
+    seen: dict = {}
+    for b in out:
+        g = b["group"]
+        if g:
+            seen[g] = seen.get(g, 0) + 1
+            b["title"] = f"{g} ({seen[g]})" if totals[g] > 1 else g
+        else:
+            b["title"] = b["entries"][0]["stage"]
+    return out
+
+
 def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Optional[str] = None,
                     operator: Optional[str] = None, workflow_name: Optional[str] = None, dry_run: bool = False,
-                    stage_edit: bool = False):
+                    stage_edit: bool = False, layout: str = "grouped"):
     """Planning email of one kind: "launch" | "chapter_batch" | "art_batch" | "plan_updated".
+
+    layout: "grouped" (stage group rows with their stages under them) or "groups_only" (group rows only). Stages
+    with no group keep a row of their own; a plan with no groups at all looks as before. The result carries
+    has_groups so the approval popup can offer the choice.
 
     Sent only when its Transition Notifications entry ("Project Launch", "Chapter Batch Planned", "Art Batch
     Planned", "Plan Updated"; else inherited from "Planning Approved") exists and is enabled.
@@ -1711,9 +1773,14 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
     from app.domains.notifications.email_service import send_email
     from app.domains.workflow.transition_settings_api import PLAN_EVENT_DEFAULT_ENTRIES
 
+    from app.domains.workflow.models import StageMaster
+    from app.domains.workflow.project_types import stage_group_of
+
     logger = logging.getLogger(__name__)
     if kind not in PLAN_EMAIL_KINDS:
         raise ValueError(f"Unknown plan email kind {kind!r}")
+    if layout not in PLAN_EMAIL_LAYOUTS:
+        layout = "grouped"
     if isinstance(chapters, str):
         chapters = [c for c in chapters.split(",")]
     chapters = [c.strip() for c in (chapters or []) if c and c.strip()]
@@ -1821,6 +1888,26 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                 owner_cache[stage_name] = ", ".join(names) or "—"
             return owner_cache[stage_name]
 
+        group_cache: dict = {}
+        master_group_cache: dict = {}
+        has_groups = [False]
+
+        def _master_group(stage_name: str) -> Optional[str]:
+            if stage_name not in master_group_cache:
+                sm = db.query(StageMaster).filter(StageMaster.stage_name == stage_name).first()
+                master_group_cache[stage_name] = stage_group_of(stage_name, None, sm)
+            return master_group_cache[stage_name]
+
+        def _track_groups(track: str) -> dict:
+            """{stage: group} of the track's workflow: the workflow's own group, else the Stage Master group."""
+            wf = plan_track_workflow(db, project, track, main_wf) or (None if track == "sample" else main_wf)
+            key = wf or ""
+            if key not in group_cache:
+                wf_rows = _ordered_workflow_rows(db, wf) if wf else []
+                group_cache[key] = {w.stage_name: stage_group_of(w.stage_name, w, None) or _master_group(w.stage_name)
+                                    for w in wf_rows}
+            return group_cache[key]
+
         def _schedule(rows: list, track: str, changed: Optional[set] = None) -> tuple[str, str, list]:
             by_stage = defaultdict(list)
             for s in rows:
@@ -1830,19 +1917,57 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             extra = [st for st in by_stage if st not in order and st not in skipped]
             extra.sort(key=lambda st: min((r.planned_start_date for r in by_stage[st] if r.planned_start_date),
                                           default=datetime.max.replace(tzinfo=timezone.utc)).isoformat())
-            html_rows, text_rows, bgs = [], [], []
+            groups = _track_groups(track)
+            entries = []
             for st in order + extra:
                 rs = by_stage[st]
                 starts = [r.planned_start_date for r in rs if r.planned_start_date]
                 dues = [r.planned_end_date for r in rs if r.planned_end_date]
-                start = _fmt_email_date(min(starts) if starts else None, "—")
-                due = _fmt_email_date(max(dues) if dues else None, "—")
-                owner = _owner(st)
-                html_rows.append([f"<b>{html.escape(st)}</b>", html.escape(start), html.escape(due), html.escape(owner)])
-                text_rows.append([st, start, due, owner])
-                bgs.append(_ROW_CHANGED if changed and st in changed else None)
-            return (_html_table(["Stage", "Start", "Due", "Owner"], html_rows, bgs),
-                    _text_table(["Stage", "Start", "Due", "Owner"], text_rows), dues_all(rows))
+                entries.append({"stage": st, "start": min(starts) if starts else None, "due": max(dues) if dues else None,
+                                "owner": _owner(st), "changed": bool(changed and st in changed),
+                                "group": groups[st] if st in groups else _master_group(st)})
+            headers = ["Stage", "Start", "Due", "Owner"]
+            html_rows, text_rows, bgs = [], [], []
+
+            def _stage_row(e, indent: bool):
+                start, due = _fmt_email_date(e["start"], "—"), _fmt_email_date(e["due"], "—")
+                name_h = (f"&nbsp;&nbsp;&nbsp;&nbsp;{html.escape(e['stage'])}" if indent
+                          else f"<b>{html.escape(e['stage'])}</b>")
+                html_rows.append([name_h, html.escape(start), html.escape(due), html.escape(e["owner"])])
+                text_rows.append([("    - " if indent else "") + e["stage"], start, due, e["owner"]])
+                bgs.append(_ROW_CHANGED if e["changed"] else None)
+
+            if not any(e["group"] for e in entries):
+                for e in entries:
+                    _stage_row(e, False)
+            else:
+                has_groups[0] = True
+                for b in _group_blocks(entries):
+                    if not b["group"]:
+                        _stage_row(b["entries"][0], False)
+                        continue
+                    es = b["entries"]
+                    starts = [e["start"] for e in es if e["start"]]
+                    dues = [e["due"] for e in es if e["due"]]
+                    start = _fmt_email_date(min(starts) if starts else None, "—")
+                    due = _fmt_email_date(max(dues) if dues else None, "—")
+                    owners: list[str] = []
+                    for e in es:
+                        for o in (e["owner"] or "").split(", "):
+                            if o and o != "—" and o not in owners:
+                                owners.append(o)
+                    owner = ", ".join(owners) or "—"
+                    n_changed = sum(1 for e in es if e["changed"])
+                    count = f"{len(es)} stage{'s' if len(es) != 1 else ''}" + (f" · {n_changed} changed" if n_changed else "")
+                    html_rows.append([f'<b>{html.escape(b["title"])}</b> <span style="color:#6b7280;font-size:11.5px">'
+                                      f'· {html.escape(count)}</span>',
+                                      f"<b>{html.escape(start)}</b>", f"<b>{html.escape(due)}</b>", html.escape(owner)])
+                    text_rows.append([f"{b['title'].upper()} ({count})", start, due, owner])
+                    bgs.append(_ROW_CHANGED if n_changed else _ROW_GROUP)
+                    if layout != "groups_only":
+                        for e in es:
+                            _stage_row(e, True)
+            return (_html_table(headers, html_rows, bgs), _text_table(headers, text_rows), dues_all(rows))
 
         def dues_all(rows):
             return [r.planned_end_date for r in rows if r.planned_end_date]
@@ -2120,7 +2245,8 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
 
         result = {"kind": kind, "template_key": template_key, "batch_no": batch_no or None,
                   "to": list(final_to), "cc": list(final_cc), "subject": subj,
-                  "body_text": body_text, "html_body": html_body}
+                  "body_text": body_text, "html_body": html_body,
+                  "layout": layout, "has_groups": has_groups[0]}
         if dry_run:
             return result
         logger.info("[send_plan_email] %s to: %s, cc: %s, subject: %s", kind, final_to, final_cc, subj)
@@ -2188,13 +2314,20 @@ def plan_email_draft(project_code: str, kind: str, *, chapters=None, reason: Opt
     Looks send_plan_email up at call time so tests can patch it."""
     import app.domains.workflow.api_v1 as _self
     chs = [c.strip() for c in (chapters or []) if c and c.strip()]
+    extra = {"stage_edit": True} if stage_edit else {}
     res = _self.send_plan_email(project_code, kind, chapters=chs or None, reason=reason, operator=operator,
-                                workflow_name=workflow_name, dry_run=True, **({"stage_edit": True} if stage_edit else {}))
+                                workflow_name=workflow_name, dry_run=True, **extra)
     if not res or "error" in res:
         return None
-    return {"kind": kind, "project_code": project_code, "chapters": chs, "reason": reason or None,
-            "subject": res["subject"], "to": res["to"], "cc": res["cc"], "html": res["html_body"],
-            **({"stage_edit": True} if stage_edit else {})}
+    draft = {"kind": kind, "project_code": project_code, "chapters": chs, "reason": reason or None,
+             "subject": res["subject"], "to": res["to"], "cc": res["cc"], "html": res["html_body"],
+             "has_groups": bool(res.get("has_groups")), **extra}
+    if draft["has_groups"]:  # the popup's "Groups only" choice: the same mail with group rows only
+        compact = _self.send_plan_email(project_code, kind, chapters=chs or None, reason=reason, operator=operator,
+                                        workflow_name=workflow_name, dry_run=True, layout="groups_only", **extra)
+        if compact and "error" not in compact:
+            draft["html_groups_only"] = compact["html_body"]
+    return draft
 
 
 def plan_email_drafts(project_code: str, kinds: list, *, reason: Optional[str] = None, operator: Optional[str] = None,
@@ -2244,6 +2377,7 @@ class PlanEmailSendPayload(BaseModel):
     to: Optional[List[str]] = None
     cc: Optional[List[str]] = None
     stage_edit: bool = False          # the "Schedule revised" mail of a stage added / removed (Edit stages)
+    layout: str = "grouped"           # schedule table: "grouped" (groups -> stages) | "groups_only"
 
 
 @router.post("/stage-details/plan-email/send")
@@ -2260,8 +2394,12 @@ def send_plan_email_approved(payload: PlanEmailSendPayload, viewer=Depends(get_c
                             detail=f"kind must be one of {', '.join(PLAN_EMAIL_KINDS)}")
     operator = " ".join(p for p in ((viewer.first_name or "").strip(), (viewer.last_name or "").strip()) if p)         or viewer.username
     chs = [c.strip() for c in (payload.chapters or []) if c and c.strip()]
+    if payload.layout not in PLAN_EMAIL_LAYOUTS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"layout must be one of {', '.join(PLAN_EMAIL_LAYOUTS)}")
     res = send_plan_email(payload.project_code, payload.kind, chapters=chs or None, reason=payload.reason,
-                          operator=operator, dry_run=True, **({"stage_edit": True} if payload.stage_edit else {}))
+                          operator=operator, dry_run=True, layout=payload.layout,
+                          **({"stage_edit": True} if payload.stage_edit else {}))
     if not res:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="No email to send (disabled in Transition Notifications, or no recipients).")
@@ -2579,8 +2717,22 @@ def shift_planned_dates(project: str, payload: ShiftDatesPayload, db: Session = 
 
 # ── WorkflowMaster Endpoints ──────────────────────────────────────────────────
 
+def _with_rounds(db: Session, stages: list) -> list:
+    """A stage listed more than once becomes a round ("Design correction · Round 2", created from the original
+    with the same owner / TAT). With a repeat the list order is the stage order, so the links are rebuilt."""
+    from app.domains.workflow import rounds
+    names = [st.stage_name for st in stages]
+    named = rounds.name_rounds(db, names)
+    if named == names:
+        return stages
+    return [st.model_copy(update={"stage_name": n, "previous_stage": named[i - 1] if i else None,
+                                  "next_stage": named[i + 1] if i < len(named) - 1 else None})
+            for i, (st, n) in enumerate(zip(stages, named))]
+
+
 @router.post("/workflows", response_model=List[WorkflowStageResponse], status_code=status.HTTP_201_CREATED)
 def create_workflow(data: WorkflowCreate, db: Session = Depends(get_db)):
+    data = data.model_copy(update={"stages": _with_rounds(db, list(data.stages))})
     return crud.create_workflow(db, data)
 
 
@@ -2614,6 +2766,13 @@ def update_workflow(workflow_name: str, data: WorkflowUpdate, db: Session = Depe
     existing = crud.get_workflow_by_name(db, workflow_name)
     if not existing:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    # A stage sent without stage_group keeps the group it had in this workflow (older editors don't send it)
+    old_groups = {r.stage_name: r.stage_group for r in existing if getattr(r, "stage_group", None)}
+    stages = [
+        st if "stage_group" in st.model_fields_set else st.model_copy(update={"stage_group": old_groups.get(st.stage_name)})
+        for st in data.stages
+    ]
+    stages = _with_rounds(db, stages)
     crud.delete_workflow(db, workflow_name)
     division_codes = data.division_codes if data.division_codes is not None else (existing[0].division_codes if (existing and hasattr(existing[0], 'division_codes')) else [])
     new_data = WorkflowCreate(
@@ -2622,7 +2781,8 @@ def update_workflow(workflow_name: str, data: WorkflowUpdate, db: Session = Depe
         division_codes=division_codes,
         active_status=data.active_status if data.active_status is not None else True,
         track=(getattr(existing[0], "track", None) if data.track is None else (data.track or None)),
-        stages=data.stages
+        project_types=(list(getattr(existing[0], "project_types", None) or []) if data.project_types is None else data.project_types),
+        stages=stages,
     )
     return crud.create_workflow(db, new_data)
 
