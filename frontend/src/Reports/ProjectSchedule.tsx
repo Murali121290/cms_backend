@@ -61,6 +61,7 @@ type ProjectRow = {
   salesPerson: string;
   category: string;
   manuscriptPages: number;
+  proofPages: number;
   billingLocation: string;
   billingType: string;
   altText: string;
@@ -462,6 +463,7 @@ const ProjectSchedule = () => {
             salesPerson: p.sales_person || "",
             category: p.category || "",
             manuscriptPages: p.manuscript_pages ?? 0,
+            proofPages: p.proof_pages ?? 0,
             billingLocation: p.billing_location || "",
             billingType: p.billing_type ? p.billing_type.charAt(0).toUpperCase() + p.billing_type.slice(1) : "",
             altText: p.alt_text ? p.alt_text.charAt(0).toUpperCase() + p.alt_text.slice(1) : "",
@@ -854,7 +856,7 @@ const ProjectSchedule = () => {
         );
       }
 
-      if (col.id === "chapter_count" || col.id === "manuscript_pages") {
+      if (col.id === "chapter_count" || col.id === "manuscript_pages" || col.id === "proof_pages") {
         return (
           <span className="font-medium text-xs text-text tabular-nums">
             {Number(val).toLocaleString()}
