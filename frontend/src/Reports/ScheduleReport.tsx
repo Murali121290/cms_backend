@@ -1020,9 +1020,6 @@ const ScheduleReport = () => {
       "Stage",
       "Assignee",
       "PM",
-      "Planned Start Date",
-      "Planned End Date",
-      "Actual Start Date",
       "Actual End Date",
       "Status",
       "Track",
@@ -1033,7 +1030,6 @@ const ScheduleReport = () => {
         row.isDelay || row.isDelayYts ? "delay" : row.isHold ? "hold" : "default";
       return {
         tone,
-        toneColumns: [PLANNED_END_COL],
         values: [
           row.client,
           row.projectCode,
@@ -1044,9 +1040,6 @@ const ScheduleReport = () => {
           row.stage,
           row.assignee,
           row.projectManager,
-          formatDateDDMMYYYY(row.plannedStartDate),
-          formatDateDDMMYYYY(row.plannedEndDate),
-          formatDateDDMMYYYY(row.actualStartDate),
           formatDateDDMMYYYY(row.actualEndDate),
           row.status,
           trackCell(row),
@@ -1694,9 +1687,6 @@ const ScheduleReport = () => {
                   <th className="px-3.5 py-3">Stage</th>
                   <th className="px-3.5 py-3">Assignee</th>
                   <th className="px-3.5 py-3">PM</th>
-                  <th className="px-3.5 py-3">Planned Start Date</th>
-                  <th className="px-3.5 py-3">Planned End Date</th>
-                  <th className="px-3.5 py-3">Actual Start Date</th>
                   <th className="px-3.5 py-3">Actual End Date</th>
                   <th className="px-3.5 py-3 text-center">Status</th>
                   <th className="px-3.5 py-3">Track</th>
@@ -1779,25 +1769,7 @@ const ScheduleReport = () => {
                         {row.projectManager}
                       </td>
 
-                      {/* 10. Planned Start Date */}
-                      <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-600">
-                        {formatDateDDMMYYYY(row.plannedStartDate)}
-                      </td>
-
-                      {/* 11. Planned End Date */}
-                      <td
-                        className={`px-3.5 py-2.5 font-mono text-[11px] font-medium ${row.isDelay ? "text-red-600 font-bold" : row.isDelayYts ? "text-rose-600 font-bold" : row.isHold ? "text-blue-700 font-bold" : "text-slate-600"
-                          }`}
-                      >
-                        {formatDateDDMMYYYY(row.plannedEndDate)}
-                      </td>
-
-                      {/* 12. Actual Start Date */}
-                      <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-600">
-                        {formatDateDDMMYYYY(row.actualStartDate)}
-                      </td>
-
-                      {/* 13. Actual End Date */}
+                      {/* 10. Actual End Date */}
                       <td
                         className={`px-3.5 py-2.5 font-mono text-[11px] ${row.actualEndDate !== "—" ? "text-emerald-700 font-semibold" : "text-slate-400"
                           }`}
