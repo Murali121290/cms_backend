@@ -55,6 +55,8 @@ from app.routers import reports_ops
 app.include_router(reports_ops.router, prefix="/api/v2")  # /api/v2/reports/ops — role-scoped Operations report
 from app.routers import project_tracks
 app.include_router(project_tracks.router, prefix="/api/v2")  # samples, trial projects, stage edits after approval
+from app.domains.project_forms import router as project_forms_router
+app.include_router(project_forms_router.router, prefix="/api/v2")  # Instruction Sheet + Query Form
 
 
 @app.on_event("startup")

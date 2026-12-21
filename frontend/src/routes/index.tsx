@@ -37,6 +37,7 @@ const CreateProjectPage = lazyPage(() => import('@/pages/CreateProjectPage'), 'C
 const ProjectWorkflow = lazyPage(() => import('@/pages/ProjectWorkflow'), 'ProjectWorkflow')
 const MaInputsPage = lazyPage(() => import('@/pages/MaInputsPage'), 'MaInputsPage')
 const ProjectPlanningPage = lazyPage(() => import('@/pages/ProjectPlanningPage'), 'ProjectPlanningPage')
+const ProjectFormsPage = lazyPage(() => import('@/pages/ProjectFormsPage'), 'ProjectFormsPage')
 const FileMappingPage = lazyPage(() => import('@/pages/FileMappingPage'), 'FileMappingPage')
 const ChapterEditorPage = lazyPage(() => import('@/pages/ChapterEditorPage'), 'ChapterEditorPage')
 const Placeholder = lazyPage(() => import('@/pages/Placeholder'), 'Placeholder')
@@ -212,6 +213,10 @@ export const router = createBrowserRouter([
         element: <ProjectPlanningPage />,
       },
       {
+        path: 'clients/:clientId/projects/:projectId/forms',
+        element: <ProjectFormsPage />,
+      },
+      {
         path: 'clients/:clientId/projects/:projectId/chapters/:chapterId',
         element: <ChapterDetailPage />,
       },
@@ -228,6 +233,7 @@ export const router = createBrowserRouter([
       { path: 'projects/:projectId/inputs', element: <MaInputsPage /> },
       { path: 'projects/:id/mapping', element: <FileMappingPage /> },
       { path: 'projects/:projectId/planning', element: <ProjectPlanningPage /> },
+      { path: 'projects/:projectId/forms', element: <ProjectFormsPage /> },
       { path: 'projects/:projectId/chapters/:chapterId', element: <ChapterDetailPage /> },
       { path: 'projects/:projectId/chapters/:chapterId/files', element: <ChapterDetailPage /> },
       {

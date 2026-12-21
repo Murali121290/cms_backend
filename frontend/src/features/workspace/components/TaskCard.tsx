@@ -1,6 +1,6 @@
 import type { DragEvent } from "react";
 import { Link } from "react-router-dom";
-import { Clock, FolderOpen } from "lucide-react";
+import { ClipboardList, Clock, FolderOpen } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
 import { uiPaths } from "@/utils/appPaths";
@@ -174,12 +174,23 @@ export function TaskCard({ item, showStage, onDragStart, onDragEnd, selected, on
             <FolderOpen className="size-3.5" aria-hidden="true" />
           </Link>
         ) : null}
+        {ui.open.forms && (
+          <button
+            type="button"
+            onClick={() => ui.open.forms?.(item)}
+            aria-label={`Instructions & queries for ${chapterOf(item)}`}
+            title="Instructions & queries"
+            className={cn(!(item.project_id && item.chapter_id) && "ml-auto", "grid size-7 place-items-center rounded-lg border border-border text-muted hover:text-text")}
+          >
+            <ClipboardList className="size-3.5" aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => ui.open.activity(item)}
           aria-label={`Activity for ${chapterOf(item)}`}
           title="Activity"
-          className={cn(!(item.project_id && item.chapter_id) && "ml-auto", "grid size-7 place-items-center rounded-lg border border-border text-muted hover:text-text")}
+          className={cn(!(item.project_id && item.chapter_id) && !ui.open.forms && "ml-auto", "grid size-7 place-items-center rounded-lg border border-border text-muted hover:text-text")}
         >
           <Clock className="size-3.5" aria-hidden="true" />
         </button>

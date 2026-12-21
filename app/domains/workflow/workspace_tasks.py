@@ -411,6 +411,9 @@ def handback_task(db: Session, actor: User, task_id: int, *, notes: str, checkli
     if not can_handback(db, actor, sd):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the assigned person or the stage owner can hand this back.")
     stage_service.ensure_live(db, sd)
+    from app.domains.project_forms import service as project_forms   # instructions acknowledged, queries answered
+    project_forms.enforce_gate(db, sd.project, sd.chapters, sd.stage_name, actor.username,
+                               check_ack=actor.username == sd.assignee_name)
     lines = check_handback_checklist(db, sd, checklist, checklist_confirmed)
     ser = _serializer(db)
     custody.check_expected(sd, expected, ser)
@@ -692,6 +695,8 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
             raise custody.conflict(sd, "This chapter has already left the stage.", ser(sd))
     else:
         custody.ensure_allowed(sd, "move_next", ser)
+    from app.domains.project_forms import service as project_forms   # no open queries left for this stage
+    project_forms.enforce_gate(db, sd.project, sd.chapters, sd.stage_name, actor.username, check_ack=direct)
 
     if stage_service.chapter_track(sd.chapters) == "intake":
         import re

@@ -2560,6 +2560,15 @@ def api_v2_project_bootstrap(
     db.commit()
     db.refresh(project)
 
+    # Instruction Sheet: draft one instruction per PO section, for the stage it concerns (PM reviews + publishes)
+    try:
+        from app.domains.project_forms import service as project_forms
+        if project_forms.draft_from_po(db, project, viewer.username):
+            db.commit()
+    except Exception:  # never block project creation on the drafts
+        db.rollback()
+        logging.exception("Drafting instructions from the PO failed for project %s", code)
+
     # Sync CMS chapters → WMS ChapterInfo records so planning page has data
     from app.domains.workflow.models import ChapterInfo as _ChapterInfo
     from app.domains.workflow.models import WorkflowMaster as _WorkflowMaster
