@@ -366,7 +366,7 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
             </dl>
           </div>
           <div className="flex flex-col items-end gap-2">
-            <div className="border border-slate-800 rounded-md px-6 py-2.5 text-[15px]">Actual Count : <b>{p.pages || '—'}</b> Pages</div>
+            <div className="border border-slate-800 rounded-md px-6 py-2.5 text-[15px]">Estimated Count : <b>{p.pages || '—'}</b> Pages</div>
             <div className="text-xs text-muted">{p.chapters} chapters</div>
             <div className="flex flex-wrap items-center justify-end gap-1 text-[11px]">
               {steps.map((s, i) => (

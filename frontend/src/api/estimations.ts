@@ -47,6 +47,7 @@ export interface EstimationProject {
   pm_name?: string | null
   due_date?: string | null
   pages: number
+  actual_pages?: number
   chapters: number
   status?: string | null
   customer_no?: string | null
@@ -108,7 +109,7 @@ export const estimationsApi = {
 }
 
 export interface BillingNote { id: number; user: string | null; username: string | null; date: string | null; note: string; chargeable: boolean }
-export interface BillingLine { id: number; category: string; item: string; type?: string | null; price: number; unit?: string | null; quantity: number; note?: string | null; actual_quantity: number | null }
+export interface BillingLine { id: number; category: string; item: string; type?: string | null; price: number; unit?: string | null; quantity: number; note?: string | null; actual_quantity: number | null; per_page?: boolean }
 export interface InvoiceLine { line_item_no?: string | null; category: string; item: string; type?: string | null; price: number; unit?: string | null; quantity: number; total?: number; est_total?: number | null; note?: string | null }
 export interface Invoice { id: number; invoice_no: string; invoice_date: string; currency: string; total: number; kind: 'F' | 'P'; terms?: string | null; created_by?: string | null; items: InvoiceLine[] }
 export interface BillingResponse {
@@ -116,6 +117,7 @@ export interface BillingResponse {
   estimation_no: string
   currency: string
   est_total: number
+  actual_pages?: number
   invoiced_total: number
   remaining: number
   invoice_status: string

@@ -96,6 +96,16 @@ def _user_names(db: Session, usernames) -> dict:
     return {u.username: (" ".join(x for x in (u.first_name, u.last_name) if x).strip() or u.username) for u in rows}
 
 
+def _attention(p: Project) -> str:
+    """Attn on the PDFs: the client contact's name (first name + surname). Never an email – blank when no name is known."""
+    c = p.client
+    name = " ".join(x for x in ((getattr(c, "first_name", None) or "").strip(), (getattr(c, "surname", None) or "").strip()) if x) if c else ""
+    if name:
+        return name
+    contact = (p.customer_contact or "").strip()
+    return "" if "@" in contact else contact
+
+
 def _project_out(db: Session, p: Project) -> dict:
     names = _user_names(db, [p.project_manager])
     return {
@@ -103,10 +113,11 @@ def _project_out(db: Session, p: Project) -> dict:
         "isbn": p.isbn_no or p.eisbn_no, "client": p.client_name, "pm": p.project_manager,
         "pm_name": names.get(p.project_manager, p.project_manager),
         "due_date": p.due_date.isoformat() if p.due_date else None,
-        "pages": (p.actual_pages or p.manuscript_pages or p.estimated_pages or 0), "chapters": p.chapter_count or 0,
+        # estimate uses the estimated page count; invoices use the actual page count
+        "pages": p.estimated_pages or 0, "actual_pages": p.actual_pages or 0, "chapters": p.chapter_count or 0,
         "status": p.status, "billing_location": p.billing_location,
         # for the printed estimate / invoice
-        "customer_no": p.division_code, "attention": p.customer_contact,
+        "customer_no": p.division_code, "attention": _attention(p),
         "copyright": p.copyright_year, "edition": p.edition,
         "po": ((p.file_details or {}).get("po_number") or (p.file_details or {}).get("customer_po")) if isinstance(p.file_details, dict) else None,
         "vendor_no": getattr(p.client, "vendor_number", None) if p.client else None,
@@ -116,6 +127,7 @@ def _project_out(db: Session, p: Project) -> dict:
             getattr(p.client, "address2", None) if p.client else None,
             " ".join(x for x in ((getattr(p.client, "city", None) or "") + ("," if getattr(p.client, "city", None) else ""),
                                  getattr(p.client, "state", None) or "", getattr(p.client, "zip_code", None) or "") if x).strip(", ") if p.client else None,
+            getattr(p.client, "country", None) if p.client else None,
         ) if x],
     }
 
@@ -246,7 +258,7 @@ def books(db: Session = Depends(database.get_db), user=Depends(get_current_user)
         out.append({
             "id": p.id, "code": p.project_code, "title": p.project_title or p.project_code, "client": p.client_name,
             "pm_name": names.get(p.project_manager, p.project_manager),
-            "pages": p.actual_pages or p.manuscript_pages or p.estimated_pages or 0,
+            "pages": p.estimated_pages or 0,
             "estimation_no": _display_no(e) if e else make_estimation_no(db, p),
             "status": e.status if e else None, "status_label": STATUS_LABEL.get(e.status) if e else "Not estimated",
             "pm_response": e.pm_response if e else None, "total": float(e.total) if e else None,
@@ -405,17 +417,19 @@ def _billing_out(db: Session, p: Project, e: Estimation, user) -> dict:
     names = _user_names(db, [n.username for n in e.notes] + [i.created_by for i in e.invoices])
     est_total = float(e.total or 0)
     invoiced = float(sum((i.total or 0) for i in e.invoices))
+    per_page = {c["name"] for c in settings(db).get("categories", []) if c.get("per_page")}
     return {
         "project": _project_out(db, p), "estimation_no": _display_no(e), "currency": e.currency,
         "est_total": est_total, "invoiced_total": invoiced, "remaining": max(0.0, est_total - invoiced),
         "invoice_status": "Not invoiced" if not e.invoices else ("Fully Invoiced" if invoiced >= est_total - 0.005 else "Partially Invoiced"),
-        "can_invoice": is_manager(user),
+        "can_invoice": is_manager(user), "actual_pages": p.actual_pages or 0,
         "notes": [{"id": n.id, "user": names.get(n.username, n.username), "username": n.username,
                    "date": n.created_at.date().isoformat() if n.created_at else None, "note": n.note,
                    "chargeable": n.chargeable} for n in e.notes],
         "lines": [{"id": i.id, "category": i.category, "item": i.item, "type": i.type, "price": float(i.price or 0),
                    "unit": i.unit, "quantity": float(i.quantity or 0), "note": i.note,
-                   "actual_quantity": float(i.actual_quantity) if i.actual_quantity is not None else None} for i in e.items],
+                   "actual_quantity": float(i.actual_quantity) if i.actual_quantity is not None else None,
+                   "per_page": i.category in per_page} for i in e.items],
         "invoices": [{
             "id": v.id, "invoice_no": v.invoice_no, "invoice_date": v.invoice_date, "currency": v.currency,
             "total": float(v.total or 0), "kind": v.kind, "terms": v.terms, "created_by": names.get(v.created_by, v.created_by),
@@ -535,6 +549,8 @@ def create_invoice(project_id: int, body: InvoiceIn, db: Session = Depends(datab
     p, e = _billing_estimation(db, project_id, user, invoice=True)
     if not is_manager(user):
         raise HTTPException(403, "Only the Estimation Manager or an Admin can create invoices.")
+    if not (p.actual_pages or 0) > 0:
+        raise HTTPException(400, "Actual pages is 0 for this project. Update the actual page count before creating an invoice.")
     if body.currency not in _curs(db):
         raise HTTPException(400, "Select a currency.")
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", body.invoice_date or ""):
