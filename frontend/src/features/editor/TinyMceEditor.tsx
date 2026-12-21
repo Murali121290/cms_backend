@@ -77,13 +77,56 @@ const STRUCTURAL_BLOCK_XML_TAGS = new Set([
   "author-queries",
 ]);
 
+function createXhtmlElement(doc: Document, tagName: string): Element {
+  const ns = doc.documentElement?.namespaceURI;
+  return ns ? doc.createElementNS(ns, tagName) : doc.createElement(tagName);
+}
+
+const VOID_HTML_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input",
+  "link", "meta", "param", "source", "track", "wbr",
+]);
+
+function expandEmptyNonVoidXmlTags(xmlStr: string): string {
+  return xmlStr.replace(
+    /<([a-zA-Z0-9:_-]+)\b((?:[^>"']|"[^"]*"|'[^']*')*?)\s*\/>/g,
+    (full, tag: string, attrs: string) => {
+      if (VOID_HTML_TAGS.has(tag.toLowerCase())) return full;
+      return `<${tag}${attrs}></${tag}>`;
+    }
+  );
+}
+
+function stripWrapperNamespaces(xmlStr: string): string {
+  const withoutNs = xmlStr.replace(/<([a-zA-Z0-9:_-]+)(\s[^>]*?)?>/g, (full, tag: string, attrs?: string) => {
+    if (!attrs) return full;
+    const cleaned = attrs
+      .replace(/\s+xmlns=(?:"http:\/\/www\.w3\.org\/1999\/xhtml"|""|'http:\/\/www\.w3\.org\/1999\/xhtml'|'')/gi, "")
+      .replace(/\s+xmlns:xml="http:\/\/www\.w3\.org\/XML\/1998\/namespace"/gi, "");
+    return `<${tag}${cleaned}>`;
+  });
+  return expandEmptyNonVoidXmlTags(withoutNs);
+}
+
+function serializeXmlFragment(container: Element): string {
+  if (typeof XMLSerializer !== "undefined") {
+    const serializer = new XMLSerializer();
+    let out = "";
+    for (const child of Array.from(container.childNodes)) {
+      out += serializer.serializeToString(child);
+    }
+    return stripWrapperNamespaces(out);
+  }
+  return stripWrapperNamespaces(container.innerHTML);
+}
+
 function convertStructuralSpansToDivs(containerNode: Element, doc: Document) {
   const spans = Array.from(containerNode.querySelectorAll("span[data-xml-tag]"));
   spans.forEach((span) => {
     const xmlTag = (span.getAttribute("data-xml-tag") || "").toLowerCase();
     const hasBlockChildren = span.querySelector("p, div, h1, h2, h3, h4, h5, h6, table, ul, ol, section, article, figure");
     if (STRUCTURAL_BLOCK_XML_TAGS.has(xmlTag) || hasBlockChildren) {
-      const div = doc.createElement("div");
+      const div = createXhtmlElement(doc, "div");
       Array.from(span.attributes).forEach((attr) => {
         div.setAttribute(attr.name, attr.value);
       });
@@ -229,7 +272,7 @@ const INLINE_FORMAT_KEYS = new Map<string, InlineFormatFlags>([
   ["bolditalicsubscript", { bold: true, italic: true, sub: true }],
 ]);
 
-const PROTECTED_OR_SPECIAL_ATTRS = ["data-run", "data-protected", "data-marker", "data-comment-id", "data-replacement"];
+const PROTECTED_OR_SPECIAL_ATTRS = ["data-run", "data-protected", "data-marker", "data-comment-id", "data-replacement", "data-xml-pi"];
 const ALLOWED_FORMAT_SPAN_ATTRS = new Set(["class", "data-xml-tag", "data-name", "data-mce-style"]);
 
 function getPureInlineFormatFlags(el: Element): InlineFormatFlags | null {
@@ -435,6 +478,224 @@ function normalizeInlineFormatsInHtml(html: string, mode: "collapse" | "expand")
   }
 }
 
+function encodeProcessingInstructions(html: string): string {
+  // Encode non-declaration XML processing instructions (e.g. <?tsp ...?>) so HTML5/TinyMCE preserves them
+  return html.replace(/<\?(?!xml\b)([a-zA-Z_][\w:-]*)([\s\S]*?)\?>/gi, (full) => {
+    return `<span data-xml-pi="1" data-pi-raw="${encodeURIComponent(full)}" contenteditable="false" style="display:none">\u200b</span>`;
+  });
+}
+
+function decodeProcessingInstructionsInXmlString(xhtml: string): string {
+  return xhtml.replace(
+    /<span\b([^>]*\bdata-xml-pi="1"[^>]*)>[^<]*<\/span>/gi,
+    (full, attrs: string) => {
+      const rawMatch = attrs.match(/\bdata-pi-raw="([^"]+)"/i);
+      if (!rawMatch) return full;
+      try {
+        return decodeURIComponent(rawMatch[1]);
+      } catch {
+        return full;
+      }
+    }
+  );
+}
+
+const INTER_ITEM_RULES: Array<{ selector: string; allowedChildren: Set<string>; itemTag: string }> = [
+  { selector: "ul, ol", allowedChildren: new Set(["li"]), itemTag: "li" },
+  { selector: "table", allowedChildren: new Set(["caption", "colgroup", "thead", "tbody", "tfoot", "tr"]), itemTag: "tr" },
+  { selector: "thead, tbody, tfoot", allowedChildren: new Set(["tr"]), itemTag: "tr" },
+  { selector: "tr", allowedChildren: new Set(["td", "th"]), itemTag: "td" },
+];
+
+function serializeNodesFragment(nodes: Node[]): string {
+  if (typeof XMLSerializer === "undefined") return "";
+  const serializer = new XMLSerializer();
+  return stripWrapperNamespaces(nodes.map((n) => serializer.serializeToString(n)).join(""));
+}
+
+function hoistInterItemSeparators(root: Element): void {
+  for (const rule of INTER_ITEM_RULES) {
+    const containers = Array.from(root.querySelectorAll(rule.selector));
+    for (const container of containers) {
+      const children = Array.from(container.childNodes);
+      let lastAllowedEl: Element | null = null;
+      let firstAllowedEl: Element | null = null;
+      let pendingNodes: Node[] = [];
+      let pendingHasElement = false;
+
+      const flushPending = (targetEl: Element | null, attrName: "data-list-sep-before" | "data-list-sep-after") => {
+        if (!targetEl || !pendingHasElement) {
+          pendingNodes = [];
+          pendingHasElement = false;
+          return;
+        }
+        const serialized = serializeNodesFragment(pendingNodes);
+        if (serialized) {
+          const existing = targetEl.getAttribute(attrName);
+          const merged = existing ? decodeURIComponent(existing) + serialized : serialized;
+          targetEl.setAttribute(attrName, encodeURIComponent(merged));
+        }
+        for (const n of pendingNodes) {
+          if (n.parentNode === container) container.removeChild(n);
+        }
+        pendingNodes = [];
+        pendingHasElement = false;
+      };
+
+      for (const child of children) {
+        if (child.nodeType === 1) {
+          const el = child as Element;
+          if (rule.allowedChildren.has(el.tagName.toLowerCase())) {
+            if (!firstAllowedEl) {
+              firstAllowedEl = el;
+              flushPending(firstAllowedEl, "data-list-sep-before");
+            } else {
+              flushPending(lastAllowedEl, "data-list-sep-after");
+            }
+            lastAllowedEl = el;
+            continue;
+          }
+          pendingHasElement = true;
+          pendingNodes.push(child);
+        } else if (child.nodeType === 3) {
+          if ((child.nodeValue || "").trim() !== "") {
+            pendingHasElement = true;
+          }
+          if (pendingNodes.length > 0 || (child.nodeValue || "").trim() !== "") {
+            pendingNodes.push(child);
+          }
+        }
+      }
+      flushPending(lastAllowedEl, "data-list-sep-after");
+    }
+  }
+}
+
+function parseFragmentNodes(fragmentXml: string, targetDoc: Document): Node[] {
+  const parser = new DOMParser();
+  const wrapped = `<div xmlns="http://www.w3.org/1999/xhtml">${fragmentXml}</div>`;
+  const fragDoc = parser.parseFromString(wrapped, "text/xml");
+  if (fragDoc.querySelector("parsererror")) {
+    const htmlDoc = parser.parseFromString(fragmentXml, "text/html");
+    return Array.from(htmlDoc.body?.childNodes || []).map((n) => targetDoc.importNode(n, true));
+  }
+  return Array.from(fragDoc.documentElement.childNodes).map((n) => targetDoc.importNode(n, true));
+}
+
+function restoreInterItemSeparators(root: Element, doc: Document): void {
+  const targets = Array.from(root.querySelectorAll("[data-list-sep-before], [data-list-sep-after]"));
+  for (const el of targets) {
+    const beforeVal = el.getAttribute("data-list-sep-before");
+    if (beforeVal && el.parentNode) {
+      el.removeAttribute("data-list-sep-before");
+      try {
+        for (const node of parseFragmentNodes(decodeURIComponent(beforeVal), doc)) {
+          el.parentNode.insertBefore(node, el);
+        }
+      } catch {
+        // ignore malformed stored fragment
+      }
+    }
+    const afterVal = el.getAttribute("data-list-sep-after");
+    if (afterVal && el.parentNode) {
+      el.removeAttribute("data-list-sep-after");
+      try {
+        const refNode = el.nextSibling;
+        for (const node of parseFragmentNodes(decodeURIComponent(afterVal), doc)) {
+          el.parentNode.insertBefore(node, refNode);
+        }
+      } catch {
+        // ignore malformed stored fragment
+      }
+    }
+  }
+}
+
+const P_DISALLOWED_CHILD_BLOCKS = new Set(["div", "figure", "table", "ul", "ol", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+function detachBlocksFromParagraphs(root: Element): void {
+  const paragraphs = Array.from(root.querySelectorAll("p"));
+  for (const p of paragraphs) {
+    if (!p.parentNode) continue;
+    const children = Array.from(p.childNodes);
+    let firstTrailingBlockIdx = children.length;
+    for (let idx = children.length - 1; idx >= 0; idx--) {
+      const node = children[idx];
+      if (node.nodeType === 3 && (node.nodeValue || "").trim() === "") {
+        continue;
+      }
+      if (node.nodeType === 1) {
+        const el = node as Element;
+        if (P_DISALLOWED_CHILD_BLOCKS.has(el.tagName.toLowerCase()) || el.getAttribute("data-in-p") === "1") {
+          firstTrailingBlockIdx = idx;
+          continue;
+        }
+      }
+      break;
+    }
+
+    if (firstTrailingBlockIdx >= children.length) continue;
+
+    let insertRef: Node | null = p.nextSibling;
+    for (let idx = firstTrailingBlockIdx; idx < children.length; idx++) {
+      const node = children[idx];
+      if (node.nodeType === 1) {
+        (node as Element).setAttribute("data-restore-into-p", "1");
+      }
+      p.parentNode.insertBefore(node, insertRef);
+    }
+  }
+}
+
+function restoreBlocksIntoParagraphs(root: Element): void {
+  const detached = Array.from(root.querySelectorAll('[data-restore-into-p="1"]'));
+  for (const el of detached) {
+    el.removeAttribute("data-restore-into-p");
+    // Walk backwards across optional whitespace text nodes to find the owning <p>
+    let prev: Node | null = el.previousSibling;
+    const between: Node[] = [];
+    while (prev && prev.nodeType === 3 && (prev.nodeValue || "").trim() === "") {
+      between.unshift(prev);
+      prev = prev.previousSibling;
+    }
+    if (prev && prev.nodeType === 1 && (prev as Element).tagName.toLowerCase() === "p") {
+      for (const ws of between) {
+        prev.appendChild(ws);
+      }
+      prev.appendChild(el);
+    }
+  }
+}
+
+function replaceNamedHtmlEntities(xhtml: string): string {
+  return xhtml
+    .replace(/&nbsp;/g, "&#160;")
+    .replace(/&ensp;/g, "&#8194;")
+    .replace(/&emsp;/g, "&#8195;")
+    .replace(/&thinsp;/g, "&#8201;")
+    .replace(/&mdash;/g, "&#8212;")
+    .replace(/&ndash;/g, "&#8211;")
+    .replace(/&hellip;/g, "&#8230;")
+    .replace(/&ldquo;/g, "&#8220;")
+    .replace(/&rdquo;/g, "&#8221;")
+    .replace(/&lsquo;/g, "&#8216;")
+    .replace(/&rsquo;/g, "&#8217;")
+    .replace(/&copy;/g, "&#169;")
+    .replace(/&reg;/g, "&#174;")
+    .replace(/&trade;/g, "&#8482;")
+    .replace(/&times;/g, "&#215;")
+    .replace(/&minus;/g, "&#8722;")
+    .replace(/&plusmn;/g, "&#177;")
+    .replace(/&deg;/g, "&#176;");
+}
+
+function normalizeVoidElementsForXml(xhtml: string): string {
+  return xhtml.replace(
+    /<(col|img|hr|br|source|wbr)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(?<!\/)>/gi,
+    "<$1$2 />"
+  );
+}
+
 export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string): string {
   if (!rawHtml) return rawHtml;
 
@@ -445,9 +706,13 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
   // Clean raw MS Word HYPERLINK bookmark field instruction codes (e.g., HYPERLINK \l "ref_4")
   workingHtml = workingHtml.replace(/HYPERLINK\s+(?:\\[a-zA-Z0-9_-]+\s*)*(?:"[^"]*"|'[^']*'|[^\s<>()]+)\s*/gi, "");
 
+  // Encode XML processing instructions (e.g. <?tsp ...?>) before DOM / TinyMCE parsing
+  workingHtml = encodeProcessingInstructions(workingHtml);
+
   try {
     const parser = new DOMParser();
     let doc: Document | null = null;
+    let isXmlDoc = false;
 
     // Try XML parsing first to preserve inline span wrappers around block elements without parser splitting
     try {
@@ -457,6 +722,7 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
       const xmlDoc = parser.parseFromString(wrappedForXml, "text/xml");
       if (!xmlDoc.querySelector("parsererror")) {
         doc = xmlDoc;
+        isXmlDoc = true;
       }
     } catch (_) {
       doc = null;
@@ -472,17 +738,20 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
       doc = parser.parseFromString(preprocessedHtml, "text/html");
     }
 
-    if (doc) {
-      const root = doc.body || doc.documentElement;
-      if (root) {
-        convertStructuralSpansToDivs(root, doc);
-        expandCombinedInlineFormats(root, doc);
-      }
+    const root = doc ? (doc.body || doc.documentElement) : null;
+    if (doc && root) {
+      convertStructuralSpansToDivs(root, doc);
+      expandCombinedInlineFormats(root, doc);
+      hoistInterItemSeparators(root);
+      detachBlocksFromParagraphs(root);
     }
 
-    // 1. Transform graphic tags into <img> tags
+    // 1. Transform empty graphic tags into preview <img> tags; keep existing <span data-xml-tag="graphic"><img></span> wrappers intact
     const graphicNodes = doc.querySelectorAll('[data-xml-tag="graphic"], graphic');
     graphicNodes.forEach((node) => {
+      if (node.querySelector("img")) {
+        return;
+      }
       const origHref = node.getAttribute("href") || node.getAttribute("xlink:href") || node.getAttribute("data-original-href") || "";
       const filename = origHref.split(/[/\\]/).pop() || "";
       const effectiveFileId = fileId || "175";
@@ -490,9 +759,22 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
         ? `/api/v2/files/${effectiveFileId}/asset/${encodeURIComponent(filename)}`
         : origHref;
 
-      const img = doc.createElement("img");
+      const img = createXhtmlElement(doc!, "img");
       img.setAttribute("data-xml-tag", "graphic");
       img.setAttribute("data-original-href", origHref);
+      const origTag = node.tagName.toLowerCase();
+      if (origTag !== "span") {
+        img.setAttribute("data-original-graphic-tag", origTag);
+      }
+      const extraAttrs: Record<string, string> = {};
+      for (const attr of Array.from(node.attributes)) {
+        if (!["data-xml-tag", "href", "xlink:href", "data-original-href"].includes(attr.name)) {
+          extraAttrs[attr.name] = attr.value;
+        }
+      }
+      if (Object.keys(extraAttrs).length > 0) {
+        img.setAttribute("data-original-attrs", JSON.stringify(extraAttrs));
+      }
       img.setAttribute("src", assetUrl);
       img.setAttribute("alt", "Figure");
       img.className = "editor-figure-img";
@@ -531,12 +813,18 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
       }
     });
 
-    // 2. Transform fig tags into <figure> elements
+    // 2. Transform span/fig tags into <figure> elements while leaving existing <div data-xml-tag="fig"> untouched
     const figNodes = doc.querySelectorAll('[data-xml-tag="fig"], fig');
     figNodes.forEach((node) => {
-      const figure = doc.createElement("figure");
+      const origTag = node.tagName.toLowerCase();
+      if (origTag === "div" || origTag === "figure") {
+        return;
+      }
+      const figure = createXhtmlElement(doc!, "figure");
       figure.setAttribute("data-xml-tag", "fig");
-      figure.className = "figure-container " + (node.getAttribute("class") || "");
+      figure.setAttribute("data-original-fig-tag", origTag);
+      const existingClass = node.getAttribute("class") || "";
+      figure.setAttribute("class", existingClass ? `figure-container ${existingClass}` : "figure-container");
 
       Array.from(node.attributes).forEach((attr) => {
         if (attr.name !== "data-xml-tag" && attr.name !== "class") {
@@ -556,6 +844,8 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
     let counter = 1;
     let htmlStr = doc.body
       ? doc.body.innerHTML
+      : isXmlDoc && doc.documentElement
+      ? serializeXmlFragment(doc.documentElement)
       : doc.documentElement && doc.documentElement.tagName.toLowerCase() === "div"
       ? doc.documentElement.innerHTML
       : workingHtml;
@@ -601,94 +891,134 @@ export function parseAuthorQueriesToEditorHtml(rawHtml: string, fileId?: string)
 export function serializeEditorHtmlToXhtml(editorHtml: string): string {
   if (!editorHtml) return editorHtml;
 
-  let xhtml = editorHtml;
+  // Normalize HTML entities and void tags before XML DOM parsing so list/p nesting isn't mangled by text/html rules
+  let xhtml = normalizeVoidElementsForXml(replaceNamedHtmlEntities(editorHtml));
 
-  // Revert <div data-original-tag="span"...> elements back to <span data-xml-tag="..."> and combine nested inline formats
+  // Restore structural containers, nested data-in-p blocks, list separators, figures, graphics, and inline formats
   try {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(xhtml, "text/html");
-    const divsToRevert = Array.from(doc.querySelectorAll('[data-original-tag="span"]'));
-
-    divsToRevert.forEach((div) => {
-      const span = doc.createElement("span");
-      Array.from(div.attributes).forEach((attr) => {
-        if (attr.name !== "data-original-tag") {
-          span.setAttribute(attr.name, attr.value);
-        }
-      });
-      while (div.firstChild) {
-        span.appendChild(div.firstChild);
+    let doc: Document | null = null;
+    let isXmlDoc = false;
+    try {
+      const wrappedForXml = `<div xmlns="http://www.w3.org/1999/xhtml">${xhtml}</div>`;
+      const xmlDoc = parser.parseFromString(wrappedForXml, "text/xml");
+      if (!xmlDoc.querySelector("parsererror")) {
+        doc = xmlDoc;
+        isXmlDoc = true;
       }
-      if (div.parentNode) {
-        div.parentNode.replaceChild(span, div);
-      }
-    });
-
-    if (doc.body) {
-      collapseCombinedInlineFormats(doc.body, doc);
-      xhtml = doc.body.innerHTML;
+    } catch {
+      doc = null;
     }
-  } catch (err) {
-    console.error("Error reverting div tags to span tags:", err);
-  }
 
-  // Revert <figure> tags back to <span data-xml-tag="fig">
-  xhtml = xhtml.replace(
-    /<figure\b([^>]*)>([\s\S]*?)<\/figure>/gi,
-    (_, attrs, innerContent) => {
-      const cleanAttrs = attrs
-        .replace(/\bdata-xml-tag="[^"]*"/gi, "")
-        .replace(/class="([^"]*)"/gi, (m: string, cls: string) => {
-          const cleanedCls = cls.split(/\s+/).filter(c => c !== "figure-container").join(" ").trim();
-          return cleanedCls ? `class="${cleanedCls}"` : "";
-        })
-        .replace(/\s+/g, " ")
-        .trim();
-      return `<span data-xml-tag="fig"${cleanAttrs ? ' ' + cleanAttrs : ''}>${innerContent}</span>`;
+    if (!doc) {
+      doc = parser.parseFromString(xhtml, "text/html");
     }
-  );
 
-  // Revert <img> tags back to <span data-xml-tag="graphic" href="...">
-  xhtml = xhtml.replace(
-    /<img\b([^>]*\bdata-xml-tag="graphic"[^>]*)>/gi,
-    (_, attrs) => {
-      const origMatch = attrs.match(/data-original-href="([^"]+)"/i) || attrs.match(/data-original-src="([^"]+)"/i);
-      const srcMatch = attrs.match(/src="([^"]+)"/i);
-      let href = origMatch ? origMatch[1] : (srcMatch ? srcMatch[1] : "");
-      href = href.replace(/^.*?\/asset\//, "");
-      try {
-        href = decodeURIComponent(href);
-      } catch (_) {}
-      return `<span data-xml-tag="graphic" href="${href}"></span>`;
-    }
-  );
-
-  // Revert standard <img> asset URLs back to original relative src
-  xhtml = xhtml.replace(
-    /<img\b([^>]+)>/gi,
-    (fullImg, attrs) => {
-      if (/\bdata-xml-tag="graphic"/i.test(attrs)) {
-        return fullImg;
-      }
-      const origSrcMatch = attrs.match(/data-original-src="([^"]+)"/i);
-      if (origSrcMatch) {
-        const origSrc = origSrcMatch[1];
-        let newAttrs = attrs.replace(/src="[^"]*"/i, `src="${origSrc}"`);
-        newAttrs = newAttrs.replace(/\s*data-original-src="[^"]*"/i, "");
-        return `<img${newAttrs}>`;
-      }
-      if (/src="[^"]*\/api\/v2\/files\/\d+\/asset\/([^"]+)"/i.test(attrs)) {
-        return attrs.replace(/src="[^"]*\/api\/v2\/files\/\d+\/asset\/([^"]+)"/i, (_m: string, fn: string) => {
-          try {
-            return `src="${decodeURIComponent(fn)}"`;
-          } catch (_) {
-            return `src="${fn}"`;
+    const root = doc.body || doc.documentElement;
+    if (root) {
+      // 1. Restore <div data-original-tag="span"...> back to <span>
+      const divsToRevert = Array.from(root.querySelectorAll('[data-original-tag="span"]'));
+      divsToRevert.forEach((div) => {
+        const span = createXhtmlElement(doc!, "span");
+        Array.from(div.attributes).forEach((attr) => {
+          if (attr.name !== "data-original-tag") {
+            span.setAttribute(attr.name, attr.value);
           }
         });
-      }
-      return fullImg;
+        while (div.firstChild) {
+          span.appendChild(div.firstChild);
+        }
+        if (div.parentNode) {
+          div.parentNode.replaceChild(span, div);
+        }
+      });
+
+      // 2. Restore <figure> elements created from span/fig tags back to their original tag
+      const figures = Array.from(root.querySelectorAll("figure"));
+      figures.forEach((fig) => {
+        const origTag = fig.getAttribute("data-original-fig-tag") || "span";
+        const restored = createXhtmlElement(doc!, origTag);
+        if (origTag !== "fig") {
+          restored.setAttribute("data-xml-tag", "fig");
+        }
+        Array.from(fig.attributes).forEach((attr) => {
+          if (attr.name === "data-original-fig-tag" || attr.name === "data-xml-tag") return;
+          if (attr.name === "class") {
+            const cleanedCls = attr.value.split(/\s+/).filter((c) => c !== "figure-container").join(" ").trim();
+            if (cleanedCls) restored.setAttribute("class", cleanedCls);
+            return;
+          }
+          restored.setAttribute(attr.name, attr.value);
+        });
+        while (fig.firstChild) {
+          restored.appendChild(fig.firstChild);
+        }
+        if (fig.parentNode) {
+          fig.parentNode.replaceChild(restored, fig);
+        }
+      });
+
+      // 3. Restore synthesized <img data-xml-tag="graphic"> and standard relative <img data-original-src>
+      const imgs = Array.from(root.querySelectorAll("img"));
+      imgs.forEach((img) => {
+        if (img.getAttribute("data-xml-tag") === "graphic") {
+          const origHrefAttr = img.getAttribute("data-original-href") || img.getAttribute("data-original-src");
+          let href = origHrefAttr || img.getAttribute("src") || "";
+          href = href.replace(/^.*?\/asset\//, "");
+          try {
+            href = decodeURIComponent(href);
+          } catch {}
+          const origTag = img.getAttribute("data-original-graphic-tag") || "span";
+          const graphic = createXhtmlElement(doc!, origTag);
+          if (origTag !== "graphic") {
+            graphic.setAttribute("data-xml-tag", "graphic");
+          }
+          const extraAttrsRaw = img.getAttribute("data-original-attrs");
+          if (extraAttrsRaw) {
+            try {
+              const extraAttrs = JSON.parse(extraAttrsRaw) as Record<string, string>;
+              for (const [k, v] of Object.entries(extraAttrs)) {
+                graphic.setAttribute(k, v);
+              }
+            } catch {}
+          }
+          graphic.setAttribute("href", href);
+          if (img.parentNode) {
+            img.parentNode.replaceChild(graphic, img);
+          }
+          return;
+        }
+
+        const origSrc = img.getAttribute("data-original-src");
+        if (origSrc) {
+          img.setAttribute("src", origSrc);
+          img.removeAttribute("data-original-src");
+          return;
+        }
+        const curSrc = img.getAttribute("src") || "";
+        const assetMatch = curSrc.match(/\/api\/v2\/files\/\d+\/asset\/([^"]+)$/i);
+        if (assetMatch) {
+          try {
+            img.setAttribute("src", decodeURIComponent(assetMatch[1]));
+          } catch {
+            img.setAttribute("src", assetMatch[1]);
+          }
+        }
+      });
+
+      // 4. Collapse nested inline format spans, then restore inter-item separators & data-in-p blocks
+      collapseCombinedInlineFormats(root, doc);
+      restoreInterItemSeparators(root, doc);
+      restoreBlocksIntoParagraphs(root);
+
+      xhtml = isXmlDoc ? serializeXmlFragment(root) : stripWrapperNamespaces(root.innerHTML);
     }
-  );
+  } catch (err) {
+    console.error("Error reverting editor HTML to XHTML:", err);
+  }
+
+  // Decode encoded XML processing instructions (e.g. <?tsp ...?>)
+  xhtml = decodeProcessingInstructionsInXmlString(xhtml);
 
   // 1. Remove MS Word Office namespace tags (<o:p></o:p>, <o:p/>)
   xhtml = xhtml.replace(/<o:p\b[^>]*>[\s\S]*?<\/o:p>/gi, "");
