@@ -5,7 +5,7 @@ Also seeds the default settings (Pathfinder values); after this they are edited 
 Safe to run twice: the table is created when missing; a setting is only seeded when it has no row yet.
 
 Revision ID: 0106_estimation_records
-Revises: 0104_stage_groups_project_types
+Revises: 0105_stage_master_levels_4_5
 """
 import json
 
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0106_estimation_records"
-down_revision = "0104_stage_groups_project_types"
+down_revision = "0105_stage_master_levels_4_5"
 branch_labels = None
 depends_on = None
 
