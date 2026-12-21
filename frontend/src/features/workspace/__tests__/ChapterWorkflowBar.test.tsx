@@ -13,10 +13,13 @@ const api = vi.hoisted(() => ({
   handback: vi.fn(),
   review: vi.fn(),
   moveNext: vi.fn(),
+  moveOne: vi.fn(),
   moveNextPreview: vi.fn(),
   activity: vi.fn(),
 }));
 vi.mock("../api", () => ({ workspaceApi: api }));
+const chapters = vi.hoisted(() => ({ getBulkTransitionConfig: vi.fn() }));
+vi.mock("@/api/chapters", () => ({ chaptersApi: chapters }));
 vi.mock("@/api/users", () => ({ usersApi: { list: vi.fn().mockResolvedValue([]) } }));
 
 import { ChapterWorkflowBar } from "../components/ChapterWorkflowBar";
@@ -71,15 +74,45 @@ describe("ChapterWorkflowBar (chapter folder page)", () => {
     expect(screen.queryByRole("button", { name: "Review" })).not.toBeInTheDocument();
   });
 
-  it("lead: Move to next stage once approved", async () => {
-    api.chapterTask.mockResolvedValue(task({ custody_status: "qa_approved", assignee_name: "priya" }, { can_manage: true }));
-    api.moveNextPreview.mockResolvedValue({ task_id: 1, from_stage: "Pre-editing", next_stage: "Language Editing", next_owner_username: null, next_owner_name: null, to: [], cc: [], subject: "s", late_days: 0 });
-    api.moveNext.mockResolvedValue(makeItem({ custody_status: "transitioned" }));
+  const preview = (over: Record<string, unknown> = {}) => ({
+    task_id: 1, from_stage: "Pre-editing", next_stage: "Language Editing", next_owner_username: null, next_owner_name: null,
+    to: [], cc: [], subject: "s", late_days: 0, ...over,
+  });
+  const template = {
+    has_config: true, to: ["owner@example.com"], cc: ["team@example.com"], subject: "Client -- P1 - Pre-editing → Language Editing",
+    body: "Hi,\n{chapter_table}", chapters: [{ chapter_id: 7, next_stage: "Language Editing", next_stage_due_date: "22-Dec-2026" }],
+  };
+
+  it("lead: Move opens the same table + editable email dialog as the chapter list, and sends that email", async () => {
+    api.chapterTask.mockResolvedValue(task({ custody_status: "qa_approved", assignee_name: "priya", chapter_id: 7 }, { can_manage: true }));
+    api.moveNextPreview.mockResolvedValue(preview());
+    chapters.getBulkTransitionConfig.mockResolvedValue(template);
+    api.moveOne.mockResolvedValue(makeItem({ custody_status: "transitioned" }));
     render();
     await userEvent.click(await screen.findByRole("button", { name: /Move to Language Editing/ }));
-    const confirm = await screen.findAllByRole("button", { name: /Move to Language Editing|Move|Confirm/ });
-    await userEvent.click(confirm[confirm.length - 1]);
-    await waitFor(() => expect(api.moveNext).toHaveBeenCalledWith(expect.any(Number), expect.objectContaining({ expected_custody_status: "qa_approved" })));
+    expect(await screen.findByText(/Move 1 chapter from Pre-editing to the next stage/)).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("owner@example.com")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Client -- P1 - Pre-editing → Language Editing")).toBeInTheDocument();
+    expect(screen.getByText("22-Dec-2026")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Move 1 chapter" }));
+    await waitFor(() =>
+      expect(api.moveOne).toHaveBeenCalledWith(expect.any(Number), expect.objectContaining({
+        notify: true,
+        email: expect.objectContaining({ to: ["owner@example.com"], cc: ["team@example.com"], subject: "Client -- P1 - Pre-editing → Language Editing" }),
+      })),
+    );
+    expect(api.moveNext).not.toHaveBeenCalled();
+  });
+
+  it("move dialog: late warning, and Mark complete at the final stage", async () => {
+    api.chapterTask.mockResolvedValue(task({ custody_status: "qa_approved", assignee_name: "priya", chapter_id: 7, next_stage: null }, { can_manage: true }));
+    api.moveNextPreview.mockResolvedValue(preview({ next_stage: null, late_days: 2 }));
+    chapters.getBulkTransitionConfig.mockResolvedValue(template);
+    render();
+    await userEvent.click(await screen.findByRole("button", { name: /Mark complete/ }));
+    expect(await screen.findByTestId("move-late-note")).toHaveTextContent("2 days late");
+    expect(await screen.findByText(/Complete “.*” in Pre-editing\?/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Mark complete" }).length).toBeGreaterThan(0);
   });
 
   it("shows nothing for a chapter without a workspace task", async () => {

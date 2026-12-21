@@ -35,10 +35,13 @@ def _wf(name, track, types, divs=("SPR001",), active=True, project_code=None):
 
 
 def test_tracks_for_each_type():
-    assert pt.tracks_for("FULL_SERVICE", has_art=True, has_design=True) == ["manuscript", "art", "design"]
-    assert pt.tracks_for("TYPESETTING", has_art=True, has_design=False) == ["manuscript", "art"]
-    assert pt.tracks_for("REPRINT", has_art=False, has_design=True) == ["manuscript", "design"]
-    assert pt.tracks_for("RE_EDITION", has_art=False, has_design=False) == ["manuscript"]
+    # Full service / typesetting / reprint / re-edition: all three tracks, whatever MA found
+    all3 = ["manuscript", "art", "design"]
+    assert pt.tracks_for("FULL_SERVICE", has_art=True, has_design=True) == all3
+    assert pt.tracks_for("FULL_SERVICE", has_art=False, has_design=False) == all3
+    assert pt.tracks_for("TYPESETTING", has_art=True, has_design=False) == all3
+    assert pt.tracks_for("REPRINT", has_art=False, has_design=True) == all3
+    assert pt.tracks_for("RE_EDITION", has_art=False, has_design=False) == all3
     assert pt.tracks_for("COPYEDITING", has_art=True, has_design=True) == ["manuscript"]
     assert pt.tracks_for("ART_PROCESS", has_art=False, has_design=False) == ["art"]
     assert pt.tracks_for("DESIGN_ONLY", has_art=True, has_design=False) == ["design"]
@@ -56,8 +59,9 @@ def test_pick_workflows_uses_the_clients_tagged_workflows():
         _wf("Old", "manuscript", ["FULL_SERVICE"], active=False),
         _wf("SPC-Full-Book · P1 · v1", "manuscript", ["FULL_SERVICE"], project_code="P1"),
     ]
-    full = pt.pick_workflows("FULL_SERVICE", "spr001", rows, has_art=True, has_design=False)
-    assert {t: v["workflow"] for t, v in full.items()} == {"manuscript": "SPC-Full-Book", "art": "SPC-Art"}
+    full = pt.pick_workflows("FULL_SERVICE", "spr001", rows, has_art=False, has_design=False)
+    assert {t: v["workflow"] for t, v in full.items()} == {"manuscript": "SPC-Full-Book", "art": "SPC-Art",
+                                                          "design": "SPC-Design"}
     assert full["manuscript"]["options"] == ["SPC-Full-Book"]
     ts = pt.pick_workflows("TYPESETTING", "SPR001", rows, has_art=False, has_design=True)
     assert ts["manuscript"]["workflow"] == "WF-10"                             # fallback to the all-client workflow
@@ -253,7 +257,7 @@ def test_auto_workflows_after_ma(world, monkeypatch):
     from app.services import auto_workflows
     db = world["db"]
     for name, track, types in [("SPC-Full-Book", "manuscript", ["FULL_SERVICE", "REPRINT"]),
-                               ("SPC-Art", "art", ["FULL_SERVICE"])]:
+                               ("SPC-Art", "art", ["FULL_SERVICE"]), ("SPC-Design", "design", ["FULL_SERVICE"])]:
         db.add(WorkflowMaster(workflow_name=name, stage_name="Copyediting", division_codes=["SPR001"],
                               track=track, project_types=types))
     db.commit()
@@ -265,14 +269,13 @@ def test_auto_workflows_after_ma(world, monkeypatch):
     old = _project(db, "OLD1", "FB")
     assert auto_workflows.apply_after_ma(db, old, "ma_user") is None and "auto_workflows" not in (old.file_details or {})
 
-    # Full service with art chapters from MA: manuscript + art applied
+    # Full service: manuscript + art + design applied, even though MA found no art or design files
     full = _project(db, "FS1", "FULL_SERVICE")
-    for ch in ("01", "Ch 01 - Art"):
-        db.add(ChapterInfo(client="SPR001", project="FS1", chapters=ch, chapter_title=ch, workflow=""))
+    db.add(ChapterInfo(client="SPR001", project="FS1", chapters="01", chapter_title="01", workflow=""))
     db.commit()
     meta = auto_workflows.apply_after_ma(db, full, "ma_user")
     assert meta["applied"] is True and meta["error"] is None
-    assert calls == [(full.id, {"manuscript": "SPC-Full-Book", "art": "SPC-Art"}, "ma_user")]
+    assert calls == [(full.id, {"manuscript": "SPC-Full-Book", "art": "SPC-Art", "design": "SPC-Design"}, "ma_user")]
     db.refresh(full)
     assert full.file_details["auto_workflows"]["tracks"]["art"]["workflow"] == "SPC-Art"
 
