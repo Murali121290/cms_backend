@@ -861,10 +861,10 @@ export function BodCustomerReportPage() {
   // Status Distribution for Donut Chart (Easy Customer Understanding)
   const statusPieData = [
     { name: 'Delivered', value: completedJobs, color: '#10b981' },
+    { name: 'Revise', value: reopenJobs, color: '#C2410C' },
     { name: 'Hold (Query)', value: holdJobs, color: '#89c0e4ff' },
     { name: 'WIP', value: Math.max(0, inProgressJobs - overdueJobs), color: '#a855f7' },
     { name: 'Overdue', value: overdueJobs, color: '#ef4444' },
-    { name: 'Revise', value: reopenJobs, color: '#C2410C' },
     { name: 'Suspended', value: suspendedJobs, color: '#64748b' },
   ].filter(d => d.value > 0)
 
@@ -1626,6 +1626,50 @@ export function BodCustomerReportPage() {
                 </div>
               </button>
             </div>
+            <div className="grid grid-cols-2 gap-1 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = colFilters.reviewStatus === 'WIP' ? '' : 'WIP'
+                  setColFilters(prev => ({ ...prev, reviewStatus: next }))
+                  setCardFilter(next ? 'completed' : 'all')
+                  setActiveTab('table')
+                }}
+                className={`px-1.5 py-0.5 rounded text-left transition-all border ${colFilters.reviewStatus === 'WIP' ? 'bg-amber-500/10 border-amber-500/40 ring-1 ring-amber-500/30' : 'bg-background/60 border-border/60 hover:border-amber-500/30 hover:bg-accent/40'}`}
+                title="Delivered books with Review Status: WIP"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[7.5px] font-bold uppercase tracking-wider text-amber-600 flex items-center gap-1 truncate">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
+                    Review WIP
+                  </span>
+                  <span className="text-[10px] font-bold text-text shrink-0">
+                    {baseJobs.filter(j => isJobCompleted(j) && (j.bod_review_status || 'WIP') === 'WIP').length}
+                  </span>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = colFilters.reviewStatus === 'Approved' ? '' : 'Approved'
+                  setColFilters(prev => ({ ...prev, reviewStatus: next }))
+                  setCardFilter(next ? 'completed' : 'all')
+                  setActiveTab('table')
+                }}
+                className={`px-1.5 py-0.5 rounded text-left transition-all border ${colFilters.reviewStatus === 'Approved' ? 'bg-emerald-500/10 border-emerald-500/40 ring-1 ring-emerald-500/30' : 'bg-background/60 border-border/60 hover:border-emerald-500/30 hover:bg-accent/40'}`}
+                title="Delivered books with Review Status: Approved"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[7.5px] font-bold uppercase tracking-wider text-emerald-600 flex items-center gap-1 truncate">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                    Approved
+                  </span>
+                  <span className="text-[10px] font-bold text-text shrink-0">
+                    {baseJobs.filter(j => isJobCompleted(j) && j.bod_review_status === 'Approved').length}
+                  </span>
+                </div>
+              </button>
+            </div>
           </div>
 
           {/* 3. Production: 2 split (WIP, Overdue) */}
@@ -2130,8 +2174,8 @@ export function BodCustomerReportPage() {
                   const approvedCount = deliveredJobs.filter(j => j.bod_review_status === 'Approved').length
                   const reviewPieData = [
                     { name: 'WIP', value: wipCount, color: '#f59e0b' },
-                    { name: 'Revise', value: reviseCount, color: '#ea580c' },
                     { name: 'Approved', value: approvedCount, color: '#10b981' },
+                    { name: 'Revise', value: reviseCount, color: '#ea580c' },
                   ].filter(d => d.value > 0)
                   const totalDelivered = wipCount + reviseCount + approvedCount
 
@@ -2648,16 +2692,18 @@ export function BodCustomerReportPage() {
                           <td className="px-2 py-3 text-center">
                             {(() => {
                               const completed = isJobCompleted(job)
+                              const suspended = Boolean(job.is_suspended) || job.status === 'Suspended'
+                              const fastrackLocked = completed || suspended
                               return (
                                 <div className="flex flex-col items-center gap-1">
                                   <button
                                     type="button"
                                     onClick={(e) => {
-                                      if (completed) return
+                                      if (fastrackLocked) return
                                       handleFastrackClick(e, job)
                                     }}
-                                    disabled={completed || togglingFastrackId === job.id}
-                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold border transition-all shadow-xs select-none ${completed
+                                    disabled={fastrackLocked || togglingFastrackId === job.id}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold border transition-all shadow-xs select-none ${fastrackLocked
                                       ? job.is_fastrack
                                         ? 'bg-amber-500/10 border-amber-500/30 text-amber-600/60 opacity-60 cursor-not-allowed'
                                         : 'bg-background/40 border-border/40 text-muted/50 opacity-50 cursor-not-allowed'
@@ -2666,11 +2712,13 @@ export function BodCustomerReportPage() {
                                         : 'bg-background/80 border-border/70 text-muted hover:text-text hover:border-border hover:bg-muted/30 cursor-pointer'
                                       }`}
                                     title={
-                                      completed
-                                        ? "Job completed — Fastrack status is locked"
-                                        : job.is_fastrack
-                                          ? "Fastrack Enabled — Click to disable"
-                                          : "Normal — Click to enable Fastrack and set target date"
+                                      suspended
+                                        ? "Job suspended — Fastrack status is locked"
+                                        : completed
+                                          ? "Job completed — Fastrack status is locked"
+                                          : job.is_fastrack
+                                            ? "Fastrack Enabled — Click to disable"
+                                            : "Normal — Click to enable Fastrack and set target date"
                                     }
                                   >
                                     {togglingFastrackId === job.id ? (
@@ -3445,15 +3493,15 @@ export function BodCustomerReportPage() {
                           </div>
                         </div>
                       ) : (
-                      <div className="space-y-1">
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0">Correction Reason / Request</p>
-                        <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans whitespace-pre-wrap">
-                          {record.reason}
-                        </p>
-                        <p className="text-[10px] text-muted m-0 pt-0.5">
-                          Submitted by <strong className="text-text/90">{record.reopened_by || 'Customer'}</strong>
-                        </p>
-                      </div>
+                        <div className="space-y-1">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0">Correction Reason / Request</p>
+                          <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans whitespace-pre-wrap">
+                            {record.reason}
+                          </p>
+                          <p className="text-[10px] text-muted m-0 pt-0.5">
+                            Submitted by <strong className="text-text/90">{record.reopened_by || 'Customer'}</strong>
+                          </p>
+                        </div>
                       )}
 
                       {/* Attached Files (only when no structured points) */}

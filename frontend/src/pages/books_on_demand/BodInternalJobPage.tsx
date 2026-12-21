@@ -91,6 +91,7 @@ export function BodInternalJobPage() {
   const viewer = useSessionStore(s => s.viewer)
 
   const [job, setJob] = useState<any>(null)
+  const [reviseFixNotes, setReviseFixNotes] = useState<Record<string, string>>({})
 
   useDocumentTitle("Inkflow - Books on Demand")
   const [users, setUsers] = useState<any[]>([])
@@ -981,8 +982,8 @@ export function BodInternalJobPage() {
           {new URLSearchParams(window.location.search).get('from') === 'suspended'
             ? 'Back to Suspended'
             : new URLSearchParams(window.location.search).get('from') === 'dispatched'
-            ? 'Back to Dispatched'
-            : 'Back to Jobs'}
+              ? 'Back to Dispatched'
+              : 'Back to Jobs'}
         </button>
       </div>
 
@@ -2150,7 +2151,7 @@ export function BodInternalJobPage() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-bold text-text m-0 truncate">
-                          {fItem.new_filename || fItem.original_filename}
+                          {fItem.new_filename || fItem.original_filename || fItem.cover_filename || fItem.uploaded_filename || fItem.filename || 'File'}
                         </p>
                         {fItem.backup_filename && (
                           <p className="text-[10px] text-muted font-mono mt-1 mb-0 break-all">
@@ -2749,9 +2750,9 @@ export function BodInternalJobPage() {
                         {/* Correction / Reason */}
                         <div className="space-y-1">
                           <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">Correction / Reason</p>
-                          <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
+                          {/* <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
                             {record.reason}
-                          </p>
+                          </p> */}
                           <p className="text-[10px] text-muted m-0 pt-0.5">
                             Reopened by <strong className="text-text/90">{record.reopened_by || 'Unknown'}</strong>
                             {record.previous_stage ? ` from stage "${record.previous_stage}"` : ''}
@@ -2798,21 +2799,33 @@ export function BodInternalJobPage() {
                                       )}
                                     </div>
                                     {pt.status !== 'fixed' && (
-                                      <button
-                                        type="button"
-                                        onClick={async () => {
-                                          try {
-                                            const { data } = await api.put(`/bod/jobs/${job.id}/revise-points/${pt.id}`, { status: 'fixed' })
-                                            setJob((prev: any) => prev ? { ...prev, reopen_history: data.reopen_history } : prev)
-                                            toast.success(`Point #${ptIdx + 1} marked as fixed`)
-                                          } catch (err: any) {
-                                            toast.error(err?.response?.data?.detail || 'Failed to mark fixed')
-                                          }
-                                        }}
-                                        className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 shrink-0 cursor-pointer"
-                                      >
-                                        Mark Fixed
-                                      </button>
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <input
+                                          type="text"
+                                          placeholder="Note (optional)"
+                                          value={reviseFixNotes[pt.id] || ''}
+                                          onChange={(e) => setReviseFixNotes(prev => ({ ...prev, [pt.id]: e.target.value }))}
+                                          className="px-2 py-1 text-[11px] bg-background border border-border rounded w-32 focus:outline-none"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              const { data } = await api.put(`/bod/jobs/${job.id}/revise-points/${pt.id}`, {
+                                                status: 'fixed',
+                                                fix_note: (reviseFixNotes[pt.id] || '').trim() || undefined,
+                                              })
+                                              setJob((prev: any) => prev ? { ...prev, reopen_history: data.reopen_history } : prev)
+                                              toast.success(`Point #${ptIdx + 1} marked as fixed`)
+                                            } catch (err: any) {
+                                              toast.error(err?.response?.data?.detail || 'Failed to mark fixed')
+                                            }
+                                          }}
+                                          className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 shrink-0 cursor-pointer"
+                                        >
+                                          Mark Fixed
+                                        </button>
+                                      </div>
                                     )}
                                   </div>
                                   {Array.isArray(pt.attachments) && pt.attachments.length > 0 && (

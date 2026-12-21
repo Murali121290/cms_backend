@@ -103,7 +103,7 @@ export function BodInternalPage() {
 
   // History Drawer state
   const [historyJob, setHistoryJob] = useState<any | null>(null)
-  const [historyActiveTab, setHistoryActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files' | 'status' | 'reopen'>('stage')
+  const [historyActiveTab, setHistoryActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files' | 'all_files' | 'status' | 'reopen'>('stage')
   const [drawerHoldSupportFilter, setDrawerHoldSupportFilter] = useState<'all' | 'Hold' | 'Support'>('all')
 
   // Table heading filters & sorting
@@ -4227,6 +4227,14 @@ export function BodInternalPage() {
                     )}
                   </button>
                 )}
+                  <button
+                    type="button"
+                    onClick={() => setHistoryActiveTab('all_files')}
+                    className={`pb-2.5 text-xs font-bold transition-colors border-b-2 flex items-center gap-1.5 ${historyActiveTab === 'all_files' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'
+                      }`}
+                  >
+                    Files
+                  </button>
             </div>
 
             {/* Tab Contents */}
@@ -4445,7 +4453,7 @@ export function BodInternalPage() {
                             <FileText size={13} />
                           </div>
                           <span className="text-xs font-bold text-text truncate">
-                            {fItem.new_filename || fItem.original_filename}
+                            {fItem.new_filename || fItem.original_filename || fItem.cover_filename || fItem.uploaded_filename || fItem.filename || 'File'}
                           </span>
                         </div>
                         <span className="text-[11px] text-muted font-medium shrink-0">
@@ -4694,6 +4702,78 @@ export function BodInternalPage() {
                 </div>
               )}
 
+              {historyActiveTab === 'all_files' && (() => {
+                const inputFiles = [
+                  historyJob.pdf_filename ? { label: 'Source PDF', tag: 'Inputs', name: historyJob.pdf_filename, url: `/api/v2/bod/jobs/${historyJob.id}/download-pdf` } : null,
+                  historyJob.cover_filename ? { label: 'Cover Image', tag: 'Inputs', name: historyJob.cover_filename, url: `/api/v2/bod/jobs/${historyJob.id}/download-cover` } : null,
+                ].filter(Boolean) as { label: string; tag: string; name: string; url: string }[]
+
+                const outputFiles = [
+                  historyJob.epub_filename ? { label: 'EPUB', tag: 'Output', name: historyJob.epub_filename, url: `/api/v2/bod/jobs/${historyJob.id}/download-epub` } : null,
+                  historyJob.ace_report_filename ? { label: 'ACE Report', tag: 'Output', name: historyJob.ace_report_filename, url: `/api/v2/bod/jobs/${historyJob.id}/download-ace` } : null,
+                  historyJob.css_report_filename ? { label: 'CSS Report', tag: 'Output', name: historyJob.css_report_filename, url: `/api/v2/bod/jobs/${historyJob.id}/download-css-report` } : null,
+                  historyJob.epubcheck_report_filename ? { label: 'EPUBCheck / Log', tag: 'Output', name: historyJob.epubcheck_report_filename, url: `/api/v2/bod/jobs/${historyJob.id}/download-epubcheck` } : null,
+                  { label: 'History CSV', tag: 'Output', name: 'history.csv', url: `/api/v2/bod/jobs/${historyJob.id}/download-history-csv` },
+                  { label: 'Package ZIP', tag: 'Output', name: `${historyJob.project_name || historyJob.id}.zip`, url: `/api/v2/bod/jobs/${historyJob.id}/download-source-zip` },
+                ].filter(Boolean) as { label: string; tag: string; name: string; url: string }[]
+
+                return (
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-blue-500/10 text-blue-600 border border-blue-500/20">
+                          Inputs
+                        </span>
+                      </div>
+                      {inputFiles.length === 0 ? (
+                        <p className="text-xs text-muted italic m-0">No input files available.</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {inputFiles.map((f, idx) => (
+                            <a
+                              key={idx}
+                              href={f.url}
+                              download={f.name}
+                              className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-background border border-border hover:border-primary/50 text-xs text-text no-underline transition-colors"
+                            >
+                              <div className="min-w-0">
+                                <span className="text-[10px] font-bold uppercase text-blue-600 block">{f.label}</span>
+                                <span className="font-medium truncate block max-w-[260px]">{f.name}</span>
+                              </div>
+                              <Download size={14} className="text-muted shrink-0" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2 pt-2 border-t border-border/50">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                          Output
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {outputFiles.map((f, idx) => (
+                          <a
+                            key={idx}
+                            href={f.url}
+                            download={f.name}
+                            className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-background border border-border hover:border-primary/50 text-xs text-text no-underline transition-colors"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-bold uppercase text-emerald-600 block">{f.label}</span>
+                              <span className="font-medium truncate block max-w-[260px]">{f.name}</span>
+                            </div>
+                            <Download size={14} className="text-muted shrink-0" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })()}
+
               {historyActiveTab === 'reopen' && (
                 <div className="space-y-3">
                   {historyJob.reopen_history && Array.isArray(historyJob.reopen_history) && historyJob.reopen_history.length > 0 ? (
@@ -4727,6 +4807,58 @@ export function BodInternalPage() {
                             </span>
                           </div>
 
+                          {record.points && Array.isArray(record.points) && record.points.length > 0 ? (
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0">
+                                  Revise Points ({record.points.filter((p: any) => p.status === 'fixed').length} / {record.points.length} Fixed)
+                                </p>
+                                <p className="text-[10px] text-muted m-0">
+                                  Reopened by <strong className="text-text/90">{record.reopened_by || 'Unknown'}</strong>
+                                  {record.previous_stage ? ` from stage "${record.previous_stage}"` : ''}
+                                </p>
+                              </div>
+                              <div className="space-y-1.5">
+                                {record.points.map((pt: any, ptIdx: number) => (
+                                  <div key={pt.id || ptIdx} className="p-2.5 rounded-lg border border-border/50 bg-card text-xs space-y-1.5">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-bold text-text">#{ptIdx + 1}</span>
+                                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${pt.status === 'fixed' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
+                                        {pt.status === 'fixed' ? 'Fixed' : 'Open'}
+                                      </span>
+                                    </div>
+                                    <p className="m-0 text-text break-words whitespace-pre-wrap">{pt.description}</p>
+                                    {pt.fix_note && (
+                                      <p className="m-0 text-[11px] text-emerald-700 bg-emerald-500/10 px-2 py-1 rounded">
+                                        Note: {pt.fix_note}
+                                      </p>
+                                    )}
+                                    {pt.fixed_by && (
+                                      <p className="m-0 text-[10px] text-muted">
+                                        Fixed by {pt.fixed_by} {pt.fixed_at ? `on ${formatDateTime(pt.fixed_at)}` : ''}
+                                      </p>
+                                    )}
+                                    {Array.isArray(pt.attachments) && pt.attachments.length > 0 && (
+                                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-border/30">
+                                        {pt.attachments.map((att: any, aIdx: number) => (
+                                          <a
+                                            key={aIdx}
+                                            href={`/api/v2/bod/jobs/${historyJob.id}/reopen-attachments/${record.revision}/${encodeURIComponent(att.saved_filename || att.filename)}`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-background border border-border/60 hover:border-primary/50 text-[11px] text-text no-underline"
+                                          >
+                                            <Paperclip size={10} className="text-rose-500 shrink-0" />
+                                            <span className="truncate max-w-[180px]">{att.filename}</span>
+                                          </a>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ) : (
                           <div className="space-y-1">
                             <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">Correction / Reason</p>
                             <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
@@ -4737,9 +4869,10 @@ export function BodInternalPage() {
                               {record.previous_stage ? ` from stage "${record.previous_stage}"` : ''}
                             </p>
                           </div>
+                          )}
 
-                          {/* Attached Files */}
-                          {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                          {/* Attached Files (only when no structured points) */}
+                          {(!record.points || record.points.length === 0) && record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
                             <div className="space-y-1.5 pt-1 border-t border-border/40">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
                                 <Paperclip size={11} className="text-rose-500" />

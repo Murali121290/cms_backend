@@ -1588,7 +1588,7 @@ export function PostProdEpubValidatorFiles() {
 
                   {modalStep === 'manual' && (() => {
                     const history = Array.isArray(bodJob?.reopen_history) ? bodJob.reopen_history : [];
-                    const allRevisePoints = history.flatMap((rev: any) =>
+                    const allRevisePoints = [...history].reverse().flatMap((rev: any) =>
                       Array.isArray(rev.points) ? rev.points.map((pt: any) => ({ ...pt, revision: rev.revision })) : []
                     );
                     const hasRevisePoints = allRevisePoints.length > 0;
@@ -1616,6 +1616,11 @@ export function PostProdEpubValidatorFiles() {
                                   <div className="flex items-start justify-between gap-2">
                                     <div className="min-w-0 flex-1 space-y-0.5">
                                       <div className="flex items-center gap-1.5">
+                                        {pt.revision && (
+                                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-rose-500/15 text-rose-600">
+                                            {pt.revision}
+                                          </span>
+                                        )}
                                         <span className="font-bold">#{idx + 1}</span>
                                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${pt.status === 'fixed' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
                                           {pt.status === 'fixed' ? 'Fixed' : 'Open'}
