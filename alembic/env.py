@@ -18,6 +18,8 @@ from app.domains.workflow.models import (
     RolesMaster, StageMaster, StageDetail, WorkflowMaster, ChapterInfo
 )
 from app.domains.books_on_demand.models import BodJob
+from app.domains.estimation.models import (Estimation, EstimationItem, EstimationHistory, EstimationBillingNote,
+                                          EstimationInvoice, EstimationInvoiceItem, EstimationSetting)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

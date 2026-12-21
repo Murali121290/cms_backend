@@ -3,13 +3,14 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard,
   Settings, ChevronLeft, ChevronRight, Layers, LogOut, Loader2,
-  BookOpen, FileText, FileSpreadsheet,
+  BookOpen, FileText, FileSpreadsheet, Calculator,
 } from 'lucide-react'
 import { useSidebarStore } from '@/store/useSidebarStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import { authApi } from '@/api/auth'
 import { toast } from '@/store/useToastStore'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { estimationsApi } from '@/api/estimations'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useRBAC } from '@/hooks/useRBAC'
 import { ROLE_PERMISSIONS } from '@/config/rbacConfig'
@@ -68,12 +69,18 @@ export function Sidebar() {
     return typeof role === 'string' ? role : (role?.name ?? '')
   }
 
+  // Book Estimation: the server decides (Admin, Estimation Manager / Operator incl. extra roles)
+  const estMeta = useQuery({ queryKey: ['estimation-meta', viewer?.username], queryFn: estimationsApi.meta, enabled: !!viewer, staleTime: 5 * 60_000, retry: false })
+
   const navItems = [
     ...(hasPermission('view_books_dashboard')
       ? [{ to: '/', icon: LayoutDashboard, label: 'Book Dashboard' }]
       : []),
     ...(hasPermission('view_workspace')
       ? [{ to: '/workspace', icon: NAV_ICONS.workspace, label: 'My Workspace' }]
+      : []),
+    ...(estMeta.data?.team
+      ? [{ to: '/estimation', icon: Calculator, label: 'Book Estimation' }]
       : []),
     ...(hasPermission('access_books_production')
       ? [{ to: '/clients', icon: NAV_ICONS.bookProduction, label: BOOK_PRODUCTION_LABEL }]

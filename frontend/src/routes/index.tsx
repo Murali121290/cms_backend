@@ -97,6 +97,7 @@ const PostProdWebPdfProcessor = lazyPage(() => import('@/pages/PostProdWebPdfPro
 
 const EcTool = lazyPage(() => import('@/pages/EcTool'), 'EcTool')
 const EcProjects = lazyPage(() => import('@/pages/EcProjects'), 'EcProjects')
+const BookEstimation = lazyPage(() => import('@/pages/BookEstimation'), 'BookEstimation')
 const EcProjectDetail = lazyPage(() => import('@/pages/EcProjectDetail'), 'EcProjectDetail')
 const EcBatch = lazyPage(() => import('@/pages/EcBatch'), 'EcBatch')
 const EcDashboard = lazyPage(() => import('@/pages/EcDashboard'), 'EcDashboard')
@@ -179,6 +180,7 @@ export const router = createBrowserRouter([
 
       { path: 'clients', element: <Clients /> },
       { path: 'journal-production', element: <JournalClientsPage /> },
+      { path: 'estimation', element: <BookEstimation /> },
       { path: 'ec-tool', element: <EcToolGuard><EcProjects /></EcToolGuard> },
       { path: 'ec-tool/run', element: <EcToolGuard><EcTool /></EcToolGuard> },
       { path: 'ec-tool/dashboard', element: <EcToolGuard><EcDashboard /></EcToolGuard> },
