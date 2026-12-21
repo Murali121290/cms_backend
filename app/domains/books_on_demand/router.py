@@ -4432,6 +4432,15 @@ def sync_job_to_validator(
             logger.error(f"Failed to unzip EPUB {dest_epub_path}: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to unpack EPUB: {str(e)}")
 
+    # Copy Cover image if available
+    if getattr(job, "cover_filepath", None) and os.path.exists(job.cover_filepath):
+        _, cover_ext = os.path.splitext(job.cover_filepath)
+        dest_cover_path = os.path.join(extract_folder, f"cover{cover_ext.lower() or '.jpg'}")
+        try:
+            shutil.copy2(job.cover_filepath, dest_cover_path)
+        except Exception as e:
+            logger.warning(f"Could not copy cover to validator folder: {e}")
+
     total_files = sum(len(files) for _, _, files in os.walk(epub_extract_path))
 
     # Priority source: isbn / eisbn from bod_jobs table (always synced to EPUB Validator)

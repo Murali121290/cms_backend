@@ -1903,6 +1903,19 @@ export function PostProdEpubValidatorFiles() {
               {/* Main top action buttons */}
               <div className="flex items-center gap-2 flex-wrap sm:justify-end">
                 <button
+                  onClick={() => {
+                    const id = params.projectId || params.folderName;
+                    const qs = searchParams.toString();
+                    navigate(`/post-production/epub-validator/${id}/viewer${qs ? `?${qs}` : ''}`);
+                  }}
+                  className="inline-flex flex-row items-center justify-center gap-2 px-4 py-2 h-9 text-xs font-semibold rounded-lg border bg-card border-border hover:bg-primary/10 text-foreground hover:border-primary/40 hover:text-primary transition-all shadow-xs shrink-0 whitespace-nowrap cursor-pointer"
+                  title="Open side-by-side PDF vs EPUB Viewer"
+                >
+                  <BookMarked className="w-4 h-4 shrink-0" />
+                  <span className="whitespace-nowrap">Viewer</span>
+                </button>
+
+                <button
                   onClick={() => setActiveCategoryTab('summary')}
                   className={cn(
                     "inline-flex flex-row items-center justify-center gap-2 px-4 py-2 h-9 text-xs font-semibold rounded-lg border transition-all shadow-xs shrink-0 whitespace-nowrap",
