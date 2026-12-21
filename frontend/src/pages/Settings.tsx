@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom'
-import { Users, Building2, Shield, Sliders, Layers, Workflow, ChevronRight, Activity, Mail, BookMarked, ClipboardCheck, FileType } from 'lucide-react'
+import { Users, Building2, Shield, Sliders, Layers, Workflow, ChevronRight, Activity, Mail, BookMarked, ClipboardCheck, FileType, MessagesSquare } from 'lucide-react'
 
 const settingsCards = [
   {
@@ -33,6 +33,14 @@ const settingsCards = [
     description: 'Per-stage checklist the assignee completes before handing a chapter back for review',
     color: 'bg-rose-50',
     iconColor: 'text-rose-600',
+  },
+  {
+    to: '/settings/instructions-queries',
+    icon: MessagesSquare,
+    title: 'Instructions & Queries',
+    description: 'Query From → To routes, form stage ↔ Stage Management mapping, and PO → instruction rules',
+    color: 'bg-sky-50',
+    iconColor: 'text-sky-600',
   },
   {
     to: '/settings/transition-notifications',
