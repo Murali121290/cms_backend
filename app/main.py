@@ -143,6 +143,10 @@ app.include_router(bod_router, prefix="/api/bod", tags=["Books on Demand Fallbac
 from app.domains.post_prod.web_pdf_processor.router import router as web_pdf_processor
 app.include_router(web_pdf_processor, prefix="/api/v2", tags=["Web PDF Processor"])
 
+# Book estimation (Estimation team → PM)
+from app.domains.estimation.router import router as estimation_router
+app.include_router(estimation_router, prefix="/api/v2")
+
 @app.get("/")
 def read_root():
     return {"message": "Welcome to the Publishing CMS API"}

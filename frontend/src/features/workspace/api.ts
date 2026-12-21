@@ -60,6 +60,19 @@ export const workspaceApi = {
 
   bulk: (body: BulkRequest) => api.post<BulkResponse>("/workspace/tasks/bulk", body).then((r) => r.data),
 
+  /**
+   * Move one chapter through the group-move path, so it sends the same hand-off email as the project chapter list
+   * (client template, chapter table, shipment notes). Throws with the server's reason if the chapter didn't move.
+   */
+  moveOne: async (id: number, extra: Partial<BulkRequest>): Promise<WorkspaceItem> => {
+    const res = await api
+      .post<BulkResponse>("/workspace/tasks/bulk", { action: "move_next", notify: true, ...extra, task_ids: [id] })
+      .then((r) => r.data);
+    const row = res.results.find((r) => r.task_id === id);
+    if (!row || row.status !== "ok" || !row.item) throw new Error(row?.message || "The chapter could not be moved.");
+    return row.item;
+  },
+
   schedule: (stageName: string, dateFrom: string, dateTo: string, includeCompleted: boolean) =>
     api
       .get<ScheduleResponse>(`/workspace/stages/${encodeURIComponent(stageName)}/schedule`, {

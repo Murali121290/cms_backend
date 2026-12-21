@@ -528,17 +528,14 @@ def parse(xlsx_path: str) -> dict:
     estimated_pages_raw = _find_cell_value(ws, r"Estimated\s+Page\s+Count")
     estimated_pages = n.to_int(budgeted_pages_raw) or  n.to_int(estimated_pages_raw)
 
-    # Chapter counts
+    # Chapter count: the "Total" column of the # Chapters row (At Launch + To Come); At Launch only when
+    # Total is blank. (At Launch alone undercounts partial launches, e.g. 7 at launch + 18 to come = 25.)
     chapter_count = None
     for row in ws.iter_rows():
-        for cell in row:
-            if isinstance(cell.value, str) and "# chapters" in cell.value.strip().lower():
-                below_val = ws.cell(row=cell.row + 1, column=cell.column).value
-                c_val = n.to_int(below_val)
-                if c_val is not None:
-                    chapter_count = c_val
-                    break
-        if chapter_count is not None:
+        labels = [c for c in row if isinstance(c.value, str) and c.value.strip().lower().startswith("# chapters")]
+        if labels:
+            counts = [n.to_int(ws.cell(row=c.row + 1, column=c.column).value) for c in labels]
+            chapter_count = next((x for x in reversed(counts) if x is not None), None)
             break
 
     # --- Design & Production Specs ---
@@ -584,10 +581,14 @@ def parse(xlsx_path: str) -> dict:
     digital_info = _extract_digital_and_ebook_info(ws)
     additional_notes = _extract_additional_notes(ws)
 
+    if not vst_isbn:
+        vst_isbn = ebook_isbn_from_notes(additional_notes)
+
     fields = {
         "project_title": project_title,
         "isbn_no": isbn_no,
         "edition": edition,
+        "copyright_year": copyright_year,
         "due_date": due_date,
         "chapter_count": chapter_count,
         "manuscript_pages": manuscript_pages,
@@ -605,6 +606,7 @@ def parse(xlsx_path: str) -> dict:
 
     extras = {
         "publisher": "Wolters Kluwer",
+        "product_group": product_group,
         "author_names": author_names,
         "author_details": author_details,
         "author_notes": author_notes,
@@ -636,4 +638,37 @@ def parse(xlsx_path: str) -> dict:
         "batch_schedule": batch_schedule,
     }
 
+    warnings.extend(date_sanity_warnings(ftp_date, launch_date, additional_notes))
     return {"fields": fields, "extras": extras, "warnings": warnings}
+
+
+# ── shared with the PDF print of the same form (wk_blf_pdf.py) ────────────────
+
+def ebook_isbn_from_notes(notes: str | None) -> str | None:
+    """BLF notes often carry the e-book ISBNs when the VST eISBN cell is blank:
+    '* ebook ISBNs: ePub3 (North American): 978-1-9752-8146-5; VST (...): 978-...'. Takes the first (ePub3)."""
+    if not notes:
+        return None
+    m = re.search(r"e-?book\s+ISBNs?\s*:(.*)", notes, re.IGNORECASE)
+    for cand in re.findall(r"97[89][\d\-\s]{10,16}\d", m.group(1) if m else ""):
+        isbn, _ = n.normalize_isbn(cand)
+        if isbn:
+            return isbn
+    return None
+
+
+def date_sanity_warnings(ftp_date: str | None, launch_date: str | None, notes: str | None) -> list[str]:
+    """The FTP (files-to-printer) date fills Due date: flag it when it can't be right — before the launch date,
+    or a different date than the 'FTP cannot be later than M/D/YYYY' in the notes."""
+    if not ftp_date:
+        return []
+    problems: list[str] = []
+    if launch_date and ftp_date < launch_date:
+        problems.append(f"is before the launch date {launch_date}")
+    m = re.search(r"FTP[^.\n]{0,40}?(\d{1,2}/\d{1,2}/\d{4})", notes or "", re.IGNORECASE)
+    noted = n.parse_date_loose(m.group(1))[0] if m else None
+    if noted and noted != ftp_date:
+        problems.append(f"but the notes say FTP {noted}")
+    if not problems:
+        return []
+    return [f"Scheduled FTP date {ftp_date} (used as Due date) {' — '.join(problems)}. Confirm the Due date."]

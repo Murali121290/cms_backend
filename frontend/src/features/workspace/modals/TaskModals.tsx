@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight } from "lucide-react";
 
 import { getApiErrorMessage } from "@/api/client";
 import { Button } from "@/components/ui/Button";
@@ -489,76 +488,6 @@ export function ChangeCorrectionsModal({ item, count, estimate, onConfirm, onClo
       }
     >
       <CorrectionsReplan taskId={item.id} preview={{ next_stage: item.stage_name, corrections_estimate: estimate }} value={value} onChange={setValue} current />
-    </Modal>
-  );
-}
-
-export function MoveNextModal({ item, onConfirm, onClose }: { item: WorkspaceItem; onConfirm: (corrections?: number) => void; onClose: () => void }) {
-  const preview = useQuery({ queryKey: ["workspace-move-preview", item.id], queryFn: () => workspaceApi.moveNextPreview(item.id), staleTime: 0 });
-  const p = preview.data;
-  const final = p ? !p.next_stage : !item.next_stage;
-  const needsCount = Boolean(p?.corrections_required);
-  const [count, setCount] = useState<string | null>(null);
-  const countValue = count ?? String(p?.corrections_saved ?? p?.corrections_estimate ?? 250);
-  const countOk = /^\d+$/.test(countValue.trim());
-  return (
-    <Modal
-      isOpen
-      onClose={onClose}
-      size="xl"
-      title={final ? `Complete “${chapterOf(item)}”?` : `Move “${chapterOf(item)}” to ${p?.next_stage ?? item.next_stage ?? "the next stage"}`}
-      description="Stage hand-off"
-      footer={
-        <div className="flex w-full flex-wrap items-center justify-end gap-2">
-          {!final && <span className="mr-auto text-xs text-muted">This sends an email and can&apos;t be undone.</span>}
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => onConfirm(needsCount ? Number(countValue) : undefined)} disabled={preview.isLoading || (needsCount && !countOk)}>
-            {final ? "Mark complete" : "Move and notify"}
-          </Button>
-        </div>
-      }
-    >
-      {preview.isLoading ? (
-        <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-20" /></div>
-      ) : preview.isError || !p ? (
-        <p role="alert" className="text-sm text-red-600">{getApiErrorMessage(preview.error, "The hand-off preview could not be loaded.")} You can still move the chapter.</p>
-      ) : (
-        <div className="flex flex-col gap-3.5">
-          <div className="grid grid-cols-1 items-center gap-2.5 sm:grid-cols-[1fr_auto_1fr]">
-            <div className="rounded-xl border border-border bg-background px-3 py-2.5">
-              <p className="text-[11px] font-semibold tracking-wider text-muted uppercase">From</p>
-              <b className="text-text">{p.from_stage}</b>
-              <div className="text-xs text-muted">QA approved</div>
-            </div>
-            <ArrowRight className="mx-auto size-5 text-blue-500 max-sm:rotate-90" aria-hidden="true" />
-            <div className="rounded-xl border border-blue-500 bg-blue-50 px-3 py-2.5 dark:bg-blue-950/30">
-              <p className="text-[11px] font-semibold tracking-wider text-muted uppercase">To</p>
-              <b className="text-text">{p.next_stage ?? "Complete"}</b>
-              <div className="text-xs text-muted">{p.next_stage ? `Lands as Unassigned · owner ${p.next_owner_name ?? "not set"}` : "Final stage of the workflow"}</div>
-            </div>
-          </div>
-          {needsCount && <CorrectionsReplan taskId={item.id} preview={p} value={countValue} onChange={setCount} />}
-          {p.late_days > 0 && (
-            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-              This stage finished <b>{p.late_days} day{p.late_days > 1 ? "s" : ""} late</b>. Later due dates for this chapter will shift by {p.late_days} day{p.late_days > 1 ? "s" : ""}.
-            </p>
-          )}
-          <div>
-            <span className="mb-1.5 block text-[13px] font-semibold text-text">Hand-off email</span>
-            {(["to", "cc"] as const).map((k) => (
-              <div key={k} className="mb-1 flex flex-wrap items-center gap-1.5">
-                <span className="w-7 text-xs font-bold text-muted uppercase">{k}</span>
-                {p[k].length ? p[k].map((r) => (
-                  <span key={r.email} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background py-0.5 pr-2.5 pl-0.5 text-xs">
-                    <Avatar username={r.username ?? r.email} name={r.name ?? undefined} />{r.name ? `${r.name} · ` : ""}{r.email}
-                  </span>
-                )) : <span className="text-xs text-muted">Nobody resolved</span>}
-              </div>
-            ))}
-          </div>
-          <div className="rounded-xl border border-border bg-background px-3 py-2.5 text-sm"><b className="text-text">{p.subject}</b></div>
-        </div>
-      )}
     </Modal>
   );
 }

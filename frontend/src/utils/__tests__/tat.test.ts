@@ -21,7 +21,7 @@ describe('rule lookup', () => {
 
   it('uses the client override, else the default from the legacy fields', () => {
     expect(effectiveRule(stage, 'spr 001')).toEqual(springer)
-    expect(effectiveRule(stage, 'LWW')).toEqual({ kind: 'days', levels: [5, 7, 10] })
+    expect(effectiveRule(stage, 'LWW')).toEqual({ kind: 'days', levels: [5, 7, 10, null, null] })
     expect(effectiveRule(null)).toBeNull()
   })
 

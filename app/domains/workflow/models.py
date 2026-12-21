@@ -91,9 +91,13 @@ class StageMaster(Base):
     sla_level1     = Column(Integer,           nullable=True)                        # SLA in days for Level 1
     sla_level2       = Column(Integer,           nullable=True)                        # SLA in days for Level 2
     sla_level3       = Column(Integer,           nullable=True)                        # SLA in days for Level 3
+    sla_level4       = Column(Integer,           nullable=True)                        # SLA in days for Level 4
+    sla_level5       = Column(Integer,           nullable=True)                        # SLA in days for Level 5
     pages_level1     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 1
     pages_level2     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 2
     pages_level3     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 3
+    pages_level4     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 4
+    pages_level5     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 5
     # TAT rule {kind, levels, ...} (app.services.tat); NULL = derived from sla_level*/pages_level* (alembic 0091)
     tat_rule         = Column(JSON,              nullable=True)
     # TAT per client {client_code: tat_rule}; overrides tat_rule for that client's projects (alembic 0091)

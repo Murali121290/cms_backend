@@ -1,7 +1,7 @@
 import { pmCandidates } from '@/utils/pmRoles'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Upload, X, FileArchive, FileText, CheckCircle2, AlertTriangle, ExternalLink, Layers, BookOpen, ChevronRight, ChevronDown, ArrowLeft, Sparkles, Calendar } from 'lucide-react'
+import { Upload, X, FileArchive, FileText, CheckCircle2, AlertTriangle, ExternalLink, Layers, BookOpen, ChevronRight, ChevronDown, ArrowLeft, Sparkles } from 'lucide-react'
 import { clientsApi, type Client } from '@/api/clients'
 import { projectsApi, type ProjectCreate, type POExtractionResponse } from '@/api/projects'
 import { uploadsApi } from '@/api/uploads'
@@ -42,6 +42,8 @@ const PO_TEMPLATE_LABELS: Record<string, string> = {
   artech_house: 'Artech House',
   springer: 'Springer Publishing Assignment Memo',
   bep: 'Business Expert Press',
+  jbl: 'Jones & Bartlett Learning launch / handoff document',
+  human_kinetics: 'Human Kinetics Publication Services RFQ',
 }
 
 const PO_VENDOR_HINTS: Record<string, string> = {
@@ -50,6 +52,8 @@ const PO_VENDOR_HINTS: Record<string, string> = {
   kendall_hunt: 'Kendall Hunt',
   artech_house: 'Artech House',
   springer: 'Springer Publishing',
+  jbl: 'Jones & Bartlett',
+  human_kinetics: 'Human Kinetics',
 }
 
 
@@ -793,24 +797,6 @@ export function CreateProjectPage() {
     return Boolean(clientMatch || maStage.owner_username)
   }, [maStage, selectedDivisionCode])
 
-  const maOwnerDisplay = useMemo(() => {
-    if (!maStage) return 'MA Team Lead'
-    const div = selectedDivisionCode.trim()
-    const clientOwners = maStage.client_owners || {}
-    const clientMatch = div
-      ? Object.entries(clientOwners).find(([k]) => k.toLowerCase() === div.toLowerCase())?.[1]
-      : undefined
-    const uname = clientMatch || maStage.owner_username
-    if (!uname) return maStage.owner_designation || 'MA Team Lead'
-    if (uname === PROJECT_PM_OWNER) return form.project_manager || "Project's PM"
-    const u = users.find(x => x.user_name === uname)
-    if (u) {
-      const full = `${u.first_name || ''} ${u.last_name || ''}`.trim()
-      return full ? `${full} (${u.user_name})` : u.user_name
-    }
-    return uname
-  }, [maStage, selectedDivisionCode, form.project_manager, users])
-
   const liveChapterExample = useMemo(() => {
     if (!matchedNamingFormat || matchedNamingFormat.rule?.manual) return ''
     return renderRulePreview(
@@ -1148,9 +1134,11 @@ export function CreateProjectPage() {
               value={form.composition ?? ''}
               onChange={e => set('composition', e.target.value || null)}
               options={[
-                { value: 'Low', label: 'Low (Level 1)' },
-                { value: 'Medium', label: 'Medium (Level 2)' },
-                { value: 'High', label: 'High (Level 3)' },
+                { value: 'Low', label: 'Low' },
+                { value: 'Medium', label: 'Medium' },
+                { value: 'High', label: 'Complex' },
+                { value: 'High Complex', label: 'High Complex' },
+                { value: 'Special', label: 'Special' },
               ]}
               placeholder="Select composition level"
             />
@@ -1445,23 +1433,10 @@ export function CreateProjectPage() {
                         </div>
                       </label>
 
-                      {maFirst && (
-                        <div className="mt-3 pt-3 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                          <div className="text-xs text-muted bg-card/70 border border-border rounded-lg px-3 py-2" data-testid="ma-due-fixed">
-                            <span className="flex items-center gap-1"><Calendar size={12} /> Manuscript Analysis due:</span>{' '}
-                            <span className="font-semibold text-text">2 working days</span>
-                            <span className="ml-1 text-[11px]">(fixed — set when the project is created)</span>
-                          </div>
-                          <div className={`text-xs rounded-lg px-3 py-2 border ${maHasOwner ? 'text-muted bg-card/70 border-border' : 'text-amber-800 bg-amber-50 border-amber-200'}`}>
-                            <span>Manuscript Analysis task owner (assigned automatically):</span>{' '}
-                            <span className="font-semibold text-text">{maOwnerDisplay}</span>
-                            {!maHasOwner && (
-                              <span className="block mt-0.5" data-testid="ma-owner-missing">
-                                No owner is set on the Manuscript Analysis stage{selectedDivisionCode ? ' for this client' : ''} — set one in Stage Management so the task is assigned.
-                              </span>
-                            )}
-                          </div>
-                        </div>
+                      {maFirst && !maHasOwner && (
+                        <p className="mt-3 text-xs rounded-lg px-3 py-2 border text-amber-800 bg-amber-50 border-amber-200" data-testid="ma-owner-missing">
+                          No owner is set on the Manuscript Analysis stage{selectedDivisionCode ? ' for this client' : ''} — set one in Stage Management so the task is assigned.
+                        </p>
                       )}
                     </div>
                   ) : (

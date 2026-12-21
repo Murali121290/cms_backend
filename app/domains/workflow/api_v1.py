@@ -862,8 +862,12 @@ def _fmt_composition(comp: Optional[str]) -> Optional[str]:
     if not comp:
         return None
     comp_clean = str(comp).strip()
-    comp_map = {"low": "Level 1", "medium": "Level 2", "high": "Level 3",
-                "level 1": "Level 1", "level 2": "Level 2", "level 3": "Level 3"}
+    comp_map = {
+        "low": "Level 1", "medium": "Level 2", "high": "Level 3", "complex": "Level 3",
+        "high complex": "Level 4", "special": "Level 5",
+        "level 1": "Level 1", "level 2": "Level 2", "level 3": "Level 3",
+        "level 4": "Level 4", "level 5": "Level 5",
+    }
     return comp_map.get(comp_clean.lower(), comp_clean)
 
 

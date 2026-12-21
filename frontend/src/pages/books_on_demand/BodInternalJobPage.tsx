@@ -91,6 +91,7 @@ export function BodInternalJobPage() {
   const viewer = useSessionStore(s => s.viewer)
 
   const [job, setJob] = useState<any>(null)
+  const [reviseFixNotes, setReviseFixNotes] = useState<Record<string, string>>({})
 
   useDocumentTitle("Inkflow - Books on Demand")
   const [users, setUsers] = useState<any[]>([])
@@ -981,8 +982,8 @@ export function BodInternalJobPage() {
           {new URLSearchParams(window.location.search).get('from') === 'suspended'
             ? 'Back to Suspended'
             : new URLSearchParams(window.location.search).get('from') === 'dispatched'
-            ? 'Back to Dispatched'
-            : 'Back to Jobs'}
+              ? 'Back to Dispatched'
+              : 'Back to Jobs'}
         </button>
       </div>
 
@@ -2150,7 +2151,7 @@ export function BodInternalJobPage() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-bold text-text m-0 truncate">
-                          {fItem.new_filename || fItem.original_filename}
+                          {fItem.new_filename || fItem.original_filename || fItem.cover_filename || fItem.uploaded_filename || fItem.filename || 'File'}
                         </p>
                         {fItem.backup_filename && (
                           <p className="text-[10px] text-muted font-mono mt-1 mb-0 break-all">
@@ -2749,17 +2750,108 @@ export function BodInternalJobPage() {
                         {/* Correction / Reason */}
                         <div className="space-y-1">
                           <p className="text-[11px] font-bold uppercase tracking-wider text-muted m-0">Correction / Reason</p>
-                          <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
+                          {/* <p className="text-xs text-text leading-relaxed bg-accent/40 p-2.5 rounded border border-border/40 m-0 break-words font-sans">
                             {record.reason}
-                          </p>
+                          </p> */}
                           <p className="text-[10px] text-muted m-0 pt-0.5">
                             Reopened by <strong className="text-text/90">{record.reopened_by || 'Unknown'}</strong>
                             {record.previous_stage ? ` from stage "${record.previous_stage}"` : ''}
                           </p>
                         </div>
 
-                        {/* Attached Files (if any) */}
-                        {record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
+                        {/* Revise Points Checklist */}
+                        {record.points && Array.isArray(record.points) && record.points.length > 0 && (
+                          <div className="space-y-2 pt-2 border-t border-border/40">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0">
+                                Revise Points ({record.points.filter((p: any) => p.status === 'fixed').length} / {record.points.length} Fixed)
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => window.open(`/bod/internal/${job.id}/reopen`, '_blank')}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-accent hover:bg-accent/80 text-text border border-border/60 cursor-pointer"
+                              >
+                                <ExternalLink size={10} />
+                                <span>Open in New Tab</span>
+                              </button>
+                            </div>
+                            <div className="space-y-1.5">
+                              {record.points.map((pt: any, ptIdx: number) => (
+                                <div key={pt.id || ptIdx} className="p-2.5 rounded border border-border/50 bg-card text-xs space-y-2">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="space-y-1 min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-bold text-text">#{ptIdx + 1}</span>
+                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${pt.status === 'fixed' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
+                                          {pt.status === 'fixed' ? 'Fixed' : 'Open'}
+                                        </span>
+                                      </div>
+                                      <p className="m-0 text-text break-words">{pt.description}</p>
+                                      {pt.fix_note && (
+                                        <p className="m-0 text-[11px] text-emerald-700 bg-emerald-500/10 px-2 py-1 rounded">
+                                          Note: {pt.fix_note}
+                                        </p>
+                                      )}
+                                      {pt.fixed_by && (
+                                        <p className="m-0 text-[10px] text-muted">
+                                          Fixed by {pt.fixed_by} {pt.fixed_at ? `on ${formatDateTime(pt.fixed_at)}` : ''}
+                                        </p>
+                                      )}
+                                    </div>
+                                    {pt.status !== 'fixed' && (
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <input
+                                          type="text"
+                                          placeholder="Note (optional)"
+                                          value={reviseFixNotes[pt.id] || ''}
+                                          onChange={(e) => setReviseFixNotes(prev => ({ ...prev, [pt.id]: e.target.value }))}
+                                          className="px-2 py-1 text-[11px] bg-background border border-border rounded w-32 focus:outline-none"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              const { data } = await api.put(`/bod/jobs/${job.id}/revise-points/${pt.id}`, {
+                                                status: 'fixed',
+                                                fix_note: (reviseFixNotes[pt.id] || '').trim() || undefined,
+                                              })
+                                              setJob((prev: any) => prev ? { ...prev, reopen_history: data.reopen_history } : prev)
+                                              toast.success(`Point #${ptIdx + 1} marked as fixed`)
+                                            } catch (err: any) {
+                                              toast.error(err?.response?.data?.detail || 'Failed to mark fixed')
+                                            }
+                                          }}
+                                          className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 shrink-0 cursor-pointer"
+                                        >
+                                          Mark Fixed
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                  {Array.isArray(pt.attachments) && pt.attachments.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-border/30">
+                                      {pt.attachments.map((att: any, aIdx: number) => (
+                                        <a
+                                          key={aIdx}
+                                          href={`/api/v2/bod/jobs/${job.id}/reopen-attachments/${record.revision}/${encodeURIComponent(att.saved_filename || att.filename)}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-background border border-border/60 hover:border-primary/50 text-[11px] text-text no-underline"
+                                        >
+                                          <Paperclip size={10} className="text-rose-500 shrink-0" />
+                                          <span className="truncate max-w-[180px]">{att.filename}</span>
+                                        </a>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Attached Files (if any, only when no structured points) */}
+                        {(!record.points || record.points.length === 0) && record.attachments && Array.isArray(record.attachments) && record.attachments.length > 0 && (
                           <div className="space-y-1.5 pt-1 border-t border-border/40">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-muted m-0 flex items-center gap-1">
                               <Paperclip size={11} className="text-rose-500" />

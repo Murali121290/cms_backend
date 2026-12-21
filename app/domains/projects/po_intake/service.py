@@ -14,9 +14,12 @@ from app.domains.projects.po_intake import detect
 from app.domains.projects.po_intake.parsers import (
     artech_house,
     bep,
+    human_kinetics,
+    jbl,
     kendall_hunt,
     springer,
     wk_blf,
+    wk_blf_pdf,
     wk_lww,
     wk_project_checklist,
 )
@@ -48,6 +51,8 @@ def extract_po(file_path: str, filename: str) -> dict:
             detect.WK_LWW: wk_lww,
             detect.WK_PROJECT_CHECKLIST: wk_project_checklist,
             detect.KENDALL_HUNT: kendall_hunt,
+            detect.WK_BLF: wk_blf_pdf,
+            detect.HUMAN_KINETICS: human_kinetics,
         }.get(template)
         if not parser:
             return _empty_result(detect.UNKNOWN)
@@ -106,11 +111,12 @@ def extract_po(file_path: str, filename: str) -> dict:
             return _empty_result(detect.UNKNOWN, [f"Could not read Word document: {exc}"])
 
         template = detect.detect_docx_template(full_text, filename)
-        if template != detect.SPRINGER:
+        parser = {detect.SPRINGER: springer, detect.JBL: jbl}.get(template)
+        if not parser:
             return _empty_result(detect.UNKNOWN)
 
         try:
-            parsed = springer.parse(file_path)
+            parsed = parser.parse(file_path)
         except Exception as exc:
             return _empty_result(template, [f"Recognized as {detect.TEMPLATE_LABELS[template]} but failed to parse it: {exc}"])
 

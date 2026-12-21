@@ -13,6 +13,8 @@ KENDALL_HUNT = "kendall_hunt"
 ARTECH_HOUSE = "artech_house"
 SPRINGER = "springer"
 BEP = "bep"
+JBL = "jbl"
+HUMAN_KINETICS = "human_kinetics"
 UNKNOWN = "unknown"
 
 TEMPLATE_LABELS = {
@@ -23,6 +25,8 @@ TEMPLATE_LABELS = {
     ARTECH_HOUSE: "Artech House",
     SPRINGER: "Springer Publishing Assignment Memo",
     BEP: "Business Expert Press",
+    JBL: "Jones & Bartlett Learning launch / handoff document",
+    HUMAN_KINETICS: "Human Kinetics Publication Services RFQ",
     UNKNOWN: "Unrecognized template",
 }
 
@@ -34,6 +38,11 @@ def detect_pdf_template(pdf_text: str) -> str:
         return KENDALL_HUNT
     if "Prepress Vendor Launch Form and Purchase Order" in pdf_text or "LWW Purchase Order" in pdf_text:
         return WK_LWW
+    # LWW's new-format PO: the Book Launch Form printed to PDF (same form as the BLF workbook)
+    if "Book Launch Form" in pdf_text and ("ISBN 13" in pdf_text or "Production Product Manager" in pdf_text):
+        return WK_BLF
+    if "Publication Services Request" in pdf_text and ("hkusa.com" in pdf_text or "Human Kinetics" in pdf_text):
+        return HUMAN_KINETICS
     return UNKNOWN
 
 
@@ -65,4 +74,7 @@ def detect_docx_template(docx_text: str, filename: str) -> str:
     fn_lower = filename.lower()
     if ("assignment memo" in text_lower or "assignment memo" in fn_lower) and ("springer" in text_lower or "springer" in fn_lower or "s4carlisle" in text_lower):
         return SPRINGER
+    jbl_form = "content/project launch document" in text_lower or "content/production handoff" in text_lower
+    if jbl_form or ("book alone isbn" in text_lower and ("jones & bartlett" in text_lower or "jbl" in text_lower)):
+        return JBL
     return UNKNOWN
