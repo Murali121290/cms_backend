@@ -79,6 +79,7 @@ const PostProdEocValidator = lazyPage(() => import('@/pages/PostProdEocValidator
 const PostProdEocBuilder = lazyPage(() => import('@/pages/PostProdEocBuilder'), 'PostProdEocBuilder')
 const PostProdEpubValidator = lazyPage(() => import('@/pages/PostProdEpubValidator'), 'PostProdEpubValidator')
 const PostProdEpubValidatorFiles = lazyPage(() => import('@/pages/PostProdEpubValidatorFiles'), 'PostProdEpubValidatorFiles')
+const PostProdEpubCompareViewer = lazyPage(() => import('@/pages/PostProdEpubCompareViewer'), 'PostProdEpubCompareViewer')
 const PostProdSlideFormatter = lazyPage(() => import('@/pages/PostProdSlideFormatter'), 'PostProdSlideFormatter')
 const PostProdXmlConversion = lazyPage(() => import('@/pages/PostProdXmlConversion'), 'PostProdXmlConversion')
 const PostProdXmlConversionEditor = lazyPage(() => import('@/pages/PostProdXmlConversionEditor'), 'PostProdXmlConversionEditor')
@@ -91,11 +92,13 @@ const JournalArticleFilesPage = lazyPage(() => import('@/pages/journals/JournalA
 const JournalSettingsPage = lazyPage(() => import('@/pages/journals/JournalSettingsPage'), 'JournalSettingsPage')
 const BodInternalPage = lazyPage(() => import('@/pages/books_on_demand/BodInternalPage'), 'BodInternalPage')
 const BodInternalJobPage = lazyPage(() => import('@/pages/books_on_demand/BodInternalJobPage'), 'BodInternalJobPage')
+const BodInternalReopenPage = lazyPage(() => import('@/pages/books_on_demand/BodInternalReopenPage'), 'BodInternalReopenPage')
 const BodCustomerReportPage = lazyPage(() => import('@/pages/books_on_demand/BodCustomerReportPage'), 'BodCustomerReportPage')
 const PostProdWebPdfProcessor = lazyPage(() => import('@/pages/PostProdWebPdfProcessor'), 'PostProdWebPdfProcessor')
 
 const EcTool = lazyPage(() => import('@/pages/EcTool'), 'EcTool')
 const EcProjects = lazyPage(() => import('@/pages/EcProjects'), 'EcProjects')
+const BookEstimation = lazyPage(() => import('@/pages/BookEstimation'), 'BookEstimation')
 const EcProjectDetail = lazyPage(() => import('@/pages/EcProjectDetail'), 'EcProjectDetail')
 const EcBatch = lazyPage(() => import('@/pages/EcBatch'), 'EcBatch')
 const EcDashboard = lazyPage(() => import('@/pages/EcDashboard'), 'EcDashboard')
@@ -178,6 +181,7 @@ export const router = createBrowserRouter([
 
       { path: 'clients', element: <Clients /> },
       { path: 'journal-production', element: <JournalClientsPage /> },
+      { path: 'estimation', element: <BookEstimation /> },
       { path: 'ec-tool', element: <EcToolGuard><EcProjects /></EcToolGuard> },
       { path: 'ec-tool/run', element: <EcToolGuard><EcTool /></EcToolGuard> },
       { path: 'ec-tool/dashboard', element: <EcToolGuard><EcDashboard /></EcToolGuard> },
@@ -274,6 +278,7 @@ export const router = createBrowserRouter([
       { path: 'post-production/eoc-builder', element: <PostProdGuard><PostProdEocBuilder /></PostProdGuard> },
       { path: 'post-production/epub-validator', element: <PostProdGuard><PostProdEpubValidator /></PostProdGuard> },
       { path: 'post-production/epub-validator/:projectId', element: <PostProdGuard><PostProdEpubValidatorFiles /></PostProdGuard> },
+      { path: 'post-production/epub-validator/:projectId/viewer', element: <PostProdGuard><PostProdEpubCompareViewer /></PostProdGuard> },
       { path: 'post-production/slide-formatter', element: <PostProdGuard><PostProdSlideFormatter /></PostProdGuard> },
       { path: 'post-production/xml-conversion', element: <PostProdGuard><PostProdXmlConversion /></PostProdGuard> },
       { path: 'post-production/xml-conversion/:projectId', element: <PostProdGuard><PostProdXmlConversionEditor /></PostProdGuard> },
@@ -283,7 +288,9 @@ export const router = createBrowserRouter([
       { path: 'bod/dispatched', element: <BodDispatchedPage /> },
       { path: 'bod/suspended', element: <BodSuspendedPage /> },
       { path: 'bod/internal/:jobId', element: <BodInternalJobPage /> },
+      { path: 'bod/internal/:jobId/reopen', element: <BodInternalReopenPage /> },
       { path: 'bod/report', element: <BodCustomerReportPage /> },
+      { path: 'bod/viewer', element: <PostProdEpubCompareViewer /> },
       { path: 'bod/ignore-analysis-report', element: <BodIgnoreAnalysisReportPage /> },
       { path: 'post-production/web-pdf-processor', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },
       { path: 'post-production/web-pdf-processor/:projectId', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },

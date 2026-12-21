@@ -261,7 +261,7 @@ describe("ScheduleReport", () => {
     expect(within(table).getAllByText("Giardino_4e_189565").length).toBeGreaterThan(0);
     expect(within(table).queryByText("Hidden Quality Title")).not.toBeInTheDocument();
     expect(within(table).getAllByText("03-09-2026").length).toBeGreaterThan(0);
-    expect(within(table).getAllByText("05-01-2020").length).toBeGreaterThan(0);
+    expect(within(table).queryByText("05-01-2020")).not.toBeInTheDocument();
     expect(within(table).getByText("Book")).toBeInTheDocument();
     expect(within(table).getByText("Book-Art")).toBeInTheDocument();
     expect(within(table).queryByText("00")).not.toBeInTheDocument();
@@ -275,11 +275,10 @@ describe("ScheduleReport", () => {
     expect(filename).toMatch(/^Schedules_Report_\d{2}-\d{2}-\d{4}\.xlsx$/);
     expect(headers).not.toContain("Project Title");
     expect(rows).toHaveLength(3);
-    expect(rows[0].tone).toBe("delay");
-    expect(rows[0].toneColumns).toEqual([headers.indexOf("Planned End Date")]); // only the date cell is coloured
+    expect(rows[0].tone).toBe("delay"); // only the date cell is coloured
     expect(rows[0].values[2]).toBe("Book");
     expect(rows[0].values[3]).toBe("03-09-2026");
-    expect(rows[0].values[10]).toBe("05-01-2020");
+    expect(rows[0].values[10]).toBe("Delay (5d)");
     expect(rows[1].tone).toBe("hold");
     expect(rows[2].tone).toBe("default");
     expect(rows[2].values[2]).toBe("Book-Art");

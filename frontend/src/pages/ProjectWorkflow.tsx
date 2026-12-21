@@ -7,7 +7,7 @@ import {
   ArrowLeft, ChevronRight,
   Calendar, Clock, Zap, BookOpen, AlertCircle, CheckCircle2, AlertTriangle,
   RotateCcw, Layers, User, BookMarked, Info, Edit2, Plus, Bookmark, Search, Trash2,
-  Download, Upload, Mail, FolderOpen, Lock, PauseCircle, PlayCircle
+  Download, Upload, Mail, FolderOpen, Lock, PauseCircle, PlayCircle, Calculator
 } from 'lucide-react'
 import {
   HoldChip, ProjectHoldBanner, HoldChaptersDialog, HoldProjectDialog,
@@ -40,6 +40,7 @@ import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 import { useStylesheetsQuery } from '@/features/stylesheets/useStylesheetsQuery'
 import { ProjectInfoModal } from './ProjectInfoModal'
 import { ProjectBookMapModal } from './ProjectBookMapModal'
+import { EstimateDialog } from '@/components/estimation/EstimateDialog'
 import { Modal } from '@/components/ui/Modal'
 import { UploadZone } from '@/components/ui/UploadZone'
 import { getApiErrorMessage } from '@/api/client'
@@ -1095,9 +1096,9 @@ function ChapterCard({ chapter, users, plannedDueDates, stageRolesMap, stageDeta
             </span>
           </div>
         </div>
-        {task?.owner_name && (
+        {stageOwnerName && (
           <div className="flex items-center justify-between text-[11px] text-muted pt-0.5">
-            <span>Owner: <span className="text-text font-medium">{task.owner_name}</span></span>
+            <span>Owner: <span className="text-text font-medium">{stageOwnerName}</span></span>
           </div>
         )}
         {isWeeklyProject && (
@@ -1381,6 +1382,7 @@ export function ProjectWorkflow() {
   const [isInfoOpen, setIsInfoOpen] = useState(false)
   const [isEditOpen, setIsEditOpen] = useState(false)
   const [isBookMapOpen, setIsBookMapOpen] = useState(false)
+  const [isEstimateOpen, setIsEstimateOpen] = useState(() => new URLSearchParams(window.location.search).get('estimate') === '1')
 
 
   const stylesheetsQuery = useStylesheetsQuery(id || null)
@@ -2631,6 +2633,16 @@ export function ProjectWorkflow() {
                 >
                   <BookMarked size={14} />
                 </button>
+                {(isProjectPm || canAccess(['admin'])) && (
+                  <button
+                    onClick={() => setIsEstimateOpen(true)}
+                    title="Book estimate"
+                    aria-label="Book estimate"
+                    className="p-1 rounded text-muted hover:text-primary hover:bg-surface transition-colors"
+                  >
+                    <Calculator size={14} />
+                  </button>
+                )}
                 {canManageHolds && !projectHold && (
                   <button
                     onClick={() => setHoldDialog({ kind: 'project' })}
@@ -3655,6 +3667,9 @@ export function ProjectWorkflow() {
           setIsEditOpen(false)
         }}
       />
+
+      {/* Book estimate (from the estimations table) */}
+      {!!id && <EstimateDialog projectId={id} isOpen={isEstimateOpen} onClose={() => setIsEstimateOpen(false)} />}
 
       {/* Book Map Modal */}
       {project && (

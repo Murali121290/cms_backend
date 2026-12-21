@@ -27,9 +27,13 @@ export interface Stage {
   sla_level1: number | null
   sla_level2: number | null
   sla_level3: number | null
+  sla_level4?: number | null
+  sla_level5?: number | null
   pages_level1: number | null
   pages_level2: number | null
   pages_level3: number | null
+  pages_level4?: number | null
+  pages_level5?: number | null
   /** TAT rule (src/utils/tat.ts); null = derived from sla_level / pages_level. */
   tat_rule?: TatRule | null
   /** TAT per client: client code → rule; overrides tat_rule for that client's projects. */
@@ -55,9 +59,13 @@ export interface StagePayload {
   sla_level1?: number | null
   sla_level2?: number | null
   sla_level3?: number | null
+  sla_level4?: number | null
+  sla_level5?: number | null
   pages_level1?: number | null
   pages_level2?: number | null
   pages_level3?: number | null
+  pages_level4?: number | null
+  pages_level5?: number | null
   tat_rule?: TatRule | null
   client_tat?: Record<string, TatRule>
   roles?: string[]

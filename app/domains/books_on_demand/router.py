@@ -3,6 +3,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from typing import List, Dict, Any, Optional
+import json
 import os
 import re
 import shutil
@@ -1501,7 +1502,7 @@ def edit_open_hold_support_query(
         project_name = job.project_name or str(job.id)
         att_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "hold_attachments", str(rec_id))
         os.makedirs(att_dir, exist_ok=True)
-        allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
+        allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
         existing_atts = list(rec.get("attachments") or [])
         for f in files:
             if not f or not f.filename:
@@ -1548,8 +1549,24 @@ def update_bod_review_status(
     if new_status not in ("WIP", "Revise", "Approved"):
         raise HTTPException(status_code=400, detail="Invalid review status")
     job.bod_review_status = new_status
+    now_utc = datetime.now(timezone.utc)
     if new_status == "Approved":
-        job.approved_on = datetime.now(timezone.utc)
+        job.approved_on = now_utc
+    notes = (payload.get("notes") or "").strip()
+    actor_name = " ".join(
+        p for p in [getattr(current_user, "first_name", None), getattr(current_user, "last_name", None)] if p
+    ).strip() or getattr(current_user, "username", None)
+    review_hist = list(getattr(job, "bod_review_history", None) or [])
+    entry = {
+        "status": new_status,
+        "updated_by": actor_name,
+        "updated_at": now_utc.isoformat(),
+    }
+    if notes:
+        entry["notes"] = notes
+    review_hist.append(entry)
+    job.bod_review_history = review_hist
+    flag_modified(job, "bod_review_history")
     db.commit()
     db.refresh(job)
     return {"message": "Review status updated", "bod_review_status": job.bod_review_status, "approved_on": job.approved_on}
@@ -1730,7 +1747,7 @@ def update_job_hold_support(
         hold_files_dir = os.path.join(upload_dir, "bod", "BOD", project_name, "hold_attachments", record_id)
         os.makedirs(hold_files_dir, exist_ok=True)
 
-        allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
+        allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
         for upload_file in files:
             if not upload_file or not upload_file.filename:
                 continue
@@ -2085,7 +2102,7 @@ def answer_hold_ticket(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     saved_attachments = []
-    allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
+    allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
     upload_files = [f for f in (files or []) if f and f.filename]
     if upload_files:
         settings = get_settings()
@@ -2407,6 +2424,7 @@ class BodReopenRequest(BaseModel):
 def reopen_job(
     job_id: int,
     reason: str = Form(...),
+    points_json: Optional[str] = Form(None),
     files: List[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_from_cookie)
@@ -2453,7 +2471,7 @@ def reopen_job(
     os.makedirs(reopen_files_dir, exist_ok=True)
 
     saved_attachments = []
-    allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
+    allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".xlsx", ".xls", ".csv", ".doc", ".docx"}
 
     for upload_file in files:
         if not upload_file or not upload_file.filename:
@@ -2488,6 +2506,31 @@ def reopen_job(
         "previous_status": prev_status,
         "attachments": saved_attachments
     }
+    if points_json:
+        try:
+            raw_points = json.loads(points_json)
+            if isinstance(raw_points, list):
+                structured_points = []
+                offset = 0
+                for idx, rp in enumerate(raw_points):
+                    desc = str((rp or {}).get("description") or "").strip()
+                    fc = int((rp or {}).get("file_count") or 0)
+                    pt_atts = saved_attachments[offset:offset + fc] if fc > 0 else []
+                    offset += max(0, fc)
+                    if desc:
+                        structured_points.append({
+                            "id": f"{new_version}_pt_{idx + 1}",
+                            "description": desc,
+                            "attachments": pt_atts,
+                            "status": "open",
+                            "fixed_by": None,
+                            "fixed_at": None,
+                            "fix_note": None,
+                        })
+                if structured_points:
+                    reopen_entry["points"] = structured_points
+        except Exception:
+            pass
     existing_reopens.append(reopen_entry)
     job.reopen_history = existing_reopens
     from sqlalchemy.orm.attributes import flag_modified
@@ -2607,6 +2650,60 @@ def reopen_job(
             "stage_history": job.stage_history
         }
     }
+
+
+@router.put("/jobs/{job_id}/revise-points/{point_id}")
+def update_revise_point(
+    job_id: int,
+    point_id: str,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    job = db.query(BodJob).filter(BodJob.id == job_id, BodJob.is_deleted == False).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    new_status = (payload.get("status") or "").strip().lower()
+    if new_status not in ("open", "fixed", "verified"):
+        raise HTTPException(status_code=400, detail="Invalid point status")
+
+    fn = (getattr(current_user, "first_name", None) or "").strip() if current_user else ""
+    ln = (getattr(current_user, "last_name", None) or "").strip() if current_user else ""
+    actor_name = (f"{fn} {ln}".strip() if (fn or ln) else getattr(current_user, "username", "Unknown")) if current_user else "Unknown"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    fix_note = (payload.get("fix_note") or "").strip() or None
+
+    history = list(job.reopen_history or [])
+    found = False
+    for rev in history:
+        pts = rev.get("points")
+        if not isinstance(pts, list):
+            continue
+        for pt in pts:
+            if pt.get("id") == point_id:
+                pt["status"] = new_status
+                if new_status == "fixed":
+                    pt["fixed_by"] = actor_name
+                    pt["fixed_at"] = now_iso
+                    if fix_note is not None:
+                        pt["fix_note"] = fix_note
+                elif new_status == "open":
+                    pt["fixed_by"] = None
+                    pt["fixed_at"] = None
+                found = True
+                break
+        if found:
+            break
+
+    if not found:
+        raise HTTPException(status_code=404, detail="Revise point not found")
+
+    job.reopen_history = history
+    flag_modified(job, "reopen_history")
+    db.commit()
+    db.refresh(job)
+    return {"message": "Revise point updated", "reopen_history": job.reopen_history}
 
 
 @router.get("/jobs/{job_id}/reopen-attachments/{version}/{filename}")
@@ -3253,6 +3350,13 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
     
     from sqlalchemy.orm.attributes import flag_modified
     if new_stage == "Ready to Dispatch":
+        for rev in (getattr(job, "reopen_history", None) or []):
+            for pt in (rev.get("points") or []):
+                if (pt.get("status") or "open").lower() != "fixed":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="All revise points must be marked as Fixed before completing QC.",
+                    )
         # Auto-assign to BOD Manager (resolved via BOD_MANAGER_EMAIL or fallback to manager username/email)
         from app.domains.auth.models import User
         manager_email = getattr(settings, "BOD_MANAGER_EMAIL", None)
@@ -4328,6 +4432,15 @@ def sync_job_to_validator(
             logger.error(f"Failed to unzip EPUB {dest_epub_path}: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to unpack EPUB: {str(e)}")
 
+    # Copy Cover image if available
+    if getattr(job, "cover_filepath", None) and os.path.exists(job.cover_filepath):
+        _, cover_ext = os.path.splitext(job.cover_filepath)
+        dest_cover_path = os.path.join(extract_folder, f"cover{cover_ext.lower() or '.jpg'}")
+        try:
+            shutil.copy2(job.cover_filepath, dest_cover_path)
+        except Exception as e:
+            logger.warning(f"Could not copy cover to validator folder: {e}")
+
     total_files = sum(len(files) for _, _, files in os.walk(epub_extract_path))
 
     # Priority source: isbn / eisbn from bod_jobs table (always synced to EPUB Validator)
@@ -4520,6 +4633,14 @@ def sync_qc_reports_and_complete(
     # 6. Advance stage only when advance=True (Production -> QC, QC -> Ready to Dispatch)
     current_stage = job.current_stage_name
     if advance:
+        if current_stage == "QC":
+            for rev in (getattr(job, "reopen_history", None) or []):
+                for pt in (rev.get("points") or []):
+                    if (pt.get("status") or "open").lower() != "fixed":
+                        raise HTTPException(
+                            status_code=400,
+                            detail="All revise points must be marked as Fixed before completing QC.",
+                        )
         _advance_job_logic(job, background_tasks, db)
 
         # Also unassign the EPUB Validator project record

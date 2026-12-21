@@ -9,6 +9,8 @@ const LEVELS = [
   { label: 'Level 1 (Simple)', dot: 'bg-blue-500' },
   { label: 'Level 2 (Medium)', dot: 'bg-amber-500' },
   { label: 'Level 3 (Complex)', dot: 'bg-red-500' },
+  { label: 'Level 4 (High Complex)', dot: 'bg-purple-500' },
+  { label: 'Level 5 (Special)', dot: 'bg-pink-500' },
 ]
 const INPUT = 'w-full px-3 py-1.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary'
 const EXAMPLE = { pages: 78, proof_pages: 96, counts: { redraws: 12, conversions: 30 } }

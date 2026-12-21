@@ -19,6 +19,8 @@ from app.domains.workflow.models import (
 )
 from app.domains.books_on_demand.models import BodJob
 from app.domains.project_forms import models as _project_forms_models  # noqa: F401
+from app.domains.estimation.models import (Estimation, EstimationItem, EstimationHistory, EstimationBillingNote,
+                                          EstimationInvoice, EstimationInvoiceItem, EstimationSetting)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

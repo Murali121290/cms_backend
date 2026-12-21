@@ -410,18 +410,186 @@ async def rename_file_content(
 
 @router.get("/pdf/{folder_name}")
 async def get_pdf(folder_name: str):
-    base = (Path(UPLOAD_DIR) / folder_name / EXTRACT_DIR).resolve()
+    project_dir = (Path(UPLOAD_DIR) / folder_name).resolve()
+    base = (project_dir / EXTRACT_DIR).resolve()
     pdf_path = (base / f"{folder_name}.pdf").resolve()
     if not str(pdf_path).startswith(str(base)):
         raise HTTPException(status_code=403, detail="Access denied")
     if not pdf_path.is_file():
-        raise HTTPException(status_code=404, detail="PDF not found")
+        candidates = sorted(base.glob("*.pdf")) or sorted(project_dir.glob("*.pdf"))
+        if candidates:
+            pdf_path = candidates[0].resolve()
+        else:
+            raise HTTPException(status_code=404, detail="PDF not found")
     return FileResponse(pdf_path, media_type="application/pdf")
 
 
 @router.get("/pdf/{folder_name}/page")
 async def get_pdf_page(folder_name: str, file: str = Query(...)):
     return await asyncio.to_thread(find_pdf_page, folder_name, file)
+
+
+def _find_epub_file(folder_name: str) -> Path:
+    project_dir = (Path(UPLOAD_DIR) / folder_name).resolve()
+    if not project_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Project folder not found")
+    for search_dir in (project_dir / "output", project_dir / EXTRACT_DIR, project_dir):
+        if not search_dir.is_dir():
+            continue
+        direct = (search_dir / f"{folder_name}.epub").resolve()
+        if direct.is_file() and str(direct).startswith(str(project_dir)):
+            return direct
+        for candidate in sorted(search_dir.glob("*.epub")):
+            if candidate.is_file():
+                return candidate.resolve()
+    raise HTTPException(status_code=404, detail="EPUB file not found")
+
+
+@router.get("/epub/{folder_name}")
+async def get_epub(folder_name: str):
+    epub_path = _find_epub_file(folder_name)
+    return FileResponse(epub_path, media_type="application/epub+zip", filename=epub_path.name)
+
+
+@router.get("/cover/{folder_name}")
+async def get_cover(folder_name: str):
+    project_dir = (Path(UPLOAD_DIR) / folder_name).resolve()
+    if not project_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Project folder not found")
+    for pattern in ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp"):
+        for match in project_dir.rglob(pattern):
+            if match.is_file() and str(match.resolve()).startswith(str(project_dir)):
+                return FileResponse(match.resolve())
+    raise HTTPException(status_code=404, detail="Cover image not found")
+
+
+def _compare_pdf_and_epub(folder_name: str) -> dict:
+    import difflib
+    import re
+    import zipfile
+    from bs4 import BeautifulSoup
+    import pymupdf
+
+    base_extract = (Path(UPLOAD_DIR) / folder_name / EXTRACT_DIR).resolve()
+    pdf_path = (base_extract / f"{folder_name}.pdf").resolve()
+    if not pdf_path.is_file():
+        project_dir = (Path(UPLOAD_DIR) / folder_name).resolve()
+        pdf_candidates = sorted(base_extract.glob("*.pdf")) or sorted(project_dir.glob("*.pdf"))
+        if pdf_candidates:
+            pdf_path = pdf_candidates[0].resolve()
+        else:
+            raise HTTPException(status_code=404, detail="PDF not found")
+
+    epub_path = _find_epub_file(folder_name)
+
+    def _norm(text: str) -> str:
+        t = (text or "").replace("\xad", "")
+        t = re.sub(r"-\s+", "", t)
+        t = re.sub(r"\s+", " ", t).strip()
+        return re.sub(r"\s+([.!?,;:])", r"\1", t)
+
+    def _key(text: str) -> str:
+        return re.sub(r"[^\w\s]", "", text.lower()).strip()
+
+    # Extract PDF text with page numbers
+    pdf_pages: list[str] = []
+    pdf_page_entries: list[tuple[int, str]] = []
+    with pymupdf.open(str(pdf_path)) as doc:
+        for idx, page in enumerate(doc, start=1):
+            t = _norm(page.get_text("text"))
+            # Strip standalone page number at start or end of page text
+            t = re.sub(r"^\d{1,4}\s+", "", t)
+            t = re.sub(r"\s+\d{1,4}$", "", t)
+            if t:
+                pdf_pages.append(t)
+                pdf_page_entries.append((idx, t))
+    pdf_full = "\n".join(pdf_pages)
+    pdf_words = pdf_full.split()
+
+    # Extract EPUB text with hrefs
+    epub_chapters: list[str] = []
+    epub_chapter_entries: list[tuple[str, str]] = []
+    with zipfile.ZipFile(str(epub_path), "r") as zf:
+        html_names = [
+            n for n in sorted(zf.namelist())
+            if n.lower().endswith((".xhtml", ".html", ".htm"))
+            and "__MACOSX" not in n
+            and os.path.basename(n).lower() not in ("nav.xhtml", "nav.html")
+        ]
+        for name in html_names:
+            try:
+                raw = zf.read(name).decode("utf-8", errors="ignore")
+                soup = BeautifulSoup(raw, "html.parser")
+                for tag in soup(["script", "style"]):
+                    tag.decompose()
+                t = _norm(soup.get_text(" "))
+                if t:
+                    epub_chapters.append(t)
+                    epub_chapter_entries.append((name, t))
+            except Exception:
+                continue
+    epub_full = "\n".join(epub_chapters)
+    epub_words = epub_full.split()
+
+    # Compute similarity on all word sequences
+    sm = difflib.SequenceMatcher(None, pdf_words, epub_words)
+    similarity = round(sm.ratio() * 100, 1)
+
+    # Line/sentence-level diff with page / href location
+    pdf_sent_items: list[dict] = []
+    for page_num, page_text in pdf_page_entries:
+        for s in re.split(r"(?<=[.!?])\s+", page_text):
+            s = s.strip()
+            if s:
+                pdf_sent_items.append({"text": s, "page": page_num})
+
+    epub_sent_items: list[dict] = []
+    for href, ch_text in epub_chapter_entries:
+        for s in re.split(r"(?<=[.!?])\s+", ch_text):
+            s = s.strip()
+            if s:
+                epub_sent_items.append({"text": s, "href": href})
+
+    pdf_full_key = _key(pdf_full)
+    epub_full_key = _key(epub_full)
+
+    def _is_present(text: str, target_full_key: str) -> bool:
+        k = _key(text)
+        if not k:
+            return True
+        if k in target_full_key:
+            return True
+        words = k.split()
+        if len(words) < 3:
+            return False
+        bigrams = [" ".join(words[i:i + 2]) for i in range(len(words) - 1)]
+        hits = sum(1 for bg in bigrams if bg in target_full_key)
+        return (hits / len(bigrams)) >= 0.5
+
+    missing_in_epub = [
+        item for item in pdf_sent_items
+        if not _is_present(item["text"], epub_full_key)
+    ]
+    extra_in_epub = [
+        item for item in epub_sent_items
+        if not _is_present(item["text"], pdf_full_key)
+    ]
+
+    return {
+        "folder_name": folder_name,
+        "similarity_percent": similarity,
+        "pdf_page_count": len(pdf_pages),
+        "epub_chapter_count": len(epub_chapters),
+        "pdf_word_count": len(pdf_words),
+        "epub_word_count": len(epub_words),
+        "missing_in_epub": missing_in_epub,
+        "extra_in_epub": extra_in_epub,
+    }
+
+
+@router.get("/compare/{folder_name}")
+async def compare_pdf_epub(folder_name: str):
+    return await asyncio.to_thread(_compare_pdf_and_epub, folder_name)
 
 
 @router.get("/pdf/{folder_name}/chapter")

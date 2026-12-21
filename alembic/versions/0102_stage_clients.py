@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0102_stage_clients"
-down_revision: Union[str, Sequence[str], None] = "0101_stage_groups_project_types"
+down_revision: Union[str, Sequence[str], None] = "0101_bod_review_history"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
