@@ -2299,11 +2299,11 @@ export function BodCustomerReportPage() {
             </div>
 
             <div className="overflow-auto max-h-[calc(100vh-350px)] min-h-[400px]">
-              <table className="w-full min-w-[1150px] text-left border-collapse">
+              <table className="w-full text-left border-collapse">
                 <thead className="sticky top-0 z-10 shadow-sm bg-card">
                   {/* Header Row with Sort */}
                   <tr className="bg-muted/30 border-b border-border/50 backdrop-blur-md">
-                    <th onClick={() => handleSort('job')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[16%]">
+                    <th onClick={() => handleSort('job')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[11%]">
                       <div className="flex items-center gap-1.5">
                         {(() => {
                           const selectableIds = tableJobs
@@ -2374,13 +2374,13 @@ export function BodCustomerReportPage() {
                         {renderSortIcon('created')}
                       </div>
                     </th>
-                    <th onClick={() => handleSort('dueDate')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[9%]">
+                    <th onClick={() => handleSort('dueDate')} className="px-1.5 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[7%] max-w-[95px]">
                       <div className="flex items-center gap-1">
                         <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Due Date</span>
                         {renderSortIcon('dueDate')}
                       </div>
                     </th>
-                    <th className="px-2 py-2.5 select-none w-[10%]">
+                    <th className="px-1.5 py-2.5 select-none w-[7%] max-w-[95px]">
                       <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Delivered On</span>
                     </th>
                     <th onClick={() => handleSort('finalStatus')} className="px-2 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors group select-none w-[105px]">
@@ -2389,7 +2389,7 @@ export function BodCustomerReportPage() {
                         {renderSortIcon('finalStatus')}
                       </div>
                     </th>
-                    <th className="px-1.5 py-2.5 text-left whitespace-nowrap">
+                    <th className="px-1.5 py-2.5 text-left whitespace-nowrap w-[9%] max-w-[110px]">
                       <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">Assignee</span>
                     </th>
                     <th className="px-1.5 py-2.5 text-left whitespace-nowrap">
@@ -2494,7 +2494,7 @@ export function BodCustomerReportPage() {
                           type="date"
                           value={colFilters.created}
                           onChange={(e) => setColFilters(prev => ({ ...prev, created: e.target.value }))}
-                          className="w-[95px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
+                          className="w-[84px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
                           style={{ colorScheme: 'light dark' }}
                         />
                         {colFilters.created && (
@@ -2510,13 +2510,13 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Due Date */}
-                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
+                    <th className="px-1 py-1.5 font-normal w-[88px] max-w-[88px]">
                       <div className="relative">
                         <input
                           type="date"
                           value={colFilters.dueDate}
                           onChange={(e) => setColFilters(prev => ({ ...prev, dueDate: e.target.value }))}
-                          className="w-[95px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
+                          className="w-[84px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
                           style={{ colorScheme: 'light dark' }}
                         />
                         {colFilters.dueDate && (
@@ -2532,13 +2532,13 @@ export function BodCustomerReportPage() {
                     </th>
 
                     {/* Delivered */}
-                    <th className="px-1.5 py-1.5 font-normal w-[115px] max-w-[115px]">
+                    <th className="px-1 py-1.5 font-normal w-[88px] max-w-[88px]">
                       <div className="relative">
                         <input
                           type="date"
                           value={colFilters.delivered}
                           onChange={(e) => setColFilters(prev => ({ ...prev, delivered: e.target.value }))}
-                          className="w-full bg-background border border-border/60 rounded px-1 py-0.5 text-[11px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal"
+                          className="w-[84px] bg-background border border-border/60 rounded px-1 py-0.5 text-[10px] text-text focus:outline-none focus:border-primary transition-colors font-sans font-normal cursor-pointer"
                         />
                         {colFilters.delivered && (
                           <button
@@ -2653,8 +2653,8 @@ export function BodCustomerReportPage() {
 
                       return (
                         <tr key={job.id} className="hover:bg-muted/5 transition-colors group">
-                          <td className="px-2 py-3">
-                            <div className="flex items-center gap-1.5 flex-wrap">
+                          <td className="px-2 py-3 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5 flex-nowrap">
                               {job.bod_review_status === 'WIP' && job.bod_assignee && !lastEmail && (
                                 <input
                                   type="checkbox"
@@ -2670,23 +2670,9 @@ export function BodCustomerReportPage() {
                                   title="Select for review email"
                                 />
                               )}
-                              <span className="font-sans text-[11px] font-medium text-text break-words whitespace-normal max-w-[260px]" title={job.pdf_filename}>
+                              <span className="font-sans text-[11px] font-medium text-text whitespace-nowrap" title={job.pdf_filename}>
                                 {resolveBodJobIsbn(job) || '-'}
                               </span>
-                              {job.revision && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    setViewReviseJob(job)
-                                  }}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/60 text-[#9A3412] border border-[#F8B88B]/60 shadow-xs transition-all cursor-pointer group/rev"
-                                  title="Click to view revision info, correction reasons & attachments"
-                                >
-                                  <span>{job.revision}</span>
-                                  <Info size={10} className="text-[#C2410C] opacity-75 group-hover/rev:opacity-100" />
-                                </button>
-                              )}
                             </div>
                           </td>
                           <td className="px-2 py-3 text-center">
@@ -2742,10 +2728,17 @@ export function BodCustomerReportPage() {
                             {job.pdf_language && job.pdf_language !== 'None' ? job.pdf_language : '-'}
                           </td>
                           <td className="px-2 py-3 text-[10px] text-muted whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <Calendar size={10} className="text-muted-foreground/60" />
-                              {job.created_at ? formatDateTime(job.created_at) : '-'}
-                            </div>
+                            {job.created_at ? (
+                              <div className="flex flex-col leading-tight">
+                                <div className="flex items-center gap-1.5">
+                                  <Calendar size={10} className="text-muted-foreground/60 shrink-0" />
+                                  <span>{formatDate(job.created_at)}</span>
+                                </div>
+                                <span className="text-[9px] text-muted-foreground/80 pl-4">
+                                  {formatDateTime(job.created_at).split(', ')[1] || ''}
+                                </span>
+                              </div>
+                            ) : '-'}
                           </td>
                           <td className="px-2 py-3 text-[10px] text-muted whitespace-nowrap">
                             <div>
@@ -2798,6 +2791,20 @@ export function BodCustomerReportPage() {
                                   </span>
                                 )}
                               </div>
+                              {job.revision && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setViewReviseJob(job)
+                                  }}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-[#FCE4D6] hover:bg-[#F8B88B]/60 text-[#9A3412] border border-[#F8B88B]/60 shadow-xs transition-all cursor-pointer group/rev"
+                                  title="Click to view revision info, correction reasons & attachments"
+                                >
+                                  <span>{job.revision}</span>
+                                  <Info size={10} className="text-[#C2410C] opacity-75 group-hover/rev:opacity-100" />
+                                </button>
+                              )}
                               {job.status === 'Hold' && (
                                 <button
                                   type="button"
@@ -2878,6 +2885,25 @@ export function BodCustomerReportPage() {
                                       </span>
                                       {mailTooltip}
                                     </div>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        const params = new URLSearchParams({
+                                          pdfUrl: `/bod/jobs/${job.id}/download-pdf`,
+                                          epubUrl: `/bod/jobs/${job.id}/download-epub`,
+                                          coverUrl: `/bod/jobs/${job.id}/download-cover`,
+                                          title: job.isbn || job.project_name || `Job #${job.id}`,
+                                          backUrl: '/bod/report',
+                                        })
+                                        navigate(`/bod/viewer?${params.toString()}`)
+                                      }}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-xs transition-all cursor-pointer"
+                                      title="Open PDF vs EPUB Viewer"
+                                    >
+                                      <Eye size={10} />
+                                      <span>View</span>
+                                    </button>
                                     {job.bod_review_status !== 'Approved' && (
                                       <>
                                         <button
