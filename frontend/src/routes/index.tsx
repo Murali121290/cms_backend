@@ -90,6 +90,7 @@ const JournalArticleFilesPage = lazyPage(() => import('@/pages/journals/JournalA
 const JournalSettingsPage = lazyPage(() => import('@/pages/journals/JournalSettingsPage'), 'JournalSettingsPage')
 const BodInternalPage = lazyPage(() => import('@/pages/books_on_demand/BodInternalPage'), 'BodInternalPage')
 const BodInternalJobPage = lazyPage(() => import('@/pages/books_on_demand/BodInternalJobPage'), 'BodInternalJobPage')
+const BodInternalReopenPage = lazyPage(() => import('@/pages/books_on_demand/BodInternalReopenPage'), 'BodInternalReopenPage')
 const BodCustomerReportPage = lazyPage(() => import('@/pages/books_on_demand/BodCustomerReportPage'), 'BodCustomerReportPage')
 const PostProdWebPdfProcessor = lazyPage(() => import('@/pages/PostProdWebPdfProcessor'), 'PostProdWebPdfProcessor')
 
@@ -277,6 +278,7 @@ export const router = createBrowserRouter([
       { path: 'bod/dispatched', element: <BodDispatchedPage /> },
       { path: 'bod/suspended', element: <BodSuspendedPage /> },
       { path: 'bod/internal/:jobId', element: <BodInternalJobPage /> },
+      { path: 'bod/internal/:jobId/reopen', element: <BodInternalReopenPage /> },
       { path: 'bod/report', element: <BodCustomerReportPage /> },
       { path: 'bod/ignore-analysis-report', element: <BodIgnoreAnalysisReportPage /> },
       { path: 'post-production/web-pdf-processor', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },
