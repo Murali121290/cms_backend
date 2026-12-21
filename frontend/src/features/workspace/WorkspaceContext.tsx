@@ -11,6 +11,8 @@ export interface WorkspaceOpeners {
   moveNext: (item: WorkspaceItem) => void;
   activity: (item: WorkspaceItem) => void;
   assignWork: (username: string) => void;
+  /** Instructions & queries popup for this chapter at its stage (optional: older callers/tests omit it). */
+  forms?: (item: WorkspaceItem) => void;
 }
 
 /** Read-only page state + dialog openers shared by the presentational components. */

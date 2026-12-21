@@ -114,6 +114,8 @@ class StageMaster(Base):
     clients          = Column(JSON,              nullable=False, default=list, server_default="[]")
     # A repeated stage ("Design correction · Round 2"): the original's name and the round number (alembic 0103)
     round_of         = Column(String(100),       nullable=True)
+    # Instruction Sheet / Query Form stage this stage counts as ("First Proof"); NULL = from its stage group (alembic 0104)
+    form_stage       = Column(String(50),        nullable=True)
     round_no         = Column(Integer,           nullable=True)
     active_status    = Column(Boolean,           nullable=False, default=True)
     created_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

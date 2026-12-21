@@ -892,6 +892,7 @@ export function CreateProjectPage() {
       if (poResult || authorName.trim() || form.sample_chapter?.trim()) {
         const fileDetails = {
           ...(poResult?.extras ?? {}),
+          po_template: poResult?.template_detected || undefined,
           author_name: authorName.trim() || undefined,
           sample_chapter: form.sample_chapter?.trim() || undefined,
         }
@@ -900,6 +901,9 @@ export function CreateProjectPage() {
       if (poFile) formData.append('po_file', poFile)
 
       const response = await projectsApi.create(formData)
+      if (poResult && poResult.template_detected !== 'unknown') {
+        toast.info('Instruction sheet drafted from PO — review & publish (project ▸ 📋 Instructions)')
+      }
 
       if (effectiveInputsLater) {
         toast.success(`Project "${response.project.title ?? response.project.code}" created — sent to the PM for inputs`)
