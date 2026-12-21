@@ -123,9 +123,13 @@ class StageMasterBase(BaseModel):
     sla_level1: Optional[int] = None
     sla_level2: Optional[int] = None
     sla_level3: Optional[int] = None
+    sla_level4: Optional[int] = None
+    sla_level5: Optional[int] = None
     pages_level1: Optional[int] = None
     pages_level2: Optional[int] = None
     pages_level3: Optional[int] = None
+    pages_level4: Optional[int] = None
+    pages_level5: Optional[int] = None
     # TAT rule (app.services.tat); None = derived from sla_level*/pages_level*
     tat_rule: Optional[Dict[str, Any]] = None
     # TAT per client {client_code: tat_rule}
@@ -187,9 +191,13 @@ class StageMasterUpdate(BaseModel):
     sla_level1: Optional[int] = None
     sla_level2: Optional[int] = None
     sla_level3: Optional[int] = None
+    sla_level4: Optional[int] = None
+    sla_level5: Optional[int] = None
     pages_level1: Optional[int] = None
     pages_level2: Optional[int] = None
     pages_level3: Optional[int] = None
+    pages_level4: Optional[int] = None
+    pages_level5: Optional[int] = None
     tat_rule: Optional[Dict[str, Any]] = None
     client_tat: Optional[Dict[str, Dict[str, Any]]] = None
     roles: Optional[List[str]] = None

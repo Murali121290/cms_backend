@@ -2427,9 +2427,11 @@ export function ProjectPlanningPage() {
               disabled={alreadyApproved && !isAdjusting && unplannedChapters.length === 0}
               className="text-xs bg-surface border border-border rounded-lg px-2.5 h-8 text-text focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              <option value="Low">Low (Level 1)</option>
-              <option value="Medium">Medium (Level 2)</option>
-              <option value="High">High (Level 3)</option>
+              <option value="Low">Low</option>
+              <option value="Medium">Medium</option>
+              <option value="High">Complex</option>
+              <option value="High Complex">High Complex</option>
+              <option value="Special">Special</option>
             </select>
             {previewComposition !== (project.composition ?? 'Medium') && (
               <span className="text-[10px] font-semibold text-amber-600 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded whitespace-nowrap">
