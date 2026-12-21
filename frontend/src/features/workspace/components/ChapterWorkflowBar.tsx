@@ -12,7 +12,8 @@ import { getUserDisplayName } from "@/utils/userUtils";
 import { workspaceApi } from "../api";
 import { DASHBOARD_QUERY_KEY, SCHEDULE_QUERY_KEY } from "../constants";
 import { ActivityDrawer } from "../modals/ActivityDrawer";
-import { AssignTaskModal, ChangeCorrectionsModal, ChangeQaModal, HandbackModal, MoveNextModal, ReviewModal } from "../modals/TaskModals";
+import { BulkMoveModal } from "../modals/BulkMoveModal";
+import { AssignTaskModal, ChangeCorrectionsModal, ChangeQaModal, HandbackModal, ReviewModal } from "../modals/TaskModals";
 import type { ChapterTask, CustodyStatus, WorkspaceItem } from "../types";
 import { toDayKey } from "../utils/dates";
 import { chapterOf } from "../utils/items";
@@ -132,7 +133,8 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
       void qc.invalidateQueries({ queryKey: [SCHEDULE_QUERY_KEY] });
       onChanged?.(updated);
     } catch (err) {
-      toast.error(getApiErrorMessage(err, "The change could not be saved."));
+      const plain = err instanceof Error && !("isAxiosError" in err); // e.g. "This chapter is on hold" from a move
+      toast.error(getApiErrorMessage(err, plain ? err.message : "The change could not be saved."));
       void query.refetch();
     } finally {
       setBusy(false);
@@ -269,12 +271,15 @@ export function ChapterWorkflowBar({ chapterId, onChanged, onTaskLoaded, onAcces
         />
       )}
       {dialog === "move" && (
-        <MoveNextModal
-          item={item}
+        // Same dialog + hand-off email (template, chapter table) as "Move to …" on the project chapter list.
+        <BulkMoveModal
+          items={[item]}
+          nameOf={nameOf}
+          isEligible={(a) => a === "move_next" && actions.includes("move_next")}
           onClose={() => setDialog(null)}
-          onConfirm={(corrections) =>
+          onConfirm={(extra) =>
             void run(item.next_stage ? `${chapterOf(item)} moved to ${item.next_stage}.` : `${chapterOf(item)} marked complete.`, (it) =>
-              workspaceApi.moveNext(it.id, { notify: true, expected_custody_status: expected, ...(corrections != null ? { corrections } : {}) }),
+              workspaceApi.moveOne(it.id, extra),
             )
           }
         />

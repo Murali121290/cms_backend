@@ -86,6 +86,10 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
   const nextById = new Map(previews.map((p) => [p.chapter_id, p]));
   const validTo = splitEmails(to).filter(validEmail);
   const n = go.length;
+  // One chapter (chapter page / task card): show what the single hand-off dialog showed — late warning, final stage.
+  const one = n === 1 ? corrInfo.data : undefined;
+  const final = n === 1 && (corrInfo.data ? !corrInfo.data.next_stage : !go[0]?.next_stage);
+  const lateDays = one?.late_days ?? 0;
 
   const confirm = (withEmail: boolean) => {
     const task_ids = go.map((i) => i.id); // only this stage's chapters
@@ -165,7 +169,7 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
       isOpen
       onClose={onClose}
       size="2xl"
-      title={`Move ${n} chapter${n === 1 ? "" : "s"} from ${stagePick} to the next stage`}
+      title={final ? `Complete “${chapterOf(go[0])}” in ${stagePick}?` : `Move ${n} chapter${n === 1 ? "" : "s"} from ${stagePick} to the next stage`}
       description={stageCounts.length > 1
         ? `${stageCounts.length - 1} other stage${stageCounts.length > 2 ? "s" : ""} in your selection stay selected — move them next`
         : "They arrive in the next stage as Unassigned · stage owner only"}
@@ -174,7 +178,7 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
           {sendEmail && config.isSuccess && validTo.length === 0 && <span className="mr-auto text-xs text-amber-700">No “To” address yet</span>}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button disabled={!n || (sendEmail && config.isLoading) || corrInfo.isLoading || !countsOk} onClick={submit}>
-            {`Move ${n} chapter${n === 1 ? "" : "s"}`}
+            {final ? "Mark complete" : `Move ${n} chapter${n === 1 ? "" : "s"}`}
           </Button>
         </div>
       }
@@ -211,6 +215,11 @@ export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }:
             </tbody>
           </table>
         </div>
+        {lateDays > 0 && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" data-testid="move-late-note">
+            This stage finished <b>{lateDays} day{lateDays > 1 ? "s" : ""} late</b>. Later due dates for this chapter will shift by {lateDays} day{lateDays > 1 ? "s" : ""}.
+          </p>
+        )}
         {needsCount && (
           <p className="rounded-lg bg-orange-50 px-3 py-2 text-xs text-orange-900 dark:bg-orange-950/30 dark:text-orange-200" data-testid="bulk-corrections-note">
             {corrInfo.data?.next_stage} is planned on the number of corrections. Enter each chapter&apos;s count — the planned dates stay as approved;

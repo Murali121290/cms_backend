@@ -20,8 +20,11 @@ SERVICE_TYPES: dict[str, str] = {
     "DESIGN_ONLY": "Design only",
 }
 
-# Track → "yes" (always) or "if_files" (only when MA found art / design files)
-_WITH_ART_DESIGN = {"manuscript": "yes", "art": "if_files", "design": "if_files"}
+# Track → "yes" (always) or "if_files" (only when MA found art / design files).
+# Full service / Only typesetting / Reprint / Re-edition always plan all three tracks: Art (images to process) and
+# Design are part of the service even when MA found no art or design files yet — applying the Art track creates
+# "Ch NN - Art" from the manuscript chapters and the Design track creates the Design chapter.
+_WITH_ART_DESIGN = {"manuscript": "yes", "art": "yes", "design": "yes"}
 TRACK_RULES: dict[str, dict[str, str]] = {
     "FULL_SERVICE": _WITH_ART_DESIGN,
     "TYPESETTING": _WITH_ART_DESIGN,
