@@ -49,16 +49,24 @@ interface CompareResult {
 }
 
 export const PostProdEpubCompareViewer: React.FC = () => {
-  const { projectId } = useParams<{ projectId: string }>();
+  const { projectId } = useParams<{ projectId?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+
+  const customPdfUrl = searchParams.get('pdfUrl');
+  const customEpubUrl = searchParams.get('epubUrl');
+  const customCoverUrl = searchParams.get('coverUrl');
+  const customTitle = searchParams.get('title');
+  const customBackUrl = searchParams.get('backUrl');
+
   const [folderName, setFolderName] = useState<string | null>(
     projectId && !/^\d+$/.test(projectId) ? projectId : null
   );
-  const [projectName, setProjectName] = useState<string | null>(null);
+  const [projectName, setProjectName] = useState<string | null>(customTitle);
 
   // Resolve numeric projectId -> folder_name & project_name
   useEffect(() => {
+    if (customPdfUrl || customEpubUrl) return;
     if (!projectId) return;
     if (!/^\d+$/.test(projectId)) {
       setFolderName(projectId);
@@ -124,20 +132,22 @@ export const PostProdEpubCompareViewer: React.FC = () => {
   const [diffSearch, setDiffSearch] = useState('');
 
   const backUrl = (() => {
+    if (customBackUrl) return customBackUrl;
     const qs = searchParams.toString();
     return `/post-production/epub-validator/${projectId}${qs ? `?${qs}` : ''}`;
   })();
 
   // Load PDF via PDF.js
   useEffect(() => {
-    if (!folderName) return;
+    const targetPdfUrl = customPdfUrl || (folderName ? `/post-prod/epub-validator/pdf/${encodeURIComponent(folderName)}` : null);
+    if (!targetPdfUrl) return;
     let cancelled = false;
     setPdfLoading(true);
     setPdfError(null);
 
     const loadPdf = async () => {
       try {
-        const res = await api.get(`/post-prod/epub-validator/pdf/${encodeURIComponent(folderName)}`, {
+        const res = await api.get(targetPdfUrl, {
           responseType: 'arraybuffer',
         });
         if (cancelled) return;
@@ -169,16 +179,17 @@ export const PostProdEpubCompareViewer: React.FC = () => {
       } catch {}
       pdfDocRef.current = null;
     };
-  }, [folderName]);
+  }, [folderName, customPdfUrl]);
 
   // Load Cover image if available
   useEffect(() => {
-    if (!folderName) return;
+    const targetCoverUrl = customCoverUrl || (folderName ? `/post-prod/epub-validator/cover/${encodeURIComponent(folderName)}` : null);
+    if (!targetCoverUrl) return;
     let cancelled = false;
     let objectUrl: string | null = null;
 
     api
-      .get(`/post-prod/epub-validator/cover/${encodeURIComponent(folderName)}`, {
+      .get(targetCoverUrl, {
         responseType: 'blob',
       })
       .then((res) => {
@@ -194,7 +205,7 @@ export const PostProdEpubCompareViewer: React.FC = () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [folderName]);
+  }, [folderName, customCoverUrl]);
 
   // Render all PDF pages vertically for continuous scrolling
   useEffect(() => {
@@ -261,14 +272,15 @@ export const PostProdEpubCompareViewer: React.FC = () => {
 
   // Load EPUB via EPUB.js
   useEffect(() => {
-    if (!folderName) return;
+    const targetEpubUrl = customEpubUrl || (folderName ? `/post-prod/epub-validator/epub/${encodeURIComponent(folderName)}` : null);
+    if (!targetEpubUrl) return;
     let cancelled = false;
     setEpubLoading(true);
     setEpubError(null);
 
     const loadEpub = async () => {
       try {
-        const res = await api.get(`/post-prod/epub-validator/epub/${encodeURIComponent(folderName)}`, {
+        const res = await api.get(targetEpubUrl, {
           responseType: 'arraybuffer',
         });
         if (cancelled || !epubContainerRef.current) return;
@@ -345,7 +357,7 @@ export const PostProdEpubCompareViewer: React.FC = () => {
       epubRenditionRef.current = null;
       epubBookRef.current = null;
     };
-  }, [folderName]);
+  }, [folderName, customEpubUrl]);
 
   // Apply EPUB theme, font size, and line height
   useEffect(() => {

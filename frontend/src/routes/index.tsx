@@ -282,6 +282,7 @@ export const router = createBrowserRouter([
       { path: 'bod/internal/:jobId', element: <BodInternalJobPage /> },
       { path: 'bod/internal/:jobId/reopen', element: <BodInternalReopenPage /> },
       { path: 'bod/report', element: <BodCustomerReportPage /> },
+      { path: 'bod/viewer', element: <PostProdEpubCompareViewer /> },
       { path: 'bod/ignore-analysis-report', element: <BodIgnoreAnalysisReportPage /> },
       { path: 'post-production/web-pdf-processor', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },
       { path: 'post-production/web-pdf-processor/:projectId', element: <PostProdGuard><PostProdWebPdfProcessor /></PostProdGuard> },
