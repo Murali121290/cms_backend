@@ -61,6 +61,8 @@ export function levelIndex(composition: string | null | undefined): number {
   const c = (composition || '').trim().toLowerCase()
   if (['low', 'simple', 'level 1', 'l1', '1'].includes(c)) return 0
   if (['high', 'complex', 'level 3', 'l3', '3'].includes(c)) return 2
+  if (['high complex', 'level 4', 'l4', '4'].includes(c)) return 3
+  if (['special', 'level 5', 'l5', '5'].includes(c)) return 4
   return 1
 }
 
@@ -71,16 +73,16 @@ function num(v: unknown): number | null {
 }
 
 function three(v: unknown): (number | null)[] {
-  const a = Array.isArray(v) ? v.slice(0, 3) : []
-  while (a.length < 3) a.push(null)
+  const a = Array.isArray(v) ? v.slice(0, 5) : []
+  while (a.length < 5) a.push(null)
   return a.map(num)
 }
 
 function lv(levels: unknown, level: number): number | null {
   const vals = three(levels)
-  const v = level >= 0 && level < 3 ? vals[level] : null
+  const v = level >= 0 && level < 5 ? vals[level] : null
   if (v == null) {
-    for (const alt of [1, 0, 2]) if (vals[alt] != null) return vals[alt]
+    for (const alt of [1, 0, 2, 3, 4]) if (vals[alt] != null) return vals[alt]
   }
   return v
 }
@@ -89,17 +91,21 @@ interface LegacyStage {
   sla_level1?: number | null
   sla_level2?: number | null
   sla_level3?: number | null
+  sla_level4?: number | null
+  sla_level5?: number | null
   pages_level1?: number | null
   pages_level2?: number | null
   pages_level3?: number | null
+  pages_level4?: number | null
+  pages_level5?: number | null
   tat_rule?: TatRule | null
   client_tat?: Record<string, TatRule> | null
 }
 
 /** The rule today's sla_level / pages_level fields describe (same dates as before). */
 export function legacyRule(stage: LegacyStage): TatRule | null {
-  const sla = [stage.sla_level1, stage.sla_level2, stage.sla_level3]
-  const pages = [stage.pages_level1, stage.pages_level2, stage.pages_level3]
+  const sla = [stage.sla_level1, stage.sla_level2, stage.sla_level3, stage.sla_level4, stage.sla_level5]
+  const pages = [stage.pages_level1, stage.pages_level2, stage.pages_level3, stage.pages_level4, stage.pages_level5]
   if (pages.some(p => p)) {
     const rule: TatRule = { kind: 'pages_per_day', levels: three(pages), basis: 'ms_pages' }
     if (sla.some(s => s != null)) rule.fallback_days = three(sla)

@@ -101,7 +101,7 @@ export function Sidebar() {
 
   return (
     <aside className={cn(
-      'flex flex-col h-screen bg-sidebar border-r border-white/5 transition-all duration-300 ease-in-out flex-shrink-0 relative z-20',
+      'flex flex-col h-screen bg-sidebar border-r border-white/5 transition-all duration-300 ease-in-out flex-shrink-0 relative z-40',
       collapsed ? 'w-16' : 'w-60'
     )}>
       {/* Logo */}

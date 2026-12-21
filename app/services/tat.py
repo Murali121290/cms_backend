@@ -49,6 +49,10 @@ def level_index(composition: Optional[str]) -> int:
         return 0
     if c in ("high", "complex", "level 3", "l3", "3"):
         return 2
+    if c in ("high complex", "level 4", "l4", "4"):
+        return 3
+    if c in ("special", "level 5", "l5", "5"):
+        return 4
     return 1
 
 
@@ -64,7 +68,7 @@ def _num(v: Any) -> Optional[float]:
 
 def _three(v: Any) -> list[Optional[float]]:
     vals = list(v) if isinstance(v, (list, tuple)) else []
-    vals = (vals + [None, None, None])[:3]
+    vals = (vals + [None, None, None, None, None])[:5]
     return [_num(x) for x in vals]
 
 
@@ -117,8 +121,8 @@ def normalize_rule(raw: Any) -> Optional[dict]:
 
 def legacy_rule(stage: Any) -> Optional[dict]:
     """The rule today's sla_level*/pages_level* columns describe (planning keeps exactly the same dates)."""
-    sla = [getattr(stage, f"sla_level{i}", None) for i in (1, 2, 3)]
-    pages = [getattr(stage, f"pages_level{i}", None) for i in (1, 2, 3)]
+    sla = [getattr(stage, f"sla_level{i}", None) for i in (1, 2, 3, 4, 5)]
+    pages = [getattr(stage, f"pages_level{i}", None) for i in (1, 2, 3, 4, 5)]
     if any(p for p in pages):
         rule = {"kind": "pages_per_day", "levels": _three(pages), "basis": "ms_pages"}
         if any(s is not None for s in sla):
@@ -147,9 +151,9 @@ def effective_rule(stage: Any, client_code: Optional[str] = None) -> Optional[di
 
 def _lv(levels: Any, level: int) -> Optional[float]:
     vals = _three(levels)
-    v = vals[level] if 0 <= level < 3 else None
-    if v is None:  # fall back to the nearest filled level (L2 -> L1 -> L3)
-        for alt in (1, 0, 2):
+    v = vals[level] if 0 <= level < 5 else None
+    if v is None:  # fall back to the nearest filled level (L2 -> L1 -> L3 -> L4 -> L5)
+        for alt in (1, 0, 2, 3, 4):
             if vals[alt] is not None:
                 return vals[alt]
     return v
@@ -321,9 +325,10 @@ def sync_legacy_fields(stage: Any, rule: Optional[dict]) -> None:
     if not rule:
         return
     kind = rule["kind"]
-    for i in range(3):
+    for i in range(5):
         if kind == "days":
-            sla = rule["levels"][i]
+            lv_list = rule.get("levels") or []
+            sla = lv_list[i] if i < len(lv_list) else None
         else:
             sla, _, _ = stage_days(rule, i, {})
         setattr(stage, f"sla_level{i + 1}", int(math.ceil(sla)) if sla is not None else None)

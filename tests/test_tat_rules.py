@@ -75,10 +75,10 @@ def _stage(**kw):
 
 def test_legacy_rule_keeps_todays_numbers():
     days_only = _stage(sla_level1=1, sla_level2=2, sla_level3=3)
-    assert tat.effective_rule(days_only) == {"kind": "days", "levels": [1, 2, 3]}
+    assert tat.effective_rule(days_only) == {"kind": "days", "levels": [1, 2, 3, None, None]}
     paged = _stage(sla_level1=2, sla_level2=3, sla_level3=5, pages_level1=120, pages_level2=100, pages_level3=80)
     rule = tat.effective_rule(paged)
-    assert rule["kind"] == "pages_per_day" and rule["levels"] == [120, 100, 80]
+    assert rule["kind"] == "pages_per_day" and rule["levels"] == [120, 100, 80, None, None]
     assert tat.stage_days(rule, 1, {"pages": 250})[0] == 3       # ceil(250/100)
     assert tat.stage_days(rule, 1, {})[0] == 3                    # no pages -> L2 SLA days
     assert tat.effective_rule(_stage()) is None
@@ -125,7 +125,7 @@ def test_normalize_rejects_bad_rules():
         tat.normalize_rule({"kind": "counts_per_day", "levels": [], "counts": []})
     assert tat.normalize_rule(None) is None
     r = tat.normalize_rule({"kind": "corrections", "levels": [250, "250", 250], "per_days": 2})
-    assert r["levels"] == [250, 250, 250] and r["estimate"] == 250
+    assert r["levels"] == [250, 250, 250, None, None] and r["estimate"] == 250
 
 
 def test_sync_legacy_fields():

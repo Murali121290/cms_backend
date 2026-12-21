@@ -1134,9 +1134,11 @@ export function CreateProjectPage() {
               value={form.composition ?? ''}
               onChange={e => set('composition', e.target.value || null)}
               options={[
-                { value: 'Low', label: 'Low (Level 1)' },
-                { value: 'Medium', label: 'Medium (Level 2)' },
-                { value: 'High', label: 'High (Level 3)' },
+                { value: 'Low', label: 'Low' },
+                { value: 'Medium', label: 'Medium' },
+                { value: 'High', label: 'Complex' },
+                { value: 'High Complex', label: 'High Complex' },
+                { value: 'Special', label: 'Special' },
               ]}
               placeholder="Select composition level"
             />

@@ -23,7 +23,8 @@ _RE = re.compile(r"^(?P<base>.+?) · Round (?P<n>\d+)$")
 # copied from the original to each round, and kept in step when the original changes
 FOLLOW_FIELDS = (
     "description", "owner_designation", "group_email", "owner_username", "client_owners",
-    "sla_level1", "sla_level2", "sla_level3", "pages_level1", "pages_level2", "pages_level3",
+    "sla_level1", "sla_level2", "sla_level3", "sla_level4", "sla_level5",
+    "pages_level1", "pages_level2", "pages_level3", "pages_level4", "pages_level5",
     "tat_rule", "client_tat", "roles", "processing_actions", "handback_checklist", "direct_move",
     "stage_group", "clients",
 )
