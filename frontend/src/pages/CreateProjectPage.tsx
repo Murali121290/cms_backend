@@ -42,6 +42,8 @@ const PO_TEMPLATE_LABELS: Record<string, string> = {
   artech_house: 'Artech House',
   springer: 'Springer Publishing Assignment Memo',
   bep: 'Business Expert Press',
+  jbl: 'Jones & Bartlett Learning launch / handoff document',
+  human_kinetics: 'Human Kinetics Publication Services RFQ',
 }
 
 const PO_VENDOR_HINTS: Record<string, string> = {
@@ -50,6 +52,8 @@ const PO_VENDOR_HINTS: Record<string, string> = {
   kendall_hunt: 'Kendall Hunt',
   artech_house: 'Artech House',
   springer: 'Springer Publishing',
+  jbl: 'Jones & Bartlett',
+  human_kinetics: 'Human Kinetics',
 }
 
 

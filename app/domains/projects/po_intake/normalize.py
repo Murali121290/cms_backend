@@ -57,17 +57,52 @@ def normalize_isbn(raw) -> tuple[str | None, str | None]:
 _ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd"}
 
 
+_ORDINAL_WORDS = {
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8,
+    "ninth": 9, "tenth": 10, "eleventh": 11, "twelfth": 12, "thirteenth": 13, "fourteenth": 14, "fifteenth": 15,
+}
+
+
+def ordinal(n: int) -> str:
+    suffix = _ORDINAL_SUFFIX.get(n % 10, "th")
+    if 11 <= n % 100 <= 13:
+        suffix = "th"
+    return f"{n}{suffix}"
+
+
 def normalize_edition(raw) -> str | None:
+    """'5' / 'Fifth' / 'Fourth Edition' / '6E' / '5th ed.' -> '5th Edition'; 'Revised Third Edition' -> 'Revised 3rd Edition'."""
     text = clean(raw)
     if text is None:
         return None
     if re.fullmatch(r"\d+", text):
-        n = int(text)
-        suffix = _ORDINAL_SUFFIX.get(n if n < 20 else n % 10, "th")
-        if 11 <= n % 100 <= 13:
-            suffix = "th"
-        return f"{n}{suffix} Edition"
+        return f"{ordinal(int(text))} Edition"
+    m = re.fullmatch(r"(\d+)\s*e(?:d(?:n|ition)?\.?)?", text, re.IGNORECASE)          # 6E, 5ed, 5 edn
+    if m:
+        return f"{ordinal(int(m.group(1)))} Edition"
+    # The prefix group is lazy-optional (??) so "Fourth Edition" reads as ordinal "Fourth", not prefix "Fourth".
+    m = re.fullmatch(r"(?:(.*?)\s+)??(\d+)(?:st|nd|rd|th)(?:\s+ed(?:ition|\.)?)?", text, re.IGNORECASE)  # 5th, Revised 3rd ed.
+    if m:
+        return " ".join(p for p in (m.group(1), f"{ordinal(int(m.group(2)))} Edition") if p)
+    m = re.fullmatch(r"(?:(.*?)\s+)??([A-Za-z]+)(?:\s+ed(?:ition|\.)?)?", text, re.IGNORECASE)        # Fifth, Revised Third Edition
+    if m and m.group(2).casefold() in _ORDINAL_WORDS:
+        return " ".join(p for p in (m.group(1), f"{ordinal(_ORDINAL_WORDS[m.group(2).casefold()])} Edition") if p)
     return text
+
+
+def split_title_edition(raw) -> tuple[str | None, str | None]:
+    """'French AMLS, Fourth Edition' -> ('French AMLS', '4th Edition'); 'Management ..., 6E' -> (..., '6th Edition')."""
+    text = clean(raw)
+    if text is None:
+        return None, None
+    m = re.fullmatch(r"(.+?),\s*((?:[A-Za-z]+\s+)?(?:\d+(?:st|nd|rd|th)?|[A-Za-z]+)\s*(?:E|Ed\.?|Edition))", text, re.IGNORECASE)
+    if m:
+        edition = normalize_edition(m.group(2))
+        if edition and "Edition" in edition and edition != m.group(2):
+            return m.group(1).strip(), edition
+        if re.search(r"edition", m.group(2), re.IGNORECASE):
+            return m.group(1).strip(), edition
+    return text, None
 
 
 def to_int(raw) -> int | None:
@@ -113,6 +148,10 @@ def parse_date_loose(raw) -> tuple[str | None, str | None]:
 
     if re.fullmatch(r"\d{4}", text):
         return date(int(text), 1, 1).isoformat(), None
+
+    m = re.search(r"\b(\d{1,2}/\d{1,2}/\d{2}(?:\d{2})?)\b", text)  # '~10/13/2026', '9/22/26 (target)'
+    if m and m.group(1) != text:
+        return parse_date_loose(m.group(1))
 
     if re.fullmatch(r"\d{1,2}/\d{1,2}", text):
         return None, f"Date '{text}' has no year on the source form — set it manually."
