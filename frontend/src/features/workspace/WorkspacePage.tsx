@@ -19,7 +19,7 @@ import { useWorkspaceUrlState } from "./hooks/useWorkspaceUrlState";
 import { ActivityDrawer } from "./modals/ActivityDrawer";
 import { BulkConfirmModal, BulkHandbackModal, BulkResultsModal, BulkReworkModal } from "./modals/BulkModals";
 import { BulkMoveModal } from "./modals/BulkMoveModal";
-import { AssignTaskModal, AssignWorkModal, ChangeQaModal, ConflictModal, HandbackModal, MoveNextModal, ReviewModal, ShortcutsModal } from "./modals/TaskModals";
+import { AssignTaskModal, AssignWorkModal, ChangeQaModal, ConflictModal, HandbackModal, ReviewModal, ShortcutsModal } from "./modals/TaskModals";
 import type { BulkAction, BulkRequest, BulkResultItem, CustodyConflict, WorkspaceItem } from "./types";
 import { bulkActionsFor } from "./utils/moves";
 import { itemsOf } from "./utils/cache";
@@ -334,14 +334,24 @@ export function WorkspacePage() {
         );
       case "moveNext":
         return (
-          <MoveNextModal
-            item={dialog.item}
+          // Same dialog + hand-off email (template, chapter table) as a group move.
+          <BulkMoveModal
+            items={[dialog.item]}
+            nameOf={nameOf}
+            isEligible={(a, i) => a === "move_next" && i.id === dialog.item.id}
             onClose={close}
-            onConfirm={async (corrections) => {
+            onConfirm={async (extra) => {
               const item = dialog.item;
               close();
-              const r = await actions.moveNext(item, { notify: true, ...(corrections != null ? { corrections } : {}) });
-              if (r) toast.success(item.next_stage ? `${chapterOf(item)} moved to ${item.next_stage}. The next stage was emailed.` : `${chapterOf(item)} marked complete.`);
+              const res = await actions.bulk({ action: "move_next", notify: true, ...extra, task_ids: [item.id] });
+              const row = res?.results.find((x) => x.task_id === item.id);
+              if (!res) return;
+              if (row?.status !== "ok") {
+                toast.error(row?.message || `${chapterOf(item)} could not be moved.`);
+                return;
+              }
+              const mailed = extra.notify !== false;
+              toast.success(item.next_stage ? `${chapterOf(item)} moved to ${item.next_stage}.${mailed ? " The next stage was emailed." : ""}` : `${chapterOf(item)} marked complete.`);
             }}
           />
         );
