@@ -26,6 +26,7 @@ const UserManagement = lazyPage(() => import('@/pages/settings/UserManagement'),
 const CustomerManagement = lazyPage(() => import('@/pages/settings/CustomerManagement'), 'CustomerManagement')
 const StageManagement = lazyPage(() => import('@/pages/settings/StageManagement'), 'StageManagement')
 const HandbackChecklistSettings = lazyPage(() => import('@/pages/settings/HandbackChecklistSettings'), 'HandbackChecklistSettings')
+const ProjectFormsSettings = lazyPage(() => import('@/pages/settings/ProjectFormsSettings'), 'ProjectFormsSettings')
 const RolesManagement = lazyPage(() => import('@/pages/settings/RolesManagement'), 'RolesManagement')
 const WorkflowManagement = lazyPage(() => import('@/pages/settings/WorkflowManagement'), 'WorkflowManagement')
 const QueueManagement = lazyPage(() => import('@/pages/settings/QueueManagement'), 'QueueManagement')
@@ -329,6 +330,7 @@ export const router = createBrowserRouter([
       { path: 'settings/customers', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><CustomerManagement /></RoleGuard> },
       { path: 'settings/stages', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><StageManagement /></RoleGuard> },
       { path: 'settings/handback-checklists', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><HandbackChecklistSettings /></RoleGuard> },
+      { path: 'settings/instructions-queries', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><ProjectFormsSettings /></RoleGuard> },
       { path: 'settings/transition-notifications', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><StageTransitionNotifications /></RoleGuard> },
       { path: 'settings/roles', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><RolesManagement /></RoleGuard> },
       { path: 'settings/workflow', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><WorkflowManagement /></RoleGuard> },
