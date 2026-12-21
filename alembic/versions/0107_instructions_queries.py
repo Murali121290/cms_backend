@@ -19,8 +19,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0104_instructions_queries"
-down_revision: Union[str, Sequence[str], None] = "0103_stage_rounds"
+revision: str = "0107_instructions_queries"
+down_revision: Union[str, Sequence[str], None] = "0106_estimation_records"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
