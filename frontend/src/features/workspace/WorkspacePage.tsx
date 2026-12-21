@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
 
 import { getApiErrorMessage } from "@/api/client";
+import { projectFormsApi } from "@/api/projectForms";
+import { WorkPanelModal } from "@/components/projectForms/WorkPanelModal";
 import { useUsersStore } from "@/stores/usersStore";
 import { getUserDisplayName } from "@/utils/userUtils";
 
@@ -38,6 +41,7 @@ type Dialog =
   | { kind: "review"; item: WorkspaceItem; preset?: "approve" | "rework" }
   | { kind: "moveNext"; item: WorkspaceItem }
   | { kind: "activity"; item: WorkspaceItem }
+  | { kind: "forms"; project: string; chapter: string; stage: string }
   | { kind: "bulkConfirm"; action: BulkAction; ids: number[]; assignee: string | null }
   | { kind: "bulkHandback"; ids: number[] }
   | { kind: "bulkRework"; ids: number[] }
@@ -108,6 +112,17 @@ export function WorkspacePage() {
     [data],
   );
 
+  // Chapters you're working on whose project instructions / incoming queries still need you: open the
+  // Instructions & queries popup for the first one once per visit (a move is refused until they're done).
+  const gates = useQuery({ queryKey: ["work-gate-mine"], queryFn: () => projectFormsApi.myGates(), staleTime: 60_000, retry: false });
+  const gateShown = useRef(false);
+  useEffect(() => {
+    const first = gates.data?.items?.find((g) => g.blocked);
+    if (!first || gateShown.current || dialog) return;
+    gateShown.current = true;
+    setDialog({ kind: "forms", project: first.project_code, chapter: first.chapter, stage: first.stage_name });
+  }, [gates.data, dialog]);
+
   const onConflict = useCallback((conflict: CustodyConflict, seen: WorkspaceItem) => setDialog({ kind: "conflict", seen, conflict }), []);
   const actions = useTaskActions({ queryKey, onConflict });
 
@@ -166,6 +181,7 @@ export function WorkspacePage() {
           moveNext: (item) => setDialog({ kind: "moveNext", item }),
           activity: (item) => setDialog({ kind: "activity", item }),
           assignWork: (username) => setDialog({ kind: "assignWork", username }),
+          forms: (item) => setDialog({ kind: "forms", project: item.project, chapter: item.chapters, stage: item.stage_name }),
         },
       }
     : null;
@@ -355,6 +371,8 @@ export function WorkspacePage() {
             }}
           />
         );
+      case "forms":
+        return <WorkPanelModal open onClose={close} project={dialog.project} chapter={dialog.chapter} stageName={dialog.stage} />;
       case "activity":
         return <ActivityDrawer item={dialog.item} nameOf={nameOf} todayKey={todayKey} onClose={close} />;
       case "bulkConfirm":
