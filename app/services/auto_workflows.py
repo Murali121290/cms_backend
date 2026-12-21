@@ -1,7 +1,7 @@
 """Choose and apply a project's workflows from its project type once Manuscript Analysis is completed.
 
-Full service / Only typesetting / Reprint / Re-edition plan Manuscript, plus Art when MA found art and Design when
-MA found design files; Only copyediting plans Manuscript; Only art process plans Art; Design only plans Design.
+Full service / Only typesetting / Reprint / Re-edition plan Manuscript, Art and Design (always); Only copyediting
+plans Manuscript; Only art process plans Art; Design only plans Design.
 For each track the client's workflow tagged for the type (Workflow Builder › "Use for project types") is applied with
 the same step as Step A on the Planning page, so the PM opens Planning with stage groups, stages and end dates.
 
