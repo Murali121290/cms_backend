@@ -512,31 +512,39 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
             "rows": [_chapter_out(c) for c in chunk], "people": _people(w, refs)}
 
 
-EXPORT_HEAD = ["Client", "Project", "Title", "Project type", "Project group", "Project status", "Workflow", "Chapter",
+EXPORT_HEAD = ["Client", "Project", "Project type", "Project group", "Project status",
                "Chapter title", "Department", "Priority", "Stage", "Assignee", "Received", "Planned start",
-               "Planned end", "MSS pages", "Chapter status", "Delay days", "Track", "Trial"]
+               "Planned end", "MSS pages", "Chapter status", "Delay days"]
 
 
 def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
     from openpyxl import Workbook
-    from openpyxl.styles import Font
+    from openpyxl.styles import Alignment, Font, PatternFill
 
     w, rows = schedules_rows(db, viewer, f)
     wb = Workbook()
     ws = wb.active
     ws.title = "Current Schedules"
     ws.append(EXPORT_HEAD)
+    header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF")
     for cell in ws[1]:
-        cell.font = Font(bold=True)
+        cell.font = header_font
+        cell.fill = header_fill
     for c in rows:
         usr = w.users.get(c.assignee) if c.assignee else None
-        ws.append([c.client, c.project, w.projects[c.project].project_title or "", c.ptype, c.pgroup, c.pstatus,
-                   c.workflow, c.chapter, c.title, c.department or "Not allocated", c.priority,
+        ws.append([c.client, c.project, c.ptype, c.pgroup, c.pstatus,
+                   c.title, c.department or "Not allocated", c.priority,
                    w.stages[c.si].name if c.si < w.end else COMPLETED, full_name(usr) or (c.assignee or ""),
-                   c.received, c.planned_start, c.planned_end, c.mss, c.status, c.delay_days or None,
-                   c.track.title(), "Yes" if c.trial else ""])
-    for col, width in zip("ABCDEFGHIJKLMNOPQRSTU", (22, 14, 36, 12, 18, 14, 24, 12, 28, 22, 10, 20, 20, 12, 12, 12, 10, 14, 10, 12, 8)):
+                   c.received, c.planned_start, c.planned_end, c.mss, c.status, c.delay_days or None])
+    for col, width in zip("ABCDEFGHIJKLMNOP", (22, 14, 12, 18, 14, 28, 22, 10, 20, 20, 12, 12, 12, 10, 14, 10)):
         ws.column_dimensions[col].width = width
+    center_cols = {EXPORT_HEAD.index("MSS pages") + 1, EXPORT_HEAD.index("Delay days") + 1}
+    align_center = Alignment(horizontal="center")
+    align_left = Alignment(horizontal="left")
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=len(EXPORT_HEAD)):
+        for cell in row:
+            cell.alignment = align_center if cell.column in center_cols else align_left
     ws.freeze_panes = "A2"
     buf = io.BytesIO()
     wb.save(buf)

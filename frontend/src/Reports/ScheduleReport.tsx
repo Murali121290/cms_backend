@@ -819,7 +819,9 @@ const ScheduleReport = () => {
       if (teamFilter !== "--ALL--" && !row.teams.includes(teamFilter)) return false;
 
       // 7. Status filter
-      if (statusFilter !== "--ALL--") {
+      if (statusFilter === "--ALL--") {
+        if (row.isCompleted) return false;
+      } else {
         if (statusFilter === "Delay" && !row.isDelay) return false;
         if (statusFilter === "Delay YTS" && !row.isDelayYts) return false;
         if (statusFilter === "Hold" && !row.isHold) return false;
