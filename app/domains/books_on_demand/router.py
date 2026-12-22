@@ -306,6 +306,18 @@ def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = 
         query = query.filter(BodJob.status == status)
     
     jobs = query.all()
+
+    # If user has Customer role (and not Customer Manager / Admin), show only jobs assigned to them
+    user_roles = {str(r).strip().lower() for r in (getattr(current_user, "roles", None) or [])}
+    if getattr(current_user, "role", None):
+        user_roles.add(str(current_user.role).strip().lower())
+    if "customer" in user_roles and not (user_roles & {"customer manager", "admin", "accessibility specialist manager"}):
+        uname = (getattr(current_user, "username", None) or "").strip().lower()
+        allowed_names = {uname} if uname else set()
+        jobs = [
+            j for j in jobs
+            if (getattr(j, "bod_assignee", None) or "").strip().lower() in allowed_names
+        ]
     allowed_stages = _bod_stage_access(current_user)
     if allowed_stages is not None:
         jobs = [j for j in jobs if j.current_stage_name in allowed_stages]
@@ -1193,7 +1205,8 @@ def get_customer_report(
     status: str = None, 
     start_date: str = None, 
     end_date: str = None, 
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
 ):
     """Dynamic customer report with detailed process info and filtering."""
     query = db.query(BodJob).filter(BodJob.is_deleted == False)
@@ -1218,6 +1231,18 @@ def get_customer_report(
             logger.error(f"Error parsing end_date {end_date}: {e}")
             
     jobs = query.all()
+
+    # If user has Customer role (and not Customer Manager / Admin), show only jobs assigned to them
+    user_roles = {str(r).strip().lower() for r in (getattr(current_user, "roles", None) or [])}
+    if getattr(current_user, "role", None):
+        user_roles.add(str(current_user.role).strip().lower())
+    if "customer" in user_roles and not (user_roles & {"customer manager", "admin", "accessibility specialist manager"}):
+        uname = (getattr(current_user, "username", None) or "").strip().lower()
+        allowed_names = {uname} if uname else set()
+        jobs = [
+            j for j in jobs
+            if (getattr(j, "bod_assignee", None) or "").strip().lower() in allowed_names
+        ]
     
     report = []
     for job in jobs:
@@ -1569,6 +1594,8 @@ def update_bod_review_status(
     if new_status not in ("WIP", "Revise", "Approved"):
         raise HTTPException(status_code=400, detail="Invalid review status")
     job.bod_review_status = new_status
+    if new_status == "Approved":
+        job.bod_assignee = None
     now_utc = datetime.now(timezone.utc)
     if new_status == "Approved":
         job.approved_on = now_utc
@@ -2600,6 +2627,7 @@ def reopen_job(
 
     job.revision = new_version
     job.bod_review_status = "Revise"
+    job.bod_assignee = None
 
     # Move job to stage: QC, status: Active, current_assignee: None (YTS)
     settings = get_settings()

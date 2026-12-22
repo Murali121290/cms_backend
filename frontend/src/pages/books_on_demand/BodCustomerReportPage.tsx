@@ -16,6 +16,7 @@ export function BodCustomerReportPage() {
   const navigate = useNavigate()
   const { hasRole } = useRBAC()
   const isCustomer = hasRole('Customer') || hasRole('Customer Manager')
+  const isCustomerOnly = hasRole('Customer') && !hasRole('Customer Manager')
   const [report, setReport] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [togglingFastrackId, setTogglingFastrackId] = useState<number | null>(null)
@@ -111,7 +112,7 @@ export function BodCustomerReportPage() {
 
   // Active view: 'chart' | 'table' (persisted in URL ?tab=table so refresh keeps Records)
   const [searchParams, setSearchParams] = useSearchParams()
-  const activeTab: 'chart' | 'table' = searchParams.get('tab') === 'table' ? 'table' : 'chart'
+  const activeTab: 'chart' | 'table' = isCustomerOnly ? 'table' : (searchParams.get('tab') === 'table' ? 'table' : 'chart')
   const setActiveTab = (tab: 'chart' | 'table') => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
@@ -305,17 +306,22 @@ export function BodCustomerReportPage() {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
 
-      // Update state in table & cards
-      setReport(prev => prev.map(j => j.id === reopenModalJob.id ? {
-        ...j,
-        status: data.job?.status || 'Active',
-        current_stage: data.job?.current_stage_name || 'QC',
-        revision: data.revision || data.job?.revision,
-        version: data.revision || data.job?.revision,
-        reopen_history: data.reopen_history || j.reopen_history,
-        reopen_draft: [],
-        stage_history: data.job?.stage_history || j.stage_history
-      } : j))
+      // Update state in table & cards (remove immediately for Customer-only since bod_assignee is cleared)
+      if (isCustomerOnly) {
+        setReport(prev => prev.filter(j => j.id !== reopenModalJob.id))
+      } else {
+        setReport(prev => prev.map(j => j.id === reopenModalJob.id ? {
+          ...j,
+          status: data.job?.status || 'Active',
+          current_stage: data.job?.current_stage_name || 'QC',
+          revision: data.revision || data.job?.revision,
+          version: data.revision || data.job?.revision,
+          reopen_history: data.reopen_history || j.reopen_history,
+          reopen_draft: [],
+          bod_assignee: null,
+          stage_history: data.job?.stage_history || j.stage_history
+        } : j))
+      }
 
       toast.success(data.message || `Job reopened for revision ${data.revision || 'R1'}!`)
       setReopenModalJob(null)
@@ -1210,18 +1216,20 @@ export function BodCustomerReportPage() {
           <div className="flex items-center gap-3">
             {/* View Switcher: Analytics vs Records */}
             <div className="flex items-center bg-card border border-border rounded-lg p-0.5 shrink-0 shadow-xs">
-              <button
-                type="button"
-                onClick={() => setActiveTab('chart')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all ${activeTab === 'chart'
-                  ? 'bg-primary text-white shadow-sm'
-                  : 'text-muted hover:text-text hover:bg-muted/40'
-                  }`}
-                title="View Production Analytics & Trends"
-              >
-                <BarChart2 size={14} className={activeTab === 'chart' ? 'text-white' : 'text-primary'} />
-                <span>Analytics</span>
-              </button>
+              {!isCustomerOnly && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('chart')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all ${activeTab === 'chart'
+                    ? 'bg-primary text-white shadow-sm'
+                    : 'text-muted hover:text-text hover:bg-muted/40'
+                    }`}
+                  title="View Production Analytics & Trends"
+                >
+                  <BarChart2 size={14} className={activeTab === 'chart' ? 'text-white' : 'text-primary'} />
+                  <span>Analytics</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('table')}
@@ -3960,7 +3968,11 @@ export function BodCustomerReportPage() {
                       status: 'Approved',
                       ...(trimmedNotes ? { notes: trimmedNotes } : {}),
                     })
-                    setReport(prev => prev.map(j => j.id === approveModalJob.id ? { ...j, bod_review_status: 'Approved' } : j))
+                    if (isCustomerOnly) {
+                      setReport(prev => prev.filter(j => j.id !== approveModalJob.id))
+                    } else {
+                      setReport(prev => prev.map(j => j.id === approveModalJob.id ? { ...j, bod_review_status: 'Approved', bod_assignee: null } : j))
+                    }
                     toast.success(`${resolveBodJobIsbn(approveModalJob) || approveModalJob.pdf_filename || `Job #${approveModalJob.id}`} approved`)
                     setApproveModalJob(null)
                   } catch (err: any) {
