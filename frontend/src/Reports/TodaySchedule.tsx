@@ -29,7 +29,7 @@ import { useSessionStore } from "@/stores/sessionStore";
 import { useRBAC } from "@/hooks/useRBAC";
 import { Spinner } from "@/components/ui/Spinner";
 import { Dropdown } from "@/components/ui/Dropdown";
-import * as XLSX from "xlsx";
+import { downloadStyledXlsx, type StyledExcelRow } from "@/utils/styledExcelExport";
 
 type ActiveTab = "all" | "today" | "delayed" | "inProgress" | "yts" | "completed";
 
@@ -803,12 +803,21 @@ const TodaySchedule = () => {
       Workflow: r.workflow,
     }));
 
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Daily Operations");
-    XLSX.writeFile(
-      workbook,
-      `daily-operations-${userInfo.team.toLowerCase().replace(/\s+/g, "-")}-${getTodayDateString()}.xlsx`
+    const headers = exportData.length > 0 ? Object.keys(exportData[0]) : [];
+    const stageStatusCol = headers.indexOf("Stage Status");
+    const styledRows: StyledExcelRow[] = exportData.map((rec, idx) => {
+      const isDelayed = filteredRows[idx]?.isDelayed;
+      return {
+        tone: isDelayed ? "delay" : "default",
+        toneColumns: isDelayed && stageStatusCol >= 0 ? [stageStatusCol] : undefined,
+        values: headers.map((h) => (rec[h as keyof typeof rec] ?? "") as string | number | null | undefined),
+      };
+    });
+    downloadStyledXlsx(
+      `daily-operations-${userInfo.team.toLowerCase().replace(/\s+/g, "-")}-${getTodayDateString()}.xlsx`,
+      headers,
+      styledRows,
+      "Daily Operations"
     );
   };
 

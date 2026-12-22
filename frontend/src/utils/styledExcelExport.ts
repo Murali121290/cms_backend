@@ -230,7 +230,7 @@ export function buildStyledXlsxBytes(
     `<fills count="5">` +
     `<fill><patternFill patternType="none"/></fill>` +
     `<fill><patternFill patternType="gray125"/></fill>` +
-    `<fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/></patternFill></fill>` +
+    `<fill><patternFill patternType="solid"><fgColor rgb="FF1E3A8A"/></patternFill></fill>` +
     `<fill><patternFill patternType="solid"><fgColor rgb="FFFECACA"/></patternFill></fill>` +
     `<fill><patternFill patternType="solid"><fgColor rgb="FFBFDBFE"/></patternFill></fill>` +
     `</fills>` +
@@ -310,4 +310,17 @@ export function downloadStyledXlsx(
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+export function downloadStyledJsonXlsx(
+  filename: string,
+  sheetName: string,
+  records: Record<string, unknown>[]
+): void {
+  const headers = records.length > 0 ? Object.keys(records[0]) : [];
+  const rows: StyledExcelRow[] = records.map((rec) => ({
+    tone: "default",
+    values: headers.map((h) => (rec[h] ?? "") as string | number | null | undefined),
+  }));
+  downloadStyledXlsx(filename, headers, rows, sheetName);
 }

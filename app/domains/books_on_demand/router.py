@@ -306,6 +306,18 @@ def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = 
         query = query.filter(BodJob.status == status)
     
     jobs = query.all()
+
+    # If user has Customer role (and not Customer Manager / Admin), show only jobs assigned to them
+    user_roles = {str(r).strip().lower() for r in (getattr(current_user, "roles", None) or [])}
+    if getattr(current_user, "role", None):
+        user_roles.add(str(current_user.role).strip().lower())
+    if "customer" in user_roles and not (user_roles & {"customer manager", "admin", "accessibility specialist manager"}):
+        uname = (getattr(current_user, "username", None) or "").strip().lower()
+        allowed_names = {uname} if uname else set()
+        jobs = [
+            j for j in jobs
+            if (getattr(j, "bod_assignee", None) or "").strip().lower() in allowed_names
+        ]
     allowed_stages = _bod_stage_access(current_user)
     if allowed_stages is not None:
         jobs = [j for j in jobs if j.current_stage_name in allowed_stages]
@@ -384,6 +396,7 @@ def list_jobs(status: str = None, db: Session = Depends(get_db), current_user = 
             "epub_version": _resolve_job_epub_version(job),
             "pdf_zero_kb": _job_pdf_is_zero_kb(job),
             "reopen_history": job.reopen_history or [],
+            "reopen_draft": job.reopen_draft or [],
             "file_history": job.file_history or [],
             "hold_support_history": job.hold_support_history or [],
             "epubcheck_report_filepath": job.epubcheck_report_filepath,
@@ -936,6 +949,24 @@ def download_epub(job_id: int, db: Session = Depends(get_db)):
     return FileResponse(path=job.epub_filepath, filename=job.epub_filename, media_type='application/epub+zip')
 
 
+@router.get("/jobs/{job_id}/download-package")
+def download_package(job_id: int, db: Session = Depends(get_db)):
+    """Directly download the already-zipped BOD FTP delivered .zip package."""
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    isbn_val = _resolve_job_isbn(job)
+    candidates = []
+    if job.epub_filepath and isbn_val:
+        candidates.append(os.path.join(os.path.dirname(job.epub_filepath), f"{isbn_val}.zip"))
+    if isbn_val:
+        candidates.append(os.path.join("data", "cms_runtime_data", "uploads", "bod", "BOD", isbn_val, f"{isbn_val}.zip"))
+    pkg_path = next((p for p in candidates if os.path.exists(p)), None)
+    if not pkg_path:
+        raise HTTPException(status_code=404, detail="Delivered package (.zip) not found")
+    return FileResponse(path=pkg_path, filename=os.path.basename(pkg_path), media_type="application/zip")
+
+
 @router.get("/jobs/{job_id}/download-ace")
 def download_ace(job_id: int, db: Session = Depends(get_db)):
     """Download ACE report for a job."""
@@ -1174,7 +1205,8 @@ def get_customer_report(
     status: str = None, 
     start_date: str = None, 
     end_date: str = None, 
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
 ):
     """Dynamic customer report with detailed process info and filtering."""
     query = db.query(BodJob).filter(BodJob.is_deleted == False)
@@ -1199,6 +1231,18 @@ def get_customer_report(
             logger.error(f"Error parsing end_date {end_date}: {e}")
             
     jobs = query.all()
+
+    # If user has Customer role (and not Customer Manager / Admin), show only jobs assigned to them
+    user_roles = {str(r).strip().lower() for r in (getattr(current_user, "roles", None) or [])}
+    if getattr(current_user, "role", None):
+        user_roles.add(str(current_user.role).strip().lower())
+    if "customer" in user_roles and not (user_roles & {"customer manager", "admin", "accessibility specialist manager"}):
+        uname = (getattr(current_user, "username", None) or "").strip().lower()
+        allowed_names = {uname} if uname else set()
+        jobs = [
+            j for j in jobs
+            if (getattr(j, "bod_assignee", None) or "").strip().lower() in allowed_names
+        ]
     
     report = []
     for job in jobs:
@@ -1235,6 +1279,7 @@ def get_customer_report(
             "revision": job.revision,
             "version": getattr(job, "version", None) or job.revision,
             "reopen_history": job.reopen_history or [],
+            "reopen_draft": job.reopen_draft or [],
             "due_date_history": job.due_date_history,
             "hold_support_history": job.hold_support_history or [],
             "bod_review_status": getattr(job, "bod_review_status", None),
@@ -1549,6 +1594,8 @@ def update_bod_review_status(
     if new_status not in ("WIP", "Revise", "Approved"):
         raise HTTPException(status_code=400, detail="Invalid review status")
     job.bod_review_status = new_status
+    if new_status == "Approved":
+        job.bod_assignee = None
     now_utc = datetime.now(timezone.utc)
     if new_status == "Approved":
         job.approved_on = now_utc
@@ -1652,19 +1699,30 @@ def send_bod_review_email(
         isbns = [j.project_name or (j.pdf_filename or "").split("_")[0] or f"Job #{j.id}" for j in user_jobs]
         isbn_list_text = "\n".join(f"- {isbn}" for isbn in isbns)
         isbn_list_html = "".join(f"<li style='margin:4px 0;'><strong>{isbn}</strong></li>" for isbn in isbns)
-        text_body = f"Hi {full_name},\n\nBelow books are in review. Please get the files from FTP, review them, and update the status:\n\n{isbn_list_text}\n\nRegards,\n{sender_name}\nS4Carlisle Automated System"
+        raw_host = (os.getenv("HOST_DOMAIN") or getattr(get_settings(), "HOST_DOMAIN", None) or "http://localhost:8085").strip().rstrip("/")
+        base_url = raw_host if raw_host.startswith(("http://", "https://")) else f"https://{raw_host}"
+        report_url = f"{base_url}/bod/report"
+        text_body = f"Hi {full_name},\n\nBelow books are in review. Please get the files from FTP or in view page of the below url, review them, and update the status:\n\n{report_url}\n\n{isbn_list_text}\n\nBest regards,{sender_name}\nS4Carlisle Automated System"
         html_body = f"""
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 20px; background: #f8fafc;">
-          <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px;">
-            <p style="margin: 0 0 12px; font-size: 14px; color: #0f172a;">Hi <strong>{full_name}</strong>,</p>
-            <p style="margin: 0 0 14px; font-size: 14px; color: #475569;">Below books are in review. Please get the files from FTP, review them, and update the status:</p>
-            <ul style="margin: 0 0 16px; padding-left: 20px; font-size: 14px; color: #0f172a;">{isbn_list_html}</ul>
-            <p style="margin: 0; font-size: 13px; color: #475569; line-height: 1.5;">
-              Regards,<br/>
-              <strong>{sender_name}</strong><br/>
-              <span style="color: #94a3b8; font-size: 12px;">S4Carlisle Automated System</span>
-            </p>
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background: #ffffff; color: #1e293b;">
+          <h2 style="margin: 0 0 18px; font-size: 20px; font-weight: 700; color: #1e293b;">Books Ready for Review</h2>
+          <p style="margin: 0 0 14px; font-size: 14px; color: #334155;">Hi <strong>{full_name}</strong>,</p>
+          <p style="margin: 0 0 18px; font-size: 14px; color: #334155; line-height: 1.55;">
+            The following Books on Demand title(s) are now in review.<br/>
+            Please get the files from FTP or open the View page at the link below, review them, and update the status.
+          </p>
+          <div style="border-left: 4px solid #16a34a; background: #f8fafc; padding: 14px 18px; margin: 0 0 18px;">
+            <p style="margin: 0 0 8px; font-size: 14px; color: #1e293b;"><strong>Review Portal:</strong> <a href="{report_url}" style="color: #2563eb; text-decoration: underline;">{report_url}</a></p>
+            <p style="margin: 0 0 6px; font-size: 14px; color: #1e293b;"><strong>ISBN(s):</strong></p>
+            <ul style="margin: 0; padding-left: 20px; font-size: 14px; color: #1e293b;">{isbn_list_html}</ul>
           </div>
+          <p style="margin: 0 0 20px; font-size: 14px; color: #334155;">Please log in to the above URL to review and update the status.</p>
+          <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 0 0 14px;" />
+          <p style="margin: 0; font-size: 12px; color: #64748b; line-height: 1.6;">
+            Best regards,<br/>
+            <strong>{sender_name}</strong><br/>
+            <span style="color: #94a3b8;">S4Carlisle Automated System</span>
+          </p>
         </div>
         """
         send_email(
@@ -2516,6 +2574,22 @@ def reopen_job(
                     desc = str((rp or {}).get("description") or "").strip()
                     fc = int((rp or {}).get("file_count") or 0)
                     pt_atts = saved_attachments[offset:offset + fc] if fc > 0 else []
+                    draft_atts = []
+                    settings_obj = get_settings()
+                    up_dir = getattr(settings_obj, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+                    draft_dir = os.path.join(up_dir, "bod", "BOD", job.project_name or str(job_id), "reopen_draft")
+                    reopen_att_dir = os.path.join(up_dir, "bod", "BOD", job.project_name or str(job_id), "reopen_attachments", new_version)
+                    for a in ((rp or {}).get("draft_attachments") or []):
+                        if not isinstance(a, dict) or not a.get("saved_filename"):
+                            continue
+                        sf = os.path.basename(str(a["saved_filename"]))
+                        src = os.path.join(draft_dir, sf)
+                        if os.path.exists(src):
+                            os.makedirs(reopen_att_dir, exist_ok=True)
+                            import shutil
+                            shutil.move(src, os.path.join(reopen_att_dir, sf))
+                        draft_atts.append({"filename": str(a.get("filename") or ""), "saved_filename": sf})
+                    pt_atts = [*draft_atts, *pt_atts]
                     offset += max(0, fc)
                     if desc:
                         structured_points.append({
@@ -2533,11 +2607,27 @@ def reopen_job(
             pass
     existing_reopens.append(reopen_entry)
     job.reopen_history = existing_reopens
+    job.reopen_draft = None
     from sqlalchemy.orm.attributes import flag_modified
     flag_modified(job, "reopen_history")
 
+    # Delete older EPUB validator output reports (epubcheck, css, ace, validations) on reopen
+    try:
+        import shutil
+        from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR as EV_UPLOAD_DIR
+        ev_folder_name = job.project_name or _resolve_job_isbn(job)
+        if ev_folder_name:
+            ev_base = os.path.join(EV_UPLOAD_DIR, ev_folder_name)
+            for sub in ("epubcheck", "css", "ace", "validations"):
+                sub_path = os.path.join(ev_base, sub)
+                if os.path.exists(sub_path):
+                    shutil.rmtree(sub_path, ignore_errors=True)
+    except Exception:
+        pass
+
     job.revision = new_version
     job.bod_review_status = "Revise"
+    job.bod_assignee = None
 
     # Move job to stage: QC, status: Active, current_assignee: None (YTS)
     settings = get_settings()
@@ -2650,6 +2740,73 @@ def reopen_job(
             "stage_history": job.stage_history
         }
     }
+
+
+@router.get("/jobs/{job_id}/reopen-draft")
+def get_reopen_draft(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Fetch the latest draft revise points from DB."""
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"reopen_draft": job.reopen_draft or []}
+
+
+@router.put("/jobs/{job_id}/reopen-draft")
+def save_reopen_draft(
+    job_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Save or clear draft revise points in DB before final submit."""
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    raw_points = payload.get("points")
+    cleaned = []
+    for p in (raw_points or []):
+        if not isinstance(p, dict):
+            continue
+        desc = str(p.get("description") or "")
+        atts = [
+            {"filename": str(a.get("filename") or ""), "saved_filename": str(a.get("saved_filename") or "")}
+            for a in (p.get("attachments") or [])
+            if isinstance(a, dict) and a.get("saved_filename")
+        ]
+        if desc.strip() or atts:
+            cleaned.append({"description": desc, "attachments": atts})
+    job.reopen_draft = cleaned or None
+    db.commit()
+    return {"reopen_draft": job.reopen_draft or []}
+
+
+@router.post("/jobs/{job_id}/reopen-draft/upload")
+async def upload_reopen_draft_file(
+    job_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Upload an attachment for a reopen draft so it persists across refreshes/windows."""
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    settings = get_settings()
+    upload_dir = getattr(settings, "UPLOAD_FOLDER", "/opt/cms_runtime/data/uploads")
+    draft_dir = os.path.join(upload_dir, "bod", "BOD", job.project_name or str(job_id), "reopen_draft")
+    os.makedirs(draft_dir, exist_ok=True)
+    import uuid
+    safe_name = os.path.basename(file.filename or "attachment")
+    unique_name = f"{uuid.uuid4().hex[:8]}_{safe_name}"
+    dest = os.path.join(draft_dir, unique_name)
+    content = await file.read()
+    with open(dest, "wb") as f:
+        f.write(content)
+    return {"filename": safe_name, "saved_filename": unique_name}
 
 
 @router.put("/jobs/{job_id}/revise-points/{point_id}")

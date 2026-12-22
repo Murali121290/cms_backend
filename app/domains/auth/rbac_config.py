@@ -117,12 +117,12 @@ def customer_tokens(user) -> set[str]:
 
 
 def has_ec_tool_access(user) -> bool:
-    """WKH EC Tool: Admins, and Project / Account Managers mapped to the EC Tool's client in User details (client access)."""
+    """WKH EC Tool: Admins, and any user mapped to the EC Tool's client (WKH) in User details (client access)."""
     if not user:
         return False
     if get_user_access_level(user) == "Admin":
         return True
-    return is_project_manager(user) and bool(customer_tokens(user) & EC_TOOL_CLIENTS)
+    return bool(customer_tokens(user) & EC_TOOL_CLIENTS)
 
 
 def get_user_permissions(user) -> list[str]:

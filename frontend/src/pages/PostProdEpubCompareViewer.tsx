@@ -8,6 +8,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Download,
   FileText,
   GitCompare,
   List,
@@ -379,21 +380,23 @@ export const PostProdEpubCompareViewer: React.FC = () => {
     rendition.themes.fontSize(`${epubFontSize}%`);
   }, [epubTheme, epubFontSize, epubLineHeight, epubLoading]);
 
-  // Load bookmarks from localStorage
+  // Load bookmarks from localStorage (supports both folderName and customEpubUrl/BOD viewer)
+  const bookmarkKey = folderName || customEpubUrl || searchParams.get('title') || 'default';
   useEffect(() => {
-    if (!folderName) return;
     try {
-      const raw = localStorage.getItem(`epub_bookmarks_${folderName}`);
+      const raw = localStorage.getItem(`epub_bookmarks_${bookmarkKey}`);
       setBookmarks(raw ? JSON.parse(raw) : []);
     } catch {
       setBookmarks([]);
     }
-  }, [folderName]);
+  }, [bookmarkKey]);
 
   const saveBookmarks = (next: { cfi: string; label: string; createdAt: string }[]) => {
     setBookmarks(next);
-    if (folderName) {
-      localStorage.setItem(`epub_bookmarks_${folderName}`, JSON.stringify(next));
+    try {
+      localStorage.setItem(`epub_bookmarks_${bookmarkKey}`, JSON.stringify(next));
+    } catch {
+      // ignore
     }
   };
 
@@ -889,6 +892,33 @@ export const PostProdEpubCompareViewer: React.FC = () => {
               <span>EPUB</span>
             </div>
             <div className="flex items-center gap-1.5">
+              {searchParams.get('downloadUrl') && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const dlUrl = searchParams.get('downloadUrl');
+                    if (!dlUrl) return;
+                    try {
+                      const res = await api.get(dlUrl, { responseType: 'blob' });
+                      const url = URL.createObjectURL(res.data);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${(searchParams.get('title') || 'bod-package').replace(/[^\w.-]+/g, '_')}.zip`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      URL.revokeObjectURL(url);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-border bg-background hover:bg-muted/20 text-[11px] font-medium text-text cursor-pointer"
+                  title="Download BOD package"
+                >
+                  <Download size={13} />
+                  Download
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowTocSidebar((v) => !v)}

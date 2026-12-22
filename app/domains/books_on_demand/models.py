@@ -52,6 +52,7 @@ class BodJob(Base):
     hold_support_history = Column(JSON, nullable=False, default=list) # [{"id": "...", "type": "Hold"|"Support", "status": "Open"|"Resolved", "query_reason": "...", "created_by": "...", "created_at": "...", "resolution_notes": "...", "resolved_by": "...", "resolved_at": "..."}]
     revision = Column(String(50), nullable=True) # e.g. "R1", "R2", etc.
     reopen_history = Column(JSON, nullable=False, default=list) # [{"revision": "R1", "reason": "...", "reopened_by": "...", "reopened_at": "...", "previous_stage": "..."}]
+    reopen_draft = Column(JSON, nullable=True) # Draft revise points before final submit: [{"description": "..."}]
 
 
 class BodCsvEntry(Base):

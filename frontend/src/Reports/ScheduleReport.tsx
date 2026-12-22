@@ -819,7 +819,9 @@ const ScheduleReport = () => {
       if (teamFilter !== "--ALL--" && !row.teams.includes(teamFilter)) return false;
 
       // 7. Status filter
-      if (statusFilter !== "--ALL--") {
+      if (statusFilter === "--ALL--") {
+        if (row.isCompleted) return false;
+      } else {
         if (statusFilter === "Delay" && !row.isDelay) return false;
         if (statusFilter === "Delay YTS" && !row.isDelayYts) return false;
         if (statusFilter === "Hold" && !row.isHold) return false;
@@ -1025,11 +1027,13 @@ const ScheduleReport = () => {
       "Track",
     ];
 
+    const STATUS_COL = headers.indexOf("Status");
     const styledRows: StyledExcelRow[] = exportSource.map((row) => {
       const tone: ExcelRowTone =
         row.isDelay || row.isDelayYts ? "delay" : row.isHold ? "hold" : "default";
       return {
         tone,
+        toneColumns: tone === "delay" ? [STATUS_COL] : undefined,
         values: [
           row.client,
           row.projectCode,

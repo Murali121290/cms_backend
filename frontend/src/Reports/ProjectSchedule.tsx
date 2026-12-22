@@ -30,7 +30,7 @@ import { Spinner } from "@/components/ui/Spinner";
 import { Badge, statusToBadge } from "@/components/ui/Badge";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import * as XLSX from "xlsx";
+import { downloadStyledJsonXlsx } from "@/utils/styledExcelExport";
 import { uiPaths } from "@/utils/appPaths";
 import { formatReportChapter, formatReportChapterHeading } from "@/Reports/chapterDisplay";
 
@@ -661,10 +661,11 @@ const ProjectSchedule = () => {
         "Current Stage": ch.currentStage || "-",
         "Overall Status": ch.status || "-",
       }));
-      const worksheet = XLSX.utils.json_to_sheet(chaptersData);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, "Chapters Progress");
-      XLSX.writeFile(workbook, `chapters-progress-${selectedProject.projectCode}.xlsx`);
+      downloadStyledJsonXlsx(
+        `chapters-progress-${selectedProject.projectCode}.xlsx`,
+        "Chapters Progress",
+        chaptersData
+      );
       return;
     }
 
@@ -692,10 +693,7 @@ const ProjectSchedule = () => {
       return dataObj;
     });
 
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Book Info Report");
-    XLSX.writeFile(workbook, "book-info-report.xlsx");
+    downloadStyledJsonXlsx("book-info-report.xlsx", "Book Info Report", exportData);
   };
 
   const handleExportPDF = () => {

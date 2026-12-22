@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   CheckSquare,
   Eye,
+  Paperclip,
   EyeOff,
   User,
   LayoutGrid,
@@ -1631,6 +1632,23 @@ export function PostProdEpubValidatorFiles() {
                                         <p className="m-0 text-[10px] text-emerald-700 bg-emerald-500/10 px-1.5 py-0.5 rounded">
                                           Note: {pt.fix_note}
                                         </p>
+                                      )}
+                                      {Array.isArray(pt.attachments) && pt.attachments.length > 0 && (
+                                        <div className="flex flex-wrap gap-1.5 pt-1">
+                                          {pt.attachments.map((att: any, aIdx: number) => (
+                                            <a
+                                              key={aIdx}
+                                              href={`/api/v2/bod/jobs/${bodJobId}/reopen-attachments/${pt.revision}/${encodeURIComponent(att.saved_filename || att.filename)}`}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-card border border-border hover:border-[#F8B88B] text-[10px] text-foreground no-underline"
+                                              title={`Open ${att.filename} in new tab`}
+                                            >
+                                              <Paperclip size={10} className="text-[#EA580C] shrink-0" />
+                                              <span className="truncate max-w-[160px]">{att.filename}</span>
+                                            </a>
+                                          ))}
+                                        </div>
                                       )}
                                     </div>
                                     {pt.status !== 'fixed' && (

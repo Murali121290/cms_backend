@@ -3,7 +3,7 @@ import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
 import { Loader2, Search, Calendar, FileText, CheckCircle2, Clock, Download, Layers, RefreshCw, BarChart2, AlertCircle, ArrowUpDown, ArrowUp, ArrowDown, X, Filter, Zap, PauseCircle, RotateCcw, MessageSquare, Paperclip, File, CheckCircle, ExternalLink, Table, Image as ImageIcon, FileSpreadsheet, Eye, Info, ChevronDown, ChevronLeft, ChevronRight, Mail } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '@/api/client'
 import { toast } from '@/store/useToastStore'
 import * as XLSX from 'xlsx'
@@ -15,7 +15,8 @@ import { useRBAC } from '@/hooks/useRBAC'
 export function BodCustomerReportPage() {
   const navigate = useNavigate()
   const { hasRole } = useRBAC()
-  const isCustomer = hasRole('Customer')
+  const isCustomer = hasRole('Customer') || hasRole('Customer Manager')
+  const isCustomerOnly = hasRole('Customer') && !hasRole('Customer Manager')
   const [report, setReport] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [togglingFastrackId, setTogglingFastrackId] = useState<number | null>(null)
@@ -49,14 +50,77 @@ export function BodCustomerReportPage() {
   const [reopenModalJob, setReopenModalJob] = useState<any | null>(null)
   const [reopenReason, setReopenReason] = useState('')
   const [reopenFiles, setReopenFiles] = useState<File[]>([])
-  const [reopenPoints, setReopenPoints] = useState<{ description: string; files: File[] }[]>([{ description: '', files: [] }])
+  const [reopenPoints, setReopenPoints] = useState<{ description: string; files: File[]; draftAttachments?: { filename: string; saved_filename: string }[] }[]>([{ description: '', files: [], draftAttachments: [] }])
   const [submittingReopen, setSubmittingReopen] = useState(false)
+
+  // Load & auto-save Reopen draft per job in DB (survives refresh & works across browsers/windows; cleared on final submit)
+  const reopenDraftLoadedIdRef = useRef<number | null>(null)
+  useEffect(() => {
+    const jobId = reopenModalJob?.id
+    if (!jobId) {
+      reopenDraftLoadedIdRef.current = null
+      return
+    }
+    let cancelled = false
+    reopenDraftLoadedIdRef.current = null
+    const initialDraft = Array.isArray(reopenModalJob.reopen_draft) ? reopenModalJob.reopen_draft : []
+    if (initialDraft.length > 0) {
+      setReopenPoints(initialDraft.map((p: any) => ({
+        description: String(p?.description || ''),
+        files: [],
+        draftAttachments: Array.isArray(p?.attachments) ? p.attachments : [],
+      })))
+    } else {
+      setReopenPoints([{ description: '', files: [], draftAttachments: [] }])
+    }
+    api.get(`/bod/jobs/${jobId}/reopen-draft`).then(({ data }) => {
+      if (cancelled) return
+      const fresh = Array.isArray(data?.reopen_draft) ? data.reopen_draft : []
+      if (fresh.length > 0) {
+        setReopenPoints(fresh.map((p: any) => ({
+          description: String(p?.description || ''),
+          files: [],
+          draftAttachments: Array.isArray(p?.attachments) ? p.attachments : [],
+        })))
+      }
+      reopenDraftLoadedIdRef.current = jobId
+    }).catch(() => {
+      if (!cancelled) reopenDraftLoadedIdRef.current = jobId
+    })
+    return () => { cancelled = true }
+  }, [reopenModalJob?.id])
+
+  useEffect(() => {
+    const jobId = reopenModalJob?.id
+    if (!jobId || reopenDraftLoadedIdRef.current !== jobId) return
+    const timer = window.setTimeout(async () => {
+      const payloadPoints = reopenPoints
+        .filter(p => p.description.trim() || (p.draftAttachments && p.draftAttachments.length > 0))
+        .map(p => ({ description: p.description, attachments: p.draftAttachments || [] }))
+      try {
+        await api.put(`/bod/jobs/${jobId}/reopen-draft`, { points: payloadPoints })
+        setReport(prev => prev.map(j => j.id === jobId ? { ...j, reopen_draft: payloadPoints } : j))
+      } catch {
+        // ignore
+      }
+    }, 400)
+    return () => window.clearTimeout(timer)
+  }, [reopenModalJob?.id, reopenPoints])
 
   // Customer Revise Info Modal (view submitted corrections & attachments)
   const [viewReviseJob, setViewReviseJob] = useState<any | null>(null)
 
-  // Active view: 'chart' | 'table' (Split view toggle)
-  const [activeTab, setActiveTab] = useState<'chart' | 'table'>('chart')
+  // Active view: 'chart' | 'table' (persisted in URL ?tab=table so refresh keeps Records)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab: 'chart' | 'table' = isCustomerOnly ? 'table' : (searchParams.get('tab') === 'table' ? 'table' : 'chart')
+  const setActiveTab = (tab: 'chart' | 'table') => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (tab === 'chart') next.delete('tab')
+      else next.set('tab', tab)
+      return next
+    }, { replace: true })
+  }
 
   // Filters
   const [search, setSearch] = useState('')
@@ -229,6 +293,7 @@ export function BodCustomerReportPage() {
       formData.append('points_json', JSON.stringify(validPoints.map(p => ({
         description: p.description.trim(),
         file_count: p.files.length,
+        draft_attachments: p.draftAttachments || [],
       }))))
 
       validPoints.forEach((pt) => {
@@ -241,16 +306,22 @@ export function BodCustomerReportPage() {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
 
-      // Update state in table & cards
-      setReport(prev => prev.map(j => j.id === reopenModalJob.id ? {
-        ...j,
-        status: data.job?.status || 'Active',
-        current_stage: data.job?.current_stage_name || 'QC',
-        revision: data.revision || data.job?.revision,
-        version: data.revision || data.job?.revision,
-        reopen_history: data.reopen_history || j.reopen_history,
-        stage_history: data.job?.stage_history || j.stage_history
-      } : j))
+      // Update state in table & cards (remove immediately for Customer-only since bod_assignee is cleared)
+      if (isCustomerOnly) {
+        setReport(prev => prev.filter(j => j.id !== reopenModalJob.id))
+      } else {
+        setReport(prev => prev.map(j => j.id === reopenModalJob.id ? {
+          ...j,
+          status: data.job?.status || 'Active',
+          current_stage: data.job?.current_stage_name || 'QC',
+          revision: data.revision || data.job?.revision,
+          version: data.revision || data.job?.revision,
+          reopen_history: data.reopen_history || j.reopen_history,
+          reopen_draft: [],
+          bod_assignee: null,
+          stage_history: data.job?.stage_history || j.stage_history
+        } : j))
+      }
 
       toast.success(data.message || `Job reopened for revision ${data.revision || 'R1'}!`)
       setReopenModalJob(null)
@@ -1145,18 +1216,20 @@ export function BodCustomerReportPage() {
           <div className="flex items-center gap-3">
             {/* View Switcher: Analytics vs Records */}
             <div className="flex items-center bg-card border border-border rounded-lg p-0.5 shrink-0 shadow-xs">
-              <button
-                type="button"
-                onClick={() => setActiveTab('chart')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all ${activeTab === 'chart'
-                  ? 'bg-primary text-white shadow-sm'
-                  : 'text-muted hover:text-text hover:bg-muted/40'
-                  }`}
-                title="View Production Analytics & Trends"
-              >
-                <BarChart2 size={14} className={activeTab === 'chart' ? 'text-white' : 'text-primary'} />
-                <span>Analytics</span>
-              </button>
+              {!isCustomerOnly && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('chart')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all ${activeTab === 'chart'
+                    ? 'bg-primary text-white shadow-sm'
+                    : 'text-muted hover:text-text hover:bg-muted/40'
+                    }`}
+                  title="View Production Analytics & Trends"
+                >
+                  <BarChart2 size={14} className={activeTab === 'chart' ? 'text-white' : 'text-primary'} />
+                  <span>Analytics</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('table')}
@@ -2892,11 +2965,12 @@ export function BodCustomerReportPage() {
                                         const params = new URLSearchParams({
                                           pdfUrl: `/bod/jobs/${job.id}/download-pdf`,
                                           epubUrl: `/bod/jobs/${job.id}/download-epub`,
+                                          downloadUrl: `/bod/jobs/${job.id}/download-package`,
                                           coverUrl: `/bod/jobs/${job.id}/download-cover`,
                                           title: job.isbn || job.project_name || `Job #${job.id}`,
-                                          backUrl: '/bod/report',
+                                          backUrl: '/bod/report?tab=table',
                                         })
-                                        navigate(`/bod/viewer?${params.toString()}`)
+                                        window.open(`/bod/viewer?${params.toString()}`, '_blank', 'noopener,noreferrer')
                                       }}
                                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-xs transition-all cursor-pointer"
                                       title="Open PDF vs EPUB Viewer"
@@ -2973,8 +3047,8 @@ export function BodCustomerReportPage() {
                   <h3 className="font-bold text-text text-sm m-0">
                     {fastrackModalJob.is_fastrack ? 'Manage Fastrack' : 'Enable Fastrack'}
                   </h3>
-                  <p className="text-[10px] text-muted m-0 truncate max-w-[200px]" title={fastrackModalJob.pdf_filename}>
-                    {fastrackModalJob.pdf_filename}
+                  <p className="text-[10px] text-muted m-0 truncate max-w-[200px]" title={resolveBodJobIsbn(fastrackModalJob) || fastrackModalJob.pdf_filename}>
+                    {resolveBodJobIsbn(fastrackModalJob) || fastrackModalJob.pdf_filename}
                   </p>
                 </div>
               </div>
@@ -3286,8 +3360,8 @@ export function BodCustomerReportPage() {
                   <h2 className="text-base font-bold text-[#7C2D12] m-0">
                     Reopen Job for Revision
                   </h2>
-                  <p className="text-[10px] text-muted m-0 truncate max-w-[260px]" title={reopenModalJob.pdf_filename}>
-                    {reopenModalJob.pdf_filename}
+                  <p className="text-[10px] text-muted m-0 truncate max-w-[260px]" title={resolveBodJobIsbn(reopenModalJob) || reopenModalJob.pdf_filename}>
+                    {resolveBodJobIsbn(reopenModalJob) || reopenModalJob.pdf_filename}
                   </p>
                 </div>
               </div>
@@ -3302,10 +3376,13 @@ export function BodCustomerReportPage() {
 
             <form onSubmit={submitReopenJob}>
               <div className="p-6 space-y-4 max-h-[65vh] overflow-y-auto">
-                <div>
+                <div className="flex items-center justify-between gap-2">
                   <label className="block text-xs font-bold uppercase tracking-wider text-muted">
                     Revise Points / Issues <span className="text-rose-500">*</span>
                   </label>
+                  <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                    Draft auto-saved
+                  </span>
                 </div>
 
                 <div className="space-y-3">
@@ -3340,11 +3417,25 @@ export function BodCustomerReportPage() {
                           id={`reopen-pt-file-${pIdx}`}
                           multiple
                           accept="image/*,.pdf,.txt,.xlsx,.xls,.csv,.doc,.docx"
-                          onChange={(e) => {
-                            if (e.target.files) {
+                          onChange={async (e) => {
+                            if (e.target.files && reopenModalJob?.id) {
                               const newFiles = Array.from(e.target.files)
-                              setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, files: [...item.files, ...newFiles] } : item))
                               e.target.value = ''
+                              for (const f of newFiles) {
+                                try {
+                                  const fd = new FormData()
+                                  fd.append('file', f)
+                                  const { data } = await api.post(`/bod/jobs/${reopenModalJob.id}/reopen-draft/upload`, fd, {
+                                    headers: { 'Content-Type': 'multipart/form-data' },
+                                  })
+                                  setReopenPoints(prev => prev.map((item, i) => i === pIdx ? {
+                                    ...item,
+                                    draftAttachments: [...(item.draftAttachments || []), { filename: data.filename, saved_filename: data.saved_filename }],
+                                  } : item))
+                                } catch {
+                                  setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, files: [...item.files, f] } : item))
+                                }
+                              }
                             }
                           }}
                           className="hidden"
@@ -3356,8 +3447,20 @@ export function BodCustomerReportPage() {
                           <Paperclip size={12} className="text-[#EA580C]" />
                           <span>Attach files (.txt, .pdf, img)</span>
                         </label>
-                        {pt.files.length > 0 && (
+                        {((pt.draftAttachments && pt.draftAttachments.length > 0) || pt.files.length > 0) && (
                           <div className="mt-2 space-y-1">
+                            {(pt.draftAttachments || []).map((att, aIdx) => (
+                              <div key={`draft-${aIdx}`} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-muted/20 text-[11px]">
+                                <span className="truncate max-w-[240px] text-text">{att.filename}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, draftAttachments: (item.draftAttachments || []).filter((_, ai) => ai !== aIdx) } : item))}
+                                  className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            ))}
                             {pt.files.map((file, fIdx) => (
                               <div key={fIdx} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-muted/20 text-[11px]">
                                 <span className="truncate max-w-[240px] text-text">{file.name}</span>
@@ -3378,8 +3481,10 @@ export function BodCustomerReportPage() {
                 </div>
                 <button
                   type="button"
+                  disabled={!reopenPoints.length || !reopenPoints[reopenPoints.length - 1].description.trim()}
                   onClick={() => setReopenPoints(prev => [...prev, { description: '', files: [] }])}
-                  className="w-full py-2 rounded-lg text-xs font-bold bg-[#FCE4D6]/60 hover:bg-[#FCE4D6] text-[#9A3412] border border-dashed border-[#F8B88B] transition-colors cursor-pointer"
+                  className="w-full py-2 rounded-lg text-xs font-bold bg-[#FCE4D6]/60 hover:bg-[#FCE4D6] text-[#9A3412] border border-dashed border-[#F8B88B] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  title={!reopenPoints.length || !reopenPoints[reopenPoints.length - 1].description.trim() ? 'Fill the current issue before adding another' : 'Add another issue'}
                 >
                   + Add Issue
                 </button>
@@ -3863,7 +3968,11 @@ export function BodCustomerReportPage() {
                       status: 'Approved',
                       ...(trimmedNotes ? { notes: trimmedNotes } : {}),
                     })
-                    setReport(prev => prev.map(j => j.id === approveModalJob.id ? { ...j, bod_review_status: 'Approved' } : j))
+                    if (isCustomerOnly) {
+                      setReport(prev => prev.filter(j => j.id !== approveModalJob.id))
+                    } else {
+                      setReport(prev => prev.map(j => j.id === approveModalJob.id ? { ...j, bod_review_status: 'Approved', bod_assignee: null } : j))
+                    }
                     toast.success(`${resolveBodJobIsbn(approveModalJob) || approveModalJob.pdf_filename || `Job #${approveModalJob.id}`} approved`)
                     setApproveModalJob(null)
                   } catch (err: any) {
