@@ -1240,7 +1240,7 @@ export function BodCustomerReportPage() {
                 title="View Detailed Job Records"
               >
                 <Table size={14} className={activeTab === 'table' ? 'text-white' : 'text-primary'} />
-                <span>Records</span>
+                <span>Titles</span>
               </button>
             </div>
 
