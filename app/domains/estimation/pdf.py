@@ -228,8 +228,9 @@ def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) 
                 f'<td class="r">{_num(line)}</td></tr>')
     bill = "<br>".join(_e(x) for x in (p.get("bill_to") or [p.get("client") or ""]))
     addr = " · ".join(_e(a) for a in co.get("address") or [])
-    doc_kv = _filled([("Date", _dmy(e.get("display_date"))), ("Job #", p["code"]), ("Customer #", p.get("customer_no")),
-                      ("Customer P.O.", p.get("po")), ("Vendor #", p.get("vendor_no"))])
+    doc_kv = _filled([("Date", _dmy(e.get("display_date"))), ("Type", "Estimation"), ("Job #", p["code"]),
+                      ("Customer #", p.get("customer_no"))]) + [
+              ("Vendor #", p.get("vendor_no") or ""), ("Customer P.O.", p.get("po") or "")]   # always shown, blank if none
     proj_kv = [("Title", p.get("title")), ("Edition", p.get("edition") or ""), ("Author", p.get("author")), ("ISBN", p.get("isbn") or "—"),
                ("Copyright", p.get("copyright") or "—")]
     summary_rows = "".join(
@@ -399,8 +400,8 @@ def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> 
 
     head = _modern_head(co, logo, "INVOICE", v["invoice_no"], [
         *_filled([("Date", _dmy(v["invoice_date"])), ("Type", "Final" if v["kind"] == "F" else "Partial"), ("Job #", p["code"]),
-                  ("Estimate", billing.get("estimation_no")), ("Customer #", p.get("customer_no")),
-                  ("Customer P.O.", p.get("po")), ("Vendor #", p.get("vendor_no"))])])
+                  ("Estimate", billing.get("estimation_no")), ("Customer #", p.get("customer_no"))]),
+        ("Vendor #", p.get("vendor_no") or ""), ("Customer P.O.", p.get("po") or "")])   # always shown, blank if none
     actual_all = prev_total + v["total"]
     strip = (f'<div class="strip"><div><span>Estimate</span><b>{_e(cur)} {_num(billing["est_total"])}</b></div>'
              f'<div><span>Actual to date</span><b>{_e(cur)} {_num(actual_all)}</b></div>'
