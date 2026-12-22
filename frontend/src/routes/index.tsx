@@ -26,6 +26,7 @@ const UserManagement = lazyPage(() => import('@/pages/settings/UserManagement'),
 const CustomerManagement = lazyPage(() => import('@/pages/settings/CustomerManagement'), 'CustomerManagement')
 const StageManagement = lazyPage(() => import('@/pages/settings/StageManagement'), 'StageManagement')
 const HandbackChecklistSettings = lazyPage(() => import('@/pages/settings/HandbackChecklistSettings'), 'HandbackChecklistSettings')
+const ProjectFormsSettings = lazyPage(() => import('@/pages/settings/ProjectFormsSettings'), 'ProjectFormsSettings')
 const RolesManagement = lazyPage(() => import('@/pages/settings/RolesManagement'), 'RolesManagement')
 const WorkflowManagement = lazyPage(() => import('@/pages/settings/WorkflowManagement'), 'WorkflowManagement')
 const QueueManagement = lazyPage(() => import('@/pages/settings/QueueManagement'), 'QueueManagement')
@@ -37,6 +38,7 @@ const CreateProjectPage = lazyPage(() => import('@/pages/CreateProjectPage'), 'C
 const ProjectWorkflow = lazyPage(() => import('@/pages/ProjectWorkflow'), 'ProjectWorkflow')
 const MaInputsPage = lazyPage(() => import('@/pages/MaInputsPage'), 'MaInputsPage')
 const ProjectPlanningPage = lazyPage(() => import('@/pages/ProjectPlanningPage'), 'ProjectPlanningPage')
+const ProjectFormsPage = lazyPage(() => import('@/pages/ProjectFormsPage'), 'ProjectFormsPage')
 const FileMappingPage = lazyPage(() => import('@/pages/FileMappingPage'), 'FileMappingPage')
 const ChapterEditorPage = lazyPage(() => import('@/pages/ChapterEditorPage'), 'ChapterEditorPage')
 const Placeholder = lazyPage(() => import('@/pages/Placeholder'), 'Placeholder')
@@ -216,6 +218,10 @@ export const router = createBrowserRouter([
         element: <ProjectPlanningPage />,
       },
       {
+        path: 'clients/:clientId/projects/:projectId/forms',
+        element: <ProjectFormsPage />,
+      },
+      {
         path: 'clients/:clientId/projects/:projectId/chapters/:chapterId',
         element: <ChapterDetailPage />,
       },
@@ -232,6 +238,7 @@ export const router = createBrowserRouter([
       { path: 'projects/:projectId/inputs', element: <MaInputsPage /> },
       { path: 'projects/:id/mapping', element: <FileMappingPage /> },
       { path: 'projects/:projectId/planning', element: <ProjectPlanningPage /> },
+      { path: 'projects/:projectId/forms', element: <ProjectFormsPage /> },
       { path: 'projects/:projectId/chapters/:chapterId', element: <ChapterDetailPage /> },
       { path: 'projects/:projectId/chapters/:chapterId/files', element: <ChapterDetailPage /> },
       {
@@ -323,6 +330,7 @@ export const router = createBrowserRouter([
       { path: 'settings/customers', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><CustomerManagement /></RoleGuard> },
       { path: 'settings/stages', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><StageManagement /></RoleGuard> },
       { path: 'settings/handback-checklists', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><HandbackChecklistSettings /></RoleGuard> },
+      { path: 'settings/instructions-queries', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><ProjectFormsSettings /></RoleGuard> },
       { path: 'settings/transition-notifications', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><StageTransitionNotifications /></RoleGuard> },
       { path: 'settings/roles', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><RolesManagement /></RoleGuard> },
       { path: 'settings/workflow', element: <RoleGuard allowedRoles={ROLE_PERMISSIONS.access_settings}><WorkflowManagement /></RoleGuard> },

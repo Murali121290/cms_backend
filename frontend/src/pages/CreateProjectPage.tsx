@@ -892,6 +892,7 @@ export function CreateProjectPage() {
       if (poResult || authorName.trim() || form.sample_chapter?.trim()) {
         const fileDetails = {
           ...(poResult?.extras ?? {}),
+          po_template: poResult?.template_detected || undefined,
           author_name: authorName.trim() || undefined,
           sample_chapter: form.sample_chapter?.trim() || undefined,
         }
@@ -900,6 +901,9 @@ export function CreateProjectPage() {
       if (poFile) formData.append('po_file', poFile)
 
       const response = await projectsApi.create(formData)
+      if (poResult && poResult.template_detected !== 'unknown') {
+        toast.info('Instruction sheet drafted from PO — review & publish (project ▸ 📋 Instructions)')
+      }
 
       if (effectiveInputsLater) {
         toast.success(`Project "${response.project.title ?? response.project.code}" created — sent to the PM for inputs`)
@@ -1134,9 +1138,11 @@ export function CreateProjectPage() {
               value={form.composition ?? ''}
               onChange={e => set('composition', e.target.value || null)}
               options={[
-                { value: 'Low', label: 'Low (Level 1)' },
-                { value: 'Medium', label: 'Medium (Level 2)' },
-                { value: 'High', label: 'High (Level 3)' },
+                { value: 'Low', label: 'Low' },
+                { value: 'Medium', label: 'Medium' },
+                { value: 'High', label: 'Complex' },
+                { value: 'High Complex', label: 'High Complex' },
+                { value: 'Special', label: 'Special' },
               ]}
               placeholder="Select composition level"
             />

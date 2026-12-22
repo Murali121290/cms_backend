@@ -862,8 +862,12 @@ def _fmt_composition(comp: Optional[str]) -> Optional[str]:
     if not comp:
         return None
     comp_clean = str(comp).strip()
-    comp_map = {"low": "Level 1", "medium": "Level 2", "high": "Level 3",
-                "level 1": "Level 1", "level 2": "Level 2", "level 3": "Level 3"}
+    comp_map = {
+        "low": "Level 1", "medium": "Level 2", "high": "Level 3", "complex": "Level 3",
+        "high complex": "Level 4", "special": "Level 5",
+        "level 1": "Level 1", "level 2": "Level 2", "level 3": "Level 3",
+        "level 4": "Level 4", "level 5": "Level 5",
+    }
     return comp_map.get(comp_clean.lower(), comp_clean)
 
 
@@ -2696,6 +2700,10 @@ def stage_transition(project: str, chapters: str, payload: TransitionPayload,
         if not current or current.assignee_name != actor.username:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail=f"You can't move chapters out of {payload.from_stage}.")
+    from app.domains.project_forms import service as project_forms   # instructions acknowledged, queries answered
+    _cur = stage_service.get_detail(db, project, chapters, payload.from_stage)
+    project_forms.enforce_gate(db, project, chapters, payload.from_stage, actor.username,
+                               check_ack=bool(_cur and _cur.assignee_name == actor.username))
     return stage_service.transition_stage(db, project=project, chapters=chapters, from_stage=payload.from_stage,
                                           to_stage=payload.to_stage, dt=payload.dt, actor=actor.username, strict=True)
 

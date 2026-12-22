@@ -2837,6 +2837,21 @@ export function ProjectWorkflow() {
         >
           🧪 Samples ({sampleChapters.length})
         </button>
+        <span className="mx-1 h-4 w-px bg-border" aria-hidden />
+        <button
+          onClick={() => navigate(`${clientId ? `/clients/${clientId}` : ''}/projects/${id}/forms?tab=instructions`)}
+          title="Project instruction sheet: client / PM instructions for every stage"
+          className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-transparent text-muted hover:bg-accent/40 transition-all"
+        >
+          📋 Instructions
+        </button>
+        <button
+          onClick={() => navigate(`${clientId ? `/clients/${clientId}` : ''}/projects/${id}/forms?tab=queries`)}
+          title="Query form: stage-to-stage queries, PM → customer"
+          className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-transparent text-muted hover:bg-accent/40 transition-all"
+        >
+          ❓ Queries
+        </button>
 
       </div>
 

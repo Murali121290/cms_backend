@@ -91,9 +91,13 @@ class StageMaster(Base):
     sla_level1     = Column(Integer,           nullable=True)                        # SLA in days for Level 1
     sla_level2       = Column(Integer,           nullable=True)                        # SLA in days for Level 2
     sla_level3       = Column(Integer,           nullable=True)                        # SLA in days for Level 3
+    sla_level4       = Column(Integer,           nullable=True)                        # SLA in days for Level 4
+    sla_level5       = Column(Integer,           nullable=True)                        # SLA in days for Level 5
     pages_level1     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 1
     pages_level2     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 2
     pages_level3     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 3
+    pages_level4     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 4
+    pages_level5     = Column(Integer,           nullable=True)                        # Pages capacity/norm for Level 5
     # TAT rule {kind, levels, ...} (app.services.tat); NULL = derived from sla_level*/pages_level* (alembic 0091)
     tat_rule         = Column(JSON,              nullable=True)
     # TAT per client {client_code: tat_rule}; overrides tat_rule for that client's projects (alembic 0091)
@@ -110,6 +114,8 @@ class StageMaster(Base):
     clients          = Column(JSON,              nullable=False, default=list, server_default="[]")
     # A repeated stage ("Design correction · Round 2"): the original's name and the round number (alembic 0103)
     round_of         = Column(String(100),       nullable=True)
+    # Instruction Sheet / Query Form stage this stage counts as ("First Proof"); NULL = from its stage group (alembic 0104)
+    form_stage       = Column(String(50),        nullable=True)
     round_no         = Column(Integer,           nullable=True)
     active_status    = Column(Boolean,           nullable=False, default=True)
     created_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
