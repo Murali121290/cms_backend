@@ -181,7 +181,7 @@ export function InvoiceTab({ projectId }: { projectId: number }) {
     setCurrency(d.currency)
     setRows(d.lines.map(l => ({
       category: l.category, item: l.item, type: l.type, price: l.price, unit: l.unit, note: l.note,
-      quantity: l.actual_quantity ?? l.quantity, est_total: l.price * l.quantity, on: true,
+      quantity: l.actual_quantity ?? (l.per_page ? (d.actual_pages || 0) : l.quantity), est_total: l.price * l.quantity, on: true,
     })))
   }
   useEffect(() => { if (data) build(data) }, [data])
@@ -283,8 +283,11 @@ export function InvoiceTab({ projectId }: { projectId: number }) {
 
       <div className="flex justify-center gap-2 items-center">
         {busy && <Spinner />}
+        {!viewing && data.can_invoice && !data.actual_pages && (
+          <span className="text-xs font-semibold text-red-600">Actual pages is 0 for this project – update the actual page count before creating an invoice.</span>
+        )}
         {!viewing && data.can_invoice && (
-          <button type="button" disabled={busy} onClick={async () => {
+          <button type="button" disabled={busy || !data.actual_pages} onClick={async () => {
             const items = rows.filter(r => r.on).map(({ on: _on, ...r }) => r)
             if (!(await confirm({ tone: 'invoice', confirmLabel: 'Create invoice', title: `Create an invoice for ${currency} ${money(total)}?`, message: 'The invoice number is given when you save. Only the latest invoice can be deleted later.' }))) return
             const r = await run(() => billingApi.createInvoice(projectId, { invoice_date: date, currency, terms: showTerms ? terms : undefined, items }), 'Invoice saved', setBusy)

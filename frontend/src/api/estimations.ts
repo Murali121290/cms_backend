@@ -47,6 +47,7 @@ export interface EstimationProject {
   pm_name?: string | null
   due_date?: string | null
   pages: number
+  actual_pages?: number
   chapters: number
   status?: string | null
   customer_no?: string | null
@@ -97,6 +98,17 @@ export interface EstimationSettings {
   company_invoice: CompanyInvoice
 }
 
+/** What happened to the PM mail of the latest send: none (Send without mail), sending, sent, failed. */
+export function lastSendMail(history: Estimation['history'] | undefined): 'none' | 'sending' | 'sent' | 'failed' | null {
+  const h = history || []
+  let i = -1
+  h.forEach((x, n) => { if (x.action === 'sent_to_pm') i = n })
+  if (i < 0) return null
+  if ((h[i].detail || '').includes('without mail')) return 'none'
+  const after = h.slice(i + 1).find(x => x.action === 'mail_sent' || x.action === 'mail_failed')
+  return after ? (after.action === 'mail_sent' ? 'sent' : 'failed') : 'sending'
+}
+
 export const estimationsApi = {
   meta: () => api.get<EstimationSettings & { team: boolean; manager: boolean }>('/estimations/meta').then(r => r.data),
   updateSetting: (key: string, value: unknown) => api.put<EstimationSettings>(`/estimations/settings/${key}`, value).then(r => r.data),
@@ -108,7 +120,7 @@ export const estimationsApi = {
 }
 
 export interface BillingNote { id: number; user: string | null; username: string | null; date: string | null; note: string; chargeable: boolean }
-export interface BillingLine { id: number; category: string; item: string; type?: string | null; price: number; unit?: string | null; quantity: number; note?: string | null; actual_quantity: number | null }
+export interface BillingLine { id: number; category: string; item: string; type?: string | null; price: number; unit?: string | null; quantity: number; note?: string | null; actual_quantity: number | null; per_page?: boolean }
 export interface InvoiceLine { line_item_no?: string | null; category: string; item: string; type?: string | null; price: number; unit?: string | null; quantity: number; total?: number; est_total?: number | null; note?: string | null }
 export interface Invoice { id: number; invoice_no: string; invoice_date: string; currency: string; total: number; kind: 'F' | 'P'; terms?: string | null; created_by?: string | null; items: InvoiceLine[] }
 export interface BillingResponse {
@@ -116,6 +128,7 @@ export interface BillingResponse {
   estimation_no: string
   currency: string
   est_total: number
+  actual_pages?: number
   invoiced_total: number
   remaining: number
   invoice_status: string

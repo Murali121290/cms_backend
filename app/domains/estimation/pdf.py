@@ -1,6 +1,7 @@
 """Estimate PDF on the server (same Pathfinder layout as the browser's "Generate PDF" in estimationPrint.ts),
 so it can be attached to the mail sent to the PM. HTML → PDF with headless Chromium."""
 import base64
+from pathlib import Path
 import html
 import logging
 import os
@@ -129,6 +130,7 @@ def html_to_pdf(doc: str) -> bytes:
     """Render HTML to PDF bytes with headless Chromium (installed in the backend image)."""
     with tempfile.TemporaryDirectory() as tmp:
         src, out = os.path.join(tmp, "doc.html"), os.path.join(tmp, "doc.pdf")
+        doc = html_with_title_font(doc)
         with open(src, "w", encoding="utf-8") as f:
             f.write(doc)
         subprocess.run(["chromium", "--headless", "--no-sandbox", "--disable-gpu", "--no-pdf-header-footer",
@@ -153,7 +155,8 @@ MODERN_CSS = """
   .head img { height: 54px }
   .head .co { font-size: 9.5px; color: #6b7280; margin-top: 6px; line-height: 1.45 }
   .doc { text-align: right }
-  .doc h1 { margin: 0; font-size: 26px; letter-spacing: 4px; color: #0f4c5c; font-weight: 800 }
+  .doc h1 { margin: 0; font-size: 28px; letter-spacing: 0; color: #0f4c5c; font-weight: 700;
+            font-family: "Times New Roman", "PdfTimes", serif }
   .doc .no { font-size: 13px; font-weight: 700; margin-top: 2px }
   .doc table { margin: 8px 0 0 auto; border-collapse: collapse; font-size: 10px }
   .doc td { padding: 1.5px 0 1.5px 10px } .doc td:first-child { color: #6b7280; text-align: right }
@@ -174,11 +177,30 @@ MODERN_CSS = """
   tr.cat td { background: #eef6f7; color: #0f4c5c; font-weight: 700; font-size: 10px; padding: 5px 8px; border-bottom: 0 }
   tr.sub td { color: #6b7280; font-size: 9.5px; border-bottom: 1px solid #d1d5db }
   .note { font-size: 9px; color: #6b7280; margin-top: 2px }
+  .summary { margin-top: 18px; break-inside: avoid; page-break-inside: avoid }
+  h2.detail { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #0f4c5c; margin: 22px 0 6px;
+              break-after: avoid; page-break-after: avoid }
+  .summary h2 { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #0f4c5c; margin: 0 0 6px }
+  .summary tr.sumtotal td { font-weight: 700; background: #eef6f7; color: #0f4c5c; border-top: 1.5px solid #0f4c5c }
   .totals { display: flex; justify-content: flex-end; margin-top: 12px; break-inside: avoid; page-break-inside: avoid }
   .totals table { border-collapse: collapse; min-width: 240px }
   .totals td { padding: 5px 10px } .totals td.r { text-align: right; white-space: nowrap }
   .grand td { background: #0f4c5c; color: #fff; font-weight: 800; font-size: 13px }
 """
+
+
+def _dmy(v) -> str:
+    """2026-12-21 → 21-DEC-2026 (anything else is shown as it is)."""
+    try:
+        from datetime import datetime
+        return datetime.strptime(str(v)[:10], "%Y-%m-%d").strftime("%d-%b-%Y").upper()
+    except (TypeError, ValueError):
+        return str(v or "")
+
+
+def _filled(rows):
+    """Header rows with a value only – empty ones are not printed."""
+    return [(k, v) for k, v in rows if v not in (None, "", "—")]
 
 
 def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) -> str:
@@ -202,16 +224,19 @@ def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) 
                 f'<tr><td style="width:28px;color:#9ca3af">{n}</td>'
                 f'<td>{_e(r["item"])}{type_html}'
                 f'{note_html}</td>'
-                f'<td class="r">{_qty(r["quantity"])} {_e(r.get("unit") or "")}</td><td class="r">{_num(r["price"])}</td>'
+                f'<td class="r">{_num(r["price"])}</td><td class="r">{_qty(r["quantity"])} {_e(r.get("unit") or "")}</td>'
                 f'<td class="r">{_num(line)}</td></tr>')
-        if len(cats) > 1:
-            body_rows.append(f'<tr class="sub"><td></td><td colspan="3" class="r">{_e(cat)} subtotal</td><td class="r">{_num(sub)}</td></tr>')
     bill = "<br>".join(_e(x) for x in (p.get("bill_to") or [p.get("client") or ""]))
     addr = " · ".join(_e(a) for a in co.get("address") or [])
-    doc_kv = [("Date", e.get("display_date") or ""), ("Job #", p["code"]), ("Customer #", p.get("customer_no") or "—"),
-              ("Customer P.O.", p.get("po") or "—"), ("Vendor #", p.get("vendor_no") or "—")]
-    proj_kv = [("Title", p.get("title")), ("Author", p.get("author")), ("ISBN", p.get("isbn") or "—"),
-               ("Pages", p.get("pages") or "—"), ("Copyright", p.get("copyright") or "—"), ("PM", p.get("pm_name") or "—")]
+    doc_kv = _filled([("Date", _dmy(e.get("display_date"))), ("Type", "Estimation"), ("Job #", p["code"]),
+                      ("Customer #", p.get("customer_no"))]) + [
+              ("Vendor #", p.get("vendor_no") or ""), ("Customer P.O.", p.get("po") or "")]   # always shown, blank if none
+    proj_kv = [("Title", p.get("title")), ("Edition", p.get("edition") or ""), ("Author", p.get("author")), ("ISBN", p.get("isbn") or "—"),
+               ("Copyright", p.get("copyright") or "—")]
+    summary_rows = "".join(
+        f'<tr><td>{_e(cat)}</td><td class="r">{len(rs)}</td>'
+        f'<td class="r">{_num(sum(float(x["price"]) * float(x["quantity"]) for x in rs))}</td></tr>'
+        for cat, rs in cats.items())
     kv = lambda rows: "".join(f"<span>{_e(k)}</span><span>{_e(v)}</span>" for k, v in rows)
     return f"""<!doctype html><html><head><meta charset="utf-8"><title>Estimate {_e(e['estimation_no'])}</title>
 <style>{MODERN_CSS}</style></head><body><div class="sheet">
@@ -226,8 +251,17 @@ def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) 
       {f'<div style="margin-top:6px;color:#6b7280">Attn: <span style="color:#1f2937">{_e(p.get("attention"))}</span></div>' if p.get('attention') else ''}</div>
     <div class="card"><h3>Project</h3><div class="kv">{kv(proj_kv)}</div></div>
   </div>
+  <div class="summary">
+    <h2>Estimation Summary</h2>
+    <table class="items">
+      <thead><tr><th>Category</th><th class="r">Items</th><th class="r">Amount ({_e(cur)})</th></tr></thead>
+      <tbody>{summary_rows}
+        <tr class="sumtotal"><td>Estimate</td><td class="r">{n}</td><td class="r">{_e(cur)} {_num(e['total'])}</td></tr></tbody>
+    </table>
+  </div>
+  <h2 class="detail">Estimation Details</h2>
   <table class="items">
-    <thead><tr><th>#</th><th>Description</th><th class="r">Quantity</th><th class="r">Unit price ({_e(cur)})</th><th class="r">Amount ({_e(cur)})</th></tr></thead>
+    <thead><tr><th>#</th><th>Description</th><th class="r">Unit price ({_e(cur)})</th><th class="r">Quantity</th><th class="r">Amount ({_e(cur)})</th></tr></thead>
     <tbody>{''.join(body_rows)}</tbody>
   </table>
   <div class="totals"><table>
@@ -237,9 +271,41 @@ def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) 
 </div></body></html>"""
 
 
-def _stamp_pages(pdf: bytes, left: str, right: str) -> bytes:
-    """On every page: the colour band at the top and a footer line with `left` and "`right` · Page X of Y"."""
+def _times_font_css() -> str:
+    """Times New Roman Bold look for the document title: Liberation Serif Bold (same metrics as Times New Roman,
+    SIL Open Font License, bundled in ./fonts) embedded, because the server has no Times New Roman."""
+    try:
+        path = Path(__file__).with_name("fonts") / "LiberationSerif-Bold.ttf"
+        data = base64.b64encode(path.read_bytes()).decode()
+        return f'@font-face {{ font-family: "PdfTimes"; font-weight: 700; src: url(data:font/ttf;base64,{data}) format("truetype") }}'
+    except OSError:
+        return ""
+
+
+HEADINGS_CSS = """
+  .card h3, table.items th, h2.detail, .summary h2, h2.sec, .strip span {
+    font-family: "Times New Roman", "PdfTimes", serif; font-weight: 700; letter-spacing: 0 }
+  .card h3 { font-size: 11px } table.items th { font-size: 10.5px }
+  h2.detail, .summary h2, h2.sec { font-size: 15px } .strip span { font-size: 10px }
+"""
+
+
+def html_with_title_font(html: str) -> str:
+    """All headings in Times New Roman Bold style, no extra letter gaps (added last, so it wins)."""
+    html = html.replace("<style>", "<style>" + _times_font_css(), 1)
+    return html.replace("</style>", HEADINGS_CSS + "</style>", 1)
+
+
+def _stamp_pages(pdf: bytes, left: str, right: str, sign: "dict | None" = None) -> bytes:
+    """On every page: the colour band at the top and a footer line with `left` and "`right` · Page X of Y".
+    sign = {for, image (data: URI or ''), name, title}: the signature block at the bottom right of every page."""
     import fitz  # PyMuPDF
+    sig_img = None
+    if sign and (sign.get("image") or "").startswith("data:"):
+        try:
+            sig_img = base64.b64decode(sign["image"].split(",", 1)[1])
+        except Exception:
+            sig_img = None
     doc = fitz.open(stream=pdf, filetype="pdf")
     total = len(doc)
     for i, page in enumerate(doc, 1):
@@ -251,6 +317,18 @@ def _stamp_pages(pdf: bytes, left: str, right: str) -> bytes:
         page.insert_text(fitz.Point(45, y), left[:110], fontsize=7, color=(0.6, 0.62, 0.66))
         tag = f"{right}  ·  Page {i} of {total}"
         page.insert_text(fitz.Point(w - 45 - fitz.get_text_length(tag, fontsize=7), y), tag, fontsize=7, color=(0.6, 0.62, 0.66))
+        if sign:
+            right_x, top = w - 45, y - 100                 # block sits just above the footer line
+            def line(text, yy, size, bold=False, color=(0.12, 0.16, 0.22)):
+                if text:
+                    font = "hebo" if bold else "helv"
+                    page.insert_text(fitz.Point(right_x - fitz.get_text_length(text, fontname=font, fontsize=size), yy),
+                                     text, fontname=font, fontsize=size, color=color)
+            line(sign.get("for"), top + 10, 8, True)
+            if sig_img:
+                page.insert_image(fitz.Rect(right_x - 110, top + 16, right_x, top + 56), stream=sig_img, keep_proportion=True)
+            line(sign.get("name"), top + 68, 8, True)
+            line(sign.get("title"), top + 79, 7.5, False, (0.42, 0.45, 0.5))
     out = doc.tobytes()
     doc.close()
     return out
@@ -273,7 +351,8 @@ EXTRA_CSS = """
   .empty { color: #9ca3af; font-style: italic }
   .badge { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 8.5px; font-weight: 700 }
   .b-ok { background: #dcfce7; color: #166534 } .b-up { background: #fef3c7; color: #92400e } .b-down { background: #e0f2fe; color: #075985 }
-  .bottom { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-top: 18px; break-inside: avoid; page-break-inside: avoid }
+  .bottom { display: flex; flex-direction: column; gap: 22px; margin-top: 18px; break-inside: avoid; page-break-inside: avoid }
+  .bottom .card { width: 100% }
   .sign { text-align: right; padding-top: 4px } .sign img { height: 46px; display: block; margin: 6px 0 4px auto }
   .terms { margin-top: 12px; padding: 8px 12px; border-left: 3px solid #1d6f7a; background: #f8fafc; break-inside: avoid }
 """
@@ -291,8 +370,8 @@ def _modern_head(co: dict, logo: str, doc_title: str, doc_no: str, kv: list) -> 
 
 def _modern_cards(p: dict, with_bill: bool = True) -> str:
     kv = "".join(f"<span>{_e(k)}</span><span>{_e(v)}</span>" for k, v in [
-        ("Title", p.get("title")), ("Author", p.get("author")), ("ISBN", p.get("isbn") or "—"), ("Pages", p.get("pages") or "—"),
-        ("Copyright", p.get("copyright") or "—"), ("PM", p.get("pm_name") or "—")])
+        ("Title", p.get("title")), ("Edition", p.get("edition") or ""), ("Author", p.get("author")), ("ISBN", p.get("isbn") or "—"),
+        ("Copyright", p.get("copyright") or "—")])
     bill = "<br>".join(_e(x) for x in (p.get("bill_to") or [p.get("client") or ""]))
     attn = f'<div style="margin-top:6px;color:#6b7280">Attn: <span style="color:#1f2937">{_e(p.get("attention"))}</span></div>' if p.get("attention") else ""
     left = f'<div class="card"><h3>Bill to</h3><div style="line-height:1.5">{bill}</div>{attn}</div>' if with_bill else ""
@@ -320,9 +399,9 @@ def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> 
     logo = _logo_src(co.get("logo_url") or "", app_url)
 
     head = _modern_head(co, logo, "INVOICE", v["invoice_no"], [
-        ("Date", v["invoice_date"]), ("Type", "Final" if v["kind"] == "F" else "Partial"), ("Job #", p["code"]),
-        ("Estimate", billing.get("estimation_no") or "—"), ("Customer #", p.get("customer_no") or "—"),
-        ("Customer P.O.", p.get("po") or "—"), ("Vendor #", p.get("vendor_no") or "—")])
+        *_filled([("Date", _dmy(v["invoice_date"])), ("Type", "Final" if v["kind"] == "F" else "Partial"), ("Job #", p["code"]),
+                  ("Estimate", billing.get("estimation_no")), ("Customer #", p.get("customer_no"))]),
+        ("Vendor #", p.get("vendor_no") or ""), ("Customer P.O.", p.get("po") or "")])   # always shown, blank if none
     actual_all = prev_total + v["total"]
     strip = (f'<div class="strip"><div><span>Estimate</span><b>{_e(cur)} {_num(billing["est_total"])}</b></div>'
              f'<div><span>Actual to date</span><b>{_e(cur)} {_num(actual_all)}</b></div>'
@@ -354,13 +433,15 @@ def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> 
   </table></div>"""
     terms = f'<div class="terms"><b>Terms:</b> {_e(v["terms"])}</div>' if v.get("terms") else ""
     pay = co.get("pay_by") or []
-    pay_html = (f'<div class="card"><h3>{_e(co.get("pay_by_title") or "Payment details")}</h3><div class="kv" style="grid-template-columns:120px 1fr">'
+    pay_html = (f'<div class="card"><h3>{_e(co.get("pay_by_title") or "Payment details")}</h3><div class="kv" style="grid-template-columns:170px 1fr">'
                 + "".join(f"<span>{_e(k)}</span><span>{_e(val)}</span>" for k, val in pay) + "</div></div>") if pay else "<div></div>"
     sig = _logo_src(co.get("signature_url") or "", app_url) if co.get("signature_url") else ""
     sign_html = (f'<div class="sign"><b>{_e(co.get("sign_for"))}</b>{f"<img src={chr(34)}{sig}{chr(34)}>" if sig else "<div style=height:46px></div>"}'
                  f'<div style="font-weight:700">{_e(co.get("signatory"))}</div><div style="color:#6b7280">{_e(co.get("signatory_title"))}</div></div>')
-    doc = _doc(f"Invoice {v['invoice_no']}", head + _modern_cards(p) + strip + table + terms + f'<div class="bottom">{pay_html}{sign_html}</div>')
-    return _stamp_pages(html_to_pdf(doc), _footer_left(co), f"Invoice {v['invoice_no']}")
+    doc = _doc(f"Invoice {v['invoice_no']}", head + _modern_cards(p) + strip + table + terms + f'<div class="bottom">{pay_html}</div>')
+    doc = doc.replace("</style>", "@page { margin: 12mm 0 44mm }</style>", 1)   # room for the signature on every page
+    sign = {"for": co.get("sign_for"), "image": sig, "name": co.get("signatory"), "title": co.get("signatory_title")}
+    return _stamp_pages(html_to_pdf(doc), _footer_left(co), f"Invoice {v['invoice_no']}", sign)
 
 
 # ── Billing Notes ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -369,8 +450,9 @@ def billing_notes_pdf(billing: dict, company: dict, app_url: str) -> bytes:
     p, co = billing["project"], company or {}
     logo = _logo_src(co.get("logo_url") or "", app_url)
     head = _modern_head(co, logo, "BILLING NOTES", p["code"], [
-        ("Generated", date.today().isoformat()), ("Estimate", billing.get("estimation_no") or "—"),
-        ("Estimate total", f"{billing['currency']} {_num(billing['est_total'])}"), ("Invoicing", billing.get("invoice_status") or "—")])
+        *_filled([("Date", _dmy(date.today().isoformat())), ("Job #", p["code"]), ("Customer #", p.get("customer_no")),
+                  ("Estimate", billing.get("estimation_no")),
+                  ("Estimate total", f"{billing['currency']} {_num(billing['est_total'])}"), ("Invoicing", billing.get("invoice_status"))])])
 
     def notes_table(rows):
         if not rows:
