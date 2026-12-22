@@ -29,7 +29,7 @@ import { useSessionStore } from "@/stores/sessionStore";
 import { useRBAC } from "@/hooks/useRBAC";
 import { Spinner } from "@/components/ui/Spinner";
 import { Dropdown } from "@/components/ui/Dropdown";
-import * as XLSX from "xlsx";
+import { downloadStyledJsonXlsx } from "@/utils/styledExcelExport";
 
 type ActiveTab = "all" | "today" | "delayed" | "inProgress" | "yts" | "completed";
 
@@ -803,12 +803,10 @@ const TodaySchedule = () => {
       Workflow: r.workflow,
     }));
 
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Daily Operations");
-    XLSX.writeFile(
-      workbook,
-      `daily-operations-${userInfo.team.toLowerCase().replace(/\s+/g, "-")}-${getTodayDateString()}.xlsx`
+    downloadStyledJsonXlsx(
+      `daily-operations-${userInfo.team.toLowerCase().replace(/\s+/g, "-")}-${getTodayDateString()}.xlsx`,
+      "Daily Operations",
+      exportData
     );
   };
 

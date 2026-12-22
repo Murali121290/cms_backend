@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import * as XLSX from 'xlsx'
+import { downloadStyledXlsx } from '@/utils/styledExcelExport'
 import type { ChapterStatus } from './api'
 import { STATUS_LABEL } from './model'
 
@@ -82,8 +82,5 @@ export function MoreRows({ total }: { total: number }) {
 
 /** Client-side Excel export of rows already scoped by the server. */
 export function exportXlsx(fileName: string, sheet: string, head: string[], rows: (string | number | null)[][]) {
-  const ws = XLSX.utils.aoa_to_sheet([head, ...rows])
-  const wb = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(wb, ws, sheet.slice(0, 31))
-  XLSX.writeFile(wb, fileName)
+  downloadStyledXlsx(fileName, head, rows.map((values) => ({ values, tone: 'default' })), sheet)
 }
