@@ -183,6 +183,142 @@ def _tc_attrs(tc_elem) -> str:
     return out
 
 
+# Thresholds for the bulk-ins signature detector. A legitimate human save
+# never emits dozens of w:ins elements under one timestamp-second and never
+# covers almost the entire paragraph body. Field case: a chapter saved by
+# one reviewer wrapped 1524 pre-existing runs in w:ins at the SAME second
+# so the whole document rendered as a single green insertion even though
+# only one language-editing finding existed.
+_BULK_INS_MIN_COUNT = 50
+_BULK_INS_MIN_COVERAGE = 0.9
+
+
+def _detect_bulk_insert_signatures(doc) -> set[tuple[str, str]]:
+    """Return (author, date) pairs whose w:ins look like a bulk-wrap artifact.
+
+    A save that mechanically wraps every run of a paragraph in w:ins shares
+    one signature across hundreds of elements (same author, same
+    timestamp-second) and ends up covering nearly all of the body text.
+    No human workflow produces that shape — Word stamps a distinct second
+    per keystroke session, and a reviewer who actually added that much
+    text would still leave the original author's unchanged runs outside
+    any w:ins. On import we treat those w:ins as 'already accepted': the
+    runs render as normal text, formatting and content are preserved, and
+    any w:del inside — or w:ins carrying a different (author, date) —
+    stays as a genuine tracked change.
+
+    The detector is strictly shape-based (counts + coverage, no filename
+    or author allowlist) so it cleans up any file carrying the signature
+    and leaves every other file untouched.
+    """
+    body = getattr(doc.element, "body", None)
+    if body is None:
+        return set()
+
+    from collections import defaultdict
+    group_count: dict[tuple[str, str], int] = defaultdict(int)
+    group_chars: dict[tuple[str, str], int] = defaultdict(int)
+    total_chars = 0
+
+    W_P = qn("w:p")
+    W_INS = qn("w:ins")
+    for p in body.iter(W_P):
+        total_chars += len("".join(p.itertext()))
+
+    for ins in body.iter(W_INS):
+        author = ins.get(qn("w:author")) or ""
+        date = ins.get(qn("w:date")) or ""
+        if not author and not date:
+            continue
+        key = (author, date)
+        group_count[key] += 1
+        group_chars[key] += len("".join(ins.itertext()))
+
+    if total_chars <= 0:
+        return set()
+
+    bulk: set[tuple[str, str]] = set()
+    for key, count in group_count.items():
+        if count < _BULK_INS_MIN_COUNT:
+            continue
+        if group_chars[key] / total_chars < _BULK_INS_MIN_COVERAGE:
+            continue
+        bulk.add(key)
+    return bulk
+
+
+def _is_bulk_ins(tc_elem, doc) -> bool:
+    """True when ``tc_elem`` is a w:ins matching the bulk-wrap signature.
+
+    Bulk-wrap w:ins elements are unwrapped on import (see
+    :func:`_detect_bulk_insert_signatures`). Any other w:ins — including
+    those with a different author / timestamp inside the same paragraph —
+    keeps its revision mark and renders green underlined as usual.
+    """
+    if tc_elem is None or tc_elem.tag != qn("w:ins"):
+        return False
+    bulk = getattr(doc, "_bulk_ins_signatures", None)
+    if not bulk:
+        return False
+    author = tc_elem.get(qn("w:author")) or ""
+    date = tc_elem.get(qn("w:date")) or ""
+    return (author, date) in bulk
+
+
+def unwrap_bulk_insertions_in_doc(doc) -> int:
+    """Rewrite ``doc`` in place: replace each bulk-signature ``w:ins`` with
+    its children. w:del inside and w:ins carrying other signatures survive.
+
+    Call sites:
+      * Delta save (``xhtml_to_docx_delta.XhtmlToDocxDeltaEngine.convert``)
+        — the delta engine's paragraph matcher leaves some paragraphs
+        untouched when their text duplicates across the body (chapter
+        outlines, running heads). Those untouched paragraphs keep their
+        original w:ins even when the editor HTML no longer carries any
+        ``<ins>``. Running this pass after the patches cleans up the
+        leftovers so a save/reopen cycle doesn't reintroduce the green-
+        underlined display the import unwrap already fixed.
+
+    Returns the number of w:ins elements unwrapped.
+    """
+    body = getattr(doc.element, "body", None)
+    if body is None:
+        return 0
+    signatures = _detect_bulk_insert_signatures(doc)
+    if not signatures:
+        return 0
+    W_INS = qn("w:ins")
+    W_AUTHOR = qn("w:author")
+    W_DATE = qn("w:date")
+    removed = 0
+    # Snapshot the ins elements first — we mutate the tree inside the loop.
+    ins_elements = list(body.iter(W_INS))
+    for ins in ins_elements:
+        key = (ins.get(W_AUTHOR) or "", ins.get(W_DATE) or "")
+        if key not in signatures:
+            continue
+        parent = ins.getparent()
+        if parent is None:
+            continue
+        idx = list(parent).index(ins)
+        # Lift every child (w:r, w:del, bookmarks, etc.) up to the w:ins'
+        # parent in document order; the lxml ``addnext`` chain is the only
+        # safe way to preserve namespaces and the tail text.
+        for child in list(ins):
+            parent.insert(idx, child)
+            idx += 1
+        if ins.tail:
+            # Keep any trailing text between the former w:ins and the next
+            # sibling by appending it to the last lifted child.
+            if len(parent) > idx:
+                sib = parent[idx - 1] if idx > 0 else None
+                if sib is not None:
+                    sib.tail = (sib.tail or "") + ins.tail
+        parent.remove(ins)
+        removed += 1
+    return removed
+
+
 def _get_all_paragraph_runs(para):
     """
     Get all runs from a paragraph, including those inside w:ins, w:del, and w:sdt elements.
@@ -548,6 +684,8 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
         if note_html:
             if inside_track_change or track_change_element is None:
                 return note_html
+            if _is_bulk_ins(track_change_element, doc):
+                return note_html
             tc_cls = "tc-insert" if track_change_element.tag == qn("w:ins") else "tc-delete"
             tc_tag = "ins" if tc_cls == "tc-insert" else "del"
             return f'<{tc_tag} class="{tc_cls}"{_tc_attrs(track_change_element)}>{note_html}</{tc_tag}>'
@@ -578,6 +716,8 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
             return drawing_html
         tc_tag = track_change_element.tag
         if tc_tag == qn('w:ins'):
+            if _is_bulk_ins(track_change_element, doc):
+                return drawing_html
             author_attr = _tc_attrs(track_change_element)
             date_attr = ""
             return f'<ins class="tc-insert"{author_attr}{date_attr}>{drawing_html}</ins>'
@@ -692,6 +832,11 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
     if track_change_element is not None:
         tc_tag = track_change_element.tag
         if tc_tag == qn('w:ins'):
+            # Bulk-wrap w:ins elements are unwrapped on import; render the
+            # run as plain content so the file stops looking like one giant
+            # green insertion. See ``_detect_bulk_insert_signatures``.
+            if _is_bulk_ins(track_change_element, doc):
+                return span_html
             author_attr = _tc_attrs(track_change_element)
             date_attr = ""
             return f'<ins class="tc-insert"{author_attr}{date_attr}>{span_html}</ins>'
@@ -704,6 +849,9 @@ def _run_to_html(run, para, doc, track_change_element=None, para_findings=None, 
     tc_info = _get_run_track_change_info(run)
     if tc_info:
         if tc_info['type'] == 'insertion':
+            bulk = getattr(doc, "_bulk_ins_signatures", None) or set()
+            if (tc_info.get("author", ""), tc_info.get("date", "")) in bulk:
+                return span_html
             author_attr = f' data-author="{html.escape(tc_info["author"])}"' if tc_info["author"] else ""
             date_attr = f' data-date="{html.escape(tc_info["date"])}"' if tc_info["date"] else ""
             return f'<ins class="tc-insert"{author_attr}{date_attr}>{span_html}</ins>'
@@ -896,6 +1044,19 @@ def _paragraph_content_to_html(p_elem, para, doc, findings_by_para=None, para_id
             # shown struck; moveTo = its new place, shown inserted). The Word revision
             # id travels as data-change-id ("w<id>") so the review panels can accept /
             # reject each original change; moves are written back as moves on save.
+            if tag_local == 'ins' and _is_bulk_ins(child, doc):
+                # Bulk-wrap artifact: a prior save mechanically re-wrapped
+                # pre-existing runs in w:ins. Drop the <ins> wrapper but
+                # still recurse so any nested w:del / other-signature
+                # revisions inside render as genuine changes. Pass
+                # ``inside_track_change=False`` so runs emit their normal
+                # <span> output instead of staying in insertion mode.
+                parts.append(_paragraph_content_to_html(
+                    child, para, doc, findings_by_para, para_idx,
+                    inside_track_change=inside_track_change,
+                    drawing_counter=drawing_counter,
+                ))
+                continue
             attrs = _tc_attrs(child)
             if tag_local in ('moveTo', 'moveFrom'):
                 attrs += f' data-move="{"to" if tag_local == "moveTo" else "from"}"'
@@ -1566,7 +1727,22 @@ class DocxToXhtmlRunsEngine:
     def convert(self, docx_path: str, file_id: int | None = None) -> str:
         doc = Document(docx_path)
         doc._dirty = False
-        
+
+        # Detect bulk-wrap w:ins signatures ONCE per document so the hot
+        # paragraph/run paths read a precomputed set instead of rescanning.
+        # See ``_detect_bulk_insert_signatures`` for the shape heuristic;
+        # the attribute stays empty on normal files so there is no cost.
+        try:
+            doc._bulk_ins_signatures = _detect_bulk_insert_signatures(doc)
+            if doc._bulk_ins_signatures:
+                logger.info(
+                    "bulk-ins signatures detected on %s: %s — unwrapping on import",
+                    docx_path, sorted(doc._bulk_ins_signatures),
+                )
+        except Exception:
+            logger.exception("bulk-ins signature detection failed; proceeding without it")
+            doc._bulk_ins_signatures = set()
+
         # Load scan findings cache if file_id is provided
         findings_by_para = {}
         if file_id is not None:
