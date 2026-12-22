@@ -668,6 +668,23 @@ class XhtmlToDocxDeltaEngine:
         doc = Document(out_docx_path)
         _d_phase("python_docx_open", _t)
 
+        # Snapshot bulk-ins signatures from the ORIGINAL DOCX, before the
+        # patches start rewriting paragraphs. The import path identifies the
+        # same signatures and unwraps them, so the editor HTML has no <ins>
+        # tags for them and patched paragraphs come out clean. Paragraphs
+        # the matcher skips (duplicate-text chapter outlines, running heads)
+        # would otherwise keep their original w:ins and quietly reintroduce
+        # the whole-document-green display on reopen. The final sweep below
+        # uses this snapshot to clear the leftovers; computing it here lets
+        # the sweep rely on the ORIGINAL file's coverage ratio instead of
+        # the heavily-patched tree's.
+        try:
+            from app.processing.docx_to_xhtml_runs import _detect_bulk_insert_signatures
+            self._bulk_ins_signatures_pre_save = _detect_bulk_insert_signatures(doc)
+        except Exception:
+            logger.exception("bulk-ins signature snapshot failed; sweep will fall back to live detection")
+            self._bulk_ins_signatures_pre_save = set()
+
         _t = _time.perf_counter()
         self._doc_drawings = snapshot_document_drawings(doc)
         _d_phase("snapshot_drawings", _t)
@@ -1012,6 +1029,46 @@ class XhtmlToDocxDeltaEngine:
             except Exception as cm_err:
                 logger.warning(f"Comment marker cleanup failed: {cm_err}", exc_info=True)
         _d_phase("finalize_comment_markers", _t)
+
+        # Final bulk-ins sweep. The import path already unwraps bulk-wrap
+        # w:ins signatures, so the editor HTML does not carry <ins> tags
+        # for them; patched paragraphs therefore come out clean on save.
+        # Paragraphs the matcher could not claim (duplicate-text chapter
+        # outlines, running heads) keep their original w:ins untouched,
+        # which would quietly reintroduce the whole-document-green
+        # display on reopen. Using the PRE-save signature snapshot avoids
+        # the chicken-and-egg where post-patch coverage has dropped below
+        # the detector's threshold. Non-bulk w:ins are untouched.
+        _t = _time.perf_counter()
+        signatures = getattr(self, "_bulk_ins_signatures_pre_save", set())
+        if signatures:
+            try:
+                from docx.oxml.ns import qn as _qn
+                body = doc.element.body
+                W_AUTHOR = _qn("w:author")
+                W_DATE = _qn("w:date")
+                removed = 0
+                for ins in list(body.iter(_qn("w:ins"))):
+                    key = (ins.get(W_AUTHOR) or "", ins.get(W_DATE) or "")
+                    if key not in signatures:
+                        continue
+                    parent = ins.getparent()
+                    if parent is None:
+                        continue
+                    idx = list(parent).index(ins)
+                    for child in list(ins):
+                        parent.insert(idx, child)
+                        idx += 1
+                    if ins.tail and idx > 0:
+                        sib = parent[idx - 1]
+                        sib.tail = (sib.tail or "") + ins.tail
+                    parent.remove(ins)
+                    removed += 1
+                if removed:
+                    logger.info("bulk-ins sweep: removed %d leftover w:ins on save", removed)
+            except Exception:
+                logger.exception("bulk-ins sweep failed; save proceeds with the DOCX as-is")
+        _d_phase("bulk_ins_sweep", _t)
 
         # Save atomically
         _t = _time.perf_counter()
