@@ -76,6 +76,21 @@ from app.domains.files import image_preview_service, image_convert_service
 
 settings = get_settings()
 router = APIRouter()
+
+
+def _maybe_complete_project(db: Session, project_id: int | None) -> None:
+    """Mark an Active project as Completed once all of its chapters are complete."""
+    if not project_id:
+        return
+    project = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if not project or (project.status or "").strip().lower() != "active":
+        return
+    statuses = [
+        (s or "").strip().lower()
+        for (s,) in db.query(models.Chapter.status).filter(models.Chapter.project == project.code).all()
+    ]
+    if statuses and all(s in ("complete", "completed") for s in statuses):
+        project.status = "Completed"
 logger = logging.getLogger("app.processing")
 logger.setLevel(logging.INFO)
 
@@ -12318,6 +12333,9 @@ def api_v2_weekly_dispatch_email(
         chapter.status = "complete"
         chapter.current_assignee_name = None
 
+    if payload.mark_completed:
+        _maybe_complete_project(db, chapter.project_id)
+
     db.commit()
     db.refresh(chapter)
 
@@ -13791,6 +13809,7 @@ def api_v2_chapter_transition_email(
             
     if is_last_stage:
         chapter.status = "complete"
+        _maybe_complete_project(db, chapter.project_id)
         
     db.commit()
     db.refresh(chapter)

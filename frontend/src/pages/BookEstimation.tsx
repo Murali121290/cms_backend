@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Calculator, CheckCircle2, History, Plus, RotateCcw, Save, Search, Send, Trash2, X } from 'lucide-react'
 import api, { getApiErrorMessage } from '@/api/client'
-import { estimationsApi, openEstimatePdf, type EstimationItem, type EstimationResponse } from '@/api/estimations'
+import { estimationsApi, lastSendMail, openEstimatePdf, type EstimationItem, type EstimationResponse } from '@/api/estimations'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner, FullPageSpinner } from '@/components/ui/Spinner'
 import { toast } from '@/store/useToastStore'
@@ -366,7 +366,7 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
             </dl>
           </div>
           <div className="flex flex-col items-end gap-2">
-            <div className="border border-slate-800 rounded-md px-6 py-2.5 text-[15px]">Actual Count : <b>{p.pages || '—'}</b> Pages</div>
+            <div className="border border-slate-800 rounded-md px-6 py-2.5 text-[15px]">Estimated Count : <b>{p.pages || '—'}</b> Pages</div>
             <div className="text-xs text-muted">{p.chapters} chapters</div>
             <div className="flex flex-wrap items-center justify-end gap-1 text-[11px]">
               {steps.map((s, i) => (
@@ -383,7 +383,7 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
         <div className="p-5 space-y-4">
           {(status === 'sent_to_pm' || status === 'accepted') && (
             <div className="rounded-md border border-emerald-200 bg-emerald-50 text-emerald-800 px-3 py-2 text-sm">
-              Sent to <b>{e?.pm_name}</b>{e?.sent_at ? ` on ${when(e.sent_at)}` : ''} – the estimate PDF was mailed to them. It is locked; use <b>Revise</b> to make changes and send a new revision.
+              Sent to <b>{e?.pm_name}</b>{e?.sent_at ? ` on ${when(e.sent_at)}` : ''}{({ none: ' – no mail was sent (sent without mail).', sending: ' – the estimate PDF is being mailed to them.', sent: ' – the estimate PDF was mailed to them.', failed: ' – the mail could not be sent.' } as Record<string, string>)[lastSendMail(e?.history) || 'sent']} It is locked; use <b>Revise</b> to make changes and send a new revision.
             </div>
           )}
 
@@ -448,13 +448,14 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
             <button type="button" onClick={onBack} className="inline-flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-2 bg-white hover:bg-slate-50"><ArrowLeft size={14} /> Back to books</button>
             <div className="flex flex-wrap gap-2 items-center">
               {busy && <Spinner />}
-              {e && <button type="button" onClick={() => { if (dirty) { toast.error('Save the estimate first.'); return } openEstimatePdf(projectId) }} className="inline-flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-2 bg-white hover:bg-slate-50">⬇ Generate PDF</button>}
+              {!p.pages && <span className="text-xs font-semibold text-red-600 self-center">Estimated pages is 0 – update the estimated page count first.</span>}
+              {e && <button type="button" disabled={!p.pages} onClick={() => { if (dirty) { toast.error('Save the estimate first.'); return } openEstimatePdf(projectId) }} className="inline-flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-2 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed">⬇ Generate PDF</button>}
               {editable && <button type="button" disabled={busy} onClick={() => save()} className="inline-flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-2 bg-white hover:bg-slate-50 disabled:opacity-50"><Save size={14} /> Save draft</button>}
               {can.submit && <button type="button" disabled={busy} onClick={() => act('submit')} className="inline-flex items-center gap-1 text-sm rounded-md px-3 py-2 bg-primary text-white disabled:opacity-50"><Send size={14} /> Submit for approval</button>}
               {can.return_to_operator && <button type="button" disabled={busy} onClick={() => act('return')} className="inline-flex items-center gap-1 text-sm border border-red-300 text-red-700 rounded-md px-3 py-2 bg-white disabled:opacity-50"><RotateCcw size={14} /> Return to operator</button>}
               {can.approve && <button type="button" disabled={busy} onClick={() => act('approve')} className="inline-flex items-center gap-1 text-sm rounded-md px-3 py-2 bg-emerald-600 text-white disabled:opacity-50"><CheckCircle2 size={14} /> Approve</button>}
               {can.reopen && <button type="button" disabled={busy} onClick={() => act('reopen')} className="inline-flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-2 bg-white disabled:opacity-50">Reopen</button>}
-              {can.send && <button type="button" disabled={busy || !p.pm} onClick={openSendPreview} className="inline-flex items-center gap-1 text-sm rounded-md px-3 py-2 bg-primary text-white disabled:opacity-50"><Send size={14} /> Send to PM ({p.pm_name || 'no PM'})</button>}
+              {can.send && <button type="button" disabled={busy || !p.pm || !p.pages} onClick={openSendPreview} className="inline-flex items-center gap-1 text-sm rounded-md px-3 py-2 bg-primary text-white disabled:opacity-50"><Send size={14} /> Send to PM ({p.pm_name || 'no PM'})</button>}
               {status === 'submitted' && !can.manager && <span className="text-xs text-muted">Waiting for the Estimation Manager to approve</span>}
               {can.revise && <button type="button" disabled={busy} onClick={() => act('revise', {
                 tone: 'warning', confirmLabel: 'Yes, revise', title: `Revise estimate ${e?.estimation_no}?`,
