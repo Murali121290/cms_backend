@@ -539,12 +539,22 @@ def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
                    c.received, c.planned_start, c.planned_end, c.mss, c.status, c.delay_days or None])
     for col, width in zip("ABCDEFGHIJKLMNOP", (22, 14, 12, 18, 14, 28, 22, 10, 20, 20, 12, 12, 12, 10, 14, 10)):
         ws.column_dimensions[col].width = width
-    center_cols = {EXPORT_HEAD.index("MSS pages") + 1, EXPORT_HEAD.index("Delay days") + 1}
+    delay_col = EXPORT_HEAD.index("Delay days") + 1
+    status_col = EXPORT_HEAD.index("Chapter status") + 1
+    delay_fill = PatternFill(start_color="FECACA", end_color="FECACA", fill_type="solid")
+    delay_font = Font(bold=True, color="991B1B")
+    center_cols = {EXPORT_HEAD.index("MSS pages") + 1, delay_col}
     align_center = Alignment(horizontal="center")
     align_left = Alignment(horizontal="left")
     for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=len(EXPORT_HEAD)):
         for cell in row:
             cell.alignment = align_center if cell.column in center_cols else align_left
+            if cell.row > 1 and (
+                (cell.column == delay_col and cell.value)
+                or (cell.column == status_col and str(cell.value or "").strip().lower() == "delayed")
+            ):
+                cell.fill = delay_fill
+                cell.font = delay_font
     ws.freeze_panes = "A2"
     buf = io.BytesIO()
     wb.save(buf)

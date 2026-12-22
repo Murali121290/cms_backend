@@ -82,5 +82,18 @@ export function MoreRows({ total }: { total: number }) {
 
 /** Client-side Excel export of rows already scoped by the server. */
 export function exportXlsx(fileName: string, sheet: string, head: string[], rows: (string | number | null)[][]) {
-  downloadStyledXlsx(fileName, head, rows.map((values) => ({ values, tone: 'default' })), sheet)
+  const statusCol = head.findIndex((h) => h === 'Status' || h === 'Chapter status')
+  downloadStyledXlsx(
+    fileName,
+    head,
+    rows.map((values) => {
+      const isDelayed = statusCol >= 0 && String(values[statusCol] ?? '').trim().toLowerCase() === 'delayed'
+      return {
+        values,
+        tone: isDelayed ? 'delay' : 'default',
+        toneColumns: isDelayed ? [statusCol] : undefined,
+      }
+    }),
+    sheet
+  )
 }

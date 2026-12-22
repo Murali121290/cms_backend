@@ -1027,11 +1027,13 @@ const ScheduleReport = () => {
       "Track",
     ];
 
+    const STATUS_COL = headers.indexOf("Status");
     const styledRows: StyledExcelRow[] = exportSource.map((row) => {
       const tone: ExcelRowTone =
         row.isDelay || row.isDelayYts ? "delay" : row.isHold ? "hold" : "default";
       return {
         tone,
+        toneColumns: tone === "delay" ? [STATUS_COL] : undefined,
         values: [
           row.client,
           row.projectCode,
