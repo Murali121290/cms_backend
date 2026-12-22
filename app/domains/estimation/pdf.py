@@ -1,6 +1,7 @@
 """Estimate PDF on the server (same Pathfinder layout as the browser's "Generate PDF" in estimationPrint.ts),
 so it can be attached to the mail sent to the PM. HTML → PDF with headless Chromium."""
 import base64
+from pathlib import Path
 import html
 import logging
 import os
@@ -129,6 +130,7 @@ def html_to_pdf(doc: str) -> bytes:
     """Render HTML to PDF bytes with headless Chromium (installed in the backend image)."""
     with tempfile.TemporaryDirectory() as tmp:
         src, out = os.path.join(tmp, "doc.html"), os.path.join(tmp, "doc.pdf")
+        doc = html_with_title_font(doc)
         with open(src, "w", encoding="utf-8") as f:
             f.write(doc)
         subprocess.run(["chromium", "--headless", "--no-sandbox", "--disable-gpu", "--no-pdf-header-footer",
@@ -153,7 +155,8 @@ MODERN_CSS = """
   .head img { height: 54px }
   .head .co { font-size: 9.5px; color: #6b7280; margin-top: 6px; line-height: 1.45 }
   .doc { text-align: right }
-  .doc h1 { margin: 0; font-size: 26px; letter-spacing: 4px; color: #0f4c5c; font-weight: 800 }
+  .doc h1 { margin: 0; font-size: 28px; letter-spacing: 0; color: #0f4c5c; font-weight: 700;
+            font-family: "Times New Roman", "PdfTimes", serif }
   .doc .no { font-size: 13px; font-weight: 700; margin-top: 2px }
   .doc table { margin: 8px 0 0 auto; border-collapse: collapse; font-size: 10px }
   .doc td { padding: 1.5px 0 1.5px 10px } .doc td:first-child { color: #6b7280; text-align: right }
@@ -265,6 +268,31 @@ def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) 
     <tr class="grand"><td>Total</td><td class="r">{_e(cur)} {_num(e['total'])}</td></tr>
   </table></div>
 </div></body></html>"""
+
+
+def _times_font_css() -> str:
+    """Times New Roman Bold look for the document title: Liberation Serif Bold (same metrics as Times New Roman,
+    SIL Open Font License, bundled in ./fonts) embedded, because the server has no Times New Roman."""
+    try:
+        path = Path(__file__).with_name("fonts") / "LiberationSerif-Bold.ttf"
+        data = base64.b64encode(path.read_bytes()).decode()
+        return f'@font-face {{ font-family: "PdfTimes"; font-weight: 700; src: url(data:font/ttf;base64,{data}) format("truetype") }}'
+    except OSError:
+        return ""
+
+
+HEADINGS_CSS = """
+  .card h3, table.items th, h2.detail, .summary h2, h2.sec, .strip span {
+    font-family: "Times New Roman", "PdfTimes", serif; font-weight: 700; letter-spacing: 0 }
+  .card h3 { font-size: 11px } table.items th { font-size: 10.5px }
+  h2.detail, .summary h2, h2.sec { font-size: 15px } .strip span { font-size: 10px }
+"""
+
+
+def html_with_title_font(html: str) -> str:
+    """All headings in Times New Roman Bold style, no extra letter gaps (added last, so it wins)."""
+    html = html.replace("<style>", "<style>" + _times_font_css(), 1)
+    return html.replace("</style>", HEADINGS_CSS + "</style>", 1)
 
 
 def _stamp_pages(pdf: bytes, left: str, right: str, sign: "dict | None" = None) -> bytes:
@@ -421,8 +449,9 @@ def billing_notes_pdf(billing: dict, company: dict, app_url: str) -> bytes:
     p, co = billing["project"], company or {}
     logo = _logo_src(co.get("logo_url") or "", app_url)
     head = _modern_head(co, logo, "BILLING NOTES", p["code"], [
-        ("Generated", _dmy(date.today().isoformat())), ("Estimate", billing.get("estimation_no") or "—"),
-        ("Estimate total", f"{billing['currency']} {_num(billing['est_total'])}"), ("Invoicing", billing.get("invoice_status") or "—")])
+        *_filled([("Date", _dmy(date.today().isoformat())), ("Job #", p["code"]), ("Customer #", p.get("customer_no")),
+                  ("Estimate", billing.get("estimation_no")),
+                  ("Estimate total", f"{billing['currency']} {_num(billing['est_total'])}"), ("Invoicing", billing.get("invoice_status"))])])
 
     def notes_table(rows):
         if not rows:

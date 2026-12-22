@@ -98,6 +98,17 @@ export interface EstimationSettings {
   company_invoice: CompanyInvoice
 }
 
+/** What happened to the PM mail of the latest send: none (Send without mail), sending, sent, failed. */
+export function lastSendMail(history: Estimation['history'] | undefined): 'none' | 'sending' | 'sent' | 'failed' | null {
+  const h = history || []
+  let i = -1
+  h.forEach((x, n) => { if (x.action === 'sent_to_pm') i = n })
+  if (i < 0) return null
+  if ((h[i].detail || '').includes('without mail')) return 'none'
+  const after = h.slice(i + 1).find(x => x.action === 'mail_sent' || x.action === 'mail_failed')
+  return after ? (after.action === 'mail_sent' ? 'sent' : 'failed') : 'sending'
+}
+
 export const estimationsApi = {
   meta: () => api.get<EstimationSettings & { team: boolean; manager: boolean }>('/estimations/meta').then(r => r.data),
   updateSetting: (key: string, value: unknown) => api.put<EstimationSettings>(`/estimations/settings/${key}`, value).then(r => r.data),

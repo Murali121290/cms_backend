@@ -3,7 +3,7 @@ import { Calculator, CheckCircle2, FileDown, History, Mail, Send, X } from 'luci
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { getApiErrorMessage } from '@/api/client'
-import { estimationsApi, openEstimatePdf, type EstimationResponse } from '@/api/estimations'
+import { estimationsApi, lastSendMail, openEstimatePdf, type EstimationResponse } from '@/api/estimations'
 import { toast } from '@/store/useToastStore'
 
 
@@ -120,7 +120,7 @@ export function EstimateDialog({ projectId, isOpen, onClose }: Props) {
           {sent && (
             <div className="rounded-md border border-emerald-200 bg-emerald-50 text-emerald-800 px-3 py-2 flex items-center gap-2">
               <Mail size={15} className="shrink-0" />
-              <span>The estimate PDF was mailed to <b>{p.pm_name}</b>{e.sent_at ? ` on ${when(e.sent_at)}` : ''}.
+              <span>Sent to <b>{p.pm_name}</b>{e.sent_at ? ` on ${when(e.sent_at)}` : ''}{({ none: ' – no mail was sent (sent without mail).', sending: ' – the estimate PDF is being mailed to them.', sent: ' – the estimate PDF was mailed to them.', failed: ' – the mail could not be sent.' } as Record<string, string>)[lastSendMail(e.history) || 'sent']}
                 {lastMail?.action === 'mail_failed' && <b className="text-red-700"> The last mail could not be sent.</b>}</span>
             </div>
           )}
@@ -156,7 +156,7 @@ export function EstimateDialog({ projectId, isOpen, onClose }: Props) {
           <div className="border-t border-border pt-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-muted m-0">View only. Prices are set by the Estimation team.</p>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => openEstimatePdf(projectId)}
+              <button type="button" disabled={!p.pages} title={p.pages ? undefined : 'Estimated pages is 0 – update the estimated page count first.'} onClick={() => openEstimatePdf(projectId)}
                 className="inline-flex items-center gap-1 px-3 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium disabled:opacity-50">
                 <FileDown size={14} /> Download PDF
               </button>

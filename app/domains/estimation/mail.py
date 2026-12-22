@@ -1,4 +1,4 @@
-"""Email to the PM when an estimate is sent to them: the estimate PDF attached + the items in the mail body.
+"""Email to the PM when an estimate is sent to them: the estimate PDF attached (items are only in the PDF).
 
 Settings (row record_type='setting', key='email', edited in the DB / Settings):
     enabled   true/false — send estimate mails at all
@@ -35,44 +35,27 @@ def build_pm_mail(*, pm_name: str, project: dict, est: dict, sender_name: str, a
     items = est.get("items") or []
     test_txt = f"[TEST MAIL – in live this goes to {intended_for}]\n\n" if intended_for else ""
 
-    lines = "\n".join(f"  {n}. {i['category']} – {i['item']}: {float(i['quantity']):g} {i.get('unit') or ''} x {float(i['price']):,.2f}"
-                      f" = {float(i['price']) * float(i['quantity']):,.2f}" for n, i in enumerate(items, 1))
     text = f"""{test_txt}Dear {pm_name},
 
 Please find attached the {'revised ' if resend else ''}estimate {no} for the project below.
 
+Client  : {project.get('client') or '-'}
 Project : {project['code']}
 Title   : {title}
 Author  : {project.get('author') or '-'}
-Client  : {project.get('client') or '-'}
-
-{lines}
-
-Total: {total}
 
 Regards,
-{sender_name}
 S4Carlisle Estimation Team
 """
 
-    cell = 'style="border:1px solid #cfcfcf;padding:4px 8px;"'
-    cell_r = 'style="border:1px solid #cfcfcf;padding:4px 8px;text-align:right;white-space:nowrap;"'
-    rows = "".join(
-        f"<tr><td {cell}>{n}</td><td {cell}>{_e(i['category'])}</td><td {cell}>{_e(i['item'])}</td>"
-        f"<td {cell_r}>{float(i['quantity']):g} {_e(i.get('unit') or '')}</td><td {cell_r}>{float(i['price']):,.2f}</td>"
-        f"<td {cell_r}>{float(i['price']) * float(i['quantity']):,.2f}</td></tr>" for n, i in enumerate(items, 1))
     test_html = (f'<p style="color:#b45309;font-size:12px;margin:0 0 12px 0;">[TEST MAIL – in live this mail goes to {_e(intended_for)}]</p>'
                  if intended_for else "")
     body = f"""<!DOCTYPE html><html><body style="font-family:Calibri,Arial,sans-serif;font-size:14px;color:#000;line-height:1.45;">
 {test_html}<p>Dear {_e(pm_name)},</p>
 <p>Please find attached the {'revised ' if resend else ''}estimate <b>{_e(no)}</b> for the project below.</p>
-<p style="margin:0;">Project: {_e(project['code'])}<br>Title: {_e(title)}<br>Author: {_e(project.get('author') or '-')}<br>Client: {_e(project.get('client') or '-')}</p>
-<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:13px;margin:14px 0;">
-  <tr style="background:#f2f2f2;"><th {cell}>#</th><th {cell}>Category</th><th {cell}>Item</th><th {cell_r}>Qty</th><th {cell_r}>Price</th><th {cell_r}>Total</th></tr>
-  {rows}
-  <tr><td colspan="5" {cell_r}><b>Total</b></td><td {cell_r}><b>{_e(total)}</b></td></tr>
-</table>
-<p>Regards,<br>{_e(sender_name)}<br>S4Carlisle Estimation Team</p>
+<p style="margin:0;"><b>Client:</b> {_e(project.get('client') or '-')}<br><b>Project:</b> {_e(project['code'])}<br><b>Title:</b> {_e(title)}<br><b>Author:</b> {_e(project.get('author') or '-')}</p>
+<p></p>
+<p>Regards,<br>S4Carlisle Estimation Team</p>
 </body></html>"""
     return subject, text, body
 

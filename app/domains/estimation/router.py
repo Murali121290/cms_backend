@@ -117,7 +117,7 @@ def _project_out(db: Session, p: Project) -> dict:
         "pages": p.estimated_pages or 0, "actual_pages": p.actual_pages or 0, "chapters": p.chapter_count or 0,
         "status": p.status, "billing_location": p.billing_location,
         # for the printed estimate / invoice
-        "customer_no": p.division_code, "attention": _attention(p),
+        "customer_no": ((getattr(p.client, "division", None) or "").strip() if p.client else "") or p.division_code,  # client's current code first "attention": _attention(p),
         "copyright": p.copyright_year, "edition": p.edition,
         "po": ((p.file_details or {}).get("po_number") or (p.file_details or {}).get("customer_po")) if isinstance(p.file_details, dict) else None,
         "vendor_no": getattr(p.client, "vendor_number", None) if p.client else None,
@@ -373,6 +373,8 @@ def action(project_id: int, body: ActionIn, background: BackgroundTasks,
             raise HTTPException(400, "This project has no PM. Set the PM on the project first.")
         if not e.items:
             raise HTTPException(400, "Add at least one line item.")
+        if not (p.estimated_pages or 0) > 0:
+            raise HTTPException(400, "Estimated pages is 0 for this project. Update the estimated page count first.")
         if e.sent_at:                                   # sending again after a Revise → next revision
             e.revision += 1
         for i in e.items:
@@ -663,6 +665,8 @@ def estimate_pdf_file(project_id: int, preview_send: bool = False, db: Session =
     data = get_for_project(project_id, db, user)      # raises 403/404 like the page does
     if not data.get("estimation"):
         raise HTTPException(404, "No estimate yet.")
+    if not (data["project"].get("pages") or 0) > 0:
+        raise HTTPException(400, "Estimated pages is 0 for this project. Update the estimated page count first.")
     if preview_send:
         e = db.query(Estimation).filter(Estimation.project_id == project_id).first()
         if e and e.sent_at:
