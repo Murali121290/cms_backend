@@ -153,7 +153,12 @@ export function PostProdEpubValidatorFiles() {
     } else if (fromSource === 'bod') {
       navigate('/bod/internal');
     } else {
-      navigate('/post-production/epub-validator');
+      const clientParam = project?.client_code || project?.client;
+      navigate(
+        clientParam
+          ? `/post-production/epub-validator?client=${encodeURIComponent(clientParam)}`
+          : '/post-production/epub-validator',
+      );
     }
   };
 
