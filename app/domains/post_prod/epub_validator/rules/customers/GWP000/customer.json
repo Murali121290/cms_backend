@@ -254,6 +254,14 @@
       "category": "Navigation Check"
     },
     {
+      "id": "GWP-NAV-003",
+      "name": "Landmarks Content Check",
+      "target_path": "OEBPS",
+      "file_name_pattern": "nav.xhtml",
+      "enabled": true,
+      "category": "Navigation Check"
+    },
+    {
       "id": "STRUCT001",
       "name": "EPUB Folder Structure Check",
       "scope": "book",
