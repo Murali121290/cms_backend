@@ -512,13 +512,27 @@
       "category": "Image Check"
     },
     {
+      "id": "GWP-COV-001",
+      "name": "Cover image is exactly 300 DPI",
+      "target_path": "OEBPS/images",
+      "file_name_pattern": "cover.*",
+      "enabled": true,
+      "rule_config": {
+        "expected_dpi": 300
+      },
+      "category": "Image Check"
+    },
+    {
       "id": "IMG-001",
       "name": "Image DPI Check",
       "target_path": "OEBPS/Images",
       "file_name_pattern": "*.*",
       "enabled": true,
       "rule_config": {
-        "expected_dpi": 150
+        "expected_dpi": 150,
+        "exclude_files": [
+          "cover.jpg"
+        ]
       },
       "category": "Image Check"
     },
@@ -535,6 +549,16 @@
           "icon",
           "header",
           "aside"
+        ],
+        "exclude_tags": [
+          "aside",
+          "h1",
+          "h2",
+          "h3",
+          "h4",
+          "h5",
+          "h6",
+          "css"
         ]
       },
       "category": "Image Check"

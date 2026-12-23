@@ -79,8 +79,6 @@
           "default_notes": "",
           "resources": "Folder Structure\n- mimetype\n- META-INF (Folder)\n  container.xml\n- OEBPS (Folder)\n  content.opf\n  nav.xhtml\n  toc.ncx\n  - Fonts (Folder)\n    Contains font files\n  - Images (Folder)\n    Contains images\n  - Styles (Folder)\n    Contains stylesheet.css file\n  - Text (Folder)\n    Contains all xhtml files\n",
           "rule_ids": [
-            "STRUCT001",
-            "STRUCT001",
             "STRUCT001"
           ]
         },

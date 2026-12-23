@@ -12,6 +12,58 @@ from ._common import find_opf
 
 _ALLOWED_EXT = {".jpg", ".jpeg"}
 
+_EPUB_IMAGE_CONTEXT_CACHE: dict[str, dict[str, tuple[set[str], str | None]]] = {}
+
+
+def _get_epub_image_context(epub_root: str) -> dict[str, tuple[set[str], str | None]]:
+    """Parse all XHTML/HTML files under epub_root once and cache {img_filename_lower: (ancestor_tags, first_parent_str)}."""
+    if epub_root in _EPUB_IMAGE_CONTEXT_CACHE:
+        return _EPUB_IMAGE_CONTEXT_CACHE[epub_root]
+
+    ctx: dict[str, tuple[set[str], str | None]] = {}
+    if epub_root and os.path.isdir(epub_root):
+        for root_dir, _dirs, files in os.walk(epub_root):
+            for fn in files:
+                if fn.lower().endswith(".css"):
+                    try:
+                        with open(os.path.join(root_dir, fn), "r", encoding="utf-8", errors="ignore") as cf:
+                            css_text = cf.read()
+                        for m in re.finditer(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", css_text, re.IGNORECASE):
+                            fname = os.path.basename(m.group(1).split("?")[0].split("#")[0]).lower()
+                            if fname:
+                                existing_anc, existing_pt = ctx.get(fname, (set(), None))
+                                ctx[fname] = (existing_anc | {"css"}, existing_pt)
+                    except Exception:
+                        pass
+                    continue
+                if not fn.lower().endswith((".xhtml", ".html", ".htm")):
+                    continue
+                xhtml_path = os.path.join(root_dir, fn)
+                try:
+                    with open(xhtml_path, "r", encoding="utf-8", errors="ignore") as xf:
+                        soup = BeautifulSoup(xf.read(), "xml")
+                    for img_tag in soup.find_all("img"):
+                        src = img_tag.get("src") or ""
+                        fname = os.path.basename(src.split("?")[0].split("#")[0]).lower()
+                        if not fname:
+                            continue
+                        ancestors = {p.name.lower() for p in img_tag.parents if p and p.name}
+                        pt = img_tag.parent
+                        parent_str = None
+                        if pt and pt.name:
+                            cls = pt.get("class")
+                            cls_str = f' class="{" ".join(cls) if isinstance(cls, list) else cls}"' if cls else ""
+                            parent_str = f"<{pt.name}{cls_str}>"
+                        if fname not in ctx:
+                            ctx[fname] = (ancestors, parent_str)
+                        else:
+                            existing_anc, existing_pt = ctx[fname]
+                            ctx[fname] = (existing_anc | ancestors, existing_pt or parent_str)
+                except Exception:
+                    continue
+    _EPUB_IMAGE_CONTEXT_CACHE[epub_root] = ctx
+    return ctx
+
 
 def _iter_manifest_images(opf_path: str):
     with open(opf_path, "r", encoding="utf-8") as f:
@@ -282,6 +334,30 @@ def validate_image_dimensions(file_details, rule_config=None):
 
     if not full_path or not os.path.exists(full_path):
         return {"issues_count": 0, "issues": []}
+
+    exclude_tags = (
+        (rule_config.get("rule_config") or {}).get("exclude_tags")
+        if isinstance(rule_config, dict)
+        else None
+    )
+    if exclude_tags is None:
+        exclude_tags = ["aside", "h1", "h2", "h3", "h4", "h5", "h6", "css"]
+
+    # Exclude images that appear inside configured tags (e.g. <aside>, <h1>-<h6>) in any XHTML/HTML file
+    # and record the first parent tag for clearer error messages
+    parent_tag_info = None
+    epub_root = file_details.get("epub_folder")
+    if not epub_root:
+        p = os.path.abspath(full_path)
+        while p and os.path.basename(p).lower() not in ("oebps", "ops", "epub", "") and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        epub_root = p if os.path.isdir(p) else os.path.dirname(os.path.dirname(full_path))
+    if epub_root and os.path.isdir(epub_root):
+        img_ctx = _get_epub_image_context(epub_root).get(os.path.basename(file_path).lower())
+        if img_ctx:
+            ancestors, parent_tag_info = img_ctx
+            if exclude_tags and any(t.lower() in ancestors for t in exclude_tags):
+                return {"issues_count": 0, "issues": []}
 
     issues = []
     try:
@@ -668,6 +744,30 @@ def validate_body_image_dpi(file_details, rule_config=None):
     if not full_path or not os.path.exists(full_path):
         return {"issues_count": 0, "issues": []}
 
+    exclude_tags = (
+        (rule_config.get("rule_config") or {}).get("exclude_tags")
+        if isinstance(rule_config, dict)
+        else None
+    )
+    if exclude_tags is None:
+        exclude_tags = ["aside", "h1", "h2", "h3", "h4", "h5", "h6", "css"]
+
+    # Exclude images that appear inside configured tags (e.g. <aside>, <h1>-<h6>) in any XHTML/HTML file
+    # and record the first parent tag for clearer error messages
+    parent_tag_info = None
+    epub_root = file_details.get("epub_folder")
+    if not epub_root:
+        p = os.path.abspath(full_path)
+        while p and os.path.basename(p).lower() not in ("oebps", "ops", "epub", "") and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        epub_root = p if os.path.isdir(p) else os.path.dirname(os.path.dirname(full_path))
+    if epub_root and os.path.isdir(epub_root):
+        img_ctx = _get_epub_image_context(epub_root).get(os.path.basename(file_path).lower())
+        if img_ctx:
+            ancestors, parent_tag_info = img_ctx
+            if exclude_tags and any(t.lower() in ancestors for t in exclude_tags):
+                return {"issues_count": 0, "issues": []}
+
     issues = []
     try:
         with Image.open(full_path) as img:
@@ -735,21 +835,46 @@ def validate_image_width(file_details, rule_config=None):
     if not full_path or not os.path.exists(full_path):
         return {"issues_count": 0, "issues": []}
 
+    exclude_tags = (
+        (rule_config.get("rule_config") or {}).get("exclude_tags")
+        if isinstance(rule_config, dict)
+        else None
+    )
+    if exclude_tags is None:
+        exclude_tags = ["aside", "h1", "h2", "h3", "h4", "h5", "h6", "css"]
+
+    # Exclude images that appear inside configured tags (e.g. <aside>, <h1>-<h6>) in any XHTML/HTML file
+    # and record the first parent tag for clearer error messages
+    parent_tag_info = None
+    epub_root = file_details.get("epub_folder")
+    if not epub_root:
+        p = os.path.abspath(full_path)
+        while p and os.path.basename(p).lower() not in ("oebps", "ops", "epub", "") and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        epub_root = p if os.path.isdir(p) else os.path.dirname(os.path.dirname(full_path))
+    if epub_root and os.path.isdir(epub_root):
+        img_ctx = _get_epub_image_context(epub_root).get(os.path.basename(file_path).lower())
+        if img_ctx:
+            ancestors, parent_tag_info = img_ctx
+            if exclude_tags and any(t.lower() in ancestors for t in exclude_tags):
+                return {"issues_count": 0, "issues": []}
+
     issues = []
     try:
         with Image.open(full_path) as img:
             w, _h = img.size
+            parent_suffix = f" Parent tag: {parent_tag_info}" if parent_tag_info else ""
             if w < min_width:
                 issues.append({
                     "type": "image_width_too_small",
-                    "message": f"Image width is {w}px (less than recommended {min_width}px). Content may appear unclear.",
+                    "message": f"Image width is {w}px (less than recommended {min_width}px). Content may appear unclear.{parent_suffix}",
                     "category": "Warning",
                     "file_path": file_path,
                 })
             elif w > max_width:
                 issues.append({
                     "type": "image_width_too_large",
-                    "message": f"Image width is {w}px (greater than recommended {max_width}px). May lead to longer load times.",
+                    "message": f"Image width is {w}px (greater than recommended {max_width}px). May lead to longer load times.{parent_suffix}",
                     "category": "Warning",
                     "file_path": file_path,
                 })
@@ -771,6 +896,30 @@ def validate_author_alt_tag(file_details, rule_config=None):
 
     if not full_path or not os.path.exists(full_path):
         return {"issues_count": 0, "issues": []}
+
+    exclude_tags = (
+        (rule_config.get("rule_config") or {}).get("exclude_tags")
+        if isinstance(rule_config, dict)
+        else None
+    )
+    if exclude_tags is None:
+        exclude_tags = ["aside", "h1", "h2", "h3", "h4", "h5", "h6", "css"]
+
+    # Exclude images that appear inside configured tags (e.g. <aside>, <h1>-<h6>) in any XHTML/HTML file
+    # and record the first parent tag for clearer error messages
+    parent_tag_info = None
+    epub_root = file_details.get("epub_folder")
+    if not epub_root:
+        p = os.path.abspath(full_path)
+        while p and os.path.basename(p).lower() not in ("oebps", "ops", "epub", "") and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        epub_root = p if os.path.isdir(p) else os.path.dirname(os.path.dirname(full_path))
+    if epub_root and os.path.isdir(epub_root):
+        img_ctx = _get_epub_image_context(epub_root).get(os.path.basename(file_path).lower())
+        if img_ctx:
+            ancestors, parent_tag_info = img_ctx
+            if exclude_tags and any(t.lower() in ancestors for t in exclude_tags):
+                return {"issues_count": 0, "issues": []}
 
     filename = os.path.basename(full_path)
     filename_lower = filename.lower()
@@ -1012,6 +1161,30 @@ def validate_figure_container(file_details, rule_config=None):
     if not full_path or not os.path.exists(full_path):
         return {"issues_count": 0, "issues": []}
 
+    exclude_tags = (
+        (rule_config.get("rule_config") or {}).get("exclude_tags")
+        if isinstance(rule_config, dict)
+        else None
+    )
+    if exclude_tags is None:
+        exclude_tags = ["aside", "h1", "h2", "h3", "h4", "h5", "h6", "css"]
+
+    # Exclude images that appear inside configured tags (e.g. <aside>, <h1>-<h6>) in any XHTML/HTML file
+    # and record the first parent tag for clearer error messages
+    parent_tag_info = None
+    epub_root = file_details.get("epub_folder")
+    if not epub_root:
+        p = os.path.abspath(full_path)
+        while p and os.path.basename(p).lower() not in ("oebps", "ops", "epub", "") and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        epub_root = p if os.path.isdir(p) else os.path.dirname(os.path.dirname(full_path))
+    if epub_root and os.path.isdir(epub_root):
+        img_ctx = _get_epub_image_context(epub_root).get(os.path.basename(file_path).lower())
+        if img_ctx:
+            ancestors, parent_tag_info = img_ctx
+            if exclude_tags and any(t.lower() in ancestors for t in exclude_tags):
+                return {"issues_count": 0, "issues": []}
+
     try:
         with open(full_path, "r", encoding="utf-8") as f:
             content = f.read()
@@ -1093,6 +1266,30 @@ def validate_image_caption_structure_and_classes(file_details, rule_config=None)
 
     if not full_path or not os.path.exists(full_path):
         return {"issues_count": 0, "issues": []}
+
+    exclude_tags = (
+        (rule_config.get("rule_config") or {}).get("exclude_tags")
+        if isinstance(rule_config, dict)
+        else None
+    )
+    if exclude_tags is None:
+        exclude_tags = ["aside", "h1", "h2", "h3", "h4", "h5", "h6", "css"]
+
+    # Exclude images that appear inside configured tags (e.g. <aside>, <h1>-<h6>) in any XHTML/HTML file
+    # and record the first parent tag for clearer error messages
+    parent_tag_info = None
+    epub_root = file_details.get("epub_folder")
+    if not epub_root:
+        p = os.path.abspath(full_path)
+        while p and os.path.basename(p).lower() not in ("oebps", "ops", "epub", "") and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        epub_root = p if os.path.isdir(p) else os.path.dirname(os.path.dirname(full_path))
+    if epub_root and os.path.isdir(epub_root):
+        img_ctx = _get_epub_image_context(epub_root).get(os.path.basename(file_path).lower())
+        if img_ctx:
+            ancestors, parent_tag_info = img_ctx
+            if exclude_tags and any(t.lower() in ancestors for t in exclude_tags):
+                return {"issues_count": 0, "issues": []}
 
     try:
         with open(full_path, "r", encoding="utf-8") as f:
