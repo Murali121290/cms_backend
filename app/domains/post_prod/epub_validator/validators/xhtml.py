@@ -416,6 +416,69 @@ def validate_html_language_declaration(file_details, rule_config=None):
     return {"issues_count": len(issues), "issues": issues}
 
 
+@rule("XHTML007")
+def validate_language_shifts(file_details, rule_config=None):
+    """Ensure language shift elements declare both lang and xml:lang with matching values."""
+    file_path = file_details.get("full_path") or ""
+    issues = []
+
+    try:
+        from bs4 import BeautifulSoup
+        with open(file_path, "r", encoding="utf-8") as f:
+            html_text = f.read()
+            soup = BeautifulSoup(html_text, "xml")
+    except Exception:
+        return {"issues_count": 0, "issues": []}
+
+    rel_path = file_details.get("relative_path") or file_details.get("file_name")
+
+    for tag in soup.find_all(True):
+        if tag.name == "html":
+            continue
+
+        has_lang = "lang" in tag.attrs
+        has_xml_lang = "xml:lang" in tag.attrs
+        if not has_lang and not has_xml_lang:
+            continue
+
+        lang = (tag.get("lang") or "").strip()
+        xml_lang = (tag.get("xml:lang") or "").strip()
+        line, extract = get_element_info(tag)
+
+        if not lang or not xml_lang:
+            missing_attr = f'xml:lang="{lang}"' if lang else f'lang="{xml_lang}"'
+            present_desc = f'lang="{lang}"' if lang else f'xml:lang="{xml_lang}"'
+            issue = {
+                "type": "missing_language_shift_attribute",
+                "message": (
+                    f"<{tag.name}> has {present_desc} but is missing {missing_attr}. "
+                    f"Both lang and xml:lang must be declared."
+                ),
+                "category": "Error",
+                "file_path": rel_path,
+                "extract": extract,
+            }
+            if line:
+                issue["line_number"] = line
+            issues.append(issue)
+        elif lang.lower() != xml_lang.lower():
+            issue = {
+                "type": "mismatched_language_shift_attribute",
+                "message": (
+                    f"<{tag.name}> has mismatched lang=\"{lang}\" and xml:lang=\"{xml_lang}\". "
+                    f"Both attributes must have the same value."
+                ),
+                "category": "Error",
+                "file_path": rel_path,
+                "extract": extract,
+            }
+            if line:
+                issue["line_number"] = line
+            issues.append(issue)
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
 @rule("XHTML004")
 def validate_title_element(book_details, rule_config=None):
     """Ensure exactly one non-empty <title> element exists per XHTML file, and its text is unique across all pages."""
@@ -685,7 +748,7 @@ def validate_h1_count_and_adjacent_headings(file_details, rule_config=None):
     headings = soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])
     for heading in headings:
         next_sib = heading.find_next_sibling()
-        if next_sib and next_sib.name in ["h1", "h2", "h3", "h4", "h5", "h6"]:
+        if next_sib and next_sib.name == heading.name:
             # Check if there is any non-whitespace text between them
             has_text = False
             for node in heading.next_siblings:
