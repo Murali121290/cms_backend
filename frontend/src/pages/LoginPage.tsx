@@ -88,7 +88,27 @@ export function LoginPage() {
     try { return localStorage.getItem('inkflow-theme') || 'default' } catch { return 'default' }
   })
 
-  const from = (location.state as { from?: { pathname: string } })?.from?.pathname ?? uiPaths.dashboard
+  const searchParams = new URLSearchParams(location.search)
+  const redirectParam = searchParams.get('redirect') || searchParams.get('return_to')
+  const from = redirectParam || (location.state as { from?: { pathname: string } })?.from?.pathname || uiPaths.dashboard
+
+  const buildExternalRedirect = (target: string, v: any) => {
+    try {
+      const url = new URL(target)
+      if (v) {
+        const role = v.access_level || (v.roles?.includes('Admin') ? 'Admin' : 'Employee')
+        const fullName = `${v.first_name || ''} ${v.last_name || ''}`.trim() || v.username || 'User'
+        url.searchParams.set('uid', String(v.id || ''))
+        url.searchParams.set('user', v.username || '')
+        url.searchParams.set('email', v.email || '')
+        url.searchParams.set('name', fullName)
+        url.searchParams.set('role', role)
+      }
+      return url.toString()
+    } catch {
+      return target
+    }
+  }
 
   const sessionQuery = useQuery({
     queryKey: ['session'],
@@ -108,11 +128,20 @@ export function LoginPage() {
   })
 
   const onSubmit = (values: LoginFormValues) => {
-    loginMutation.mutate({
-      username: values.username,
-      password: values.password,
-      redirect_to: from,
-    })
+    loginMutation.mutate(
+      {
+        username: values.username,
+        password: values.password,
+        redirect_to: from,
+      },
+      {
+        onSuccess: (data: any) => {
+          if (from.startsWith('http://') || from.startsWith('https://')) {
+            window.location.href = buildExternalRedirect(from, data?.viewer)
+          }
+        },
+      }
+    )
   }
 
   if (sessionQuery.isPending) {
@@ -130,6 +159,10 @@ export function LoginPage() {
 
   if (sessionQuery.data?.authenticated) {
     const v = sessionQuery.data.viewer
+    if (from.startsWith('http://') || from.startsWith('https://')) {
+      window.location.href = buildExternalRedirect(from, v)
+      return null
+    }
     const perms: string[] = (v as any)?.permissions || []
 
     let destination = from
