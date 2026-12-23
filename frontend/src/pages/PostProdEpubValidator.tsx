@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   BookOpen,
@@ -40,6 +40,41 @@ interface ClientCompany {
   id: number;
   company: string;
   division: string;
+  logo_url?: string | null;
+}
+
+function isAdminUser(u: User): boolean {
+  const role = (u.role || '').toLowerCase();
+  const addRoles = (u.additional_roles || []).map((r) => r.toLowerCase());
+  return (
+    role === 'admin' ||
+    role === 'super_admin' ||
+    addRoles.includes('admin') ||
+    addRoles.includes('super_admin')
+  );
+}
+
+function isAccessibilityMember(u: User): boolean {
+  const teamMatch = (u.team || '').toLowerCase().includes('accessibility');
+  const addTeamMatch = (u.additional_teams || []).some((t) =>
+    t.toLowerCase().includes('accessibility'),
+  );
+  return teamMatch || addTeamMatch;
+}
+
+function userHasClientAccess(
+  u: User,
+  clientName?: string | null,
+  clientCode?: string | null,
+): boolean {
+  const access = u.customer_access || [];
+  if (access.some((a) => a === '*' || a.toLowerCase() === 'all')) return true;
+  const cName = (clientName || '').trim().toLowerCase();
+  const cCode = (clientCode || '').trim().toLowerCase();
+  return access.some((a) => {
+    const val = a.trim().toLowerCase();
+    return (cName && val === cName) || (cCode && val === cCode);
+  });
 }
 
 // ── Validation Badge ──────────────────────────────────────────────────────────
@@ -112,9 +147,8 @@ function AssigneeDropdown({
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); setIsOpen((prev) => !prev); }}
-        className={`flex items-center justify-between min-w-[130px] max-w-[200px] text-[11px] bg-transparent border rounded-md pl-2 pr-6 py-0.5 text-primary font-medium focus:outline-none focus:ring-1 focus:ring-primary/40 transition-colors relative ${
-          isOpen ? 'border-primary ring-1 ring-primary/40' : 'border-transparent hover:border-border'
-        } cursor-pointer`}
+        className={`flex items-center justify-between min-w-[130px] max-w-[200px] text-[11px] bg-transparent border rounded-md pl-2 pr-6 py-0.5 text-primary font-medium focus:outline-none focus:ring-1 focus:ring-primary/40 transition-colors relative ${isOpen ? 'border-primary ring-1 ring-primary/40' : 'border-transparent hover:border-border'
+          } cursor-pointer`}
         title={currentLabel}
       >
         <span className="truncate leading-tight block w-full text-left">{currentLabel}</span>
@@ -166,11 +200,10 @@ function AssigneeDropdown({
                   <button
                     key={u.id}
                     type="button"
-                    className={`w-full text-left px-2.5 py-1.5 text-[11px] transition-all rounded-md flex items-center gap-2 group ${
-                      isSelected
-                        ? 'bg-primary/10 text-primary font-medium'
-                        : 'text-foreground hover:bg-muted/40'
-                    }`}
+                    className={`w-full text-left px-2.5 py-1.5 text-[11px] transition-all rounded-md flex items-center gap-2 group ${isSelected
+                      ? 'bg-primary/10 text-primary font-medium'
+                      : 'text-foreground hover:bg-muted/40'
+                      }`}
                     onClick={(e) => { e.stopPropagation(); setIsOpen(false); if (value !== u.user_name) onChange(u.user_name); }}
                   >
                     <div className={`w-4 h-4 rounded flex items-center justify-center shrink-0 transition-colors ${isSelected ? 'text-primary' : 'text-transparent'}`}>
@@ -220,8 +253,8 @@ function ProjectCard({ project, users, onDelete, onEdit, onRefresh }: ProjectCar
       );
       const assigneeName = assignedUser
         ? ((assignedUser.first_name || assignedUser.last_name)
-            ? `${assignedUser.first_name || ''} ${assignedUser.last_name || ''}`.trim()
-            : assignedUser.user_name)
+          ? `${assignedUser.first_name || ''} ${assignedUser.last_name || ''}`.trim()
+          : assignedUser.user_name)
         : project.assignee;
       toast.error(`This project is assigned to ${assigneeName}. You cannot open it.`);
       return;
@@ -279,16 +312,16 @@ function ProjectCard({ project, users, onDelete, onEdit, onRefresh }: ProjectCar
             </button>
             {isTeamLead && (
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete(project.id);
-                }}
-                className="text-muted hover:text-red-500 transition-colors p-1 rounded hover:bg-red-50 dark:hover:bg-red-950/30"
-                title="Delete Project"
-              >
-                <Trash2 size={14} />
-              </button>
-            )}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(project.id);
+                  }}
+                  className="text-muted hover:text-red-500 transition-colors p-1 rounded hover:bg-red-50 dark:hover:bg-red-950/30"
+                  title="Delete Project"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
             <ChevronRight size={16} className="shrink-0 mt-0.5 transition-colors text-muted" />
           </div>
         </div>
@@ -321,7 +354,13 @@ function ProjectCard({ project, users, onDelete, onEdit, onRefresh }: ProjectCar
             <AssigneeDropdown
               value={project.assignee || ''}
               onChange={handleAssigneeChange}
-              users={users}
+              users={users.filter(
+                (u) =>
+                  u.active_status &&
+                  (isAdminUser(u) ||
+                    (isAccessibilityMember(u) &&
+                      userHasClientAccess(u, project.client, project.client_code))),
+              )}
             />
           </div>
           <div className="shrink-0">
@@ -364,7 +403,8 @@ function ProjectCard({ project, users, onDelete, onEdit, onRefresh }: ProjectCar
 export function PostProdEpubValidator() {
   useDocumentTitle('EPUB Validator — S4Carlisle CMS');
   const navigate = useNavigate();
-  const { isTeamLead } = useRBAC();
+  const viewer = useSessionStore((s) => s.viewer);
+  const { isTeamLead, isAdmin } = useRBAC();
 
   const [projects, setProjects] = useState<EvProject[]>([]);
   const [clients, setClients] = useState<ClientCompany[]>([]);
@@ -393,6 +433,20 @@ export function PostProdEpubValidator() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Filters
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeClientParam = searchParams.get('client');
+  const setActiveClient = (clientKey: string | null) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (clientKey === null) {
+        next.delete('client');
+      } else {
+        next.set('client', clientKey);
+      }
+      return next;
+    });
+  };
+  const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [assigneeFilter, setAssigneeFilter] = useState('all');
@@ -411,8 +465,6 @@ export function PostProdEpubValidator() {
       setProjects(nonBodProjects);
     } catch {
       /* silent */
-    } finally {
-      setLoading(false);
     }
   }, []);
 
@@ -438,28 +490,113 @@ export function PostProdEpubValidator() {
   }, []);
 
   useEffect(() => {
-    fetchProjects();
-    fetchClients();
-    fetchUsers();
+    setLoading(true);
+    Promise.all([fetchProjects(), fetchClients(), fetchUsers()]).finally(() => {
+      setLoading(false);
+    });
   }, [fetchProjects, fetchClients, fetchUsers]);
 
   // ── Derived metrics ─────────────────────────────────────────────────────
 
-  const totalProjects = projects.length;
-  const completedProjects = projects.filter(
+  const clientGroups = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        client: string;
+        client_code: string;
+        projects: EvProject[];
+        completedCount: number;
+        failedCount: number;
+        pendingCount: number;
+      }
+    >();
+    for (const p of projects) {
+      const key = p.client || 'Unknown Client';
+      let group = map.get(key);
+      if (!group) {
+        group = {
+          client: key,
+          client_code: p.client_code || '',
+          projects: [],
+          completedCount: 0,
+          failedCount: 0,
+          pendingCount: 0,
+        };
+        map.set(key, group);
+      }
+      if (!group.client_code && p.client_code) {
+        group.client_code = p.client_code;
+      }
+      group.projects.push(p);
+      if (p.validation_status === 'pass' || p.validation_status === 'validated') {
+        group.completedCount += 1;
+      } else if (p.validation_status === 'fail' || p.validation_status === 'failed') {
+        group.failedCount += 1;
+      } else {
+        group.pendingCount += 1;
+      }
+    }
+    const allGroups = Array.from(map.values()).sort((a, b) => a.client.localeCompare(b.client));
+    const currentUser = users.find((u) => u.user_name === viewer?.username);
+    if (
+      !isAdmin &&
+      currentUser &&
+      currentUser.customer_access.length > 0 &&
+      !currentUser.customer_access.some((a) => a === '*' || a.toLowerCase() === 'all')
+    ) {
+      return allGroups.filter((g) =>
+        userHasClientAccess(currentUser, g.client, g.client_code),
+      );
+    }
+    return allGroups;
+  }, [projects, users, viewer?.username, isAdmin]);
+
+  const activeClient = React.useMemo(() => {
+    if (!activeClientParam) return null;
+    const paramLower = activeClientParam.toLowerCase();
+    const matched = clientGroups.find(
+      (g) =>
+        (g.client_code && g.client_code.toLowerCase() === paramLower) ||
+        g.client.toLowerCase() === paramLower,
+    );
+    return matched ? matched.client : activeClientParam;
+  }, [activeClientParam, clientGroups]);
+
+  const clientProjects = React.useMemo(
+    () =>
+      activeClient !== null
+        ? projects.filter((p) => (p.client || 'Unknown Client') === activeClient)
+        : projects,
+    [projects, activeClient],
+  );
+
+  const totalProjects = clientProjects.length;
+  const completedProjects = clientProjects.filter(
     (p) => p.validation_status === 'pass' || p.validation_status === 'validated',
   ).length;
 
   // ── Filters ─────────────────────────────────────────────────────────────
 
   const statusOptions = Array.from(
-    new Set(projects.map((p) => p.validation_status ?? 'Active')),
+    new Set(clientProjects.map((p) => p.validation_status ?? 'Active')),
   ).sort();
   const assigneeOptions = Array.from(
-    new Set(projects.map((p) => p.assignee).filter((a): a is string => !!a)),
+    new Set(clientProjects.map((p) => p.assignee).filter((a): a is string => !!a)),
   ).sort();
 
+  const filteredClients = clientGroups.filter((g) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      g.client.toLowerCase().includes(q) ||
+      g.client_code.toLowerCase().includes(q)
+    );
+  });
+
   const filteredProjects = projects.filter((p) => {
+    if (activeClient !== null && (p.client || 'Unknown Client') !== activeClient) {
+      return false;
+    }
     const q = searchQuery.trim().toLowerCase();
     const matchSearch =
       !q ||
@@ -590,8 +727,16 @@ export function PostProdEpubValidator() {
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => navigate('/post-production')}
+            onClick={() => {
+              if (activeClient !== null) {
+                setActiveClient(null);
+                clearFilters();
+              } else {
+                navigate('/post-production');
+              }
+            }}
             className="p-2 rounded-lg hover:bg-surface text-muted hover:text-text transition-colors"
+            title={activeClient !== null ? 'Back to Clients' : 'Back to Post Production'}
           >
             <ArrowLeft size={18} />
           </button>
@@ -600,414 +745,556 @@ export function PostProdEpubValidator() {
               <FolderOpen size={20} className="text-primary" />
             </div>
             <div>
-              <h1 className="text-xl font-bold font-serif text-text m-0">EPUB Validator</h1>
+              <h1 className="text-xl font-bold font-serif text-text m-0">
+                {activeClient !== null ? activeClient : 'EPUB Validator'}
+              </h1>
               <p className="text-sm text-muted">
-                {totalProjects} project{totalProjects !== 1 ? 's' : ''}
+                {activeClient !== null
+                  ? `${filteredProjects.length} project${filteredProjects.length !== 1 ? 's' : ''}`
+                  : `${clientGroups.length} client${clientGroups.length !== 1 ? 's' : ''} · ${totalProjects} project${totalProjects !== 1 ? 's' : ''}`}
               </p>
             </div>
           </div>
         </div>
 
-        {isTeamLead && (
-          <Button onClick={() => setShowAddModal(true)} leftIcon={<Plus size={15} />}>
-            Create Project
-          </Button>
-        )}
+        {isTeamLead && activeClient !== null && (
+          <Button
+              onClick={() => {
+                if (activeClient !== null) {
+                  const matched = clients.find(
+                    (c) => c.company.toLowerCase() === activeClient.toLowerCase(),
+                  );
+                  if (matched) {
+                    setSelectedClientId(String(matched.id));
+                    setClientCode(matched.division || '');
+                  }
+                }
+                setShowAddModal(true);
+              }}
+              leftIcon={<Plus size={15} />}
+            >
+              Create Project
+            </Button>
+          )}
       </div>
 
       {/* Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-card border border-border/70 rounded-xl p-4 flex items-center gap-3">
-          <div className="p-2 bg-primary/10 text-primary rounded-lg">
-            <Layers size={18} />
-          </div>
-          <div>
-            <span className="text-[10px] text-muted font-bold uppercase tracking-wider block">
-              Total Projects
-            </span>
-            <span className="text-lg font-bold text-text">{totalProjects}</span>
-          </div>
-        </div>
-
-        <div className="bg-card border border-border/70 rounded-xl p-4 flex items-center gap-3">
-          <div className="p-2 bg-emerald-500/10 text-emerald-600 rounded-lg">
-            <CheckCircle2 size={18} />
-          </div>
-          <div>
-            <span className="text-[10px] text-muted font-bold uppercase tracking-wider block">
-              Fully Completed
-            </span>
-            <span className="text-lg font-bold text-text">
-              {completedProjects}{' '}
-              <span className="text-xs font-normal text-muted">projects</span>
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-card border border-border/70 rounded-xl p-4 flex items-center gap-3">
-          <div className="p-2 bg-amber-500/10 text-amber-600 rounded-lg">
-            <RefreshCw size={18} />
-          </div>
-          <div>
-            <span className="text-[10px] text-muted font-bold uppercase tracking-wider block">
-              Overall Progress
-            </span>
-            <span className="text-lg font-bold text-text">
-              {totalProjects > 0 ? Math.round((completedProjects / totalProjects) * 100) : 0}%{' '}
-              <span className="text-xs font-normal text-muted">
-                ({completedProjects}/{totalProjects} proj)
+      {activeClient !== null && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-card border border-border/70 rounded-xl p-4 flex items-center gap-3">
+            <div className="p-2 bg-primary/10 text-primary rounded-lg">
+              <Layers size={18} />
+            </div>
+            <div>
+              <span className="text-[10px] text-muted font-bold uppercase tracking-wider block">
+                Total Projects
               </span>
-            </span>
+              <span className="text-lg font-bold text-text">{totalProjects}</span>
+            </div>
+          </div>
+
+          <div className="bg-card border border-border/70 rounded-xl p-4 flex items-center gap-3">
+            <div className="p-2 bg-emerald-500/10 text-emerald-600 rounded-lg">
+              <CheckCircle2 size={18} />
+            </div>
+            <div>
+              <span className="text-[10px] text-muted font-bold uppercase tracking-wider block">
+                Fully Completed
+              </span>
+              <span className="text-lg font-bold text-text">
+                {completedProjects}{' '}
+                <span className="text-xs font-normal text-muted">projects</span>
+              </span>
+            </div>
+          </div>
+
+          <div className="bg-card border border-border/70 rounded-xl p-4 flex items-center gap-3">
+            <div className="p-2 bg-amber-500/10 text-amber-600 rounded-lg">
+              <RefreshCw size={18} />
+            </div>
+            <div>
+              <span className="text-[10px] text-muted font-bold uppercase tracking-wider block">
+                Overall Progress
+              </span>
+              <span className="text-lg font-bold text-text">
+                {totalProjects > 0 ? Math.round((completedProjects / totalProjects) * 100) : 0}%{' '}
+                <span className="text-xs font-normal text-muted">
+                  ({completedProjects}/{totalProjects} proj)
+                </span>
+              </span>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Filter bar */}
-      {projects.length > 0 && (
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-          <div className="relative flex-1 min-w-[180px]">
+      {projects.length > 0 && activeClient === null && (
+        <div className="relative w-full">
             <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by project or customer…"
+              placeholder="Search clients…"
               className="w-full bg-card border border-border rounded-lg pl-8 pr-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors placeholder:text-muted/50"
             />
           </div>
-
-          <div className="flex items-center gap-2">
-            <Filter size={13} className="text-muted shrink-0" />
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="bg-card border border-border rounded-lg px-2.5 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors"
-            >
-              <option value="all">All statuses</option>
-              {statusOptions.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={assigneeFilter}
-              onChange={(e) => setAssigneeFilter(e.target.value)}
-              className="bg-card border border-border rounded-lg px-2.5 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors"
-            >
-              <option value="all">All assignees</option>
-              <option value="unassigned">Unassigned</option>
-              {assigneeOptions.map((a) => {
-                const matchedUser = users.find((u) => u.user_name === a);
-                const displayName = matchedUser?.first_name || matchedUser?.last_name 
-                  ? `${matchedUser.first_name || ''} ${matchedUser.last_name || ''}`.trim() 
-                  : a;
-                return (
-                  <option key={a} value={a}>
-                    {displayName}
-                  </option>
-                );
-              })}
-            </select>
-
-            {hasActiveFilters && (
-              <button
-                onClick={clearFilters}
-                className="text-xs text-primary hover:underline font-semibold whitespace-nowrap"
-              >
-                Clear filters
-              </button>
-            )}
-          </div>
-        </div>
       )}
 
-      {/* Grid / empty state */}
-      {loading ? (
-        <div className="text-center py-16 text-muted text-sm">Loading…</div>
-      ) : projects.length === 0 ? (
-        <div className="text-center py-16 text-muted border border-dashed border-border rounded-xl bg-card/10">
-          <p className="text-xs font-medium">No projects added yet</p>
-          <button
-            onClick={() => setShowAddModal(true)}
-            className="mt-2 text-xs text-primary hover:underline font-bold"
-          >
-            Create first project
-          </button>
-        </div>
-      ) : filteredProjects.length === 0 ? (
-        <div className="text-center py-16 text-muted border border-dashed border-border rounded-xl bg-card/10">
-          <p className="text-xs font-medium">No projects match the current filters</p>
-          <button
-            onClick={clearFilters}
-            className="mt-2 text-xs text-primary hover:underline font-bold"
-          >
-            Clear filters
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
-          {filteredProjects.map((proj) => (
-            <ProjectCard
-              key={proj.id}
-              project={proj}
-              users={users}
-              onDelete={(id) => setProjectToDelete(id)}
-              onEdit={handleStartEdit}
-              onRefresh={fetchProjects}
-            />
-          ))}
-        </div>
-      )}
-
-      {/* ── Add Project Modal ─────────────────────────────────────────────────── */}
-      {showAddModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-          <div className="bg-card border border-border rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-xl space-y-4">
-            {/* Modal header */}
-            <div className="flex justify-between items-start border-b border-border/60 pb-2">
-              <div>
-                <h3 className="text-base font-bold text-text m-0">Add New Project</h3>
-                <p className="text-[10px] text-muted mt-0.5">
-                  Upload a ZIP package with book files
-                </p>
-              </div>
-              <button
-                onClick={() => {
-                  setShowAddModal(false);
-                  resetForm();
-                }}
-                className="text-muted hover:text-text transition-colors p-1"
-              >
-                <XCircle size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddProject} className="space-y-4">
-              {/* Client */}
-              <Select
-                id="clientId"
-                label="Client Name"
-                value={selectedClientId}
-                onChange={(e) => handleClientChange(e)}
-                options={clients.map((c) => ({ label: c.company, value: String(c.id) }))}
-                placeholder="Select Client"
-                required
-              />
-
-              {/* Client code */}
-              <Input
-                id="clientCode"
-                label="Client Code"
-                value={clientCode}
-                onChange={(e) => setClientCode(e.target.value)}
-                placeholder="e.g. ASPEN0503"
-                required
-              />
-
-              {/* Project name */}
-              <Input
-                id="projectName"
-                label="Project Name / Code"
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                placeholder="e.g. Biology Vol 2"
-                required
-              />
-
-              {/* Optional eISBN & Copyright Year */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
-                    eISBN <span className="text-muted/60 font-normal">(Optional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={eisbn}
-                    onChange={(e) => setEisbn(e.target.value)}
-                    placeholder="e.g. 9798894107530"
-                    className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors placeholder:text-muted/40 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
-                    Copyright Year <span className="text-muted/60 font-normal">(Optional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={copyrightYear}
-                    onChange={(e) => setCopyrightYear(e.target.value)}
-                    placeholder="e.g. 2027"
-                    className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors placeholder:text-muted/40 font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* ZIP upload */}
-              <div>
-                <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
-                  Upload Book ZIP Package
-                </label>
-                <div className="border border-dashed border-border hover:border-primary/60 rounded-lg p-5 text-center cursor-pointer transition-colors bg-background/50">
-                  <input
-                    type="file"
-                    accept=".zip"
-                    onChange={(e) => setZipFile(e.target.files?.[0] ?? null)}
-                    className="hidden"
-                    id="zip-upload"
-                    required
-                  />
-                  <label htmlFor="zip-upload" className="cursor-pointer space-y-1.5 block">
-                    <Upload className="mx-auto text-muted/80" size={22} />
-                    <p className="text-xs font-semibold text-text">Click to choose ZIP Package</p>
-                    <p className="text-[9px] text-muted">Supports .zip containing EPUB & PDF files</p>
-                  </label>
-                </div>
-                {zipFile && (
-                  <div className="mt-2 bg-background border border-border rounded-lg p-2 text-xs text-muted flex items-center justify-between">
-                    <span className="truncate max-w-[280px] font-medium text-text">{zipFile.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setZipFile(null)}
-                      className="text-red-600 hover:text-red-500 font-bold text-[10px]"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {errorMsg && (
-                <p className="text-xs text-red-500 bg-red-500/10 rounded-lg px-3 py-2">
-                  {errorMsg}
-                </p>
-              )}
-
-              <div className="pt-2 flex justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddModal(false);
-                    resetForm();
-                  }}
-                  className="px-3.5 py-1.5 bg-background border border-border hover:bg-accent text-text font-bold rounded-lg transition-colors text-xs"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={uploading || !selectedClientId || !projectName.trim() || !zipFile}
-                  className="px-3.5 py-1.5 bg-primary text-primary-foreground font-bold rounded-lg hover:bg-primary/95 transition-colors disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5 text-xs"
-                >
-                  {uploading ? 'Processing ZIP...' : 'Create Project'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ── Edit Project Modal ─────────────────────────────────────────────────── */}
-      {editingProject && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-          <div className="bg-card border border-border rounded-xl max-w-md w-full p-4 sm:p-6 shadow-xl space-y-4">
-            {/* Modal header */}
-            <div className="flex justify-between items-start border-b border-border/60 pb-2">
-              <div>
-                <h3 className="text-base font-bold text-text m-0">Edit Project Details</h3>
-                <p className="text-[11px] text-muted mt-0.5 font-medium">
-                  {editingProject.project_name} ({editingProject.client})
-                </p>
-              </div>
-              <button
-                onClick={() => setEditingProject(null)}
-                className="text-muted hover:text-text transition-colors p-1"
-              >
-                <XCircle size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEditProject} className="space-y-3.5">
-              {/* eISBN */}
-              <div>
-                <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
-                  eISBN (Print / Digital ISBN)
-                </label>
+          {projects.length > 0 && activeClient !== null && (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1 min-w-[180px]">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
                 <input
                   type="text"
-                  value={editEisbn}
-                  onChange={(e) => setEditEisbn(e.target.value)}
-                  placeholder="e.g. 9798894107530"
-                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors font-mono placeholder:text-muted/40"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search by project or customer…"
+                  className="w-full bg-card border border-border rounded-lg pl-8 pr-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors placeholder:text-muted/50"
                 />
               </div>
 
-              {/* Copyright Year */}
-              <div>
-                <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
-                  Copyright Year
-                </label>
-                <input
-                  type="text"
-                  value={editCopyrightYear}
-                  onChange={(e) => setEditCopyrightYear(e.target.value)}
-                  placeholder="e.g. 2027"
-                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors font-mono placeholder:text-muted/40"
-                />
-              </div>
-
-              {/* Assignee */}
-              <div>
-                <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
-                  Assigned User
-                </label>
+              <div className="flex items-center gap-2">
+                <Filter size={13} className="text-muted shrink-0" />
                 <select
-                  value={editAssignee}
-                  onChange={(e) => setEditAssignee(e.target.value)}
-                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="bg-card border border-border rounded-lg px-2.5 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors"
                 >
-                  <option value="">Unassigned</option>
-                  {users.filter((u) => u.active_status).map((u) => (
-                    <option key={u.id} value={u.user_name}>
-                      {u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name}
+                  <option value="all">All statuses</option>
+                  {statusOptions.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
                     </option>
                   ))}
                 </select>
-              </div>
 
-              <div className="pt-2 flex justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setEditingProject(null)}
-                  className="px-3.5 py-1.5 bg-background border border-border hover:bg-accent text-text font-bold rounded-lg transition-colors text-xs"
+                <select
+                  value={assigneeFilter}
+                  onChange={(e) => setAssigneeFilter(e.target.value)}
+                  className="bg-card border border-border rounded-lg px-2.5 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors"
                 >
-                  Cancel
-                </button>
+                  <option value="all">All assignees</option>
+                  <option value="unassigned">Unassigned</option>
+                  {assigneeOptions.map((a) => {
+                    const matchedUser = users.find((u) => u.user_name === a);
+                    const displayName = matchedUser?.first_name || matchedUser?.last_name
+                      ? `${matchedUser.first_name || ''} ${matchedUser.last_name || ''}`.trim()
+                      : a;
+                    return (
+                      <option key={a} value={a}>
+                        {displayName}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                {hasActiveFilters && (
+                  <button
+                    onClick={clearFilters}
+                    className="text-xs text-primary hover:underline font-semibold whitespace-nowrap"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Grid / empty state */}
+          {loading ? (
+            <div className="text-center py-16 text-muted text-sm">Loading…</div>
+          ) : projects.length === 0 ? (
+            <div className="text-center py-16 text-muted border border-dashed border-border rounded-xl bg-card/10">
+              <p className="text-xs font-medium">No projects added yet</p>
+              <button
+                onClick={() => setShowAddModal(true)}
+                className="mt-2 text-xs text-primary hover:underline font-bold"
+              >
+                Create first project
+              </button>
+            </div>
+          ) : activeClient === null ? (
+            filteredClients.length === 0 ? (
+              <div className="text-center py-16 text-muted border border-dashed border-border rounded-xl bg-card/10">
+                <p className="text-xs font-medium">No clients match your search</p>
                 <button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="px-3.5 py-1.5 bg-primary text-primary-foreground font-bold rounded-lg hover:bg-primary/95 transition-colors disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5 text-xs"
+                  onClick={() => setSearchQuery('')}
+                  className="mt-2 text-xs text-primary hover:underline font-bold"
                 >
-                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                  Clear search
                 </button>
               </div>
-            </form>
-          </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
+                {filteredClients.map((group, idx) => {
+                  const matchedClient = clients.find(
+                    (c) =>
+                      c.company.toLowerCase() === group.client.toLowerCase() ||
+                      (group.client_code && c.division?.toLowerCase() === group.client_code.toLowerCase()),
+                  );
+                  const logoUrl =
+                    !brokenLogos[group.client] && matchedClient?.logo_url
+                      ? matchedClient.logo_url
+                      : null;
+                  const initials = group.client
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((w) => w[0]?.toUpperCase() || '')
+                    .join('');
+                  const progressPct =
+                    group.projects.length > 0
+                      ? Math.round((group.completedCount / group.projects.length) * 100)
+                      : 0;
+                  const bannerBg = [
+                    'bg-purple-50/80',
+                    'bg-emerald-50/80',
+                    'bg-rose-50/80',
+                    'bg-sky-50/80',
+                  ][idx % 4];
+
+                  return (
+                    <div
+                      key={group.client}
+                      onClick={() => {
+                        setActiveClient(group.client_code || group.client);
+                        clearFilters();
+                      }}
+                      className="group bg-card border border-border/80 rounded-xl overflow-hidden hover:border-primary/50 hover:shadow-md transition-all cursor-pointer flex flex-col"
+                    >
+                      <div className={`h-32 ${bannerBg} flex items-center justify-center p-4`}>
+                        {logoUrl ? (
+                          <img
+                            src={logoUrl}
+                            alt={group.client}
+                            onError={() =>
+                              setBrokenLogos((prev) => ({ ...prev, [group.client]: true }))
+                            }
+                            className="max-h-20 max-w-[80%] object-contain"
+                          />
+                        ) : (
+                          <div className="w-14 h-14 rounded-full bg-white/90 text-primary font-bold text-lg flex items-center justify-center shadow-sm border border-border/40">
+                            {initials || <FolderOpen size={22} />}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="p-4 text-center bg-card border-t border-border/40 flex-1 flex flex-col justify-center">
+                        <h3 className="text-sm font-bold text-text truncate group-hover:text-primary transition-colors">
+                          {group.client}
+                        </h3>
+                        {group.client_code && (
+                          <p className="text-xs text-muted mt-0.5 font-medium">
+                            {group.client_code}
+                          </p>
+                        )}
+                        <div className="flex items-center justify-center mt-2.5 text-[11px] text-muted">
+                          <span>
+                            <strong className="text-text">{group.projects.length}</strong>{' '}
+                            project{group.projects.length !== 1 ? 's' : ''}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : filteredProjects.length === 0 ? (
+            <div className="text-center py-16 text-muted border border-dashed border-border rounded-xl bg-card/10">
+              <p className="text-xs font-medium">No projects match the current filters</p>
+              <button
+                onClick={clearFilters}
+                className="mt-2 text-xs text-primary hover:underline font-bold"
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
+              {filteredProjects.map((proj) => (
+                <ProjectCard
+                  key={proj.id}
+                  project={proj}
+                  users={users}
+                  onDelete={(id) => setProjectToDelete(id)}
+                  onEdit={handleStartEdit}
+                  onRefresh={fetchProjects}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* ── Add Project Modal ─────────────────────────────────────────────────── */}
+          {showAddModal && (
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
+              <div className="bg-card border border-border rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-xl space-y-4">
+                {/* Modal header */}
+                <div className="flex justify-between items-start border-b border-border/60 pb-2">
+                  <div>
+                    <h3 className="text-base font-bold text-text m-0">Add New Project</h3>
+                    <p className="text-[10px] text-muted mt-0.5">
+                      Upload a ZIP package with book files
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setShowAddModal(false);
+                      resetForm();
+                    }}
+                    className="text-muted hover:text-text transition-colors p-1"
+                  >
+                    <XCircle size={18} />
+                  </button>
+                </div>
+
+                <form onSubmit={handleAddProject} className="space-y-4">
+                  {/* Client */}
+                  {activeClient !== null ? (
+                    <Input
+                      id="clientId"
+                      label="Client Name"
+                      value={activeClient}
+                      disabled
+                    />
+                  ) : (
+                    <Select
+                      id="clientId"
+                      label="Client Name"
+                      value={selectedClientId}
+                      onChange={(e) => handleClientChange(e)}
+                      options={clients.map((c) => ({ label: c.company, value: String(c.id) }))}
+                      placeholder="Select Client"
+                      required
+                    />
+                  )}
+
+                  {/* Client code */}
+                  <Input
+                    id="clientCode"
+                    label="Client Code"
+                    value={clientCode}
+                    onChange={(e) => setClientCode(e.target.value)}
+                    placeholder="e.g. ASPEN0503"
+                    disabled={activeClient !== null}
+                    required
+                  />
+
+                  {/* Project name */}
+                  <Input
+                    id="projectName"
+                    label="Project Name / Code"
+                    value={projectName}
+                    onChange={(e) => setProjectName(e.target.value)}
+                    placeholder="e.g. Biology Vol 2"
+                    required
+                  />
+
+                  {/* Optional eISBN & Copyright Year */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
+                        eISBN <span className="text-muted/60 font-normal">(Optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={eisbn}
+                        onChange={(e) => setEisbn(e.target.value)}
+                        placeholder="e.g. 9798894107530"
+                        className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors placeholder:text-muted/40 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
+                        Copyright Year <span className="text-muted/60 font-normal">(Optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={copyrightYear}
+                        onChange={(e) => setCopyrightYear(e.target.value)}
+                        placeholder="e.g. 2027"
+                        className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors placeholder:text-muted/40 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {/* ZIP upload */}
+                  <div>
+                    <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
+                      Upload Book ZIP Package
+                    </label>
+                    <div className="border border-dashed border-border hover:border-primary/60 rounded-lg p-5 text-center cursor-pointer transition-colors bg-background/50">
+                      <input
+                        type="file"
+                        accept=".zip"
+                        onChange={(e) => setZipFile(e.target.files?.[0] ?? null)}
+                        className="hidden"
+                        id="zip-upload"
+                        required
+                      />
+                      <label htmlFor="zip-upload" className="cursor-pointer space-y-1.5 block">
+                        <Upload className="mx-auto text-muted/80" size={22} />
+                        <p className="text-xs font-semibold text-text">Click to choose ZIP Package</p>
+                        <p className="text-[9px] text-muted">Supports .zip containing EPUB & PDF files</p>
+                      </label>
+                    </div>
+                    {zipFile && (
+                      <div className="mt-2 bg-background border border-border rounded-lg p-2 text-xs text-muted flex items-center justify-between">
+                        <span className="truncate max-w-[280px] font-medium text-text">{zipFile.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => setZipFile(null)}
+                          className="text-red-600 hover:text-red-500 font-bold text-[10px]"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {errorMsg && (
+                    <p className="text-xs text-red-500 bg-red-500/10 rounded-lg px-3 py-2">
+                      {errorMsg}
+                    </p>
+                  )}
+
+                  <div className="pt-2 flex justify-end gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddModal(false);
+                        resetForm();
+                      }}
+                      className="px-3.5 py-1.5 bg-background border border-border hover:bg-accent text-text font-bold rounded-lg transition-colors text-xs"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={uploading || !selectedClientId || !projectName.trim() || !zipFile}
+                      className="px-3.5 py-1.5 bg-primary text-primary-foreground font-bold rounded-lg hover:bg-primary/95 transition-colors disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5 text-xs"
+                    >
+                      {uploading ? 'Processing ZIP...' : 'Create Project'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* ── Edit Project Modal ─────────────────────────────────────────────────── */}
+          {editingProject && (
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
+              <div className="bg-card border border-border rounded-xl max-w-md w-full p-4 sm:p-6 shadow-xl space-y-4">
+                {/* Modal header */}
+                <div className="flex justify-between items-start border-b border-border/60 pb-2">
+                  <div>
+                    <h3 className="text-base font-bold text-text m-0">Edit Project Details</h3>
+                    <p className="text-[11px] text-muted mt-0.5 font-medium">
+                      {editingProject.project_name} ({editingProject.client})
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setEditingProject(null)}
+                    className="text-muted hover:text-text transition-colors p-1"
+                  >
+                    <XCircle size={18} />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveEditProject} className="space-y-3.5">
+                  {/* eISBN */}
+                  <div>
+                    <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
+                      eISBN (Print / Digital ISBN)
+                    </label>
+                    <input
+                      type="text"
+                      value={editEisbn}
+                      onChange={(e) => setEditEisbn(e.target.value)}
+                      placeholder="e.g. 9798894107530"
+                      className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors font-mono placeholder:text-muted/40"
+                    />
+                  </div>
+
+                  {/* Copyright Year */}
+                  <div>
+                    <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
+                      Copyright Year
+                    </label>
+                    <input
+                      type="text"
+                      value={editCopyrightYear}
+                      onChange={(e) => setEditCopyrightYear(e.target.value)}
+                      placeholder="e.g. 2027"
+                      className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors font-mono placeholder:text-muted/40"
+                    />
+                  </div>
+
+                  {/* Assignee */}
+                  <div>
+                    <label className="block text-[10px] font-bold text-muted uppercase tracking-wider mb-1.5">
+                      Assigned User
+                    </label>
+                    <select
+                      value={editAssignee}
+                      onChange={(e) => setEditAssignee(e.target.value)}
+                      className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-text focus:outline-none focus:border-primary transition-colors"
+                    >
+                      <option value="">Unassigned</option>
+                      {users
+                        .filter(
+                          (u) =>
+                            u.active_status &&
+                            (isAdminUser(u) ||
+                              (isAccessibilityMember(u) &&
+                                userHasClientAccess(
+                                  u,
+                                  editingProject.client,
+                                  editingProject.client_code,
+                                ))),
+                        )
+                        .map((u) => (
+                        <option key={u.id} value={u.user_name}>
+                          {u.first_name || u.last_name ? `${u.first_name || ''} ${u.last_name || ''}`.trim() : u.user_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="pt-2 flex justify-end gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditingProject(null)}
+                      className="px-3.5 py-1.5 bg-background border border-border hover:bg-accent text-text font-bold rounded-lg transition-colors text-xs"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingEdit}
+                      className="px-3.5 py-1.5 bg-primary text-primary-foreground font-bold rounded-lg hover:bg-primary/95 transition-colors disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5 text-xs"
+                    >
+                      {savingEdit ? 'Saving...' : 'Save Changes'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* ── Delete Confirm Modal ───────────────────────────────────────────── */}
+          {projectToDelete && (
+            <Modal
+              isOpen
+              onClose={() => setProjectToDelete(null)}
+              title="Delete Project"
+              description="Are you sure you want to delete this project? This will remove it from the dashboard."
+              confirmLabel="Delete"
+              onConfirm={handleDelete}
+            />
+          )}
         </div>
-      )}
-
-      {/* ── Delete Confirm Modal ───────────────────────────────────────────── */}
-      {projectToDelete && (
-        <Modal
-          isOpen
-          onClose={() => setProjectToDelete(null)}
-          title="Delete Project"
-          description="Are you sure you want to delete this project? This will remove it from the dashboard."
-          confirmLabel="Delete"
-          onConfirm={handleDelete}
-        />
-      )}
-    </div>
-  );
+      );
 }

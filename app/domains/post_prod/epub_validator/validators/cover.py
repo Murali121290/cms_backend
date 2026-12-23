@@ -110,6 +110,7 @@ def validate_cover_height(target, rule_config=None):
 
 @rule("ASP-COV-003")
 @rule("BOD-COV-003")
+@rule("GWP-COV-001")
 def validate_cover_dpi(target, rule_config=None):
     """Cover must be 300 DPI."""
     expected_dpi = None

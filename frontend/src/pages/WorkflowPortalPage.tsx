@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { getSession } from '@/api/session'
 import {
   THEMES,
   BOOK_HUBS,
@@ -413,7 +415,7 @@ function JournalPortalScreen({ onBack, onLogin }: { onBack: () => void; onLogin:
   )
 }
 
-function GeneralPortalScreen({ onBack, onLogin }: { onBack: () => void; onLogin: () => void }) {
+function GeneralPortalScreen({ onBack, onHubClick }: { onBack: () => void; onHubClick: (hub: HubData) => void }) {
   return (
     <>
       <NavBar subtitle="Operations & Services Portal" />
@@ -443,7 +445,7 @@ function GeneralPortalScreen({ onBack, onLogin }: { onBack: () => void; onLogin:
             <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--n-muted)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>{GENERAL_HUBS.length} Services Available</span>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16 }}>
-            {GENERAL_HUBS.map(hub => <HubCard key={hub.title} hub={hub} onLogin={onLogin} />)}
+            {GENERAL_HUBS.map(hub => <HubCard key={hub.title} hub={hub} onLogin={() => onHubClick(hub)} />)}
           </div>
         </div>
       </main>
@@ -501,8 +503,38 @@ export function WorkflowPortalPage() {
   })
   const [themeOpen, setThemeOpen] = useState(false)
 
+  const sessionQuery = useQuery({
+    queryKey: ['session'],
+    queryFn: getSession,
+    staleTime: 60_000,
+    retry: 1,
+    refetchOnWindowFocus: false,
+  })
+
   const goTo = (s: Screen) => { setScreen(s); window.scrollTo(0, 0) }
   const goLogin = () => navigate('/login')
+
+  const handleGeneralHubClick = (hub: HubData) => {
+    if (hub.title === 'Support Portal' || hub.title === 'QMS (Quality Management)') {
+      const targetUrl = hub.title === 'Support Portal' ? 'http://10.1.6.72:7000' : 'http://10.1.6.72:8080/'
+      if (sessionQuery.data?.authenticated && sessionQuery.data.viewer) {
+        const v: any = sessionQuery.data.viewer
+        const role = v.access_level || (v.roles?.includes('Admin') ? 'Admin' : 'Employee')
+        const fullName = `${v.first_name || ''} ${v.last_name || ''}`.trim() || v.username || 'User'
+        const url = new URL(targetUrl)
+        url.searchParams.set('uid', String(v.id || ''))
+        url.searchParams.set('user', v.username || '')
+        url.searchParams.set('email', v.email || '')
+        url.searchParams.set('name', fullName)
+        url.searchParams.set('role', role)
+        window.location.href = url.toString()
+      } else {
+        navigate(`/login?redirect=${encodeURIComponent(targetUrl)}`)
+      }
+      return
+    }
+    goLogin()
+  }
   const pickTheme = (id: string) => {
     try { localStorage.setItem('inkflow-theme', id) } catch { /* noop */ }
     setTheme(id)
@@ -554,7 +586,7 @@ export function WorkflowPortalPage() {
       {screen === 'choose' && <ChooseScreen onBook={() => goTo('portal')} onJournal={() => goTo('journal')} onGeneral={() => goTo('general')} onPeople={() => goTo('people')} />}
       {screen === 'portal' && <BookPortalScreen onBack={() => goTo('choose')} onLogin={goLogin} />}
       {screen === 'journal' && <JournalPortalScreen onBack={() => goTo('choose')} onLogin={goLogin} />}
-      {screen === 'general' && <GeneralPortalScreen onBack={() => goTo('choose')} onLogin={goLogin} />}
+      {screen === 'general' && <GeneralPortalScreen onBack={() => goTo('choose')} onHubClick={handleGeneralHubClick} />}
       {screen === 'people' && <PeoplePortalScreen onBack={() => goTo('choose')} onLogin={goLogin} />}
     </div>
   )

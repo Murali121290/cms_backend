@@ -79,8 +79,6 @@
           "default_notes": "",
           "resources": "Folder Structure\n- mimetype\n- META-INF (Folder)\n  container.xml\n- OEBPS (Folder)\n  content.opf\n  nav.xhtml\n  toc.ncx\n  - Fonts (Folder)\n    Contains font files\n  - Images (Folder)\n    Contains images\n  - Styles (Folder)\n    Contains stylesheet.css file\n  - Text (Folder)\n    Contains all xhtml files\n",
           "rule_ids": [
-            "STRUCT001",
-            "STRUCT001",
             "STRUCT001"
           ]
         },
@@ -596,7 +594,9 @@
           "default_status": "Yet to check",
           "default_notes": "",
           "resources": "Example:\n<ol class=\"nav_ol\">\n<li><a epub:type=\"titlepage\" href=\"Text/01_Title.xhtml\">Title Page</a></li>\n\u2026\n<li><a epub:type=\"toc\" href=\"Text/08_BContents.xhtml\">Brief Contents</a></li>\n<li><a epub:type=\"toc\" href=\"Text/09_Contents.xhtml\">Contents</a></li>\n<li><a epub:type=\"bodymatter\" href=\"Text/ch01.xhtml#chhead1\">Start of Content</a></li>\n<li><a epub:type=\"glossary\" href=\"Text/glossary.xhtml#chhead132\">Glossary</a></li>",
-          "rule_ids": []
+          "rule_ids": [
+            "GWP-NAV-003"
+          ]
         }
       ]
     },

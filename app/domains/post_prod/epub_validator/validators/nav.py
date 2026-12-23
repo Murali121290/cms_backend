@@ -3202,3 +3202,95 @@ def validate_toc_terms_consistent(file_details, rule_config=None):
 
 
 
+
+
+@rule("GWP-NAV-003")
+def validate_gwp_landmarks(file_details, rule_config=None):
+    """GWP000: Validate <nav epub:type='landmarks'> contains frontmatter, toc, bodymatter, and backmatter."""
+    file_path = file_details.get("full_path", "")
+    rel_path = file_details.get("relative_path") or file_details.get("file_path", "")
+    issues = []
+
+    if not file_path or not os.path.exists(file_path):
+        return {"issues_count": 0, "issues": []}
+
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+        soup = BeautifulSoup(content, "xml")
+    except Exception:
+        return {"issues_count": 0, "issues": []}
+
+    landmarks_nav = soup.find(
+        lambda t: t.name == "nav" and "landmarks" in (t.get("epub:type") or "").lower().split()
+    )
+    if not landmarks_nav:
+        issues.append({
+            "type": "gwp_landmarks_missing",
+            "rule_name": "Landmarks navigation missing",
+            "message": '<nav epub:type="landmarks"> is missing in nav.xhtml.',
+            "category": "Error",
+            "file_path": rel_path,
+        })
+        return {"issues_count": len(issues), "issues": issues}
+
+    found_types: set[str] = set()
+    for a in landmarks_nav.find_all("a"):
+        ep_types = [t.strip().lower() for t in (a.get("epub:type") or "").split() if t.strip()]
+        if not ep_types:
+            issues.append({
+                "type": "gwp_landmark_missing_epub_type",
+                "rule_name": "Landmark link missing epub:type",
+                "message": f'Landmark link "{a.get_text(strip=True)}" is missing an epub:type attribute.',
+                "category": "Error",
+                "file_path": rel_path,
+                "extract": str(a)[:150],
+            })
+        if not (a.get("href") or "").strip():
+            issues.append({
+                "type": "gwp_landmark_missing_href",
+                "rule_name": "Landmark link missing href",
+                "message": f'Landmark link "{a.get_text(strip=True)}" has an empty href.',
+                "category": "Error",
+                "file_path": rel_path,
+                "extract": str(a)[:150],
+            })
+        found_types.update(ep_types)
+
+    frontmatter_types = {"titlepage", "copyright-page", "frontmatter", "preface", "acknowledgments", "contributors"}
+    backmatter_types = {"glossary", "index", "backmatter", "appendix", "bibliography"}
+
+    if not (found_types & frontmatter_types):
+        issues.append({
+            "type": "gwp_landmarks_missing_frontmatter",
+            "rule_name": "Landmarks missing Front Matter",
+            "message": 'Landmarks must include at least one Front Matter entry (e.g. epub:type="titlepage", "copyright-page", "preface").',
+            "category": "Error",
+            "file_path": rel_path,
+        })
+    if "toc" not in found_types:
+        issues.append({
+            "type": "gwp_landmarks_missing_toc",
+            "rule_name": "Landmarks missing TOC",
+            "message": 'Landmarks must include a TOC entry (epub:type="toc").',
+            "category": "Error",
+            "file_path": rel_path,
+        })
+    if "bodymatter" not in found_types:
+        issues.append({
+            "type": "gwp_landmarks_missing_bodymatter",
+            "rule_name": "Landmarks missing Start of Content",
+            "message": 'Landmarks must include a Start of Content entry (epub:type="bodymatter").',
+            "category": "Error",
+            "file_path": rel_path,
+        })
+    if not (found_types & backmatter_types):
+        issues.append({
+            "type": "gwp_landmarks_missing_backmatter",
+            "rule_name": "Landmarks missing Back Matter",
+            "message": 'Landmarks must include at least one Back Matter entry (e.g. epub:type="glossary", "index").',
+            "category": "Error",
+            "file_path": rel_path,
+        })
+
+    return {"issues_count": len(issues), "issues": issues}
