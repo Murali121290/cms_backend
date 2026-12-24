@@ -84,35 +84,55 @@ def generate_bod_history_csv(job, target_dir: str) -> str:
 
     file_size_str = str(file_size) if file_size > 0 else "1111"
 
-    # Determine WCAG conformance level from ACE report if available
+    # # Determine WCAG conformance level from ACE report if available (disabled; using EPUB image alt-text coverage)
+    # wcag_conformance = None
+    # ace_candidates = []
+    # if getattr(job, "ace_report_filepath", None) and os.path.exists(job.ace_report_filepath):
+    #     ace_candidates.append(job.ace_report_filepath)
+    # folder_name = getattr(job, "project_name", None) or (job.pdf_filename.rsplit('.', 1)[0] if getattr(job, "pdf_filename", None) else f"bod_job_{getattr(job, 'id', '')}")
+    # folder_name_clean = re.sub(r'[^a-zA-Z0-9_\-]', '_', folder_name)
+    # from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR
+    # validator_ace_json = os.path.join(UPLOAD_DIR, folder_name_clean, "ace", "report.json")
+    # if os.path.exists(validator_ace_json):
+    #     ace_candidates.append(validator_ace_json)
+    # if folder_name != folder_name_clean:
+    #     alt_ace_json = os.path.join(UPLOAD_DIR, folder_name, "ace", "report.json")
+    #     if os.path.exists(alt_ace_json):
+    #         ace_candidates.append(alt_ace_json)
+    # import json
+    # for ace_p in ace_candidates:
+    #     try:
+    #         with open(ace_p, "r", encoding="utf-8", errors="replace") as f_ace:
+    #             ace_data = json.load(f_ace)
+    #         conf_val = ace_data.get("conformance_level") or ace_data.get("data", {}).get("report", {}).get("conformance_level")
+    #         if conf_val and conf_val.strip().lower() not in ("none", ""):
+    #             wcag_conformance = conf_val.strip()
+    #             break
+    #     except Exception:
+    #         pass
+
+    # Determine WCAG conformance level from EPUB image alt-text coverage
     wcag_conformance = "A"
-    ace_candidates = []
-    if getattr(job, "ace_report_filepath", None) and os.path.exists(job.ace_report_filepath):
-        ace_candidates.append(job.ace_report_filepath)
-
-    folder_name = getattr(job, "project_name", None) or (job.pdf_filename.rsplit('.', 1)[0] if getattr(job, "pdf_filename", None) else f"bod_job_{getattr(job, 'id', '')}")
-    folder_name_clean = re.sub(r'[^a-zA-Z0-9_\-]', '_', folder_name)
-
-    from app.domains.post_prod.epub_validator.services.upload_service import UPLOAD_DIR
-    validator_ace_json = os.path.join(UPLOAD_DIR, folder_name_clean, "ace", "report.json")
-    if os.path.exists(validator_ace_json):
-        ace_candidates.append(validator_ace_json)
-
-    # Also check without regex replacement if different
-    if folder_name != folder_name_clean:
-        alt_ace_json = os.path.join(UPLOAD_DIR, folder_name, "ace", "report.json")
-        if os.path.exists(alt_ace_json):
-            ace_candidates.append(alt_ace_json)
-
-    import json
-    for ace_p in ace_candidates:
+    if epub_fp and os.path.exists(epub_fp):
         try:
-            with open(ace_p, "r", encoding="utf-8", errors="replace") as f_ace:
-                ace_data = json.load(f_ace)
-            conf_val = ace_data.get("conformance_level") or ace_data.get("data", {}).get("report", {}).get("conformance_level")
-            if conf_val and conf_val.strip().lower() not in ("none", ""):
-                wcag_conformance = conf_val.strip()
-                break
+            import zipfile
+            from bs4 import BeautifulSoup
+            total_images = 0
+            missing_alt = 0
+            with zipfile.ZipFile(epub_fp, "r") as zf:
+                for name in zf.namelist():
+                    if name.lower().endswith((".xhtml", ".html", ".htm")):
+                        xsoup = BeautifulSoup(zf.read(name).decode("utf-8", errors="replace"), "html.parser")
+                        for img in xsoup.find_all("img"):
+                            total_images += 1
+                            if not (img.get("alt") or "").strip():
+                                missing_alt += 1
+            if total_images == 0 or missing_alt == 0:
+                wcag_conformance = "AA"
+            elif missing_alt > 5:
+                wcag_conformance = "None"
+            else:
+                wcag_conformance = "A"
         except Exception:
             pass
 
