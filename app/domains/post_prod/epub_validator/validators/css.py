@@ -414,6 +414,220 @@ def validate_css_matcher(file_details, rule_config=None):
 
     return {"issues_count": len(issues), "issues": issues}
 
+@rule("BOD-CSS-002")
+def validate_unused_css_classes(file_details, rule_config=None):
+    """Warn if a CSS class defined in a stylesheet is not used in any XHTML/HTML file."""
+    import os
+    import glob
+    import re
+
+    file_path = file_details["full_path"]
+    rel_path = file_details.get("relative_path") or os.path.basename(file_path)
+
+    if not file_path.endswith(".css"):
+        return {"issues_count": 0, "issues": []}
+
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            css_text = f.read()
+    except Exception:
+        return {"issues_count": 0, "issues": []}
+
+    epub_root = file_details.get("epub_root") or file_details.get("epub_path")
+    if not epub_root and file_path:
+        curr = os.path.dirname(os.path.abspath(file_path))
+        while curr and curr != "/":
+            if glob.glob(os.path.join(curr, "*.opf")) or os.path.exists(os.path.join(curr, "mimetype")):
+                epub_root = curr
+                break
+            curr = os.path.dirname(curr)
+
+    if not epub_root or not os.path.isdir(epub_root):
+        return {"issues_count": 0, "issues": []}
+
+    # Collect all class, id, and tag names used in XHTML/HTML files
+    used_classes = set()
+    used_ids = set()
+    used_tags = set()
+    class_attr_re = re.compile(r'''\bclass\s*=\s*["']([^"']+)["']''', re.IGNORECASE)
+    id_attr_re = re.compile(r'''\bid\s*=\s*["']([^"']+)["']''', re.IGNORECASE)
+    tag_re = re.compile(r"<\s*([A-Za-z][A-Za-z0-9:_-]*)")
+    for root, _, files in os.walk(epub_root):
+        for fname in files:
+            if not fname.lower().endswith((".xhtml", ".html", ".htm")):
+                continue
+            xhtml_path = os.path.join(root, fname)
+            try:
+                with open(xhtml_path, "r", encoding="utf-8", errors="replace") as xf:
+                    content = xf.read()
+            except Exception:
+                continue
+            for match in class_attr_re.findall(content):
+                used_classes.update(match.split())
+            for match in id_attr_re.findall(content):
+                used_ids.update(match.split())
+            for match in tag_re.findall(content):
+                used_tags.add(match.lower())
+
+    # Strip CSS comments and rule bodies to extract class and id selectors
+    css_no_comments = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
+    # Remove declaration blocks {...} (non-nested) to inspect only selectors
+    selectors_only = re.sub(r"\{[^{}]*\}", " ", css_no_comments)
+
+    css_classes = []
+    seen_classes = set()
+    for cls in re.findall(r"\.([A-Za-z_-][A-Za-z0-9_-]*)", selectors_only):
+        if cls not in seen_classes:
+            seen_classes.add(cls)
+            css_classes.append(cls)
+
+    css_ids = []
+    seen_ids = set()
+    for id_name in re.findall(r"#([A-Za-z_-][A-Za-z0-9_-]*)", selectors_only):
+        if id_name not in seen_ids:
+            seen_ids.add(id_name)
+            css_ids.append(id_name)
+
+    # Extract element/tag selectors (strip @-rules, pseudo-classes, attributes, .class, #id)
+    cleaned_for_tags = re.sub(r"@[A-Za-z_-]+[^;{}]*;?", " ", selectors_only)
+    cleaned_for_tags = re.sub(r"\[[^\]]*\]", " ", cleaned_for_tags)
+    cleaned_for_tags = re.sub(r":{1,2}[A-Za-z_-][A-Za-z0-9_-]*(?:\([^)]*\))?", " ", cleaned_for_tags)
+    cleaned_for_tags = re.sub(r"[.#][A-Za-z_-][A-Za-z0-9_-]*", " ", cleaned_for_tags)
+    css_tags = []
+    seen_tags = set()
+    for tag_name in re.findall(r"\b([A-Za-z][A-Za-z0-9_-]*)\b", cleaned_for_tags):
+        tag_lower = tag_name.lower()
+        if tag_lower not in seen_tags:
+            seen_tags.add(tag_lower)
+            css_tags.append(tag_lower)
+
+    css_lines = css_text.splitlines()
+    issues = []
+    for cls in css_classes:
+        if cls not in used_classes:
+            line_num = 1
+            pattern = f".{cls}"
+            for idx, line in enumerate(css_lines, 1):
+                if pattern in line:
+                    line_num = idx
+                    break
+            issues.append({
+                "rule_name": "Unused CSS Class",
+                "type": "unused_css_class",
+                "message": f"CSS class '.{cls}' in '{rel_path}' is not used in any XHTML/HTML file.",
+                "category": "Warning",
+                "file_path": rel_path,
+                "line_number": line_num,
+                "extract": f".{cls}",
+            })
+
+    for id_name in css_ids:
+        if id_name not in used_ids:
+            line_num = 1
+            pattern = f"#{id_name}"
+            for idx, line in enumerate(css_lines, 1):
+                if pattern in line:
+                    line_num = idx
+                    break
+            issues.append({
+                "rule_name": "Unused CSS ID",
+                "type": "unused_css_id",
+                "message": f"CSS ID '#{id_name}' in '{rel_path}' is not used in any XHTML/HTML file.",
+                "category": "Warning",
+                "file_path": rel_path,
+                "line_number": line_num,
+                "extract": f"#{id_name}",
+            })
+
+    for tag_name in css_tags:
+        if tag_name not in used_tags:
+            line_num = 1
+            tag_pat = re.compile(rf"(?<![.#A-Za-z0-9_-]){re.escape(tag_name)}(?![A-Za-z0-9_-])", re.IGNORECASE)
+            for idx, line in enumerate(css_lines, 1):
+                if tag_pat.search(line):
+                    line_num = idx
+                    break
+            issues.append({
+                "rule_name": "Unused CSS Element Selector",
+                "type": "unused_css_element",
+                "message": f"CSS element selector '{tag_name}' in '{rel_path}' is not used in any XHTML/HTML file.",
+                "category": "Warning",
+                "file_path": rel_path,
+                "line_number": line_num,
+                "extract": tag_name,
+            })
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
+@rule("BOD-CSS-003")
+def validate_undefined_css_classes(file_details, rule_config=None):
+    """Warn if a class used in an XHTML/HTML file is not defined in any CSS file in the EPUB."""
+    import os
+    import glob
+    import re
+
+    file_path = file_details["full_path"]
+    rel_path = file_details.get("relative_path") or os.path.basename(file_path)
+
+    if not file_path.lower().endswith((".xhtml", ".html", ".htm")):
+        return {"issues_count": 0, "issues": []}
+
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            xhtml_text = f.read()
+    except Exception:
+        return {"issues_count": 0, "issues": []}
+
+    epub_root = file_details.get("epub_root") or file_details.get("epub_path")
+    if not epub_root and file_path:
+        curr = os.path.dirname(os.path.abspath(file_path))
+        while curr and curr != "/":
+            if glob.glob(os.path.join(curr, "*.opf")) or os.path.exists(os.path.join(curr, "mimetype")):
+                epub_root = curr
+                break
+            curr = os.path.dirname(curr)
+
+    if not epub_root or not os.path.isdir(epub_root):
+        return {"issues_count": 0, "issues": []}
+
+    # Collect all .class selectors defined across all CSS files in the EPUB
+    defined_classes = set()
+    for root, _, files in os.walk(epub_root):
+        for fname in files:
+            if not fname.lower().endswith(".css"):
+                continue
+            css_path = os.path.join(root, fname)
+            try:
+                with open(css_path, "r", encoding="utf-8", errors="replace") as cf:
+                    css_text = cf.read()
+            except Exception:
+                continue
+            css_no_comments = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
+            selectors_only = re.sub(r"\{[^{}]*\}", " ", css_no_comments)
+            defined_classes.update(re.findall(r"\.([A-Za-z_-][A-Za-z0-9_-]*)", selectors_only))
+
+    class_attr_re = re.compile(r'''\bclass\s*=\s*["']([^"']+)["']''', re.IGNORECASE)
+    issues = []
+    seen_missing = set()
+    for line_num, line in enumerate(xhtml_text.splitlines(), 1):
+        for match in class_attr_re.findall(line):
+            for cls in match.split():
+                if cls not in defined_classes and cls not in seen_missing:
+                    seen_missing.add(cls)
+                    issues.append({
+                        "rule_name": "Undefined CSS Class",
+                        "type": "undefined_css_class",
+                        "message": f"Class '{cls}' used in '{rel_path}' is not defined in any CSS file.",
+                        "category": "Warning",
+                        "file_path": rel_path,
+                        "line_number": line_num,
+                        "extract": f'class="{match}"',
+                    })
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
 @rule("GWP-CSS-001")
 def validate_gwp_inline_css(file_details, rule_config=None):
     """GWP000: Ensure CSS is in a separate file, not inline or embedded."""

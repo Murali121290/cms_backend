@@ -58,8 +58,8 @@ def generate_bod_history_csv(job, target_dir: str) -> str:
     """
     Generates the standard BOD history.csv for the given job in target_dir.
     Format:
-    Project,Status,Format,Layout,User,Correction Type,Correction Request,File Size,Conformity level WCAG,Level of Complexity,Non-Accessible Elements,Primary Content Type,Content Type
-    {isbn},y,ePub all,Reflowable,,,,{file_size},A,simple,n,textual,textual visual
+    Project|Status|Format|Layout|User|Correction Type|Correction Request|File Size|Conformity level WCAG|Level of Complexity|Non-Accessible Elements|Primary Content Type|Content Type
+    {isbn}|y|ePub all|Reflowable||||{file_size}|A|simple|n|textual|textual visual
     """
     # Primary source: bod_jobs.isbn
     isbn_val = (
@@ -116,8 +116,8 @@ def generate_bod_history_csv(job, target_dir: str) -> str:
         except Exception:
             pass
 
-    history_header = "Project,Status,Format,Layout,User,Correction Type,Correction Request,File Size,Conformity level WCAG,Level of Complexity,Non-Accessible Elements,Primary Content Type,Content Type"
-    history_row = f"{isbn_val},y,ePub all,Reflowable,,,,{file_size_str},{wcag_conformance},simple,n,textual,textual visual"
+    history_header = "Project|Status|Format|Layout|User|Correction Type|Correction Request|File Size|Conformity level WCAG|Level of Complexity|Non-Accessible Elements|Primary Content Type|Content Type"
+    history_row = f"{isbn_val}|y|ePub all|Reflowable||||{file_size_str}|{wcag_conformance}|simple|n|textual|textual visual"
     history_row_clean = history_row.replace("\r", " ").replace("\n", " ").strip()
     history_csv_content = f"{history_header}\n{history_row_clean}\n"
 
