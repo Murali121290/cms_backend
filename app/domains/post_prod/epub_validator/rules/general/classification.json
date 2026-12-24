@@ -81,6 +81,8 @@
           "about",
           "fm",
           "die_autoren",
+          "ber_den_Autor",
+          "ber_die_Autorin",
           "danksagungen",
           "einleitung",
           "inhaltsverzeichnis",
@@ -127,8 +129,19 @@
     ]
   },
   "summary_keywords": {
-    "chapters": ["_chapter", "_ch", "_kapitel", "_unit"],
-    "parts": ["_part", "_teil"],
-    "sections": ["_section", "_abschnitt"]
+    "chapters": [
+      "_chapter",
+      "_ch",
+      "_kapitel",
+      "_unit"
+    ],
+    "parts": [
+      "_part",
+      "_teil"
+    ],
+    "sections": [
+      "_section",
+      "_abschnitt"
+    ]
   }
 }

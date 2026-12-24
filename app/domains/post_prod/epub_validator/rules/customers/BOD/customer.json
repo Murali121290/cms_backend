@@ -668,27 +668,27 @@
         "expected_publisher_address_by_language": {
           "de": {
             "address": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg",
-            "url": "http://www.bod.de"
+            "url": "https://www.bod.de"
           },
           "ch": {
             "address": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Deutschland",
-            "url": "http://www.bod.ch/"
+            "url": "https://www.bod.ch/"
           },
           "dk": {
             "address": "Fremstilling: BoD · Books on Demand GmbH, Überseering 33, 22297 Hamborg, Tyskland",
-            "url": "http://www.bod.dk"
+            "url": "https://www.bod.dk"
           },
           "fi": {
             "address": "Valmistaja: BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Saksa",
-            "url": "http://www.bod.fi"
+            "url": "https://www.bod.fi"
           },
           "fr": {
             "address": "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Allemagne",
-            "url": "http://www.bod.fr"
+            "url": "https://www.bod.fr"
           },
           "se": {
             "address": "Produktion: BoD · Books on Demand, Hamburg, Tyskland",
-            "url": "http://www.bod.se"
+            "url": "https://www.bod.se"
           },
           "es": {
             "address": "BoD · Books on Demand GmbH Überseering 33, 22297 Hamburgo, Alemania",
@@ -929,7 +929,8 @@
         "flag_missing": true,
         "missing_severity": "Error",
         "flag_missing_semicolon": true,
-        "semicolon_severity": "Error"
+        "semicolon_severity": "Error",
+        "only_used_classes": true
       },
       "category": "CSS Check"
     },
@@ -938,7 +939,7 @@
       "name": "Warn on unused CSS classes in EPUB",
       "target_path": "OEBPS/css",
       "file_name_pattern": "*.css",
-      "enabled": true,
+      "enabled": false,
       "category": "CSS Check"
     },
     {
@@ -946,7 +947,7 @@
       "name": "Warn on classes used in XHTML but not defined in CSS",
       "target_path": "OEBPS/Text",
       "file_name_pattern": "*.xhtml",
-      "enabled": true,
+      "enabled": false,
       "category": "CSS Check"
     },
     {
@@ -956,6 +957,14 @@
       "enabled": true,
       "file_name_pattern": "*.xhtml",
       "category": "Link Check"
+    },
+    {
+      "id": "BOD-URL-001",
+      "name": "Validate DNB link (must use www.dnb.de, not dnb.d-nb.de or dnb.dnb.de)",
+      "target_path": "OEBPS/xhtml",
+      "file_name_pattern": "*.xhtml",
+      "enabled": true,
+      "category": "URL Check"
     },
     {
       "id": "URL002",
@@ -1562,10 +1571,10 @@
     }
   ],
   "export": {
-    "filename_format": "{isbn}_1_ePub_all.ePub"
+    "filename_format": "{isbn}_1_epub_all.epub"
   },
   "upload": {
-    "filename_format": "{isbn}_1_ePub_all.ePub"
+    "filename_format": "{isbn}_1_epub_all.epub"
   },
   "category_order": [
     "STRUCTURE CHECK",
