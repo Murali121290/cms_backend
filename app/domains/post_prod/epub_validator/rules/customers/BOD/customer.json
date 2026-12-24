@@ -934,6 +934,22 @@
       "category": "CSS Check"
     },
     {
+      "id": "BOD-CSS-002",
+      "name": "Warn on unused CSS classes in EPUB",
+      "target_path": "OEBPS/css",
+      "file_name_pattern": "*.css",
+      "enabled": true,
+      "category": "CSS Check"
+    },
+    {
+      "id": "BOD-CSS-003",
+      "name": "Warn on classes used in XHTML but not defined in CSS",
+      "target_path": "OEBPS/Text",
+      "file_name_pattern": "*.xhtml",
+      "enabled": true,
+      "category": "CSS Check"
+    },
+    {
       "id": "URL001",
       "name": "Internal Link Check",
       "target_path": "OEBPS/xhtml",
