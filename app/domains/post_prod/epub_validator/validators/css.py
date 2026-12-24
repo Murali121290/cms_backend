@@ -400,7 +400,8 @@ def validate_css_matcher(file_details, rule_config=None):
 
             epub_info = load_epub_from_dir(epub_root)
             if epub_info.stylesheets:
-                css_report = build_report(epub_info, master_css_text)
+                only_used_classes = bool(inner_config.get("only_used_classes", False))
+                css_report = build_report(epub_info, master_css_text, only_used_classes=only_used_classes)
                 css_report_dir = os.path.join(UPLOAD_DIR, folder_name, "css")
                 os.makedirs(css_report_dir, exist_ok=True)
                 with open(os.path.join(css_report_dir, "report.html"), "w", encoding="utf-8") as rf:

@@ -929,7 +929,8 @@
         "flag_missing": true,
         "missing_severity": "Error",
         "flag_missing_semicolon": true,
-        "semicolon_severity": "Error"
+        "semicolon_severity": "Error",
+        "only_used_classes": true
       },
       "category": "CSS Check"
     },
@@ -938,7 +939,7 @@
       "name": "Warn on unused CSS classes in EPUB",
       "target_path": "OEBPS/css",
       "file_name_pattern": "*.css",
-      "enabled": true,
+      "enabled": false,
       "category": "CSS Check"
     },
     {
@@ -946,7 +947,7 @@
       "name": "Warn on classes used in XHTML but not defined in CSS",
       "target_path": "OEBPS/Text",
       "file_name_pattern": "*.xhtml",
-      "enabled": true,
+      "enabled": false,
       "category": "CSS Check"
     },
     {
