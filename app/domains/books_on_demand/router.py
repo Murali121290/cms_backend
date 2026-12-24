@@ -2833,6 +2833,7 @@ def update_revise_point(
     actor_name = (f"{fn} {ln}".strip() if (fn or ln) else getattr(current_user, "username", "Unknown")) if current_user else "Unknown"
     now_iso = datetime.now(timezone.utc).isoformat()
     fix_note = (payload.get("fix_note") or "").strip() or None
+    error_category = (payload.get("error_category") or "").strip() or None
 
     history = list(job.reopen_history or [])
     found = False
@@ -2848,6 +2849,8 @@ def update_revise_point(
                     pt["fixed_at"] = now_iso
                     if fix_note is not None:
                         pt["fix_note"] = fix_note
+                    if error_category is not None:
+                        pt["error_category"] = error_category
                 elif new_status == "open":
                     pt["fixed_by"] = None
                     pt["fixed_at"] = None

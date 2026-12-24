@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, Loader2, Paperclip, RotateCcw } from 'lucide-react'
+import { ArrowLeft, Check, CheckCircle2, ChevronDown, Loader2, Paperclip, RotateCcw } from 'lucide-react'
 import api from '@/api/client'
 import { toast } from 'sonner'
 
@@ -10,6 +10,26 @@ export function BodInternalReopenPage() {
   const [job, setJob] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [fixNotes, setFixNotes] = useState<Record<string, string>>({})
+  const [fixCategories, setFixCategories] = useState<Record<string, string>>({})
+  const [openCategoryId, setOpenCategoryId] = useState<string | null>(null)
+
+  const ERROR_CATEGORIES = [
+    'Metadata & File Naming',
+    'Accessibility & WCAG',
+    'EPUB Validation',
+    'TOC & Navigation',
+    'EPUB Structure',
+    'PDF Matching',
+    'OCR & Text Extraction',
+    'Typography & Indentation',
+    'CSS & Styling',
+    'Copyright & Links',
+    'Image & Layout',
+    'Content & Text Corrections',
+    'Page Break & Pagination',
+    'Report Generation',
+    'File Size & Technical Issues',
+  ]
 
   useEffect(() => {
     if (!jobId) return
@@ -119,6 +139,63 @@ export function BodInternalReopenPage() {
                                 </span>
                               </div>
                               <p className="m-0 text-sm text-text whitespace-pre-wrap break-words">{pt.description}</p>
+                              {pt.status !== 'fixed' && (
+                                <div className="space-y-2 pt-1">
+                                  <div className="relative w-full sm:w-72">
+                                    <button
+                                      type="button"
+                                      onClick={() => setOpenCategoryId(openCategoryId === pt.id ? null : pt.id)}
+                                      className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs bg-card border border-border rounded-lg shadow-xs hover:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
+                                    >
+                                      <span className={fixCategories[pt.id] ? 'text-text font-medium truncate' : 'text-muted truncate'}>
+                                        {fixCategories[pt.id] || 'Select error category...'}
+                                      </span>
+                                      <ChevronDown size={14} className={`text-muted shrink-0 transition-transform duration-150 ${openCategoryId === pt.id ? 'rotate-180' : ''}`} />
+                                    </button>
+                                    {openCategoryId === pt.id && (
+                                      <div className="absolute z-30 mt-1 w-full max-h-56 overflow-y-auto bg-card border border-border rounded-lg shadow-lg py-1">
+                                        {ERROR_CATEGORIES.map((cat) => {
+                                          const selected = fixCategories[pt.id] === cat
+                                          return (
+                                            <button
+                                              key={cat}
+                                              type="button"
+                                              onClick={() => {
+                                                setFixCategories(prev => ({ ...prev, [pt.id]: cat }))
+                                                setOpenCategoryId(null)
+                                              }}
+                                              className={`w-full flex items-center justify-between px-3 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                                                selected
+                                                  ? 'bg-primary/10 text-primary font-semibold'
+                                                  : 'text-text hover:bg-accent'
+                                              }`}
+                                            >
+                                              <span className="truncate">{cat}</span>
+                                              {selected && <Check size={13} className="text-primary shrink-0" />}
+                                            </button>
+                                          )
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <textarea
+                                    rows={2}
+                                    placeholder="Optional note..."
+                                    value={fixNotes[pt.id] || ''}
+                                    onChange={(e) => {
+                                      setFixNotes(prev => ({ ...prev, [pt.id]: e.target.value }))
+                                      e.target.style.height = 'auto'
+                                      e.target.style.height = `${e.target.scrollHeight}px`
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-xs bg-card border border-border rounded-md resize-none overflow-hidden focus:outline-none focus:ring-1 focus:ring-primary"
+                                  />
+                                </div>
+                              )}
+                              {pt.error_category && (
+                                <p className="m-0 text-[11px] font-medium text-blue-700 bg-blue-500/10 px-2.5 py-1 rounded inline-block">
+                                  Category: {pt.error_category}
+                                </p>
+                              )}
                               {pt.fix_note && (
                                 <p className="m-0 text-xs text-emerald-700 bg-emerald-500/10 px-2.5 py-1.5 rounded">
                                   Note: {pt.fix_note}
@@ -131,20 +208,15 @@ export function BodInternalReopenPage() {
                               )}
                             </div>
                             {pt.status !== 'fixed' && (
-                              <div className="flex items-center gap-2 shrink-0">
-                                <input
-                                  type="text"
-                                  placeholder="Optional note..."
-                                  value={fixNotes[pt.id] || ''}
-                                  onChange={(e) => setFixNotes(prev => ({ ...prev, [pt.id]: e.target.value }))}
-                                  className="px-2.5 py-1 text-xs bg-card border border-border rounded-md w-40 focus:outline-none focus:ring-1 focus:ring-primary"
-                                />
+                              <div className="flex items-start shrink-0">
                                 <button
                                   type="button"
+                                  disabled={!fixCategories[pt.id]}
                                   onClick={async () => {
                                     try {
                                       const { data } = await api.put(`/bod/jobs/${job.id}/revise-points/${pt.id}`, {
                                         status: 'fixed',
+                                        error_category: fixCategories[pt.id],
                                         fix_note: (fixNotes[pt.id] || '').trim() || undefined,
                                       })
                                       setJob((prev: any) => prev ? { ...prev, reopen_history: data.reopen_history } : prev)
@@ -153,7 +225,7 @@ export function BodInternalReopenPage() {
                                       toast.error(err?.response?.data?.detail || 'Failed to mark fixed')
                                     }
                                   }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                                 >
                                   <CheckCircle2 size={12} />
                                   <span>Mark Fixed</span>
