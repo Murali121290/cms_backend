@@ -190,7 +190,7 @@ def _job_pdf_is_zero_kb(job: BodJob) -> bool:
 
 
 def _resolve_job_epub_version(job: BodJob) -> str:
-    """EPUB version used in the file name ({ISBN}_{version}_ePub_all.epub). Taken from bod_jobs.version, defaults to '1'."""
+    """EPUB version used in the file name ({ISBN}_{version}_epub_all.epub). Taken from bod_jobs.version, defaults to '1'."""
     return (getattr(job, "version", None) or "").strip() or "1"
 
 
@@ -1100,7 +1100,7 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
     os.makedirs(local_dir, exist_ok=True)
     zip_filepath = os.path.join(local_dir, zip_filename)
 
-    target_epub_entry_name = f"{isbn_val}_{version_val}_ePub_all.epub" if isbn_val else (
+    target_epub_entry_name = f"{isbn_val}_{version_val}_epub_all.epub" if isbn_val else (
         os.path.basename(job.epub_filepath) if has_epub else os.path.basename(job.pdf_filepath)
     )
 
@@ -1120,10 +1120,13 @@ def _build_dispatch_zip(job: BodJob, settings, db: Optional[Session] = None) -> 
             zipf.write(job.epub_filepath, target_epub_entry_name)
         elif has_pdf:
             zipf.write(job.pdf_filepath, target_epub_entry_name)
-        zipf.write(job.ace_report_filepath, "ACE_report.zip")
-        zipf.write(job.epubcheck_report_filepath, "EPUB-checker_log.txt")
+        ace_entry_name = f"{isbn_val}_{version_val}_ACE_report.zip" if isbn_val else "ACE_report.zip"
+        epubcheck_entry_name = f"{isbn_val}_{version_val}_EPUB-checker_log.txt" if isbn_val else "EPUB-checker_log.txt"
+        zipf.write(job.ace_report_filepath, ace_entry_name)
+        zipf.write(job.epubcheck_report_filepath, epubcheck_entry_name)
         if css_report_path:
-            zipf.write(css_report_path, "CSS_report.html")
+            css_entry_name = f"{isbn_val}_{version_val}_CSS_report.html" if isbn_val else "CSS_report.html"
+            zipf.write(css_report_path, css_entry_name)
         zipf.write(history_csv_filepath, "history.csv")
 
     return zip_filepath, zip_filename
@@ -1154,7 +1157,7 @@ def download_history_csv(job_id: int, db: Session = Depends(get_db)):
 def download_dispatch_package(job_id: int, db: Session = Depends(get_db)):
     """
     Builds and downloads the full dispatch package ZIP containing:
-      1. ePub file OR ePDF ({ISBN}_{version}_ePub_all.epub)
+      1. ePub file OR ePDF ({ISBN}_{version}_epub_all.epub)
       2. history.csv (with WCAG Conformance level)
       3. ACE_report.zip
       4. EPUB-checker_log.txt
@@ -4076,7 +4079,7 @@ def upload_epub(
         raise HTTPException(status_code=400, detail="File name incorrect. File must be an EPUB (.epub)")
 
     expected_isbn = _resolve_job_isbn(job)
-    expected_filename = f"{expected_isbn}_{_resolve_job_epub_version(job)}_ePub_all.epub"
+    expected_filename = f"{expected_isbn}_{_resolve_job_epub_version(job)}_epub_all.epub"
     if not expected_isbn or upload_filename != expected_filename:
         raise HTTPException(
             status_code=400,
