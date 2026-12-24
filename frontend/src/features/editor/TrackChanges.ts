@@ -219,11 +219,8 @@ export function collectChanges(doc: any) {
 
     const insMark = node.marks.find((m: any) => m.type.name === "ins");
     const delMark = node.marks.find((m: any) => m.type.name === "del");
-    const activeMark = insMark || delMark;
 
-    if (activeMark) {
-      const type = insMark ? "ins" : "del";
-      const { author, date, changeId, move } = activeMark.attrs;
+    if (insMark || delMark) {
       let text = node.text || "";
       let where: string | null = inNote ? (inNote as { where: string }).where : null;
       if (node.type?.name === "noteRef") {
@@ -233,40 +230,78 @@ export function collectChanges(doc: any) {
         text = node.type?.name === "mathNode" ? "[equation]" : node.type?.name === "image" ? "[image]" : "";
       }
 
-      changes.push({
-        from: pos,
-        to: pos + node.nodeSize,
-        type,
-        text,
-        author: author || "Unknown",
-        date: date || "",
-        changeId: changeId || "",
-        move: move || null,
-        where,
-      });
+      // A text node can carry BOTH ins and del at once — that's the Word-style
+      // "I inserted something, then deleted my own insertion" state. Emit a
+      // separate entry per mark so Accept All / Reject All each drop the
+      // right thing and the review panel lists both for review. Picking only
+      // one (the previous ``activeMark = insMark || delMark``) would silently
+      // discard the del, leaving a strikethrough run behind on Accept and
+      // vanishing restored text on Reject.
+      const emit = (mark: any, type: "ins" | "del") => {
+        const { author, date, changeId, move } = mark.attrs;
+        changes.push({
+          from: pos,
+          to: pos + node.nodeSize,
+          type,
+          text,
+          author: author || "Unknown",
+          date: date || "",
+          changeId: changeId || "",
+          move: move || null,
+          where,
+        });
+      };
+      if (insMark) emit(insMark, "ins");
+      if (delMark) emit(delMark, "del");
     }
     return false;
   });
 
+  // Coalesce consecutive same-type, same-changeId runs. When ins and del
+  // entries interleave in ``changes`` (a text node that carries both marks
+  // emits one entry per mark), the previous "merge with the immediately
+  // preceding coalesced entry" rule would miss the real neighbour. Track the
+  // last coalesced entry PER TYPE so ins–ins and del–del merges survive an
+  // intervening entry of the other type.
   const coalesced: typeof changes = [];
+  const lastIdxByKey = new Map<string, number>();
+  const makeKey = (c: typeof changes[number]) =>
+    `${c.type} ${c.changeId} ${c.where ?? ""}`;
   for (const change of changes) {
-    if (coalesced.length > 0) {
-      const last = coalesced[coalesced.length - 1];
-      if (
-        last.to === change.from &&
-        last.type === change.type &&
-        last.changeId === change.changeId &&
-        (last.where ?? null) === (change.where ?? null)
-      ) {
+    const key = makeKey(change);
+    const lastIdx = lastIdxByKey.get(key);
+    if (lastIdx !== undefined) {
+      const last = coalesced[lastIdx];
+      if (last.to === change.from) {
         last.to = change.to;
         last.text += change.text;
         continue;
       }
     }
+    lastIdxByKey.set(key, coalesced.length);
     coalesced.push(change);
   }
 
   return coalesced;
+}
+
+// Pick the tracked change whose range strictly contains ``pos`` (``from <=
+// pos < to``). Prefers the change with the SMALLEST range when several
+// qualify, so a del wrapped inside an ins is matched on its own and not
+// via the surrounding ins. Falls back to any range whose ``to`` equals
+// ``pos`` (caret sits at the end of the document) when nothing contains it.
+function pickChangeAt(
+  changes: ReturnType<typeof collectChanges>,
+  pos: number,
+) {
+  let best: (typeof changes)[number] | null = null;
+  for (const c of changes) {
+    if (c.from <= pos && pos < c.to) {
+      if (!best || c.to - c.from < best.to - best.from) best = c;
+    }
+  }
+  if (best) return best;
+  return changes.find((c) => c.to === pos) ?? null;
 }
 
 export const TrackChanges = Extension.create({
@@ -288,7 +323,13 @@ export const TrackChanges = Extension.create({
       acceptChange: (pos?: number) => ({ state, dispatch }) => {
         const targetPos = pos !== undefined ? pos : state.selection.from;
         const changes = collectChanges(state.doc);
-        const change = changes.find(c => c.from <= targetPos && targetPos <= c.to);
+        // STRICT upper bound: at the boundary between two adjacent changes
+        // (ins.to === del.from) an inclusive upper would match BOTH and
+        // ``find`` would return the earlier one, so accepting the del
+        // actually removed the ins mark. The review panel always passes
+        // ``change.from`` for a specific change, which strict upper matches
+        // uniquely because ``from < to`` for any non-empty change range.
+        const change = pickChangeAt(changes, targetPos);
         if (!change) return false;
 
         if (dispatch) {
@@ -306,7 +347,7 @@ export const TrackChanges = Extension.create({
       rejectChange: (pos?: number) => ({ state, dispatch }) => {
         const targetPos = pos !== undefined ? pos : state.selection.from;
         const changes = collectChanges(state.doc);
-        const change = changes.find(c => c.from <= targetPos && targetPos <= c.to);
+        const change = pickChangeAt(changes, targetPos);
         if (!change) return false;
 
         if (dispatch) {
