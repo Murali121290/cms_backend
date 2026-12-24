@@ -346,7 +346,7 @@ def validate_ncx_nav_sync(file_details, rule_config=None):
     # Read NCX file
     try:
         with open(file_path, "r", encoding="utf-8") as f:
-            ncx_soup = BeautifulSoup(f, "html.parser")
+            ncx_soup = BeautifulSoup(f, "xml")
     except Exception as e:
         issues.append({
             "rule_name": "NCX Read Error",
