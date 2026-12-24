@@ -1036,7 +1036,7 @@ def validate_bare_url_text(file_details, rule_config=None):
     url_pattern = re.compile(
         r'https?://[^\s<>"\']*|'
         r'www\.[^\s<>"\']+\.[^\s<>"\']{2,}|'
-        r'\b(?:[a-zA-Z0-9-]+\.)+(?:'
+        r'\b(?:[a-zA-Z0-9-]{2,}\.)+(?:'
         r'com|org|net|edu|gov|info|biz|dev|store|shop|tech|online|site|xyz|'
         r'eu|'
         r'uk|fr|de|nl|be|lu|ie|ch|at|dk|se|no|fi|is|'
