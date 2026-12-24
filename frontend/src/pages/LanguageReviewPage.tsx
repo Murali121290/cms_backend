@@ -313,13 +313,13 @@ export function LanguageReviewPage() {
   // Punctuation and Capitalization tab. ``hyphenation`` is labelled
   // "Hyphenated Words" in the UI. Backend finding categories stay the
   // same — this change is presentation + grouping only.
-  const [activeRightTab, setActiveRightTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules' | 'ignored' | 'highlights'>('all')
+  const [activeRightTab, setActiveRightTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'project_specific' | 'comments' | 'rules' | 'ignored' | 'highlights'>('all')
   // Remembers which tab the reviewer was on when they clicked the
   // ``Ignored Items`` button, so the panel's Back affordance returns
   // them exactly where they came from. Falls back to 'all' when the
   // user opens the Ignored view some other way (e.g. a direct deep
   // link, or a browser back-navigation that skipped the entry point).
-  const [preIgnoredTab, setPreIgnoredTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules'>('all')
+  const [preIgnoredTab, setPreIgnoredTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'project_specific' | 'comments' | 'rules'>('all')
   const openIgnoredPanel = useCallback(() => {
     setActiveRightTab(prev => {
       if (prev !== 'ignored') {
@@ -351,7 +351,7 @@ export function LanguageReviewPage() {
   const [highlightsCategoryFilter, setHighlightsCategoryFilter] = useState<string>('all')
   const [removingHighlightIds, setRemovingHighlightIds] = useState<Set<number>>(new Set())
   const [preHighlightsTab, setPreHighlightsTab] = useState<
-    'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules'
+    'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'project_specific' | 'comments' | 'rules'
   >('all')
   const openHighlightsPanel = useCallback(() => {
     setActiveRightTab(prev => {
@@ -2142,6 +2142,159 @@ export function LanguageReviewPage() {
     [pendingFindings],
   )
 
+  // Project-Specific Terms — new category populated by the backend
+  // per-project detector. Configuration lives on the Project row;
+  // the CE seeds via the dedicated endpoints and the sidebar surfaces
+  // results. Chip visibility is gated on the PROJECT CONFIGURATION
+  // (enabled + at least one term) — not on per-chapter finding
+  // counts — so the CE always sees the chip while the feature is
+  // active, even when the current chapter happens to have zero
+  // matches. Field report: "the chip never appeared" — resolved by
+  // dropping the ``findings.length > 0`` gate below.
+  const projectSpecificFindings = useMemo(
+    () => pendingFindings.filter(f => f.category === 'project_specific'),
+    [pendingFindings],
+  )
+  // Full Project-Specific config: used both by the chip visibility
+  // gate and by the inline Manage Terms panel. ``terms`` carries
+  // ``{id, term, selected, preferred, case_insensitive, group?}``
+  // mirroring the backend shape.
+  type ProjectSpecificTerm = {
+    id: string
+    term: string
+    selected: boolean
+    preferred: boolean
+    case_insensitive?: boolean
+    group?: string | null
+  }
+  type ProjectSpecificConfig = {
+    configured: boolean
+    enabled: boolean
+    label: string | null
+    terms: ProjectSpecificTerm[]
+  }
+  const emptyProjectSpecificConfig: ProjectSpecificConfig = {
+    configured: false, enabled: false, label: null, terms: [],
+  }
+  const [projectSpecificConfig, setProjectSpecificConfig] =
+    useState<ProjectSpecificConfig>(emptyProjectSpecificConfig)
+  const [projectSpecificSaving, setProjectSpecificSaving] = useState<boolean>(false)
+  const [projectSpecificSeeding, setProjectSpecificSeeding] = useState<boolean>(false)
+  const projectSpecificConfigured =
+    projectSpecificConfig.configured && projectSpecificConfig.enabled
+
+  const refreshProjectSpecificConfig = useCallback(async () => {
+    if (!parsedProjectId) return
+    try {
+      const res = await apiClient.get(`/projects/${parsedProjectId}/project-specific`)
+      const data = res.data as any
+      // eslint-disable-next-line no-console
+      console.info('[project_specific] config fetched', {
+        configured: data?.configured,
+        enabled: data?.enabled,
+        terms: Array.isArray(data?.terms) ? data.terms.length : 0,
+      })
+      setProjectSpecificConfig({
+        configured: Boolean(data?.configured),
+        enabled: Boolean(data?.enabled),
+        label: data?.label ?? null,
+        terms: Array.isArray(data?.terms) ? data.terms as ProjectSpecificTerm[] : [],
+      })
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('[project_specific] config fetch failed', err)
+      setProjectSpecificConfig(emptyProjectSpecificConfig)
+    }
+  }, [parsedProjectId])
+
+  useEffect(() => { refreshProjectSpecificConfig() }, [refreshProjectSpecificConfig])
+
+  const updateProjectSpecificTerm = useCallback(
+    (id: string, patch: Partial<ProjectSpecificTerm>) => {
+      setProjectSpecificConfig(prev => ({
+        ...prev,
+        terms: prev.terms.map(t => (t.id === id ? { ...t, ...patch } : t)),
+      }))
+    },
+    [],
+  )
+
+  // "Preferred" is per-variant group — at most one preferred row per
+  // group. Choosing a preferred clears the flag on sibling rows that
+  // share the same group so the backend's group-aware detector gets
+  // an unambiguous target.
+  const setProjectSpecificPreferred = useCallback((id: string) => {
+    setProjectSpecificConfig(prev => {
+      const row = prev.terms.find(t => t.id === id)
+      if (!row) return prev
+      const group = row.group || null
+      return {
+        ...prev,
+        terms: prev.terms.map(t => {
+          if (t.id === id) return { ...t, preferred: true, selected: true }
+          if (group && t.group === group) return { ...t, preferred: false }
+          return t
+        }),
+      }
+    })
+  }, [])
+
+  const clearProjectSpecificPreferred = useCallback((id: string) => {
+    updateProjectSpecificTerm(id, { preferred: false })
+  }, [updateProjectSpecificTerm])
+
+  const saveProjectSpecificConfig = useCallback(async () => {
+    if (!parsedProjectId) return
+    setProjectSpecificSaving(true)
+    try {
+      const body = {
+        enabled: projectSpecificConfig.enabled,
+        label: projectSpecificConfig.label,
+        terms: projectSpecificConfig.terms.map(t => ({
+          id: t.id,
+          term: t.term,
+          selected: t.selected,
+          preferred: t.preferred,
+          case_insensitive: Boolean(t.case_insensitive),
+          group: t.group ?? null,
+        })),
+      }
+      const res = await apiClient.put(
+        `/projects/${parsedProjectId}/project-specific`,
+        body,
+      )
+      const saved = res.data?.config
+      if (saved && Array.isArray(saved.terms)) {
+        setProjectSpecificConfig(prev => ({
+          ...prev,
+          configured: true,
+          enabled: Boolean(saved.enabled),
+          label: saved.label ?? prev.label,
+          terms: saved.terms as ProjectSpecificTerm[],
+        }))
+      }
+      toast.success('Project-Specific terms saved for this project.')
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to save project-specific terms'))
+    } finally {
+      setProjectSpecificSaving(false)
+    }
+  }, [parsedProjectId, projectSpecificConfig])
+
+  const seedProjectSpecificJensen = useCallback(async () => {
+    if (!parsedProjectId) return
+    setProjectSpecificSeeding(true)
+    try {
+      await apiClient.post(`/projects/${parsedProjectId}/project-specific/seed-jensen`)
+      await refreshProjectSpecificConfig()
+      toast.success('Jensen defaults installed. Review and save.')
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to seed Jensen defaults'))
+    } finally {
+      setProjectSpecificSeeding(false)
+    }
+  }, [parsedProjectId, refreshProjectSpecificConfig])
+
   // Ignored Terms list — every finding the reviewer has ignored
   // (status === 'rejected'). Sourced from the full ``findings`` array,
   // not ``pendingFindings`` (which excludes rejected rows by design), so
@@ -2218,6 +2371,7 @@ export function LanguageReviewPage() {
     else if (activeRightTab === 'abbreviations') list = abbreviationFindings
     else if (activeRightTab === 'medical_terms') list = medicalTermsFindings
     else if (activeRightTab === 'genus_species') list = genusSpeciesFindings
+    else if (activeRightTab === 'project_specific') list = projectSpecificFindings
 
     if (!searchQuery.trim()) return list
     const q = searchQuery.toLowerCase()
@@ -2227,7 +2381,7 @@ export function LanguageReviewPage() {
         f.message.toLowerCase().includes(q) ||
         f.rule_id.toLowerCase().includes(q),
     )
-  }, [activeRightTab, pendingFindings, grammarFindings, spellingFindings, sentenceFindings, inclusiveFindings, typoFindings, hyphenationFindings, abbreviationFindings, medicalTermsFindings, genusSpeciesFindings, searchQuery])
+  }, [activeRightTab, pendingFindings, grammarFindings, spellingFindings, sentenceFindings, inclusiveFindings, typoFindings, hyphenationFindings, abbreviationFindings, medicalTermsFindings, genusSpeciesFindings, projectSpecificFindings, searchQuery])
 
   // Abbreviation grouping — AB-tab only. Coalesces occurrences that
   // share (rule_id, abbreviation, canonical expansion) into a single
@@ -2325,7 +2479,7 @@ export function LanguageReviewPage() {
   // then auto-switched to All.
   useEffect(() => {
     const t = activeRightTab
-    if (t === 'all' || t === 'rules' || t === 'ignored' || t === 'highlights') return
+    if (t === 'all' || t === 'rules' || t === 'ignored' || t === 'highlights' || t === 'project_specific') return
     if (t === 'bias' || t === 'comments') {
       if (!categoryWorkflow.allActionableCategoriesComplete) {
         setActiveRightTab('all')
@@ -4045,6 +4199,28 @@ export function LanguageReviewPage() {
                 </button>
                 )}
 
+                {/* Project-Specific — visible whenever the project has
+                    the feature configured AND enabled (not gated on
+                    per-chapter finding count). Keeps the chip row quiet
+                    on non-opted-in projects (eg. non-Jensen titles)
+                    while letting the CE see at a glance that the
+                    feature is active for the current chapter even when
+                    this chapter has zero matches. */}
+                {projectSpecificConfigured && (
+                <button
+                  onClick={() => setActiveRightTab('project_specific')}
+                  className={`chip px-3 py-1.5 rounded-full text-xs font-medium ${
+                    activeRightTab === 'project_specific'
+                      ? 'bg-fuchsia-600 text-white shadow-sm'
+                      : 'bg-fuchsia-50 text-fuchsia-700 hover:bg-fuchsia-100'
+                  }`}
+                  title="Project-Specific term consistency — selected terms validated across every chapter in the project"
+                  data-testid="chip-project_specific"
+                >
+                  Project-Specific {projectSpecificFindings.length}
+                </button>
+                )}
+
                 {isChipVisible('hyphenation') && (
                 <button
                   onClick={() => setActiveRightTab('hyphenation')}
@@ -4288,6 +4464,155 @@ export function LanguageReviewPage() {
                   isRemoving={isRemovingHighlight}
                   onBack={closeHighlightsPanel}
                 />
+              ) : activeRightTab === 'project_specific' ? (
+                <div className="space-y-3" data-testid="project-specific-view">
+                  {/* Manage Terms — inline panel so the CE doesn't need
+                      a modal. Lists every configured term with a
+                      per-row enable / preferred control, then shows the
+                      Save button. Findings for THIS chapter render
+                      below so the CE can edit the configuration and see
+                      which matches would survive in one place. */}
+                  <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4 space-y-3" data-testid="project-specific-manage">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <h3 className="text-xs font-semibold text-slate-800">
+                          Manage Project-Specific Terms
+                          {projectSpecificConfig.label ? (
+                            <span className="ml-2 text-fuchsia-700">· {projectSpecificConfig.label}</span>
+                          ) : null}
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Project-level configuration. Changes apply to every chapter in this project on the next analyze.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 whitespace-nowrap">
+                          <input
+                            type="checkbox"
+                            checked={projectSpecificConfig.enabled}
+                            onChange={e => setProjectSpecificConfig(prev => ({ ...prev, enabled: e.target.checked }))}
+                            data-testid="project-specific-enabled"
+                          />
+                          Feature enabled
+                        </label>
+                        {projectSpecificConfig.terms.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={seedProjectSpecificJensen}
+                            disabled={projectSpecificSeeding}
+                            className="px-2.5 py-1 rounded-full bg-white hover:bg-fuchsia-50 border border-fuchsia-200 text-[11px] font-semibold text-fuchsia-700 flex items-center gap-1 transition-colors disabled:opacity-50 whitespace-nowrap"
+                            data-testid="project-specific-seed"
+                          >
+                            {projectSpecificSeeding ? <Loader2 size={11} className="animate-spin" /> : null}
+                            Install Jensen defaults
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={saveProjectSpecificConfig}
+                          disabled={projectSpecificSaving}
+                          className="px-3 py-1 rounded-full bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-[11px] font-semibold flex items-center gap-1 transition-colors disabled:opacity-50 whitespace-nowrap"
+                          data-testid="project-specific-save"
+                        >
+                          {projectSpecificSaving ? <Loader2 size={11} className="animate-spin" /> : null}
+                          Save
+                        </button>
+                      </div>
+                    </div>
+
+                    {projectSpecificConfig.terms.length === 0 ? (
+                      <div className="py-8 text-center text-slate-400 text-xs border border-dashed border-slate-200 rounded-xl">
+                        No terms configured for this project yet.
+                        Click <strong className="text-slate-600">Install Jensen defaults</strong> to pre-populate the 10 canonical variants.
+                      </div>
+                    ) : (
+                      <ul className="divide-y divide-slate-100" data-testid="project-specific-term-list">
+                        {projectSpecificConfig.terms.map(t => {
+                          const group = t.group || null
+                          const preferredOnOtherInGroup =
+                            group
+                              ? projectSpecificConfig.terms.some(x => x.id !== t.id && x.group === group && x.preferred)
+                              : false
+                          return (
+                            <li
+                              key={t.id}
+                              data-testid="project-specific-term-row"
+                              data-term-id={t.id}
+                              className="py-2 flex items-start gap-3 flex-wrap"
+                            >
+                              <label className="inline-flex items-center gap-1.5 pt-0.5">
+                                <input
+                                  type="checkbox"
+                                  checked={t.selected}
+                                  onChange={e => updateProjectSpecificTerm(t.id, { selected: e.target.checked })}
+                                  data-testid="project-specific-term-selected"
+                                  data-term-id={t.id}
+                                />
+                              </label>
+                              <div className="flex-1 min-w-0">
+                                <div className="text-sm text-slate-800 font-medium break-words">
+                                  {t.term}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap mt-0.5">
+                                  <span className="font-mono text-slate-400">{t.id}</span>
+                                  {group ? (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                                      group: {group}
+                                    </span>
+                                  ) : (
+                                    <span className="italic text-slate-400">standalone — no sibling variants</span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 whitespace-nowrap">
+                                {group ? (
+                                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                                    <input
+                                      type="radio"
+                                      name={`ps-preferred-${group}`}
+                                      checked={t.preferred}
+                                      onChange={() => setProjectSpecificPreferred(t.id)}
+                                      data-testid="project-specific-term-preferred"
+                                      data-term-id={t.id}
+                                    />
+                                    Preferred
+                                  </label>
+                                ) : null}
+                                {t.preferred && (
+                                  <button
+                                    type="button"
+                                    onClick={() => clearProjectSpecificPreferred(t.id)}
+                                    className="text-[11px] text-slate-400 hover:text-slate-600 underline decoration-dotted"
+                                    data-testid="project-specific-term-preferred-clear"
+                                  >
+                                    clear
+                                  </button>
+                                )}
+                                {!group && preferredOnOtherInGroup ? null : null}
+                              </div>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* Live findings list for THIS chapter. Reuses the
+                      per-finding card renderer so the cards look and
+                      behave identically to every other category. The
+                      "configured terms" count (above) is deliberately
+                      independent of this "findings" count (below) —
+                      selecting more terms does not immediately create
+                      findings; they appear on the next analyze. */}
+                  {projectSpecificFindings.length === 0 ? (
+                    <div className="py-8 text-center text-slate-400 text-xs bg-white rounded-2xl border border-slate-100 p-6 shadow-sm">
+                      No project-specific matches in this chapter.
+                      Open the <strong className="text-slate-600">All Chapters</strong> endpoint or navigate to another chapter to see matches elsewhere in the project.
+                    </div>
+                  ) : (
+                    activeCategoryFindings.map(renderFlatFindingCard)
+                  )}
+                </div>
               ) : activeRightTab !== 'rules' ? (
                 loading ? (
                   <div
