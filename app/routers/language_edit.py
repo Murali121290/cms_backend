@@ -38,6 +38,7 @@ from app.processing.language_editing import (
     engine,
     finding_sanitizer,
     genus_species,
+    project_specific,
     segmenter,
     spell_check,
 )
@@ -1218,6 +1219,21 @@ def start_language_edit_analysis(
         )
         genus_species_state = {}
 
+    # Project-Specific Terms pre-pass. Pulls the active configuration
+    # from ``Project.file_details['project_specific']`` and compiles
+    # each selected term into a regex once per analyze. Empty config
+    # ⇒ ``enabled: False`` ⇒ the per-paragraph detector returns
+    # immediately. Projects without the feature pay zero.
+    try:
+        _ps_cfg = _get_project_specific_config(db, file_record.project_id)
+        project_specific_state = project_specific.build_document_state(_ps_cfg)
+    except Exception:
+        logger.exception(
+            "Failed to build project_specific document state; feature "
+            "will stay silent for this analyze",
+        )
+        project_specific_state = {"enabled": False, "compiled": [], "preferred": None}
+
     # Paragraph-level exclusion: six document regions must bypass ALL
     # language-editing analysis — ``ref`` / ``epigraph`` / ``heading`` /
     # ``src`` / ``table`` / ``extract`` from the user's spec, plus
@@ -1316,6 +1332,7 @@ def start_language_edit_analysis(
             is_lww_ne_project=is_lww_ne_project,
             basic_grammar_state=basic_grammar_state,
             genus_species_state=genus_species_state,
+            project_specific_state=project_specific_state,
         )
         # Build exact-span dedup set: only (start, end) pairs from word-level
         # rules — so a Sentence finding covering a whole clause doesn't
@@ -3796,3 +3813,238 @@ def search_medical_term_umls(
     from app.services.umls_service import validate_medical_term
     result = validate_medical_term(term, api_key=api_key)
     return {"ok": True, "data": result}
+
+
+# ────────────────────────────────────────────────────────────────────
+# Project-Specific Terms — per-project consistency configuration.
+#
+# Storage: ``Project.file_details['project_specific']`` (JSON). We
+# deliberately do NOT add a new table — the configuration is small
+# (at most a few dozen terms per project), the shape matches the
+# existing JSON-blob convention used by ma_inputs / planning, and
+# avoiding a migration keeps the rollout reversible.
+# ────────────────────────────────────────────────────────────────────
+
+
+_PROJECT_SPECIFIC_KEY = "project_specific"
+
+
+def _get_project_specific_config(db: Session, project_id: Optional[int]) -> Optional[dict]:
+    """Return the ``file_details['project_specific']`` dict for the
+    project, or ``None`` when the project row or key is missing. Used
+    by the analyze pre-pass and by the GET endpoint."""
+    if not project_id:
+        return None
+    from app.domains.projects.models import Project
+    row = db.query(Project).filter(Project.id == project_id).first()
+    if not row:
+        return None
+    fd = row.file_details if isinstance(row.file_details, dict) else {}
+    cfg = fd.get(_PROJECT_SPECIFIC_KEY)
+    return cfg if isinstance(cfg, dict) else None
+
+
+def _write_project_specific_config(
+    db: Session, project_id: int, cfg: Optional[dict],
+) -> None:
+    """Persist ``cfg`` under ``file_details['project_specific']``.
+    Passing ``None`` deletes the key. Follows the SQLAlchemy JSON
+    idiom: assign a NEW dict so the ORM detects the mutation."""
+    from app.domains.projects.models import Project
+    row = db.query(Project).filter(Project.id == project_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Project {project_id} not found.")
+    fd = dict(row.file_details or {}) if isinstance(row.file_details, dict) else {}
+    if cfg is None:
+        fd.pop(_PROJECT_SPECIFIC_KEY, None)
+    else:
+        fd[_PROJECT_SPECIFIC_KEY] = cfg
+    row.file_details = fd
+    db.commit()
+
+
+class ProjectSpecificTermBody(BaseModel):
+    """One row in the term list. ``id`` is a stable string so the UI
+    can address each row across reorderings."""
+    id: Optional[str] = None
+    term: str
+    selected: bool = True
+    preferred: bool = False
+    case_insensitive: bool = False
+
+
+class ProjectSpecificConfigBody(BaseModel):
+    """Full configuration shape for a PUT. ``enabled=False`` keeps
+    the terms list around (so disabling + re-enabling doesn't drop
+    the CE's selections) while making the detector short-circuit."""
+    enabled: bool = True
+    label: Optional[str] = None
+    terms: list[ProjectSpecificTermBody] = []
+
+
+@router.get("/projects/{project_id}/project-specific")
+def get_project_specific_config(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Return the project's Project-Specific configuration. Clients
+    use this to populate the Settings dialog and the sidebar chip.
+
+    ``configured=False`` when no configuration exists yet — the UI
+    then hides the chip."""
+    _require_language_user(current_user)
+    cfg = _get_project_specific_config(db, project_id)
+    if cfg is None:
+        return {
+            "configured": False,
+            "enabled": False,
+            "label": None,
+            "terms": [],
+        }
+    return {
+        "configured": True,
+        "enabled": bool(cfg.get("enabled")),
+        "label": cfg.get("label"),
+        "terms": cfg.get("terms") or [],
+    }
+
+
+@router.put("/projects/{project_id}/project-specific")
+def put_project_specific_config(
+    project_id: int,
+    body: ProjectSpecificConfigBody,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Replace the project's Project-Specific configuration in one
+    call. Gated to Admin / PM via the same helper the Rules Picker
+    uses. The engine's analyze cache keys on ``rules_hash`` which
+    incorporates the project configuration via
+    ``_sha256_of_rules_input``, so saving a new selection
+    automatically invalidates cached analysis for every file in the
+    project on the next load."""
+    user = _require_rules_editor(current_user)
+    cfg = {
+        "enabled": bool(body.enabled),
+        "label": (body.label or "").strip() or None,
+        "terms": [row.model_dump() for row in body.terms],
+    }
+    _write_project_specific_config(db, project_id, cfg)
+    logger.info(
+        "project_specific: updated config project=%s user=%s terms=%d enabled=%s",
+        project_id, getattr(user, "username", None), len(cfg["terms"]), cfg["enabled"],
+    )
+    return {"ok": True, "config": cfg}
+
+
+@router.post("/projects/{project_id}/project-specific/seed-jensen")
+def seed_project_specific_jensen(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Install the canonical Jensen 10-term seed on this project.
+    Overwrites any existing configuration. Gated to Admin / PM. The
+    CE then opens Settings and deselects variants they don't want
+    to validate."""
+    user = _require_rules_editor(current_user)
+    cfg = project_specific.jensen_default_config()
+    _write_project_specific_config(db, project_id, cfg)
+    logger.info(
+        "project_specific: seeded Jensen defaults project=%s user=%s",
+        project_id, getattr(user, "username", None),
+    )
+    return {"ok": True, "config": cfg}
+
+
+@router.get("/projects/{project_id}/project-specific/findings")
+def list_project_specific_findings_project_wide(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_from_cookie),
+):
+    """Cross-chapter aggregation — every ``project_specific`` finding
+    across every file in the project, ordered by file then paragraph.
+    Powers the sidebar's cross-chapter view so the CE can verify
+    consistency without opening each chapter individually.
+
+    Each row carries enough metadata (``file_id``, ``file_name``,
+    ``chapter_id``) for the frontend to navigate to the exact
+    chapter / paragraph."""
+    _require_language_user(current_user)
+
+    # Latest completed / in-review job per file in the project.
+    latest_jobs_subq = (
+        db.query(
+            LanguageEditJob.file_id,
+            func.max(LanguageEditJob.created_at).label("max_created_at"),
+        )
+        .filter(
+            LanguageEditJob.project_id == project_id,
+            LanguageEditJob.status.in_(("in_review", "completed")),
+        )
+        .group_by(LanguageEditJob.file_id)
+        .subquery()
+    )
+    latest_jobs = (
+        db.query(LanguageEditJob)
+        .join(
+            latest_jobs_subq,
+            (LanguageEditJob.file_id == latest_jobs_subq.c.file_id)
+            & (LanguageEditJob.created_at == latest_jobs_subq.c.max_created_at),
+        )
+        .all()
+    )
+    job_ids = [j.job_id for j in latest_jobs]
+    if not job_ids:
+        return {"total": 0, "findings": [], "files": []}
+
+    rows = (
+        db.query(LanguageEditFinding)
+        .filter(
+            LanguageEditFinding.job_id.in_(job_ids),
+            LanguageEditFinding.category == "project_specific",
+        )
+        .order_by(
+            LanguageEditFinding.file_id,
+            LanguageEditFinding.para_index,
+            LanguageEditFinding.start_offset,
+        )
+        .all()
+    )
+
+    file_ids = sorted({r.file_id for r in rows})
+    file_meta: dict[int, dict] = {}
+    if file_ids:
+        files = db.query(models.File).filter(models.File.id.in_(file_ids)).all()
+        for f in files:
+            file_meta[f.id] = {
+                "file_id": f.id,
+                "file_name": f.name,
+                "chapter_id": getattr(f, "chapter_id", None),
+            }
+
+    def _row_dict(f: LanguageEditFinding) -> dict:
+        m = file_meta.get(f.file_id) or {}
+        return {
+            "id": f.id,
+            "file_id": f.file_id,
+            "file_name": m.get("file_name"),
+            "chapter_id": m.get("chapter_id"),
+            "para_index": f.para_index,
+            "start_offset": f.start_offset,
+            "end_offset": f.end_offset,
+            "rule_id": f.rule_id,
+            "original_text": f.original_text,
+            "suggestion": f.suggestion,
+            "message": f.message,
+            "status": f.status,
+            "advisory": (f.original_text or "") == (f.suggestion or ""),
+        }
+
+    return {
+        "total": len(rows),
+        "findings": [_row_dict(r) for r in rows],
+        "files": list(file_meta.values()),
+    }
