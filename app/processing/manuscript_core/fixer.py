@@ -443,39 +443,39 @@ def apply_fixes_targeted(input_docx: Path, output_docx: Path, targeted_fixes: li
 
 
 def enable_track_revisions(docx_path: Path):
-    """Inject <w:trackRevisions /> into word/settings.xml to activate Track Changes in Word."""
+    """Inject <w:trackRevisions /> into word/settings.xml to activate Track Changes in Word.
+
+    Every save path ends here, so this is also where the package is made
+    acceptable to Word (schema order, declared mc:Ignorable prefixes): see
+    app.processing.ooxml_order. trackRevisions goes in its schema position; the
+    old append put it after w:listSeparator, which Word rejects.
+    """
     import zipfile
-    import tempfile
-    import shutil
     import os
+    from app.processing.ooxml_order import normalize_docx_file
 
-    temp_dir = Path(tempfile.mkdtemp())
+    docx_path = Path(docx_path)
     try:
-        with zipfile.ZipFile(docx_path, 'r') as zip_ref:
-            zip_ref.extractall(temp_dir)
-
-        settings_xml = temp_dir / "word" / "settings.xml"
-        if settings_xml.exists():
-            tree = etree.parse(str(settings_xml))
-            root = tree.getroot()
-
-            # Find or create w:trackRevisions
-            track_rev = root.find(qn('w:trackRevisions'))
-            if track_rev is None:
-                etree.SubElement(root, qn('w:trackRevisions'))
-                tree.write(str(settings_xml), xml_declaration=True, encoding="UTF-8", standalone="yes")
-
-                # Re-zip docx
-                with zipfile.ZipFile(docx_path, 'w', zipfile.ZIP_DEFLATED) as zip_ref_out:
-                    for folder_name, subfolders, filenames in os.walk(temp_dir):
-                        for filename in filenames:
-                            file_path = Path(folder_name) / filename
-                            arcname = file_path.relative_to(temp_dir)
-                            zip_ref_out.write(file_path, arcname)
+        with zipfile.ZipFile(docx_path, 'r') as zin:
+            settings = zin.read("word/settings.xml") if "word/settings.xml" in zin.namelist() else None
+        if settings is not None:
+            root = etree.fromstring(settings)
+            if root.find(qn('w:trackRevisions')) is None:
+                root.append(etree.Element(qn('w:trackRevisions')))  # positioned by normalize below
+                new_settings = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+                tmp = docx_path.with_suffix(docx_path.suffix + ".trk-tmp")
+                with zipfile.ZipFile(docx_path, 'r') as zin, \
+                        zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zout:
+                    for item in zin.infolist():
+                        data = new_settings if item.filename == "word/settings.xml" else zin.read(item.filename)
+                        zout.writestr(item, data)
+                os.replace(tmp, docx_path)
     except Exception as e:
         print(f"Failed to enable track revisions settings: {e}")
-    finally:
-        shutil.rmtree(temp_dir)
+    try:
+        normalize_docx_file(docx_path)
+    except Exception as e:
+        print(f"Failed to normalize OOXML order: {e}")
 
 
 def apply_fixes_to_docx(input_docx: Path, output_docx: Path, fixes: list[dict], selected_rule_ids: list[str] | None = None, author: str = "S4c_TE"):
