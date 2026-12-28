@@ -2588,9 +2588,34 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
               TC {tcEnabled ? "ON" : "OFF"}
             </button>
 
-            {/* Accept/Reject All Buttons (when TC is ON) */}
-            {tcEnabled && (
-              <div className="flex items-center gap-1 bg-[#0c1b30] border border-emerald-900/60 rounded-md p-0.5 shrink-0" title="Bulk Resolve Changes">
+            {/* Accept / Reject (selection or change at caret) + Accept/Reject All —
+                like Word's Review tab: shown when TC is ON or the document has any
+                tracked change (from any stage / author) */}
+            {(tcEnabled || trackedChanges.length > 0) && (
+              <div className="flex items-center gap-1 bg-[#0c1b30] border border-emerald-900/60 rounded-md p-0.5 shrink-0" title="Resolve Changes">
+                <button
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    editor?.chain().focus().acceptChangesInSelection().run();
+                  }}
+                  className="p-1 hover:bg-slate-800 text-[10px] font-bold text-emerald-400 rounded flex items-center gap-0.5 cursor-pointer border-none bg-transparent"
+                  title="Accept — the tracked changes in the selected text (or the change at the cursor)"
+                  data-testid="tc-accept-selection"
+                >
+                  <Check className="w-3 h-3" /> Accept
+                </button>
+                <button
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    editor?.chain().focus().rejectChangesInSelection().run();
+                  }}
+                  className="p-1 hover:bg-slate-800 text-[10px] font-bold text-rose-400 rounded flex items-center gap-0.5 cursor-pointer border-none bg-transparent"
+                  title="Reject — the tracked changes in the selected text (or the change at the cursor)"
+                  data-testid="tc-reject-selection"
+                >
+                  <X className="w-3.5 h-3.5" /> Reject
+                </button>
+                <div className="w-px h-3 bg-emerald-900/40" />
                 <button
                   onClick={() => {
                     editor?.commands.acceptAllChanges();

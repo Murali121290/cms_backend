@@ -18,5 +18,6 @@ export { CollaboraSidePanel } from "./CollaboraSidePanel";
 export { TinyMceEditor, extractXhtmlEnvelope, reassembleXhtmlDocument } from "./TinyMceEditor";
 export type { TinyMceEditorProps, TinyMceEditorHandle, XhtmlEnvelope } from "./TinyMceEditor";
 export { CommentsPanel } from "./CommentsPanel";
+export { invalidateManuscript } from "./invalidateManuscript";
 export { ReviewStageProvider, useReviewStage, stageAuthor, humanAuthor, isToolAuthor, STAGE_AUTHOR, STAGE_LABEL } from "./reviewStage";
 export type { ReviewStage } from "./reviewStage";

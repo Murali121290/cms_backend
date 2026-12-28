@@ -5,6 +5,7 @@ import { Search, X, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
 import { apiClient, getApiErrorMessage } from "@/api/client";
+import { invalidateManuscript } from "@/features/editor/invalidateManuscript";
 import {
   searchPubMed,
   searchCrossRef,
@@ -135,8 +136,7 @@ export function EditReferenceModal({
           // Invalidate both reference review list and editor xhtml runs query so editor canvas updates immediately
           void queryClient.invalidateQueries({ queryKey: ["reference-review", fileId] });
           void queryClient.invalidateQueries({ queryKey: ["reference-review", Number(fileId)] });
-          void queryClient.invalidateQueries({ queryKey: ["file-xhtml-runs", fileId] });
-          void queryClient.invalidateQueries({ queryKey: ["file-xhtml-runs", Number(fileId)] });
+          void invalidateManuscript(queryClient, fileId);
         } catch (apiErr) {
           console.warn("Backend edit reference API call warning:", apiErr);
         }

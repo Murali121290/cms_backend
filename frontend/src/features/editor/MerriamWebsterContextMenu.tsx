@@ -20,8 +20,9 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom";
-import { ExternalLink } from "lucide-react";
+import { Check, ExternalLink, X } from "lucide-react";
 import type { Editor } from "@tiptap/core";
+import { collectChanges } from "./TrackChanges";
 
 import { mwDictionaryUrl } from "@/features/language_edit/mwUrl";
 import {
@@ -34,6 +35,28 @@ interface MenuState {
   word: string;
   x: number;
   y: number;
+  /** Range whose tracked changes Accept / Reject resolve (Word right-click), or null. */
+  tc: { from: number; to: number } | null;
+}
+
+/** Word-style: a selection that touches tracked changes, else the change under the pointer. */
+export function trackedRangeUnderPointer(editor: Editor, e: MouseEvent): { from: number; to: number } | null {
+  let changes: ReturnType<typeof collectChanges>;
+  try {
+    changes = collectChanges(editor.state.doc);
+  } catch {
+    return null;
+  }
+  if (changes.length === 0) return null;
+  const { from, to } = editor.state.selection;
+  if (from !== to && changes.some((c) => c.from < to && c.to > from)) return { from, to };
+  const hit = editor.view.posAtCoords({ left: e.clientX, top: e.clientY });
+  if (!hit) return null;
+  let best: (typeof changes)[number] | null = null;
+  for (const c of changes) {
+    if (c.from <= hit.pos && hit.pos < c.to && (!best || c.to - c.from < best.to - best.from)) best = c;
+  }
+  return best ? { from: best.from, to: best.to } : null;
 }
 
 interface Props {
@@ -103,15 +126,16 @@ export function MerriamWebsterContextMenu({ editor }: Props) {
     const dom = editor.view.dom as HTMLElement;
     const onContextMenu = (e: MouseEvent) => {
       const word = extractWordUnderPointer(editor, e);
-      if (!word) {
-        // No word under the pointer — let the browser's own menu
+      const tc = editor.isEditable ? trackedRangeUnderPointer(editor, e) : null;
+      if (!word && !tc) {
+        // Nothing under the pointer — let the browser's own menu
         // open. We never swallow the event when we have nothing
         // useful to offer.
         return;
       }
       e.preventDefault();
-      const { x, y } = clampToViewport(e.clientX, e.clientY);
-      setMenu({ word, x, y });
+      const { x, y } = clampToViewport(e.clientX, e.clientY, 320, tc ? 120 : 56);
+      setMenu({ word, x, y, tc });
     };
     dom.addEventListener("contextmenu", onContextMenu);
     return () => {
@@ -150,18 +174,30 @@ export function MerriamWebsterContextMenu({ editor }: Props) {
 
   if (!menu) return null;
 
-  const href = mwDictionaryUrl(menu.word);
+  const href = menu.word ? mwDictionaryUrl(menu.word) : "";
   // No URL means the extracted word didn't survive the helper's
   // sanitisation (empty after trim). Shouldn't happen since we
   // check for ``word`` already — guard anyway.
-  if (!href) return null;
+  if (!href && !menu.tc) return null;
 
   const onLookup = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    window.open(href, "_blank", "noopener,noreferrer");
+    if (href) window.open(href, "_blank", "noopener,noreferrer");
     dismiss();
   };
+
+  const onResolve = (accept: boolean) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (editor && menu.tc) {
+      const chain = editor.chain().focus().setTextSelection(menu.tc);
+      (accept ? chain.acceptChangesInSelection() : chain.rejectChangesInSelection()).run();
+    }
+    dismiss();
+  };
+  const itemCls =
+    "w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left text-slate-700 hover:bg-slate-100 focus:bg-slate-100 focus:outline-none cursor-pointer";
 
   return ReactDOM.createPortal(
     <div
@@ -175,6 +211,34 @@ export function MerriamWebsterContextMenu({ editor }: Props) {
       // context menu over it.
       onContextMenu={(e) => e.preventDefault()}
     >
+      {menu.tc && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onResolve(true)}
+            onMouseDown={(e) => e.stopPropagation()}
+            data-testid="tc-context-accept"
+            className={itemCls}
+          >
+            <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>Accept change</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onResolve(false)}
+            onMouseDown={(e) => e.stopPropagation()}
+            data-testid="tc-context-reject"
+            className={itemCls}
+          >
+            <X className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            <span>Reject change</span>
+          </button>
+          {href && <div className="my-1 h-px bg-slate-100" />}
+        </>
+      )}
+      {href && (
       <button
         type="button"
         role="menuitem"
@@ -189,6 +253,7 @@ export function MerriamWebsterContextMenu({ editor }: Props) {
         <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
         <span className="truncate">{captionFor(menu.word)}</span>
       </button>
+      )}
     </div>,
     document.body,
   );

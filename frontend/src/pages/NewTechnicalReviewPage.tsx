@@ -5,7 +5,7 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonCard } from "@/components/ui/SkeletonLoader";
 import { getApiErrorMessage } from "@/api/client";
-import { WysiwygEditor, useEditorSave, humanAuthor, type Occurrence } from "@/features/editor";
+import { WysiwygEditor, useEditorSave, humanAuthor, invalidateManuscript, type Occurrence } from "@/features/editor";
 import { useFileXhtmlQuery } from "@/features/technicalReview/useFileXhtmlQuery";
 import { useStylesheetsQuery } from "@/features/stylesheets/useStylesheetsQuery";
 import { useTechnicalApply } from "@/features/technicalReview/useTechnicalApply";
@@ -512,7 +512,7 @@ export function NewTechnicalReviewPage({ projectId, chapterId, fileId, onComplet
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["technical-review", editorFileId] }),
-        queryClient.invalidateQueries({ queryKey: ["file-xhtml", editorFileId] }),
+        invalidateManuscript(queryClient, editorFileId),
       ]);
 
       const nextFileId = res && res.new_file_id ? res.new_file_id : editorFileId;
