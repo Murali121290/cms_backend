@@ -1253,9 +1253,33 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
     };
 
     // Track Changes Acceptance Logic
+    // Word-style: with text selected, Accept / Reject every tracked change the
+    // selection touches (all authors); with just a caret, the change under it.
+    const resolveChangesInSelection = (accept: boolean): boolean => {
+      const editor = editorRef.current;
+      if (!editor) return false;
+      const rng = editor.selection.getRng();
+      if (!rng || rng.collapsed) return false;
+      const doc = editor.getDoc();
+      const hits = Array.from(
+        doc.querySelectorAll<HTMLElement>("ins.tc-insert, span.tc-insert, del.tc-delete, span.tc-delete"),
+      ).filter((el: HTMLElement) => rng.intersectsNode(el));
+      if (hits.length === 0) return false;
+      hits.forEach((el) => {
+        const isIns = el.matches("ins.tc-insert, span.tc-insert");
+        // accept: unwrap ins, drop del; reject: drop ins, unwrap del
+        editor.dom.remove(el, accept ? isIns : !isIns);
+      });
+      editor.nodeChanged();
+      editor.undoManager.add();
+      setIsDirty(true);
+      return true;
+    };
+
     const acceptCurrentChange = () => {
       const editor = editorRef.current;
       if (!editor) return;
+      if (resolveChangesInSelection(true)) return;
       const node = editor.selection.getNode();
       const ins = editor.dom.getParent(node, "ins.tc-insert, span.tc-insert");
       const del = editor.dom.getParent(node, "del.tc-delete, span.tc-delete");
@@ -1276,6 +1300,7 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
     const rejectCurrentChange = () => {
       const editor = editorRef.current;
       if (!editor) return;
+      if (resolveChangesInSelection(false)) return;
       const node = editor.selection.getNode();
       const ins = editor.dom.getParent(node, "ins.tc-insert, span.tc-insert");
       const del = editor.dom.getParent(node, "del.tc-delete, span.tc-delete");
@@ -1822,14 +1847,14 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
             <div className="flex items-center bg-slate-900 border border-slate-800 rounded p-0.5">
               <button
                 onClick={acceptCurrentChange}
-                title="Accept Current Change"
+                title="Accept — changes in the selected text (or the change at the cursor)"
                 className="p-1 hover:bg-slate-800 text-emerald-400 rounded transition-colors"
               >
                 <Check className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={rejectCurrentChange}
-                title="Reject Current Change"
+                title="Reject — changes in the selected text (or the change at the cursor)"
                 className="p-1 hover:bg-slate-800 text-rose-400 rounded transition-colors"
               >
                 <X className="w-3.5 h-3.5" />

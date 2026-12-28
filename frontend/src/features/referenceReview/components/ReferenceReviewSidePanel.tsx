@@ -50,6 +50,7 @@ import {
   type BookmarkInfo,
 } from "../bookmarkOps";
 import { useCommentMutations } from "@/features/editor/useComments";
+import { invalidateManuscript } from "@/features/editor/invalidateManuscript";
 
 type PanelTab = "citations" | "references" | "changes" | "issues" | "missing" | "bookmarks";
 
@@ -967,8 +968,7 @@ export function ReferenceReviewSidePanel({ fileId, editorRef }: Props) {
                 onSaved={() => {
                   void reviewQuery.refetch();
                   if (fileId != null) {
-                    void queryClient.invalidateQueries({ queryKey: ["file-xhtml-runs", fileId] });
-                    void queryClient.invalidateQueries({ queryKey: ["file-xhtml-runs", Number(fileId)] });
+                    void invalidateManuscript(queryClient, fileId);
                   }
                 }}
               />

@@ -9,6 +9,10 @@ declare module '@tiptap/core' {
       rejectChange: (pos?: number) => ReturnType;
       acceptAllChanges: () => ReturnType;
       rejectAllChanges: () => ReturnType;
+      /** Word "Accept" on a selection: only the selected part of each change; caret = the change under it. */
+      acceptChangesInSelection: () => ReturnType;
+      /** Word "Reject" on a selection: only the selected part of each change; caret = the change under it. */
+      rejectChangesInSelection: () => ReturnType;
     }
   }
 }
@@ -304,6 +308,42 @@ function pickChangeAt(
   return changes.find((c) => c.to === pos) ?? null;
 }
 
+/** Changes overlapping [from, to), clipped to it (Word resolves only the selected part). */
+export function changesInRange(
+  changes: ReturnType<typeof collectChanges>,
+  from: number,
+  to: number,
+) {
+  return changes
+    .filter((c) => c.from < to && c.to > from)
+    .map((c) => ({ ...c, from: Math.max(c.from, from), to: Math.min(c.to, to) }));
+}
+
+/** Accept or reject the given changes in one transaction (mark removals first, then deletes high → low). */
+function resolveChanges(
+  state: any,
+  changes: ReturnType<typeof collectChanges>,
+  accept: boolean,
+) {
+  const tr = state.tr;
+  tr.setMeta("preventTrackChanges", true);
+  // accept: ins loses its mark, del text goes; reject: the other way round
+  const keepType = accept ? "ins" : "del";
+  const keepMark = state.schema.marks[keepType];
+  changes.filter((c) => c.type === keepType).forEach((c) => {
+    tr.removeMark(tr.mapping.map(c.from), tr.mapping.map(c.to), keepMark);
+  });
+  changes
+    .filter((c) => c.type !== keepType)
+    .sort((a, b) => b.from - a.from)
+    .forEach((c) => {
+      const f = tr.mapping.map(c.from);
+      const t = tr.mapping.map(c.to);
+      if (f < t) tr.delete(f, t);
+    });
+  return tr;
+}
+
 export const TrackChanges = Extension.create({
   name: "trackChanges",
 
@@ -428,6 +468,22 @@ export const TrackChanges = Extension.create({
 
           dispatch(tr);
         }
+        return true;
+      },
+      acceptChangesInSelection: () => ({ state, dispatch, commands }) => {
+        const { from, to, empty } = state.selection;
+        if (empty) return commands.acceptChange(from);
+        const picked = changesInRange(collectChanges(state.doc), from, to);
+        if (picked.length === 0) return false;
+        if (dispatch) dispatch(resolveChanges(state, picked, true));
+        return true;
+      },
+      rejectChangesInSelection: () => ({ state, dispatch, commands }) => {
+        const { from, to, empty } = state.selection;
+        if (empty) return commands.rejectChange(from);
+        const picked = changesInRange(collectChanges(state.doc), from, to);
+        if (picked.length === 0) return false;
+        if (dispatch) dispatch(resolveChanges(state, picked, false));
         return true;
       },
     };
