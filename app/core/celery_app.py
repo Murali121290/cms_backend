@@ -8,7 +8,7 @@ celery_app = Celery(
     "worker",
     broker=getattr(settings, "REDIS_URL", "redis://localhost:6379/0"),
     backend=getattr(settings, "REDIS_URL", "redis://localhost:6379/0"),
-    include=["app.core.worker", "app.domains.books_on_demand.tasks"]
+    include=["app.core.worker", "app.domains.books_on_demand.tasks", "app.domains.clients.tasks"]
 )
 
 celery_app.conf.task_routes = {
@@ -19,6 +19,7 @@ celery_app.conf.task_routes = {
     "app.core.worker.run_language_edit_analysis_bg": "main-queue",
     "app.domains.books_on_demand.tasks.watch_ftp_for_new_pdfs": "main-queue",
     "app.domains.books_on_demand.tasks.send_bod_daily_receipt_summary": "main-queue",
+    "app.domains.clients.tasks.poll_client_ftp_folders": "main-queue",
 }
 celery_app.conf.update(
     task_serializer="json",
@@ -32,6 +33,10 @@ celery_app.conf.beat_schedule = {
     "watch_ftp_for_bod_pdfs": {
         "task": "app.domains.books_on_demand.tasks.watch_ftp_for_new_pdfs",
         "schedule": crontab(minute=getattr(settings, "BOD_FTP_WATCH_CRON_MINUTES", "5,15,25,35,45,55") or "5,15,25,35,45,55"),
+    },
+    "poll_client_ftp_folders": {
+        "task": "app.domains.clients.tasks.poll_client_ftp_folders",
+        "schedule": crontab(minute=getattr(settings, "BOD_FTP_WATCH_CRON_MINUTES", "5,15,25,35,45,55") or "5,15,25,35,45,55")
     },
 }
 
