@@ -4541,84 +4541,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-bottom: 0.25rem !important;
         }
 
-        .ProseMirror p[data-style-label="BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="BL-MID"]::before,
-        .ProseMirror p[data-style-label="BL-LAST"]::before,
-        .ProseMirror p[data-style-label="TBL-FIRST"]::before,
-        .ProseMirror p[data-style-label="TBL-MID"]::before,
-        .ProseMirror p[data-style-label="TBL-LAST"]::before,
-        .ProseMirror p[data-style-label="TBL-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="TBL-BL-MID"]::before,
-        .ProseMirror p[data-style-label="TBL-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="TB-BulletList1"]::before,
-        .ProseMirror p[data-style-label="TB-BulletList"]::before,
-        .ProseMirror p[data-style-label="UN-TB-BulletList1"]::before,
-        .ProseMirror p[data-style-label="BX1-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="BX1-BL-MID"]::before,
-        .ProseMirror p[data-style-label="BX1-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="BX1-UL-FIRST"]::before,
-        .ProseMirror p[data-style-label="BX1-UL-MID"]::before,
-        .ProseMirror p[data-style-label="BX1-UL-LAST"]::before,
-        .ProseMirror p[data-style-label="FN-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="FN-BL-MID"]::before,
-        .ProseMirror p[data-style-label="FN-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="KP-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="KP-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="KP-BL-MID"]::before,
-        .ProseMirror p[data-style-label="KT-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="KT-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="KT-BL-MID"]::before,
-        .ProseMirror p[data-style-label="NBX-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="NBX-BL-MID"]::before,
-        .ProseMirror p[data-style-label="NBX-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="OBJ-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="OBJ-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="OBJ-BL-MID"]::before,
-        .ProseMirror p[data-style-label="OBJ-UL-FIRST"]::before,
-        .ProseMirror p[data-style-label="OBJ-UL-LAST"]::before,
-        .ProseMirror p[data-style-label="OBJ-UL-MID"]::before,
-        .ProseMirror p[data-style-label="SBBL-FIRST"]::before,
-        .ProseMirror p[data-style-label="SBBL-LAST"]::before,
-        .ProseMirror p[data-style-label="SBBL-MID"]::before,
-        .ProseMirror p[data-style-label="SBUL-FIRST"]::before,
-        .ProseMirror p[data-style-label="SBUL"]::before,
-        .ProseMirror p[data-style-label="TFN-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="TFN-BL-MID"]::before,
-        .ProseMirror p[data-style-label="TFN-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="TUL-FIRST"]::before,
-        .ProseMirror p[data-style-label="TUL-MID"]::before,
-        .ProseMirror p[data-style-label="UL-FIRST"]::before,
-        .ProseMirror p[data-style-label="UL-LAST"]::before,
-        .ProseMirror p[data-style-label="UL-MID"]::before,
-        .ProseMirror p[data-style-label="UNBX-BL"]::before,
-        .ProseMirror p[data-style-label="UNBX-UL"]::before,
-        .ProseMirror p[data-style-label="UNT-BL"]::before,
-        .ProseMirror p[data-style-label="UNT-UL"]::before,
-        .ProseMirror p[data-style-label="GLOS-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="GLOS-BL-MID"]::before,
-        .ProseMirror p[data-style-label*="BulletList1"]::before,
-        .ProseMirror p[data-style-label*="TB-Bullet"]::before,
-        .ProseMirror p.TBL-FIRST::before,
-        .ProseMirror p.TBL-MID::before,
-        .ProseMirror p.TBL-LAST::before,
-        .ProseMirror p.TBL-BL-FIRST::before,
-        .ProseMirror p.TBL-BL-MID::before,
-        .ProseMirror p.TBL-BL-LAST::before,
-        .ProseMirror p.TB-BulletList1::before,
-        .ProseMirror p.BL-FIRST::before,
-        .ProseMirror p.BL-MID::before,
-        .ProseMirror p.BL-LAST::before,
-        .ProseMirror p.UL-FIRST::before,
-        .ProseMirror p.UL-MID::before,
-        .ProseMirror p.UL-LAST::before {
-          content: "•" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         /* Level 2 Bullet List Styles */
         .ProseMirror p[data-style-label="BL2-MID"],
         .ProseMirror p[data-style-label="BL2-FIRST"],
@@ -4639,27 +4561,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL2-MID"]::before,
-        .ProseMirror p[data-style-label="BL2-FIRST"]::before,
-        .ProseMirror p[data-style-label="BL2-LAST"]::before,
-        .ProseMirror p[data-style-label="TBL2-FIRST"]::before,
-        .ProseMirror p[data-style-label="TBL2-MID"]::before,
-        .ProseMirror p[data-style-label="TBL2-LAST"]::before,
-        .ProseMirror p[data-style-label="TB-BulletList2"]::before,
-        .ProseMirror p[data-style-label="BX1-BL2-MID"]::before,
-        .ProseMirror p[data-style-label="NBX-BL2-MID"]::before,
-        .ProseMirror p.TBL2-FIRST::before,
-        .ProseMirror p.TBL2-MID::before,
-        .ProseMirror p.TBL2-LAST::before,
-        .ProseMirror p.BL2-MID::before {
-          content: "◦" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         /* Level 3 Bullet List Styles */
         .ProseMirror p[data-style-label="BL3-MID"],
         .ProseMirror p[data-style-label="TBL3-FIRST"],
@@ -4673,20 +4574,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL3-MID"]::before,
-        .ProseMirror p[data-style-label="TBL3-FIRST"]::before,
-        .ProseMirror p[data-style-label="TBL3-MID"]::before,
-        .ProseMirror p[data-style-label="TBL3-LAST"]::before,
-        .ProseMirror p[data-style-label="TB-BulletList3"]::before,
-        .ProseMirror p.TBL3-MID::before {
-          content: "▪" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         /* Levels 4, 5, 6 Bullet List Styles */
         .ProseMirror p[data-style-label="BL4-MID"] {
           position: relative !important;
@@ -4695,15 +4582,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL4-MID"]::before {
-          content: "•" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         .ProseMirror p[data-style-label="BL5-MID"] {
           position: relative !important;
           margin-left: 6.25rem !important;
@@ -4711,15 +4589,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL5-MID"]::before {
-          content: "◦" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         .ProseMirror p[data-style-label="BL6-MID"] {
           position: relative !important;
           margin-left: 7.5rem !important;
@@ -4727,15 +4596,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL6-MID"]::before {
-          content: "▪" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         /* Numbered List Styles Indentation */
         .ProseMirror p[data-style-label="NL-FIRST"],
         .ProseMirror p[data-style-label="NL-MID"],
@@ -4784,57 +4644,8 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-
-        /* Numbered List Auto-numbering */
-        .ProseMirror {
-          counter-reset: structured-num-list;
-        }
-
-        /* Reset the counter for a new sequence of consecutive numbered list items */
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label^="NL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label*="-NL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label$="-NL"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label^="TNL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label*="-TNL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label^="EXER-"][data-style-label*="-NL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label*="NumberList"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p.TNL-MID,
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p.NL-MID {
-          counter-reset: structured-num-list;
-        }
-
-        /* Increment counter for each list item */
-        .ProseMirror p[data-style-label^="NL-"],
-        .ProseMirror p[data-style-label*="-NL-"],
-        .ProseMirror p[data-style-label$="-NL"],
-        .ProseMirror p[data-style-label^="TNL-"],
-        .ProseMirror p[data-style-label*="-TNL-"],
-        .ProseMirror p[data-style-label$="-TNL"],
-        .ProseMirror p[data-style-label^="EXER-"][data-style-label*="-NL-"],
-        .ProseMirror p[data-style-label*="NumberList"],
-        .ProseMirror p.TNL-MID,
-        .ProseMirror p.NL-MID {
-          counter-increment: structured-num-list;
-        }
-
-        /* Display the counter value */
-        .ProseMirror p[data-style-label^="NL-"]::before,
-        .ProseMirror p[data-style-label*="-NL-"]::before,
-        .ProseMirror p[data-style-label$="-NL"]::before,
-        .ProseMirror p[data-style-label^="TNL-"]::before,
-        .ProseMirror p[data-style-label*="-TNL-"]::before,
-        .ProseMirror p[data-style-label$="-TNL"]::before,
-        .ProseMirror p[data-style-label^="EXER-"][data-style-label*="-NL-"]::before,
-        .ProseMirror p[data-style-label*="NumberList"]::before,
-        .ProseMirror p.TNL-MID::before,
-        .ProseMirror p.NL-MID::before {
-          content: counter(structured-num-list) ". " !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
+        /* No list markers from CSS: Word autonumbering comes in as real <ol>/<ul>;
+           a typed "1." or "•" is text and shows as it is. */
       `}</style>
       </div>
     );
