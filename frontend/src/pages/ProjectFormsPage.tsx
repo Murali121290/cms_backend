@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { QueryStatusPill } from '@/components/projectForms/WorkPanelModal'
 import { toast } from '@/store/useToastStore'
+import { useRBAC } from '@/hooks/useRBAC'
 import {
   ALL_STAGES, FORM_STAGES, QUERY_STATUS_LABEL, SHEET_STAGES, STAGE_CHECKLIST, checklistRows, guessStage,
   parseChapters, shortStage, splitEmail,
@@ -73,6 +74,8 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
   const qc = useQueryClient()
   const [f, setF] = useState({ stage: '', source: '', status: '', text: '' })
   const [adding, setAdding] = useState(false)
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const poCount = rows.filter(r => r.source === 'PO').length
   const reload = () => { void qc.invalidateQueries({ queryKey: ['project-instructions', projectId] }); void qc.invalidateQueries({ queryKey: ['project-queries', projectId] }) }
   const drafts = rows.filter(r => r.status === 'Draft').length
   const shown = rows.filter(r => (!f.stage || r.form_stage === f.stage) && (!f.source || r.source === f.source)
@@ -88,6 +91,11 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     try { await fn(); toast.success(ok); reload() } catch (e) { toast.error(getApiErrorMessage(e, 'Failed')) }
   }
+  const remove = (what: { ids?: number[]; source?: 'PO' }, count: number, label: string) => {
+    if (!count || !window.confirm(`Remove ${label}? Drafts are deleted; published rows are taken off the sheet (their acknowledgement history is kept).`)) return
+    void run(async () => { await projectFormsApi.removeInstructions(projectId, what); setPicked(new Set()) }, `${count} instruction(s) removed`)
+  }
+  const togglePick = (id: number) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
   let n = 0
   return (
@@ -99,6 +107,8 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
         </div>
         {canEdit && (
           <div className="flex flex-wrap gap-2">
+            {picked.size > 0 && <Button size="sm" variant="danger" onClick={() => remove({ ids: [...picked] }, picked.size, `${picked.size} selected instruction(s)`)}>Remove selected ({picked.size})</Button>}
+            {poCount > 0 && <Button size="sm" variant="outline" onClick={() => remove({ source: 'PO' }, poCount, `all ${poCount} instruction(s) that came from the PO`)}>Remove all from PO ({poCount})</Button>}
             {hasPo && <Button size="sm" variant="outline" onClick={() => run(() => projectFormsApi.draftFromPo(projectId), 'Drafts rebuilt from the PO')}>Re-draft from PO</Button>}
             <Button size="sm" variant="outline" onClick={onAdd}>Checklist / copy / email…</Button>
             <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>+ Add instruction</Button>
@@ -139,7 +149,9 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
                     const ackUsers = Array.from(new Set(i.acks.map(a => a.username)))
                     return (
                       <tr key={i.id} className={i.status === 'Draft' ? 'bg-bg' : ''}>
-                        <td className={`${cell} text-center text-xs text-muted`}>{n}</td>
+                        <td className={`${cell} whitespace-nowrap text-center text-xs text-muted`}>
+                          {canEdit && <input type="checkbox" className="mr-1 align-middle" aria-label={`Select instruction ${n}`} checked={picked.has(i.id)} onChange={() => togglePick(i.id)} />}{n}
+                        </td>
                         <td className={cell}>{canEdit ? (
                           <select aria-label="To stage" className={inputCls} value={i.form_stage} onChange={e => save(i, { form_stage: e.target.value })}>{SHEET_STAGES.map(s => <option key={s}>{s}</option>)}</select>
                         ) : i.form_stage}</td>
@@ -173,7 +185,7 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
                         </td>
                         <td className={`${cell} text-xs`} title={ackUsers.join(', ')}>{i.status === 'Draft' ? '–' : ackUsers.length ? ackUsers.join(', ') : <span className="text-muted">nobody yet</span>}</td>
                         <td className={cell}>{canEdit && <button className="px-1 font-bold text-red-600" title="Remove" aria-label="Remove instruction"
-                          onClick={() => run(() => projectFormsApi.deleteInstruction(i.id), 'Removed')}>✕</button>}</td>
+                          onClick={() => window.confirm('Remove this instruction?') && run(() => projectFormsApi.deleteInstruction(i.id), 'Removed')}>✕</button>}</td>
                       </tr>
                     )
                   }),
@@ -453,8 +465,37 @@ function QueryForm({ projectId, data, loading }: {
   const [sending, setSending] = useState(false)
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const [nq, setNq] = useState({ chapter: '', from_stage: 'Manuscript Analysis', to_stage: 'Preediting', location: '', text: '' })
+  // Chapter picker: the project's uploaded chapters; picking one fills From (its current stage) and To (next allowed)
+  const chaptersQ = useQuery({ queryKey: ['form-chapters', projectId], queryFn: () => projectFormsApi.formChapters(projectId) })
+  const chapters = chaptersQ.data?.chapters ?? []
+  const picked = chapters.find(c => c.chapter === nq.chapter)
+  const fromOptions: string[] = picked ? Object.keys(picked.allowed_to) : FORM_STAGES.filter(s => s !== "PM")
+  const toOptions: string[] = picked ? picked.allowed_to[nq.from_stage] ?? [] : [...FORM_STAGES]
+  const pickChapter = (ch: string) => {
+    const c = chapters.find(x => x.chapter === ch)
+    if (!c) { setNq({ ...nq, chapter: ch }); return }
+    const from = c.form_stage && c.allowed_to[c.form_stage] ? c.form_stage : (c.allowed_to[nq.from_stage] ? nq.from_stage : Object.keys(c.allowed_to)[0])
+    const tos = c.allowed_to[from] ?? []
+    setNq({ ...nq, chapter: ch, from_stage: from, to_stage: tos.includes(nq.to_stage) ? nq.to_stage : tos[0] ?? '' })
+  }
+  const pickFrom = (from: string) => {
+    const tos: string[] = picked ? picked.allowed_to[from] ?? [] : [...FORM_STAGES]
+    setNq({ ...nq, from_stage: from, to_stage: tos.includes(nq.to_stage) ? nq.to_stage : tos[0] ?? '' })
+  }
 
   const inbox = all.filter(q => q.status === 'WithPM' || q.status === 'Sent')
+  // Remove: PM / Admin any query; whoever raised it, their own while still Open
+  const { viewer } = useRBAC()
+  const canRemove = (q: ProjectQuery) => isPm || (q.status === 'Open' && q.raised_by === viewer?.username)
+  const [rm, setRm] = useState<Set<number>>(new Set())
+  const removeQueries = async (ids: number[]) => {
+    if (!ids.length || !window.confirm(`Remove ${ids.length} quer${ids.length === 1 ? 'y' : 'ies'}? This cannot be undone.`)) return
+    try {
+      await projectFormsApi.removeQueries(projectId, ids)
+      toast.success(`${ids.length} quer${ids.length === 1 ? 'y' : 'ies'} removed`)
+      setRm(new Set()); setSel(new Set()); reload()
+    } catch (e) { toast.error(getApiErrorMessage(e, 'Could not remove')) }
+  }
   const shown = all.filter(q => (!f.chapter || q.label.toLowerCase().includes(f.chapter.toLowerCase())) && (!f.from || q.from_stage === f.from)
     && (!f.to || q.to_stage === f.to) && (!f.status || q.status === f.status) && (!f.text || q.text.toLowerCase().includes(f.text.toLowerCase())))
 
@@ -507,18 +548,38 @@ function QueryForm({ projectId, data, loading }: {
       <section className="rounded-lg border border-border bg-card p-4">
         <h2 className="mb-2 font-bold">Raise a query</h2>
         <div className="grid gap-2 md:grid-cols-[120px_180px_180px_160px_1fr_auto] md:items-end">
-          <label className="grid gap-1 text-xs font-semibold text-muted">Chapter<input className={inputCls} value={nq.chapter} onChange={e => setNq({ ...nq, chapter: e.target.value })} placeholder="01 / Ch 01 - Art" /></label>
-          <label className="grid gap-1 text-xs font-semibold text-muted">From stage<select className={inputCls} value={nq.from_stage} onChange={e => setNq({ ...nq, from_stage: e.target.value })}>{FORM_STAGES.map(s => <option key={s}>{s}</option>)}</select></label>
-          <label className="grid gap-1 text-xs font-semibold text-muted">To stage<select className={inputCls} value={nq.to_stage} onChange={e => setNq({ ...nq, to_stage: e.target.value })}>{FORM_STAGES.map(s => <option key={s}>{s}</option>)}</select></label>
+          <label className="grid gap-1 text-xs font-semibold text-muted">Chapter
+            {chapters.length ? (
+              <select className={inputCls} value={nq.chapter} onChange={e => pickChapter(e.target.value)} aria-label="Chapter">
+                <option value="">Select chapter…</option>
+                {chapters.map(c => (
+                  <option key={c.chapter} value={c.chapter}>
+                    {c.label.replace(/^.*? - /, '')}{c.title ? ` · ${c.title}` : ''}{c.stage_name ? ` (${c.stage_name})` : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input className={inputCls} value={nq.chapter} onChange={e => setNq({ ...nq, chapter: e.target.value })}
+                placeholder={chaptersQ.isLoading ? 'Loading…' : '01 / Ch 01 - Art'} title="No chapters uploaded yet: type the chapter" />
+            )}
+          </label>
+          <label className="grid gap-1 text-xs font-semibold text-muted">From stage<select className={inputCls} value={nq.from_stage} onChange={e => pickFrom(e.target.value)}>{fromOptions.map(s => <option key={s} value={s}>{s}{picked?.form_stage === s ? ' (current)' : ''}</option>)}</select></label>
+          <label className="grid gap-1 text-xs font-semibold text-muted">To stage<select className={inputCls} value={nq.to_stage} onChange={e => setNq({ ...nq, to_stage: e.target.value })} disabled={picked && !toOptions.length}>
+            {picked && !toOptions.length && <option value="">No route from {nq.from_stage}</option>}
+            {toOptions.map(s => <option key={s} value={s}>{s === '*' ? 'Any stage' : s}</option>)}
+          </select></label>
           <label className="grid gap-1 text-xs font-semibold text-muted">Location<input className={inputCls} value={nq.location} onChange={e => setNq({ ...nq, location: e.target.value })} /></label>
           <label className="grid gap-1 text-xs font-semibold text-muted">Query<input className={inputCls} value={nq.text} onChange={e => setNq({ ...nq, text: e.target.value })} /></label>
-          <Button onClick={raise} disabled={!nq.chapter.trim() || !nq.text.trim()}>+ Raise</Button>
+          <Button onClick={raise} disabled={!nq.chapter.trim() || !nq.text.trim() || !nq.to_stage}>+ Raise</Button>
         </div>
-        <p className="mt-1 text-xs text-muted">Employees normally raise queries from the Start-work popup. Only routes switched on in the From → To matrix are accepted.</p>
+        <p className="mt-1 text-xs text-muted">
+          {chapters.length ? `${chapters.length} chapters from the uploaded files. Picking a chapter sets From to its current stage; To lists only the routes allowed for that chapter (From → To matrix).`
+            : 'No chapters uploaded yet: type the chapter. Only routes switched on in the From → To matrix are accepted.'}
+        </p>
       </section>
 
       <section className="rounded-lg border border-border bg-card p-4">
-        <div className="mb-2 flex items-center justify-between"><h2 className="font-bold">Query Form – all chapters</h2><span className="text-xs text-muted">{shown.length} of {all.length} rows</span></div>
+        <div className="mb-2 flex items-center justify-between"><h2 className="font-bold">Query Form – all chapters</h2><span className="flex items-center gap-2 text-xs text-muted">{rm.size > 0 && <Button size="sm" variant="danger" onClick={() => removeQueries([...rm])}>Remove selected ({rm.size})</Button>}{shown.length} of {all.length} rows</span></div>
         <div className="max-h-[60vh] overflow-auto rounded-lg border border-border">
           <table className="w-max min-w-full border-collapse text-sm">
             <thead>
@@ -540,7 +601,10 @@ function QueryForm({ projectId, data, loading }: {
               {!shown.length && <tr><td colSpan={12} className="p-6 text-center text-sm text-muted">No queries.</td></tr>}
               {shown.map((q, idx) => (
                 <tr key={q.id}>
-                  <td className={`${cell} text-center text-xs text-muted`}>{idx + 1}</td>
+                  <td className={`${cell} whitespace-nowrap text-center text-xs text-muted`}>
+                    {canRemove(q) && <input type="checkbox" className="mr-1 align-middle" aria-label={`Select ${q.label} ${q.q_label}`} checked={rm.has(q.id)}
+                      onChange={() => setRm(p => { const n = new Set(p); if (n.has(q.id)) n.delete(q.id); else n.add(q.id); return n })} />}{idx + 1}
+                  </td>
                   <td className={cell}>{q.label}</td><td className={cell}><b>{q.q_label}</b></td>
                   <td className={cell}>{q.from_stage}</td><td className={cell}>{q.to_stage}</td><td className={cell}>{q.location}</td>
                   <td className={`${cell} max-w-[380px] whitespace-pre-wrap`}>{q.text}</td>
@@ -548,7 +612,10 @@ function QueryForm({ projectId, data, loading }: {
                   <td className={cell}><QueryStatusPill status={q.status} /></td>
                   <td className={`${cell} max-w-[280px] text-xs`}>{q.stage_response}{q.responded_by ? ` — ${q.responded_by}` : ''}</td>
                   <td className={`${cell} max-w-[280px] text-xs`}>{q.customer_response}</td>
-                  <td className={`${cell} text-xs`}>{q.has_attachment && <a className="text-primary underline" href={projectFormsApi.queryAttachmentUrl(q.id)} target="_blank" rel="noreferrer">📎</a>}</td>
+                  <td className={`${cell} whitespace-nowrap text-xs`}>
+                    {q.has_attachment && <a className="text-primary underline" href={projectFormsApi.queryAttachmentUrl(q.id)} target="_blank" rel="noreferrer">📎</a>}
+                    {canRemove(q) && <button className="ml-1 px-1 font-bold text-red-600" title="Remove query" aria-label={`Remove ${q.label} ${q.q_label}`} onClick={() => removeQueries([q.id])}>✕</button>}
+                  </td>
                 </tr>
               ))}
             </tbody>
