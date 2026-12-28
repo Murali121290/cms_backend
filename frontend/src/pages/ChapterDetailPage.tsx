@@ -12,6 +12,8 @@ import { useRBAC } from '@/hooks/useRBAC'
 import apiClient, { getApiErrorMessage } from '@/api/client'
 import { ChapterWorkflowBar } from '@/features/workspace/components/ChapterWorkflowBar'
 import { TransitionConfirmModal } from '@/components/TransitionConfirmModal'
+import { MoveCheckModal } from '@/components/projectForms/MoveCheckModal'
+import { ChapterFormsBar } from '@/components/projectForms/ChapterFormsBar'
 import { Modal } from '@/components/ui/Modal'
 import { AlertTriangle } from 'lucide-react'
 
@@ -73,6 +75,8 @@ export function ChapterDetailPage() {
   const [readOnlyReason, setReadOnlyReason] = useState<string | undefined>(undefined)
   const onAccess = useCallback((w: boolean, reason: string) => { setCanWrite(w); setReadOnlyReason(reason) }, [])
   const [confirmModalOpen, setConfirmModalOpen] = useState(false)
+  // Proceed: ① Instructions & queries for this chapter, then ② the mail draft / move
+  const [formsCheck, setFormsCheck] = useState(false)
   const [transitionConfig, setTransitionConfig] = useState<{
     custom_message?: string;
     to: string[];
@@ -221,6 +225,11 @@ export function ChapterDetailPage() {
     return stageIdx > 0 ? orderedStages[stageIdx - 1].stage_name : null
   }, [chapter?.stage_name, orderedStages])
 
+  const nextStageName = useMemo(() => {
+    const i = orderedStages.findIndex(s => s.stage_name === chapter?.stage_name)
+    return i >= 0 && i < orderedStages.length - 1 ? orderedStages[i + 1].stage_name : null
+  }, [chapter?.stage_name, orderedStages])
+
   function handleRevert() {
     if (!chapter || !prevStage) return
     setRevertRemarks('')
@@ -297,13 +306,28 @@ export function ChapterDetailPage() {
     <>
       <ChapterFilePage
         workflowStrip={
-          <ChapterWorkflowBar
-            key={chapter.id}
-            chapterId={chapter.id}
-            onTaskLoaded={setHasWorkflowTask}
-            onAccess={onAccess}
-            onChanged={() => setRefreshKey(k => k + 1)}
-          />
+          <>
+            <ChapterWorkflowBar
+              key={chapter.id}
+              chapterId={chapter.id}
+              onTaskLoaded={setHasWorkflowTask}
+              onAccess={onAccess}
+              onChanged={() => setRefreshKey(k => k + 1)}
+            />
+            {chapter.stage_name && (
+              <div className="mt-2">
+                <ChapterFormsBar
+                  key={`${chapter.id}-${chapter.stage_name}`}
+                  project={project.code || project.project_code || project.id}
+                  projectId={project.id}
+                  clientId={clientId}
+                  chapter={chapter.chapters}
+                  stageName={chapter.stage_name}
+                  autoOpen={chapter.current_assignee_name === viewer?.username}
+                />
+              </div>
+            )}
+          </>
         }
         readOnlyReason={readOnlyReason}
         chapterFolderData={chapterFolderData}
@@ -317,12 +341,21 @@ export function ChapterDetailPage() {
         stageName={chapter.stage_name ?? ''}
         isAssigned={canWrite ?? chapter.current_assignee_name === viewer?.username}
         onRefresh={() => setRefreshKey(k => k + 1)}
-        onProceed={proceedLoading || hasWorkflowTask ? undefined : handleProceed}
+        onProceed={proceedLoading || hasWorkflowTask ? undefined : () => (chapter.stage_name ? setFormsCheck(true) : void handleProceed())}
         onRevert={prevStage ? handleRevert : undefined}
         prevStageName={prevStage}
         isReverting={reverting}
       />
 
+      {formsCheck && chapter.stage_name && project && (
+        <MoveCheckModal
+          items={[{ id: chapter.id, project: project.code || project.project_code || project.id, chapter: chapter.chapters,
+                    stageName: chapter.stage_name, title: chapter.chapters,
+                    requireAck: chapter.current_assignee_name === viewer?.username, nextStage: nextStageName }]}
+          onClose={() => setFormsCheck(false)}
+          onContinue={() => { setFormsCheck(false); void handleProceed() }}
+        />
+      )}
       {transitionConfig && transitionParams && (
         <TransitionConfirmModal
           isOpen={confirmModalOpen}

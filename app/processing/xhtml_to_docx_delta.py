@@ -95,34 +95,46 @@ def _ensure_paragraph_style(doc, style_name: str) -> None:
 
 # ─── Lookup Helpers ───────────────────────────────────────────────────────────
 
-def _get_unique_bookmark_id(doc) -> int:
-    """Finds a unique bookmark integer ID in the document."""
-    if not hasattr(doc, "_next_bookmark_id"):
-        used_ids = set()
-        for bm_start in doc.element.body.findall(f".//{qn('w:bookmarkStart')}"):
-            bm_id = bm_start.get(qn("w:id"))
-            if bm_id is not None:
-                try:
-                    used_ids.add(int(bm_id))
-                except ValueError:
-                    pass
-        
-        for rel_id, part in doc.part.related_parts.items():
+def _shared_id_counter(doc) -> list:
+    """One ``[next_id]`` list for the whole save, shared by every paragraph patch.
+
+    Bookmarks, w:ins/w:del, rPrChange and move ranges all take their w:id from
+    it. It starts above every w:id already in the body and notes (bookmarks AND
+    revisions). Each paragraph used to get a fresh ``[n]`` one above the last
+    *handed out* id while consuming many more locally, so the next paragraph
+    reused them: duplicate bookmark / revision ids, which Word reports as
+    "problems with the contents".
+    """
+    counter = getattr(doc, "_shared_next_id", None)
+    if counter is None:
+        used = 0
+
+        def scan(root):
+            nonlocal used
+            for el in root.iter():
+                if not isinstance(el.tag, str):
+                    continue
+                v = el.get(qn("w:id"))
+                if v is not None and v.isdigit():
+                    used = max(used, int(v))
+
+        scan(doc.element.body)
+        for part in doc.part.related_parts.values():
             if "footnotes" in part.partname or "endnotes" in part.partname:
                 try:
-                    for bm_start in part._element.findall(f".//{qn('w:bookmarkStart')}"):
-                        bm_id = bm_start.get(qn("w:id"))
-                        if bm_id is not None:
-                            try:
-                                used_ids.add(int(bm_id))
-                            except ValueError:
-                                pass
+                    scan(part._element)
                 except Exception:
                     pass
-        doc._next_bookmark_id = max(used_ids) + 1 if used_ids else 1
+        counter = [used + 1]
+        doc._shared_next_id = counter
+    return counter
 
-    next_id = doc._next_bookmark_id
-    doc._next_bookmark_id += 1
+
+def _get_unique_bookmark_id(doc) -> int:
+    """Finds a unique bookmark integer ID in the document."""
+    counter = _shared_id_counter(doc)
+    next_id = counter[0]
+    counter[0] += 1
     return next_id
 
 
@@ -153,7 +165,9 @@ def _fresh_comments_tree():
     """Return an empty `<w:comments>` root with the correct w: prefix."""
     from lxml import etree as _et
     root = _et.Element(f"{{{_W_COMMENTS_NS}}}comments", nsmap=_COMMENTS_NSMAP)
-    root.set(f"{{{_MC_COMMENTS_NS}}}Ignorable", "w14 wp14")
+    # Only prefixes declared on the root: Word refuses a part whose mc:Ignorable
+    # names an undeclared prefix ("problems with the contents").
+    root.set(f"{{{_MC_COMMENTS_NS}}}Ignorable", "w14")
     return root
 
 
@@ -575,6 +589,27 @@ def _is_trailing_blank_after_notes(el) -> bool:
     return any(sib.tag == "section" and "notes" in _classes(sib) for sib in el.itersiblings(preceding=True))
 
 
+def _is_editor_list_placeholder(el) -> bool:
+    """An empty list item the editor made up, never a paragraph of the DOCX.
+
+    DOCX→XHTML writes a list that starts at level 2 as <ol><ol><li>…: ProseMirror
+    cannot hold a list inside a list without an item, so it ends the outer list
+    with an empty <li><p></p></li>. That <p> has no bookmark, no data-para-idx
+    and no content; written back it would add one blank paragraph per list on
+    every save.
+    """
+    if el.tag != "p" or el.get("data-bookmark") or el.get("data-para-idx") is not None:
+        return False
+    parent = el.getparent()
+    if parent is None or parent.tag != "li":
+        return False
+    if _normalize_match_text(el.text_content()):
+        return False
+    # Anything that is content without text (picture, equation, note, comment, change).
+    return not el.xpath(".//img | .//math | .//ins | .//del"
+                        " | .//*[@data-omml or @data-note-ref or @data-comment-id or @data-math]")
+
+
 def _note_ref_key(el):
     """(kind, id) for a note reference element (new note-ref or the old FootnoteRef span)."""
     cls = _classes(el)
@@ -774,7 +809,11 @@ class XhtmlToDocxDeltaEngine:
                 has_nested_block = any(child.tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6") for child in el.iterdescendants())
                 if has_nested_block:
                     continue
+            if _is_editor_list_placeholder(el):
+                continue
             html_blocks.append(el)
+
+        doc_body_pos = {dp._p: i for i, dp in enumerate(doc_body_paras)}
 
         last_target_para = None
         last_doc_body_idx = -1
@@ -806,6 +845,18 @@ class XhtmlToDocxDeltaEngine:
             b_txt = block_el.text_content().strip()
             bm_name = block_el.get("data-bookmark")
             target_para = None
+            # An empty block "matches" every empty paragraph in the document. Text
+            # cannot place it, so it may only take a paragraph right next to the
+            # last match: a far-away hit moves the cursor past real content, and
+            # every block after it is then inserted or written in the wrong place
+            # (Review Questions copied in between the end tables).
+            b_empty = not _normalize_match_text(b_txt)
+
+            def _near_cursor(p, slack=3):
+                pos = doc_body_pos.get(p._p)
+                if pos is None:
+                    return False
+                return last_doc_body_idx < pos <= last_doc_body_idx + slack
 
             # 1. Bookmark match
             if bm_name:
@@ -821,13 +872,22 @@ class XhtmlToDocxDeltaEngine:
                         p_i = int(para_idx_str)
                         if 0 <= p_i < len(all_body_paras):
                             cand = all_body_paras[p_i]
-                            if cand._p not in claimed_target_paras and _is_paragraph_text_match(cand.text, b_txt):
+                            if (cand._p not in claimed_target_paras
+                                    and _is_paragraph_text_match(cand.text, b_txt)
+                                    and (not b_empty or _near_cursor(cand))):
                                 target_para = cand
                     except ValueError:
                         pass
 
             # 3. Search in doc_body_paras around last_doc_body_idx with text match
-            if target_para is None:
+            if target_para is None and b_empty:
+                cand_idx = last_doc_body_idx + 1
+                if cand_idx < len(doc_body_paras):
+                    cand = doc_body_paras[cand_idx]
+                    if cand._p not in claimed_target_paras and not _normalize_match_text(cand.text):
+                        target_para = cand
+                        last_doc_body_idx = cand_idx
+            elif target_para is None:
                 best_cand = None
                 best_dist = 999999
                 best_idx = -1
@@ -859,8 +919,9 @@ class XhtmlToDocxDeltaEngine:
                     last_doc_body_idx = best_idx
 
             # 4. In-place edit fallback: if text was modified in the editor,
-            # verify if the next unclaimed doc_body_para was modified in-place
-            if target_para is None:
+            # verify if the next unclaimed doc_body_para was modified in-place.
+            # Never for an empty block: it would blank out the next paragraph's text.
+            if target_para is None and not b_empty:
                 cand_idx = last_doc_body_idx + 1
                 if cand_idx < len(doc_body_paras):
                     cand = doc_body_paras[cand_idx]
@@ -890,10 +951,8 @@ class XhtmlToDocxDeltaEngine:
 
             claimed_target_paras.add(target_para._p)
             last_target_para = target_para
-            for d_idx, dp in enumerate(doc_body_paras):
-                if dp._p == target_para._p:
-                    last_doc_body_idx = d_idx
-                    break
+            if target_para._p in doc_body_pos:
+                last_doc_body_idx = doc_body_pos[target_para._p]
 
             if block_el.tag == "li":
                 new_style = _determine_list_style(block_el)
@@ -1673,7 +1732,7 @@ class XhtmlToDocxDeltaEngine:
         timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         
         # Track unique revision/bookmark IDs
-        next_id = [_get_unique_bookmark_id(doc)]  # Use list to allow mutation
+        next_id = _shared_id_counter(doc)  # shared across paragraphs: ids never repeat
         # Track user-authored bookmark names (data-bookmark-role set) already
         # emitted in this traversal — a Reference Review REF{n} mark can
         # render as multiple <a> chunks when the paragraph has mixed

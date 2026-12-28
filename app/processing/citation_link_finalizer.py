@@ -599,7 +599,9 @@ def _add_highlight(r_elem, color: str) -> bool:
         return False
     hl = _etree.Element(_W + "highlight")
     hl.set(_W + "val", color)
-    rPr.append(hl)
+    # Schema position, never after <w:rPrChange> (Word refuses the file).
+    from app.processing.ooxml_order import insert_rpr_child
+    insert_rpr_child(rPr, hl)
     return True
 
 
@@ -1332,6 +1334,7 @@ def finalize_docx_for_export(docx_path: str) -> Dict[str, int]:
     }
 
     if not any(stats.values()):
+        stats["ooxml_order_fixes"] = _normalize_for_word(path)
         return stats
 
     new_doc = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
@@ -1352,9 +1355,21 @@ def finalize_docx_for_export(docx_path: str) -> Dict[str, int]:
             else:
                 zout.writestr(item, zin.read(item.filename))
     tmp.replace(path)
+    stats["ooxml_order_fixes"] = _normalize_for_word(path)
 
     logger.info("Finalized %s: %s", path.name, stats)
     return stats
+
+
+def _normalize_for_word(path) -> int:
+    """Last step of the download: schema order + declared mc:Ignorable prefixes,
+    without which Word refuses the file (see app.processing.ooxml_order)."""
+    try:
+        from app.processing.ooxml_order import normalize_docx_file
+        return normalize_docx_file(path)
+    except Exception as e:
+        logger.warning("finalize: OOXML normalisation failed for %s: %s", path, e)
+        return 0
 
 
 # ─── Main entry point ───────────────────────────────────────────────────────

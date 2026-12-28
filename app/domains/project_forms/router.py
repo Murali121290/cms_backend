@@ -194,6 +194,30 @@ def delete_instruction(iid: int, db: Session = Depends(database.get_db), user: U
     return {"ok": True}
 
 
+class RemoveIn(BaseModel):
+    ids: list[int] = []
+    source: Optional[str] = None     # "PO": every row that came from the PO
+
+
+@router.post("/projects/{ref}/instructions/remove")
+def remove_instructions(ref: str, body: RemoveIn, db: Session = Depends(database.get_db),
+                        user: User = Depends(access.require_workflow_actor)):
+    """PM / Admin: remove several rows at once (selected ids, or everything drafted from the PO).
+    Drafts are deleted; published rows are hidden (kept for the acknowledgement history)."""
+    p = _project(db, ref)
+    _ensure_pm(db, user, p, "remove instructions")
+    rows = [i for i in svc.list_instructions(db, p.project_code)
+            if i.id in set(body.ids) or (body.source and i.source == body.source)]
+    for i in rows:
+        if i.status == "Draft":
+            db.delete(i)
+        else:
+            i.deleted = True
+            i.updated_by = user.username
+    db.commit()
+    return {"removed": len(rows)}
+
+
 @router.post("/projects/{ref}/instructions/publish")
 def publish(ref: str, db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
     p = _project(db, ref)
@@ -257,8 +281,15 @@ def export_instructions(ref: str, db: Session = Depends(database.get_db), user: 
 
 # ── the Start-work popup ─────────────────────────────────────────────────────────────────────
 
+@router.get("/projects/{ref}/form-chapters")
+def form_chapters(ref: str, db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
+    p = _project(db, ref)
+    return {"chapters": svc.form_chapters(db, p.project_code)}
+
+
 @router.get("/projects/{ref}/work-panel")
-def work_panel(ref: str, chapter: str = Query(...), stage: str = Query(...), db: Session = Depends(database.get_db),
+def work_panel(ref: str, chapter: str = Query(...), stage: str = Query(...), next_stage: Optional[str] = Query(None),
+               db: Session = Depends(database.get_db),
                user: User = Depends(access.require_workflow_actor)):
     p = _project(db, ref)
     code, ch = p.project_code, svc.norm_chapter(chapter)
@@ -269,10 +300,13 @@ def work_panel(ref: str, chapter: str = Query(...), stage: str = Query(...), db:
     return {
         "project_code": code, "project_id": p.id, "chapter": ch, "label": fs.chapter_label(code, ch),
         "stage_name": stage, "form_stage": form,
-        "instructions": [{**svc.serialize_instruction(i), "acked": (i.id, i.version) in done} for i in rel],
+        # PM stages need no acknowledgement (the PM owns the sheet): shown as read
+        "instructions": [{**svc.serialize_instruction(i), "acked": form == fs.PM or (i.id, i.version) in done} for i in rel],
         "incoming": [svc.serialize_query(q) for q in qs if form and q.to_stage == form],
         "raised": [svc.serialize_query(q) for q in qs if form and q.from_stage == form],
         "allowed_to": svc.allowed_targets(db, form, ch),
+        # the team the chapter moves to next (move flow: default "To" for a new query)
+        "next_form_stage": fs.form_stage_for_name(db, next_stage) if next_stage else None,
         "gate": svc.gate(db, code, ch, stage, user.username),
         "is_pm": is_pm(db, user, p),
     }
@@ -342,6 +376,51 @@ def post_query(ref: str, body: QueryIn, db: Session = Depends(database.get_db), 
 
 class TextIn(BaseModel):
     text: Optional[str] = None
+
+
+def _can_remove_query(db: Session, user: User, q: ProjectQuery) -> bool:
+    """PM / Hybrid PM / Admin: any query. Whoever raised it: their own, while still Open (nobody acted on it)."""
+    if is_pm(db, user, _project_by_code(db, q.project_code)):
+        return True
+    return q.status == "Open" and q.raised_by == user.username
+
+
+def _drop_query(db: Session, q: ProjectQuery) -> None:
+    if q.attachment_path:
+        try:
+            os.remove(q.attachment_path)
+        except OSError:
+            pass
+    db.delete(q)
+
+
+@router.delete("/queries/{qid}")
+def delete_query(qid: int, db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
+    q = _query(db, qid)
+    if not _can_remove_query(db, user, q):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the PM / Admin can remove this query (the person who raised it can, while it is still Open).")
+    _drop_query(db, q)
+    db.commit()
+    return {"ok": True}
+
+
+class RemoveQueriesIn(BaseModel):
+    ids: list[int]
+
+
+@router.post("/projects/{ref}/queries/remove")
+def remove_queries(ref: str, body: RemoveQueriesIn, db: Session = Depends(database.get_db),
+                   user: User = Depends(access.require_workflow_actor)):
+    p = _project(db, ref)
+    qs = db.query(ProjectQuery).filter(ProjectQuery.project_code == p.project_code, ProjectQuery.id.in_(body.ids or [-1])).all()
+    refused = [f"{fs.chapter_label(q.project_code, q.chapter)} Q{q.query_no}" for q in qs if not _can_remove_query(db, user, q)]
+    if refused:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can't remove: " + ", ".join(refused) + ".")
+    for q in qs:
+        _drop_query(db, q)
+    db.commit()
+    return {"removed": len(qs)}
 
 
 @router.post("/queries/{qid}/respond")

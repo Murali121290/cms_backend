@@ -231,3 +231,51 @@ def test_stage_map_override(client, world, admin_user):
     r = client.put("/api/v2/project-forms/stage-map", json={"overrides": {"BEP-Art Processing": "Design"}})
     row = next(s for s in r.json()["stages"] if s["stage_name"] == "BEP-Art Processing")
     assert row["form_stage"] == "Design" and row["override"] == "Design"
+
+
+def test_form_chapters_lists_uploaded_chapters_with_stage_and_routes(client, world):
+    from app.domains.workflow.models import ChapterInfo
+    db = _db(client)
+    for ch, stage in (("2", "Preediting"), ("1", "BEP-Language Editing"), ("Ch 01 - Art", "BEP-Art Processing")):
+        db.add(ChapterInfo(client="C", project="PRJ1", chapters=ch, stage_name=stage, workflow="WF"))
+    db.commit()
+    rows = client.get("/api/v2/projects/PRJ1/form-chapters").json()["chapters"]
+    assert [r["chapter"] for r in rows] == ["01", "02", "Ch 01 - Art"]
+    one = rows[0]
+    assert one["label"] == "PRJ1 - CH 01" and one["form_stage"] == "Language editing"
+    assert "Art" not in one["allowed_to"]["Language editing"] and "PM" in one["allowed_to"]["Language editing"]
+    art = rows[2]
+    assert (art["track"], art["form_stage"]) == ("art", "Art"), art
+    assert art["allowed_to"]["Art"][0] == "Preediting" and "Design" not in art["allowed_to"]["Art"]   # art track skips Design
+
+
+def test_pm_removes_po_rows_in_bulk(client, world):
+    w = world
+    assert client.post("/api/v2/projects/PRJ1/instructions/draft-from-po").json()["drafted"] >= 2
+    keep = client.post("/api/v2/projects/PRJ1/instructions", json={"form_stage": "Art", "text": "Keep me", "source": "PM"}).json()["id"]
+    w.as_(w.emp)
+    assert client.post("/api/v2/projects/PRJ1/instructions/remove", json={"source": "PO"}).status_code == 403
+    w.as_(w.pm)
+    r = client.post("/api/v2/projects/PRJ1/instructions/remove", json={"source": "PO"})
+    assert r.status_code == 200 and r.json()["removed"] >= 2
+    left = client.get("/api/v2/projects/PRJ1/instructions").json()["instructions"]
+    assert [i["id"] for i in left] == [keep]
+    assert client.post("/api/v2/projects/PRJ1/instructions/remove", json={"ids": [keep]}).json()["removed"] == 1
+    assert client.get("/api/v2/projects/PRJ1/instructions").json()["instructions"] == []
+
+
+def test_remove_queries_pm_any_raiser_only_open(client, world):
+    w = world
+    w.as_(w.emp)
+    mk = lambda t: client.post("/api/v2/projects/PRJ1/queries", json={
+        "chapter": "01", "from_stage": "Manuscript Analysis", "to_stage": "Preediting", "text": t}).json()["id"]
+    a, b, c = mk("one"), mk("two"), mk("three")
+    w.as_(w.emp2)
+    assert client.delete(f"/api/v2/queries/{a}").status_code == 403                 # not theirs
+    client.post(f"/api/v2/queries/{b}/respond", json={"text": "done"})
+    w.as_(w.emp)
+    assert client.delete(f"/api/v2/queries/{a}").status_code == 200                 # own, still Open
+    assert client.delete(f"/api/v2/queries/{b}").status_code == 403                 # answered: PM only
+    w.as_(w.pm)
+    assert client.post("/api/v2/projects/PRJ1/queries/remove", json={"ids": [b, c]}).json()["removed"] == 2
+    assert client.get("/api/v2/projects/PRJ1/queries").json()["queries"] == []

@@ -87,6 +87,8 @@ export interface WorkPanel {
   allowed_to: string[]
   gate: Gate
   is_pm: boolean
+  /** Form stage of the stage the chapter moves to next (when asked with next_stage). */
+  next_form_stage?: string | null
 }
 
 export interface FormsMeta {
@@ -103,6 +105,18 @@ export interface MyGateItem extends Gate {
   label: string
 }
 
+/** A project chapter for the Query Form picker (from the uploaded / mapped chapters). */
+export interface FormChapter {
+  chapter: string
+  title: string | null
+  label: string
+  track: string
+  stage_name: string | null
+  form_stage: string | null
+  /** From stage → the To stages allowed for this chapter. */
+  allowed_to: Record<string, string[]>
+}
+
 const enc = encodeURIComponent
 
 export const projectFormsApi = {
@@ -117,6 +131,11 @@ export const projectFormsApi = {
   updateInstruction: (id: number, body: Partial<InstructionInput>) =>
     api.patch<Instruction>(`/instructions/${id}`, body).then(r => r.data),
   deleteInstruction: (id: number) => api.delete(`/instructions/${id}`).then(r => r.data),
+  deleteQuery: (id: number) => api.delete(`/queries/${id}`).then(r => r.data),
+  removeQueries: (ref: string | number, ids: number[]) =>
+    api.post<{ removed: number }>(`/projects/${enc(String(ref))}/queries/remove`, { ids }).then(r => r.data),
+  removeInstructions: (ref: string | number, body: { ids?: number[]; source?: 'PO' }) =>
+    api.post<{ removed: number }>(`/projects/${enc(String(ref))}/instructions/remove`, body).then(r => r.data),
   publish: (ref: string | number) => api.post<{ published: number }>(`/projects/${enc(String(ref))}/instructions/publish`).then(r => r.data),
   draftFromPo: (ref: string | number) => api.post<{ drafted: number }>(`/projects/${enc(String(ref))}/instructions/draft-from-po`).then(r => r.data),
   copyFrom: (ref: string | number, fromProject: string, ids?: number[]) =>
@@ -129,10 +148,12 @@ export const projectFormsApi = {
   instructionAttachmentUrl: (id: number) => `/api/v2/instructions/${id}/attachment`,
   instructionsExportUrl: (ref: string | number) => `/api/v2/projects/${enc(String(ref))}/instructions/export.xlsx`,
 
-  workPanel: (ref: string | number, chapter: string, stage: string) =>
-    api.get<WorkPanel>(`/projects/${enc(String(ref))}/work-panel`, { params: { chapter, stage } }).then(r => r.data),
+  workPanel: (ref: string | number, chapter: string, stage: string, nextStage?: string | null) =>
+    api.get<WorkPanel>(`/projects/${enc(String(ref))}/work-panel`, { params: { chapter, stage, ...(nextStage ? { next_stage: nextStage } : {}) } }).then(r => r.data),
   acknowledge: (ref: string | number, chapter: string, stageName: string) =>
     api.post<{ acknowledged: number; gate: Gate }>(`/projects/${enc(String(ref))}/instructions/ack`, { chapter, stage_name: stageName }).then(r => r.data),
+  formChapters: (ref: string | number) =>
+    api.get<{ chapters: FormChapter[] }>(`/projects/${enc(String(ref))}/form-chapters`).then(r => r.data),
   myGates: () => api.get<{ items: MyGateItem[] }>('/work-gate/mine').then(r => r.data),
 
   queries: (ref: string | number) =>
