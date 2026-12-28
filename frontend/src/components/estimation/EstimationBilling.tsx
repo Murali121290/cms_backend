@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, FileDown, Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
+import { AlertTriangle, FileDown, Plus, RotateCcw, Save, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { getApiErrorMessage } from '@/api/client'
 import { billingApi, openBillingNotesPdf, openInvoicePdf, type BillingResponse, type Invoice, type InvoiceLine } from '@/api/estimations'
 import { FullPageSpinner, Spinner } from '@/components/ui/Spinner'
@@ -54,10 +54,41 @@ export function BillingNotesTab({ projectId }: { projectId: number }) {
   }
   const over = data.lines.filter(l => { const a = Number(actual[l.id]); return actual[l.id] !== '' && l.quantity > 0 && (a - l.quantity) / l.quantity > 0.1 })
 
+  const draftFromOverages = () => {
+    const diffs = data.lines
+      .map(l => {
+        const a = Number(actual[l.id])
+        return actual[l.id] !== '' && a > l.quantity ? { l, extra: a - l.quantity, amt: (a - l.quantity) * l.price } : null
+      })
+      .filter((x): x is { l: typeof data.lines[number]; extra: number; amt: number } => Boolean(x))
+    if (!diffs.length) {
+      toast.error('No actuals exceed the estimated quantity yet.')
+      return
+    }
+    const summary = diffs.map(d => `${d.l.item}: +${d.extra} ${d.l.unit || 'units'} (${data.currency} ${money(d.amt)})`).join('; ')
+    setText(`Additional scope beyond estimate — ${summary}`)
+    setCharge('yes')
+    toast.success('Drafted billing note from actuals variance')
+  }
+
+  const polishNote = () => {
+    const raw = text.trim()
+    if (!raw) return
+    const cleaned = raw
+      .replace(/\bhrs?\b/gi, 'hours')
+      .replace(/\bfigs?\b/gi, 'figures')
+      .replace(/\bpp\b/gi, 'pages')
+      .replace(/\balter\b/gi, 'Author alterations')
+      .replace(/\s+/g, ' ')
+    const formatted = cleaned.charAt(0).toUpperCase() + cleaned.slice(1) + (/[.!?]$/.test(cleaned) ? '' : '.')
+    setText(formatted)
+    if (!charge) setCharge('yes')
+  }
+
   return (
     <div className="p-5 space-y-6 text-sm">
       {confirmUi}
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-3">
         <div>Project Name: <b className="font-mono border border-slate-300 rounded px-2 py-0.5">{data.project.code}</b></div>
         <button type="button" onClick={() => openBillingNotesPdf(projectId)} className={`${btn} border border-slate-300 bg-white hover:bg-slate-50`}><FileDown size={14} /> Generate PDF</button>
       </div>

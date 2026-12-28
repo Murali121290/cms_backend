@@ -163,7 +163,7 @@ MODERN_CSS = """
   .cards { display: grid; grid-template-columns: 1fr 1.25fr; gap: 10px; margin-bottom: 14px }
   .card { border: 1px solid #e5e7eb; border-radius: 6px; padding: 9px 12px; background: #fafafa }
   .card h3 { margin: 0 0 6px; font-size: 9px; letter-spacing: 1.2px; text-transform: uppercase; color: #1d6f7a }
-  .card .kv { display: grid; grid-template-columns: 78px 1fr; row-gap: 3px }
+  .card .kv { display: grid; grid-template-columns: 110px 1fr; column-gap: 10px; row-gap: 3px }
   .card .kv span:nth-child(odd) { color: #6b7280 }
   table.items { width: 100%; border-collapse: collapse }
   table.items thead { display: table-header-group }          /* header repeats on every page */
@@ -204,71 +204,117 @@ def _filled(rows):
 
 
 def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) -> str:
-    p, e, co, cur = project, est, company or {}, est["currency"]
-    logo = _logo_src(co.get("logo_url") or "", app_url)
-    items = e.get("items") or []
-    cats: dict = {}
-    for r in items:
-        cats.setdefault(r["category"], []).append(r)
-    body_rows, n = [], 0
-    for cat, rs in cats.items():
-        body_rows.append(f'<tr class="cat"><td colspan="5">{_e(cat)}</td></tr>')
-        sub = 0.0
-        for r in rs:
-            n += 1
-            line = float(r["price"]) * float(r["quantity"])
-            sub += line
-            type_html = f'<div class="note">{_e(r["type"])}</div>' if r.get("type") else ""
-            note_html = f'<div class="note">Note: {_e(r["note"])}</div>' if r.get("note") else ""
-            body_rows.append(
-                f'<tr><td style="width:28px;color:#9ca3af">{n}</td>'
-                f'<td>{_e(r["item"])}{type_html}'
-                f'{note_html}</td>'
-                f'<td class="r">{_num(r["price"])}</td><td class="r">{_qty(r["quantity"])} {_e(r.get("unit") or "")}</td>'
-                f'<td class="r">{_num(line)}</td></tr>')
+    p, e, co = project, est, company
+    cur = e["currency"]
+    no = e["estimation_no"]
+    logo = _logo_src(co.get("logo") or "", app_url)
     bill = "<br>".join(_e(x) for x in (p.get("bill_to") or [p.get("client") or ""]))
-    addr = " · ".join(_e(a) for a in co.get("address") or [])
-    doc_kv = _filled([("Date", _dmy(e.get("display_date"))), ("Type", "Estimation"), ("Job #", p["code"]),
-                      ("Customer #", p.get("customer_no"))]) + [
-              ("Vendor #", p.get("vendor_no") or ""), ("Customer P.O.", p.get("po") or "")]   # always shown, blank if none
-    proj_kv = [("Title", p.get("title")), ("Edition", p.get("edition") or ""), ("Author", p.get("author")), ("ISBN", p.get("isbn") or "—"),
-               ("Copyright", p.get("copyright") or "—")]
-    summary_rows = "".join(
-        f'<tr><td>{_e(cat)}</td><td class="r">{len(rs)}</td>'
-        f'<td class="r">{_num(sum(float(x["price"]) * float(x["quantity"]) for x in rs))}</td></tr>'
-        for cat, rs in cats.items())
-    kv = lambda rows: "".join(f"<span>{_e(k)}</span><span>{_e(v)}</span>" for k, v in rows)
-    return f"""<!doctype html><html><head><meta charset="utf-8"><title>Estimate {_e(e['estimation_no'])}</title>
-<style>{MODERN_CSS}</style></head><body><div class="sheet">
-  <div class="head">
-    <div>{f'<img src="{logo}">' if logo else f'<b style="font-size:18px">{_e(co.get("name"))}</b>'}
-      <div class="co">{_e(co.get('name'))}<br>{addr}</div></div>
-    <div class="doc"><h1>ESTIMATE</h1><div class="no">No. {_e(e['estimation_no'])}</div>
-      <table>{''.join(f'<tr><td>{_e(k)}</td><td><b>{_e(v)}</b></td></tr>' for k, v in doc_kv)}</table></div>
+    groups: dict[str, list] = {}
+    for r in e["items"]:
+        groups.setdefault(r["category"], []).append(r)
+
+    detail_rows = []
+    for cat, items in groups.items():
+        detail_rows.append(
+            f'<tr style="background:#f1f5f9"><td colspan="4" style="font-weight:700;color:#1e5aa8;padding:6px 8px;border-bottom:1px solid #cbd5e1">{_e(cat)}</td></tr>'
+        )
+        for r in items:
+            line = float(r["price"]) * float(r["quantity"])
+            note_html = f'<div style="color:#64748b;font-size:10px;margin-top:2px">{_e(r["note"])}</div>' if r.get("note") else ""
+            detail_rows.append(
+                f'<tr>'
+                f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0">{_e(r["item"])}{note_html}</td>'
+                f'<td class="r" style="padding:6px 8px;border-bottom:1px solid #e2e8f0">{_qty(r["quantity"])}</td>'
+                f'<td class="r" style="padding:6px 8px;border-bottom:1px solid #e2e8f0">{_num(r["price"])}</td>'
+                f'<td class="r" style="padding:6px 8px;border-bottom:1px solid #e2e8f0">{_num(line)}</td>'
+                f'</tr>'
+            )
+
+    remarks = _e((e.get("notes") or "").strip())
+    remarks_html = (
+        f'<div style="margin-top:14px;background:#f8fafc;border-left:3px solid #e67e22;padding:8px 12px">'
+        f'<div style="font-size:9px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:3px">REMARKS</div>'
+        f'<div style="font-size:11px;color:#1e293b">{remarks}</div></div>'
+        if remarks else ""
+    )
+
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>Estimate {_e(no)}</title>
+<style>
+  @page {{ size: A4; margin: 14mm 14mm 16mm 14mm; }}
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: Arial, Helvetica, sans-serif; color: #1e293b; font-size: 11px; line-height: 1.4; margin: 0; }}
+  .r {{ text-align: right; font-variant-numeric: tabular-nums; }}
+  table {{ width: 100%; border-collapse: collapse; }}
+</style></head><body>
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #e2e8f0;padding-bottom:10px;margin-bottom:14px">
+    <div>
+      {f'<img src="{_e(logo)}" alt="{_e(co["name"])}" style="height:44px;margin-bottom:4px"><br>' if logo else f'<div style="font-size:18px;font-weight:700;color:#1e5aa8">{_e(co["name"])}</div>'}
+      <div style="font-size:10px;font-weight:700;color:#334155">{_e(co["name"])}</div>
+      <div style="font-size:9.5px;color:#64748b">3791 Jalan Bukit Merah #06-01, E-Centre @ Redhill<br>Singapore 159471</div>
+    </div>
+    <div style="text-align:right">
+      <div style="font-size:24px;font-weight:700;color:#1e5aa8;letter-spacing:1px">ESTIMATION</div>
+      <div style="font-size:12px;color:#64748b;margin-top:2px">No. <span style="color:#e67e22;font-weight:700">{_e(no)}</span></div>
+    </div>
   </div>
-  <div class="cards">
-    <div class="card"><h3>Bill to</h3><div style="line-height:1.5">{bill}</div>
-      {f'<div style="margin-top:6px;color:#6b7280">Attn: <span style="color:#1f2937">{_e(p.get("attention"))}</span></div>' if p.get('attention') else ''}</div>
-    <div class="card"><h3>Project</h3><div class="kv">{kv(proj_kv)}</div></div>
-  </div>
-  <div class="summary">
-    <h2>Estimation Summary</h2>
-    <table class="items">
-      <thead><tr><th>Category</th><th class="r">Items</th><th class="r">Amount ({_e(cur)})</th></tr></thead>
-      <tbody>{summary_rows}
-        <tr class="sumtotal"><td>Estimate</td><td class="r">{n}</td><td class="r">{_e(cur)} {_num(e['total'])}</td></tr></tbody>
+
+  <div style="display:grid;grid-template-columns:1.1fr 1fr;gap:16px;margin-bottom:14px">
+    <div style="background:#f1f5f9;border-left:3px solid #1e5aa8;padding:10px 12px">
+      <div style="font-size:9px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:4px">BILL TO</div>
+      <div style="font-size:11.5px;font-weight:700;color:#0f172a">{bill}</div>
+      <div style="font-size:10.5px;color:#334155;margin-top:4px">Attention: {_e(p.get('attention') or '—')}</div>
+    </div>
+    <table style="font-size:10.5px">
+      <tr><td style="color:#64748b;padding:2px 6px">Date of Estimation</td><td style="font-weight:600;padding:2px 0">{_e(_dmy(e.get("display_date") or e["created_at"]))}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Customer #</td><td style="font-weight:600;padding:2px 0">{_e(p.get("customer_no") or "—")}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Vendor #</td><td style="font-weight:600;padding:2px 0">{_e(p.get("vendor_no") or "—")}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Customer P.O.</td><td style="font-weight:600;padding:2px 0">{_e(p.get("po") or "—")}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">S4Carlisle Job #</td><td style="font-weight:600;padding:2px 0">{_e(p["code"])}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Type</td><td style="font-weight:600;padding:2px 0">{_e(p.get("project_type") or "Book Estimation")}</td></tr>
     </table>
   </div>
-  <h2 class="detail">Estimation Details</h2>
-  <table class="items">
-    <thead><tr><th>#</th><th>Description</th><th class="r">Unit price ({_e(cur)})</th><th class="r">Quantity</th><th class="r">Amount ({_e(cur)})</th></tr></thead>
-    <tbody>{''.join(body_rows)}</tbody>
+
+  <div style="border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;padding:8px 0;margin-bottom:14px">
+    <div style="font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase">TITLE</div>
+    <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:6px">{_e(p["title"])}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;font-size:10.5px">
+      <div><div style="font-size:9px;color:#64748b;text-transform:uppercase">AUTHOR</div><div style="font-weight:600">{_e(p.get("author") or "—")}</div></div>
+      <div><div style="font-size:9px;color:#64748b;text-transform:uppercase">ISBN-10 / 13</div><div style="font-weight:600">{_e(p.get("isbn") or "—")}</div></div>
+      <div><div style="font-size:9px;color:#64748b;text-transform:uppercase">COPYRIGHT</div><div style="font-weight:600">{_e(p.get("copyright") or "—")}</div></div>
+    </div>
+  </div>
+
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+    <div>
+      <div style="font-size:13px;font-weight:700;color:#1e5aa8">Estimation summary</div>
+      <div style="font-size:10px;color:#64748b">Services estimated for the title above, based on the quantities and unit prices listed below.</div>
+    </div>
+    <div style="min-width:190px;text-align:center;border:1px solid #fed7aa">
+      <div style="background:#e67e22;color:#fff;font-size:9.5px;font-weight:700;padding:4px 10px;text-transform:uppercase">ESTIMATE ({_e(cur)})</div>
+      <div style="background:#fef3e7;color:#e67e22;font-size:16px;font-weight:700;padding:6px 10px">{_num(e["total"])}</div>
+    </div>
+  </div>
+
+  <div style="font-size:11.5px;font-weight:700;color:#1e5aa8;text-transform:uppercase;margin-bottom:6px">ESTIMATION DETAILS</div>
+  <table>
+    <thead>
+      <tr style="background:#1e5aa8;color:#fff;font-size:10px">
+        <th style="text-align:left;padding:6px 8px">Description</th>
+        <th class="r" style="padding:6px 8px;width:70px">Qty</th>
+        <th class="r" style="padding:6px 8px;width:85px">Unit Price</th>
+        <th class="r" style="padding:6px 8px;width:95px">Estimate</th>
+      </tr>
+    </thead>
+    <tbody>
+      {''.join(detail_rows)}
+      <tr style="background:#eff6ff;font-weight:700">
+        <td colspan="3" class="r" style="padding:7px 8px;color:#1e5aa8">Sub-Total ({_e(cur)})</td>
+        <td class="r" style="padding:7px 8px;color:#1e5aa8">{_num(e["total"])}</td>
+      </tr>
+    </tbody>
   </table>
-  <div class="totals"><table>
-    <tr><td>Items</td><td class="r">{n}</td></tr>
-    <tr class="grand"><td>Total</td><td class="r">{_e(cur)} {_num(e['total'])}</td></tr>
-  </table></div>
-</div></body></html>"""
+  {remarks_html}
+</body></html>"""
 
 
 def _times_font_css() -> str:
@@ -389,62 +435,174 @@ def _footer_left(co: dict) -> str:
 
 # ── Invoice ────────────────────────────────────────────────────────────────────────────────────────────────────
 def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> bytes:
-    p, co = billing["project"], company or {}
-    v = next(x for x in billing["invoices"] if x["id"] == invoice_id)
-    cur = v["currency"]
-    earlier = [x for x in billing["invoices"] if x["id"] < v["id"]]
-    prev_total = sum(x["total"] for x in earlier)
-    prev_for = lambda cat, item: sum(i["price"] * i["quantity"] for x in earlier for i in x["items"] if i["category"] == cat and i["item"] == item)
-    est_qty = {(l["category"], l["item"]): l["quantity"] for l in billing["lines"]}
-    logo = _logo_src(co.get("logo_url") or "", app_url)
+    p, co = billing["project"], company
+    v = next((x for x in billing["invoices"] if x["id"] == invoice_id), None)
+    if not v:
+        raise ValueError("Invoice not found")
+    cur = billing["currency"]
+    logo = _logo_src(co.get("logo") or "", app_url)
+    bill = "<br>".join(_e(x) for x in (p.get("bill_to") or [p.get("client") or ""]))
+    prior = [x for x in billing["invoices"] if x["id"] < invoice_id]
+    prev_total = sum(x["total"] for x in prior)
+    est_qty = {(i["category"], i["item"]): i["quantity"] for i in (billing.get("est_items") or [])}
+    est_amt = {(i["category"], i["item"]): float(i["price"]) * float(i["quantity"]) for i in (billing.get("est_items") or [])}
+    prev_for = lambda cat, item: sum(i["price"] * i["quantity"] for o in prior for i in o["items"]
+                                     if i["category"] == cat and i["item"] == item)
 
-    head = _modern_head(co, logo, "INVOICE", v["invoice_no"], [
-        *_filled([("Date", _dmy(v["invoice_date"])), ("Type", "Final" if v["kind"] == "F" else "Partial"), ("Job #", p["code"]),
-                  ("Estimate", billing.get("estimation_no")), ("Customer #", p.get("customer_no"))]),
-        ("Vendor #", p.get("vendor_no") or ""), ("Customer P.O.", p.get("po") or "")])   # always shown, blank if none
-    actual_all = prev_total + v["total"]
-    strip = (f'<div class="strip"><div><span>Estimate</span><b>{_e(cur)} {_num(billing["est_total"])}</b></div>'
-             f'<div><span>Actual to date</span><b>{_e(cur)} {_num(actual_all)}</b></div>'
-             f'<div><span>Previously invoiced</span><b>{_e(cur)} {_num(prev_total)}</b></div>'
-             f'<div><span>Due this invoice</span><b>{_e(cur)} {_num(v["total"])}</b></div></div>')
-
-    cats: dict = {}
+    groups: dict[str, list] = {}
     for x in v["items"]:
-        cats.setdefault(x["category"], []).append(x)
-    rows, n = [], 0
-    for cat, xs in cats.items():
-        rows.append(f'<tr class="cat"><td colspan="7">{_e(cat)}</td></tr>')
-        for x in xs:
-            n += 1
-            amount = x["price"] * x["quantity"]
-            prev = prev_for(x["category"], x["item"])
+        groups.setdefault(x["category"], []).append(x)
+
+    rows = []
+    tot_est = 0.0
+    tot_act = 0.0
+    tot_prev = 0.0
+    tot_due = 0.0
+    for cat, items in groups.items():
+        rows.append(
+            f'<tr style="background:#f1f5f9"><td colspan="8" style="font-weight:700;color:#1e5aa8;padding:6px 8px;border-bottom:1px solid #cbd5e1">{_e(cat)}</td></tr>'
+        )
+        for x in items:
+            amount = float(x["price"]) * float(x["quantity"])
+            prev = float(prev_for(x["category"], x["item"]))
             eq = est_qty.get((x["category"], x["item"]))
-            note = f'<div class="note">Note: {_e(x["note"])}</div>' if x.get("note") else ""
-            rows.append(f'<tr><td style="width:24px;color:#9ca3af">{n}</td><td>{_e(x["item"])}{note}</td>'
-                        f'<td class="r">{_qty(eq) if eq is not None else "—"}</td><td class="r">{_qty(x["quantity"])} {_e(x.get("unit") or "")}</td>'
-                        f'<td class="r">{_num(x["price"])}</td><td class="r">{_num(prev) if prev else "—"}</td><td class="r">{_num(amount)}</td></tr>')
-    table = f"""<table class="items">
-    <thead><tr><th>#</th><th>Description</th><th class="r">Est. qty</th><th class="r">Invoice qty</th><th class="r">Unit price</th>
-      <th class="r">Prev. invoiced</th><th class="r">Amount ({_e(cur)})</th></tr></thead><tbody>{''.join(rows)}</tbody></table>
-  <div class="totals"><table>
-    <tr><td>Estimate total</td><td class="r">{_e(cur)} {_num(billing['est_total'])}</td></tr>
-    <tr><td>Previously invoiced</td><td class="r">{_e(cur)} {_num(prev_total)}</td></tr>
-    <tr class="grand"><td>Due this invoice</td><td class="r">{_e(cur)} {_num(v['total'])}</td></tr>
-  </table></div>"""
-    terms = f'<div class="terms"><b>Terms:</b> {_e(v["terms"])}</div>' if v.get("terms") else ""
-    pay = co.get("pay_by") or []
-    pay_html = (f'<div class="card"><h3>{_e(co.get("pay_by_title") or "Payment details")}</h3><div class="kv" style="grid-template-columns:170px 1fr">'
-                + "".join(f"<span>{_e(k)}</span><span>{_e(val)}</span>" for k, val in pay) + "</div></div>") if pay else "<div></div>"
+            ea = float(est_amt.get((x["category"], x["item"]), 0.0))
+            tot_est += ea
+            tot_act += amount
+            tot_prev += prev
+            tot_due += amount
+            note = f'<div style="color:#64748b;font-size:9.5px;margin-top:2px">{_e(x["note"])}</div>' if x.get("note") else ""
+            rows.append(
+                f'<tr>'
+                f'<td style="padding:5px 6px;border-bottom:1px solid #e2e8f0">{_e(x["item"])}{note}</td>'
+                f'<td class="r" style="padding:5px 6px;border-bottom:1px solid #e2e8f0">{_qty(eq) if eq is not None else "—"}</td>'
+                f'<td class="r" style="padding:5px 6px;border-bottom:1px solid #e2e8f0">{_qty(x["quantity"])}</td>'
+                f'<td class="r" style="padding:5px 6px;border-bottom:1px solid #e2e8f0">{_num(x["price"])}</td>'
+                f'<td class="r" style="padding:5px 6px;border-bottom:1px solid #e2e8f0">{_num(ea)}</td>'
+                f'<td class="r" style="padding:5px 6px;border-bottom:1px solid #e2e8f0">{_num(amount)}</td>'
+                f'<td class="r" style="padding:5px 6px;border-bottom:1px solid #e2e8f0">{_num(prev) if prev else "0.00"}</td>'
+                f'<td class="r" style="padding:5px 6px;border-bottom:1px solid #e2e8f0;font-weight:600">{_num(amount)}</td>'
+                f'</tr>'
+            )
+
     sig = _logo_src(co.get("signature_url") or "", app_url) if co.get("signature_url") else ""
-    sign_html = (f'<div class="sign"><b>{_e(co.get("sign_for"))}</b>{f"<img src={chr(34)}{sig}{chr(34)}>" if sig else "<div style=height:46px></div>"}'
-                 f'<div style="font-weight:700">{_e(co.get("signatory"))}</div><div style="color:#6b7280">{_e(co.get("signatory_title"))}</div></div>')
-    doc = _doc(f"Invoice {v['invoice_no']}", head + _modern_cards(p) + strip + table + terms + f'<div class="bottom">{pay_html}</div>')
-    doc = doc.replace("</style>", "@page { margin: 12mm 0 44mm }</style>", 1)   # room for the signature on every page
-    sign = {"for": co.get("sign_for"), "image": sig, "name": co.get("signatory"), "title": co.get("signatory_title")}
-    return _stamp_pages(html_to_pdf(doc), _footer_left(co), f"Invoice {v['invoice_no']}", sign)
+    sign_html = (
+        f'<div style="text-align:center">'
+        f'<div style="font-size:10px;font-weight:700;color:#0f172a;margin-bottom:6px">for {_e((co.get("sign_for") or "S4CARLISLE PUBLISHING SERVICES").upper())}</div>'
+        f'{f"<img src={chr(34)}{_e(sig)}{chr(34)} style={chr(34)}height:42px;margin:2px auto{chr(34)}>" if sig else "<div style=height:42px></div>"}'
+        f'<div style="font-size:11px;font-weight:700;color:#0f172a">{_e(co.get("signatory") or "Nandakumar Ramachandran")}</div>'
+        f'<div style="font-size:10px;color:#475569">{_e(co.get("signatory_title") or "Chief Operating Officer")}</div>'
+        f'</div>'
+    )
+
+    doc = f"""<!doctype html><html><head><meta charset="utf-8"><title>Invoice {_e(v['invoice_no'])}</title>
+<style>
+  @page {{ size: A4; margin: 14mm 14mm 16mm 14mm; }}
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: Arial, Helvetica, sans-serif; color: #1e293b; font-size: 10.5px; line-height: 1.35; margin: 0; }}
+  .r {{ text-align: right; font-variant-numeric: tabular-nums; }}
+  table {{ width: 100%; border-collapse: collapse; }}
+</style></head><body>
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #e2e8f0;padding-bottom:10px;margin-bottom:12px">
+    <div>
+      {f'<img src="{_e(logo)}" alt="{_e(co["name"])}" style="height:44px;margin-bottom:4px"><br>' if logo else f'<div style="font-size:18px;font-weight:700;color:#1e5aa8">{_e(co["name"])}</div>'}
+      <div style="font-size:10px;font-weight:700;color:#334155">{_e(co["name"])}</div>
+      <div style="font-size:9.5px;color:#64748b">3791 Jalan Bukit Merah #06-01, E-Centre @ Redhill<br>Singapore 159471</div>
+    </div>
+    <div style="text-align:right">
+      <div style="font-size:24px;font-weight:700;color:#1e5aa8;letter-spacing:1px">INVOICE</div>
+      <div style="font-size:12px;color:#64748b;margin-top:2px">No. <span style="color:#e67e22;font-weight:700">{_e(v["invoice_no"])}</span></div>
+    </div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:1.1fr 1fr;gap:16px;margin-bottom:12px">
+    <div style="background:#f1f5f9;border-left:3px solid #1e5aa8;padding:10px 12px">
+      <div style="font-size:9px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:4px">BILL TO</div>
+      <div style="font-size:11px;font-weight:700;color:#0f172a">{bill}</div>
+      <div style="font-size:10px;color:#334155;margin-top:4px">Attention: {_e(p.get('attention') or '—')}</div>
+    </div>
+    <table style="font-size:10px">
+      <tr><td style="color:#64748b;padding:2px 6px">Date of Invoice</td><td style="font-weight:600;padding:2px 0">{_e(_dmy(v.get("display_date") or v.get("created_at") or ""))}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Customer #</td><td style="font-weight:600;padding:2px 0">{_e(p.get("customer_no") or "—")}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Vendor #</td><td style="font-weight:600;padding:2px 0">{_e(p.get("vendor_no") or "—")}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Customer P.O.</td><td style="font-weight:600;padding:2px 0">{_e(p.get("po") or "—")}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">S4Carlisle Job #</td><td style="font-weight:600;padding:2px 0">{_e(p["code"])}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Type of Invoice</td><td style="font-weight:600;padding:2px 0">{_e(v.get("invoice_type") or "Final")}</td></tr>
+    </table>
+  </div>
+
+  <div style="border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;padding:7px 0;margin-bottom:12px">
+    <div style="font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase">TITLE</div>
+    <div style="font-size:12.5px;font-weight:700;color:#0f172a;margin-bottom:5px">{_e(p["title"])}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;font-size:10px">
+      <div><div style="font-size:9px;color:#64748b;text-transform:uppercase">AUTHOR</div><div style="font-weight:600">{_e(p.get("author") or "—")}</div></div>
+      <div><div style="font-size:9px;color:#64748b;text-transform:uppercase">ISBN-10 / 13</div><div style="font-weight:600">{_e(p.get("isbn") or "—")}</div></div>
+      <div><div style="font-size:9px;color:#64748b;text-transform:uppercase">COPYRIGHT</div><div style="font-weight:600">{_e(p.get("copyright") or "—")}</div></div>
+    </div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:0;margin-bottom:14px;border:1px solid #cbd5e1">
+    <div style="text-align:center;border-right:1px solid #cbd5e1">
+      <div style="background:#1e5aa8;color:#fff;font-size:9px;font-weight:700;padding:4px 6px">ESTIMATE ({_e(cur)})</div>
+      <div style="background:#f8fafc;color:#1e5aa8;font-size:14px;font-weight:700;padding:6px">{_num(billing["est_total"])}</div>
+    </div>
+    <div style="text-align:center;border-right:1px solid #cbd5e1">
+      <div style="background:#1e5aa8;color:#fff;font-size:9px;font-weight:700;padding:4px 6px">ACTUAL ({_e(cur)})</div>
+      <div style="background:#f8fafc;color:#1e5aa8;font-size:14px;font-weight:700;padding:6px">{_num(v["total"])}</div>
+    </div>
+    <div style="text-align:center;border-right:1px solid #cbd5e1">
+      <div style="background:#1e5aa8;color:#fff;font-size:9px;font-weight:700;padding:4px 6px">PREVIOUSLY INVOICED</div>
+      <div style="background:#f8fafc;color:#1e5aa8;font-size:14px;font-weight:700;padding:6px">{_num(prev_total)}</div>
+    </div>
+    <div style="text-align:center">
+      <div style="background:#e67e22;color:#fff;font-size:9px;font-weight:700;padding:4px 6px">DUE THIS INVOICE ({_e(cur)})</div>
+      <div style="background:#fef3e7;color:#e67e22;font-size:14px;font-weight:700;padding:6px">{_num(v["total"])}</div>
+    </div>
+  </div>
+
+  <div style="font-size:11px;font-weight:700;color:#1e5aa8;text-transform:uppercase;margin-bottom:5px">INVOICE DETAILS</div>
+  <table>
+    <thead>
+      <tr style="background:#1e5aa8;color:#fff;font-size:9.5px">
+        <th style="text-align:left;padding:6px">Description</th>
+        <th class="r" style="padding:6px">Estimate Qty</th>
+        <th class="r" style="padding:6px">Invoice Qty</th>
+        <th class="r" style="padding:6px">Unit Price</th>
+        <th class="r" style="padding:6px">Estimate</th>
+        <th class="r" style="padding:6px">Actual</th>
+        <th class="r" style="padding:6px">Prev. Invoiced</th>
+        <th class="r" style="padding:6px">Invoice Total</th>
+      </tr>
+    </thead>
+    <tbody>
+      {''.join(rows)}
+      <tr style="background:#eff6ff;font-weight:700;font-size:10px">
+        <td colspan="4" class="r" style="padding:7px 6px;color:#1e5aa8">Total ({_e(cur)})</td>
+        <td class="r" style="padding:7px 6px;color:#1e5aa8">{_num(tot_est)}</td>
+        <td class="r" style="padding:7px 6px;color:#1e5aa8">{_num(tot_act)}</td>
+        <td class="r" style="padding:7px 6px;color:#1e5aa8">{_num(tot_prev)}</td>
+        <td class="r" style="padding:7px 6px;color:#1e5aa8">{_num(tot_due)}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:18px;margin-top:16px;align-items:center">
+    <div style="background:#f1f5f9;border-left:3px solid #e67e22;padding:10px 12px;font-size:9.5px">
+      <div style="font-size:9px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:4px">WIRE TRANSACTION INFORMATION</div>
+      <div style="color:#334155;margin-bottom:6px">Kindly credit to OCBC Bank (SWIFT ID: OCBCSGSG) for full and credit to:</div>
+      <table style="font-size:9.5px">
+        <tr><td style="color:#64748b;width:85px;padding:1px 0">A/C Number</td><td style="font-weight:700">503-270068-301</td></tr>
+        <tr><td style="color:#64748b;padding:1px 0">Account name</td><td>S4Carlisle Publishing Services Pte. Ltd.</td></tr>
+        <tr><td style="color:#64748b;padding:1px 0">Bank</td><td>OCBC Bank</td></tr>
+        <tr><td style="color:#64748b;padding:1px 0">Bank address</td><td>65, Chulia Street, No 01-00, Singapore 049513</td></tr>
+      </table>
+    </div>
+    {sign_html}
+  </div>
+</body></html>"""
+    return _stamp_pages(html_to_pdf(doc), _footer_left(co), f"Invoice {v['invoice_no']}")
 
 
-# ── Billing Notes ──────────────────────────────────────────────────────────────────────────────────────────────
 def billing_notes_pdf(billing: dict, company: dict, app_url: str) -> bytes:
     from datetime import date
     p, co = billing["project"], company or {}

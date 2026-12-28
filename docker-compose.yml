@@ -89,6 +89,7 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
       COOKIE_SECURE: "false"
+    command: gunicorn --workers 2 --worker-class uvicorn.workers.UvicornWorker --bind 0.0.0.0:8000 --timeout 300 --access-logfile - --error-logfile - app.main:app
     expose:
       - "8000"
     depends_on:
