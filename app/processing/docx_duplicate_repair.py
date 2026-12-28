@@ -132,6 +132,42 @@ def load_html(path: str):
     return lxml_html.fromstring(raw)
 
 
+# Top-level range markers (no text of their own): they travel with the block that follows them
+_MARKERS = {w(t) for t in (
+    "bookmarkStart", "bookmarkEnd", "permStart", "permEnd", "proofErr",
+    "commentRangeStart", "commentRangeEnd",
+    "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd",
+    "customXmlInsRangeStart", "customXmlInsRangeEnd", "customXmlDelRangeStart", "customXmlDelRangeEnd",
+)}
+_END_MARKERS = {w(t) for t in (
+    "bookmarkEnd", "permEnd", "commentRangeEnd", "moveFromRangeEnd", "moveToRangeEnd",
+    "customXmlInsRangeEnd", "customXmlDelRangeEnd",
+)}
+
+
+def _sdt_blocks(sdt):
+    """Paragraphs / tables of a block content control (nested controls flattened), in order.
+
+    The editor shows them as ordinary blocks inside <div class="sdt-block">."""
+    content = sdt.find(w("sdtContent"))
+    if content is None:
+        return
+    for c in content:
+        if c.tag in (w("p"), w("tbl")):
+            yield c
+        elif c.tag == w("sdt"):
+            yield from _sdt_blocks(c)
+
+
+def _flat_blocks(body):
+    """Top-level paragraphs / tables, with those inside block content controls in place."""
+    for e in body:
+        if e.tag in (w("p"), w("tbl")):
+            yield e
+        elif e.tag == w("sdt"):
+            yield from _sdt_blocks(e)
+
+
 def _is_page_break_para(p) -> bool:
     if p.tag != w("p"):
         return False
@@ -161,6 +197,52 @@ def duplicate_count(docx_path: str, html_path: str | None = None, min_len: int =
     return {"extra": extra, "html_repeats": html_dups}
 
 
+# ── save guard ───────────────────────────────────────────────────────────────
+
+class DuplicateWriteError(RuntimeError):
+    """A save would have written paragraphs into the DOCX more often than the editor holds them."""
+
+    def __init__(self, texts):
+        self.texts = texts
+        super().__init__(f"save would duplicate {len(texts)} paragraph(s)")
+
+
+def _extra_texts(docx_path: str, html_path: str):
+    try:
+        return set(duplicate_count(docx_path, html_path)["extra"])
+    except Exception:  # unreadable: the guard cannot judge, it does not block
+        return None
+
+
+def guarded_convert(convert, docx_path: str, html_path: str) -> None:
+    """Run ``convert()`` (which patches ``docx_path`` in place from ``html_path``) and check it.
+
+    If the patched DOCX holds a paragraph more often than the editor HTML and the DOCX
+    before the save did not, the previous DOCX is put back and DuplicateWriteError is
+    raised: a save may never add duplicated text. Duplicates a file already had (damage
+    from older saves) do not block saving; fix_duplicate_docx repairs those.
+    """
+    import os
+    import shutil
+
+    before = _extra_texts(docx_path, html_path)
+    backup = docx_path + ".presave"
+    shutil.copy2(docx_path, backup)
+    try:
+        convert()
+        after = _extra_texts(docx_path, html_path)
+        added = sorted(after - before) if before is not None and after is not None else []
+        if added:
+            os.replace(backup, docx_path)
+            raise DuplicateWriteError(added)
+    except Exception:
+        if os.path.exists(backup):
+            os.replace(backup, docx_path)  # any failure: the DOCX stays as it was
+        raise
+    else:
+        os.remove(backup)
+
+
 # ── repair ───────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -180,6 +262,7 @@ class RepairResult:
     renumbered_revisions: int = 0
     renumbered_bookmarks: int = 0
     orphans_removed: int = 0
+    cleared_merged_cells: int = 0
     checks: list = field(default_factory=list)  # (name, ok, detail)
 
 
@@ -190,8 +273,7 @@ def repair_docx_from_html(docx_path: str, html_path: str, out_path: str) -> Repa
     body = tree.find(w("body"))
     kids = list(body)
     sect = [k for k in kids if k.tag == w("sectPr")]
-    elems = [k for k in kids if k.tag in (w("p"), w("tbl"))]
-    other = [k for k in kids if k.tag not in (w("p"), w("tbl"), w("sectPr"))]
+    other = [k for k in kids if k.tag not in (w("p"), w("tbl"), w("sdt"), w("sectPr")) and k.tag not in _MARKERS]
     if other:
         res.reason = "unsupported top-level elements: " + ", ".join(sorted({etree.QName(k).localname for k in other}))
         return res
@@ -201,8 +283,41 @@ def repair_docx_from_html(docx_path: str, html_path: str, out_path: str) -> Repa
             return "tbl"
         return "brk" if _is_page_break_para(e) else "p"
 
-    D = [{"el": e, "kind": kind(e), "final": d_text(e, "final"), "orig": d_text(e, "orig"),
-          "com": d_comments(e)} for e in elems]
+    def entry(e, sdt):
+        return {"el": e, "kind": kind(e), "final": d_text(e, "final"), "orig": d_text(e, "orig"),
+                "com": d_comments(e), "sdt": sdt, "markers": [], "after": []}
+
+    # D: every block the editor shows (top-level, and inside block content controls);
+    # S: the block content controls, moved / kept as one unit with their own blocks.
+    # Top-level markers travel with a block: a range END closes over the block before it,
+    # anything else (a start, proofErr) opens the block after it.
+    D, S, pending = [], [], []
+    last_unit = None
+    for k in kids:
+        if k.tag in _MARKERS:
+            if k.tag in _END_MARKERS and last_unit is not None and not pending:
+                last_unit["after"].append(k)
+            else:
+                pending.append(k)
+            continue
+        if k.tag in (w("p"), w("tbl")):
+            D.append(entry(k, None))
+            last_unit = D[-1]
+        elif k.tag == w("sdt") and next(_sdt_blocks(k), None) is None:
+            # a content control with no paragraph of its own: kept whole, where it is
+            D.append({"el": k, "kind": "opaque", "final": "", "orig": "", "com": d_comments(k),
+                      "sdt": None, "markers": [], "after": []})
+            last_unit = D[-1]
+        elif k.tag == w("sdt"):
+            S.append({"el": k, "markers": [], "after": [], "inner": []})
+            for inner in _sdt_blocks(k):
+                S[-1]["inner"].append(len(D))
+                D.append(entry(inner, len(S) - 1))
+            last_unit = S[-1]
+        else:
+            continue
+        last_unit["markers"], pending = pending, []
+    tail_markers = pending
     B = html_blocks(load_html(html_path))
     res.docx_elements, res.html_blocks = len(D), len(B)
 
@@ -234,6 +349,8 @@ def repair_docx_from_html(docx_path: str, html_path: str, out_path: str) -> Repa
             cands = [i for i in cands if prev < i <= prev + 3] or \
                 [i for i in cands if D[i]["orig"] == b["orig"] and i > prev][:1]
         if not cands:
+            if b["kind"] == "p" and not b["final"] and not b["orig"]:
+                continue  # an empty editor line with no DOCX paragraph: holds nothing to keep
             res.unmatched_html.append(f'{b["kind"]}: {b["label"]}')
             continue
 
@@ -249,12 +366,20 @@ def repair_docx_from_html(docx_path: str, html_path: str, out_path: str) -> Repa
         order.append(best)
         prev = best
 
+    def keep_in_place(i):
+        pos = next((k for k, j in enumerate(order) if j > i), len(order))
+        order.insert(pos, i)
+        claimed.add(i)
+
     # break paragraphs the HTML did not show (HTML from before page-break blocks): keep in place
     for i, d in enumerate(D):
-        if d["kind"] == "brk" and i not in claimed:
-            pos = next((k for k, j in enumerate(order) if j > i), len(order))
-            order.insert(pos, i)
-            claimed.add(i)
+        if d["kind"] in ("brk", "opaque") and i not in claimed:
+            keep_in_place(i)
+    # a content control none of whose blocks the HTML placed (empty, or not shown): keep whole, in place
+    for s in S:
+        if s["inner"] and not any(i in claimed for i in s["inner"]):
+            for i in s["inner"]:
+                keep_in_place(i)
 
     dropped = [i for i in range(len(D)) if i not in claimed]
 
@@ -328,12 +453,73 @@ def repair_docx_from_html(docx_path: str, html_path: str, out_path: str) -> Repa
         res.reason = "nothing to drop: no duplicates against the editor HTML"
         return res
 
+    # markers of a dropped block go with the copy that was kept (or the next kept block)
+    order_set = set(order)
+    for i in dropped:
+        if D[i]["sdt"] is not None or not (D[i]["markers"] or D[i]["after"]):
+            continue
+        k = counterpart(i)
+        if k is None:
+            k = next((j for j in sorted(order_set) if j > i), None)
+        if k is None:
+            tail_markers[:0] = D[i]["markers"] + D[i]["after"]
+            continue
+        host = S[D[k]["sdt"]] if D[k]["sdt"] is not None else D[k]
+        host["markers"].extend(D[i]["markers"])
+        host["after"][:0] = D[i]["after"]
+    # dropped blocks inside a kept content control leave it; the control keeps its own order
+    for i in dropped:
+        if D[i]["sdt"] is not None:
+            parent = D[i]["el"].getparent()
+            if parent is not None:
+                parent.remove(D[i]["el"])
+
     for k in kids:
         body.remove(k)
+    placed_sdt = set()
     for i in order:
-        body.append(D[i]["el"])
+        s = D[i]["sdt"]
+        if s is None:
+            unit = D[i]
+        elif s not in placed_sdt:
+            placed_sdt.add(s)
+            unit = S[s]
+        else:
+            continue
+        for m in unit["markers"]:
+            body.append(m)
+        body.append(unit["el"])
+        for m in unit["after"]:
+            body.append(m)
+    for m in tail_markers:
+        body.append(m)
     for s in sect:
         body.append(s)
+
+    # merged-cell continuations (vMerge without "restart") are not shown by the editor;
+    # the old save could write a stale copy of a block into one: clear it when that text
+    # is a block kept elsewhere (a cell must keep one, empty, paragraph)
+    kept_texts = {t for i in order for t in (D[i]["final"], D[i]["orig"]) if t and D[i]["kind"] == "p"}
+    for i in order:
+        if D[i]["kind"] != "tbl":
+            continue
+        for tc in D[i]["el"].iter(w("tc")):
+            vm = tc.find(w("tcPr") + "/" + w("vMerge"))
+            if vm is None or vm.get(w("val")) == "restart":
+                continue
+            paras = tc.findall(w("p"))
+            texts = [d_text(p, "final") or d_text(p, "orig") for p in paras]
+            if not any(texts) or not all((not t) or t in kept_texts for t in texts) or d_comments(tc):
+                continue
+            keep = etree.Element(w("p"))
+            ppr = paras[0].find(w("pPr")) if paras else None
+            if ppr is not None:
+                keep.append(copy.deepcopy(ppr))
+            for c in list(tc):
+                if c.tag != w("tcPr"):
+                    tc.remove(c)
+            tc.append(keep)
+            res.cleared_merged_cells += 1
 
     # ids the broken save copied along with the paragraphs: give repeats a fresh id
     used = {int(v) for x in tree.iter() if isinstance(x.tag, str)
@@ -400,9 +586,12 @@ def verify_against_html(docx_path: str, html_path: str) -> list[tuple[str, bool,
     checks = []
     z = zipfile.ZipFile(docx_path)
     body = etree.fromstring(z.read("word/document.xml")).find(w("body"))
+    # empty lines hold nothing: an editor-only empty line or a dropped empty paragraph is no difference
     seq = [("tbl" if e.tag == w("tbl") else "p", d_text(e, "final"), d_text(e, "orig"))
-           for e in body if e.tag in (w("p"), w("tbl")) and not _is_page_break_para(e)]
-    hseq = [(b["kind"], b["final"], b["orig"]) for b in html_blocks(load_html(html_path)) if b["kind"] != "brk"]
+           for e in _flat_blocks(body) if not _is_page_break_para(e)]
+    seq = [s for s in seq if s[0] == "tbl" or s[1] or s[2]]
+    hseq = [(b["kind"], b["final"], b["orig"]) for b in html_blocks(load_html(html_path))
+            if b["kind"] != "brk" and (b["kind"] == "tbl" or b["final"] or b["orig"])]
 
     checks.append(("same number of blocks as the HTML", len(seq) == len(hseq), f"{len(seq)} vs {len(hseq)}"))
     fd = [i for i, (a, b) in enumerate(zip(seq, hseq)) if a[0] != b[0] or a[1] != b[1]]
