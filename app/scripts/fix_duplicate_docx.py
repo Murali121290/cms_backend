@@ -33,6 +33,7 @@ Run (inside the backend container, in /app)::
     python -m app.scripts.fix_duplicate_docx --all                      # report only
     python -m app.scripts.fix_duplicate_docx --project-id 90            # one project
     python -m app.scripts.fix_duplicate_docx --file-id 5358 --file-id 5360
+    python -m app.scripts.fix_duplicate_docx --client WKH               # one client's projects
     python -m app.scripts.fix_duplicate_docx --all --apply --csv dup_repair.csv
 """
 from __future__ import annotations
@@ -98,6 +99,37 @@ def _version_history(db, f, current_path):
     return rows, last_clean
 
 
+# Short names people use for a client -> the company name in the clients table
+CLIENT_ALIASES = {"wkh": "Wolters Kluwer Health", "wk": "Wolters Kluwer", "lww": "Wolters Kluwer"}
+
+
+def _client_project_ids(db, names):
+    """Ids of projects whose client matches any of ``names`` (company / project client name part, or division code)."""
+    from sqlalchemy import or_
+    from app.domains.clients.models import Client
+    from app.domains.projects.models import Project
+
+    conds = []
+    for raw in names:
+        n = (raw or "").strip()
+        if not n:
+            continue
+        like = f"%{CLIENT_ALIASES.get(n.lower(), n)}%"
+        conds += [Client.name_company.ilike(like), Client.company.ilike(like),
+                  Project.client_name.ilike(like), Project.division_code.ilike(n)]
+    if not conds:
+        return []
+    q = (db.query(Project.id, Project.project_code, Project.client_name)
+         .outerjoin(Client, Client.id == Project.client_id)
+         .filter(or_(*conds)))
+    if hasattr(Project, "is_deleted"):
+        q = q.filter(or_(Project.is_deleted.is_(False), Project.is_deleted.is_(None)))
+    found = q.order_by(Project.id).all()
+    for pid, code, cname in found:
+        print(f"  project {pid:<6} {code or ''}  ({cname or ''})")
+    return [pid for pid, _, _ in found]
+
+
 def _apply(db, f, source, html_path, repaired, username):
     from app.domains.files import version_service
     from app.utils.timezone import now_ist_naive
@@ -134,15 +166,20 @@ def _apply(db, f, source, html_path, repaired, username):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sel = ap.add_mutually_exclusive_group(required=True)
+    sel = ap.add_mutually_exclusive_group()
     sel.add_argument("--all", action="store_true", help="every Word file in the database")
     sel.add_argument("--project-id", type=int, help="Word files of one project")
     sel.add_argument("--file-id", type=int, action="append", help="a file id (repeatable)")
+    ap.add_argument("--client", action="append",
+                    help="only projects of this client (repeatable): company name part, project client "
+                         "name or division code, e.g. --client WKH, --client \"Wolters Kluwer\", --client KLUPA02")
     ap.add_argument("--apply", action="store_true", help="write repairs (default: report only)")
     ap.add_argument("--user", help="username credited for the repaired version (optional)")
     ap.add_argument("--csv", help="write the report to this CSV file")
     ap.add_argument("--keep-dir", help="also copy each repaired DOCX here (for review before --apply)")
     args = ap.parse_args()
+    if not (args.all or args.project_id or args.file_id or args.client):
+        ap.error("give one of --all, --project-id, --file-id or --client")
 
     db = SessionLocal()
     rows = []
@@ -152,6 +189,10 @@ def main() -> int:
             q = q.filter(File.project_id == args.project_id)
         if args.file_id:
             q = q.filter(File.id.in_(args.file_id))
+        if args.client:
+            project_ids = _client_project_ids(db, args.client)
+            print(f"client {', '.join(args.client)}: {len(project_ids)} projects")
+            q = q.filter(File.project_id.in_(project_ids or [-1]))
         files = q.order_by(File.id).all()
         print(f"{len(files)} Word files to check{' (APPLY)' if args.apply else ' (dry run)'}\n")
 
