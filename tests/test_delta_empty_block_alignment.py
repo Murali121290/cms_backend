@@ -132,3 +132,43 @@ def test_resave_from_cached_html_keeps_every_paragraph_in_place(tmp_path):
         while prev is not None and not "".join(t.text or "" for t in prev.iter(W + "t")).strip():
             prev = prev.getprevious()
         assert "CAPTION FOR TABLE" in "".join(t.text or "" for t in prev.iter(W + "t"))
+
+
+def _orig_texts(path):
+    """Paragraph texts with tracked changes rejected."""
+    out = []
+    for p in Document(path).element.body.iter(W + "p"):
+        parts = [el.text or "" for el in p.iter(W + "t", W + "delText")
+                 if not any(a.tag == W + "ins" for a in el.iterancestors())]
+        out.append(" ".join("".join(parts).split()))
+    return out
+
+
+def test_paragraph_with_tracked_changes_matches_itself_not_a_lookalike(tmp_path):
+    """python-docx's paragraph.text drops runs inside w:ins / w:del. A reference
+    mostly struck through then "matched" the table source note that quotes it,
+    later down; the cursor jumped there and the note and caption were written
+    over (ch019: Source: Firestein ... / TABLE 19.11)."""
+    from docx.oxml import parse_xml
+
+    docx_path = str(tmp_path / "ch.docx")
+    ref = "Firestein, G. S., Budd, R. C., Gabriel, S. E. (2020). Textbook of rheumatology. Elsevier."
+    doc = Document()
+    doc.add_paragraph("REFERENCES")
+    p = doc.add_paragraph()
+    p._p.append(parse_xml(
+        f'<w:del xmlns:w="{W[1:-1]}" w:id="901" w:author="Ed" w:date="2026-12-22T12:00:00Z">'
+        f'<w:r><w:delText xml:space="preserve">{ref}</w:delText></w:r></w:del>'))  # struck in full
+    doc.add_paragraph("Goltzman, D. (2019). The aging skeleton. Advances in medicine.")
+    doc.add_paragraph("TABLE 19.10 SELECTED PROBLEMS")
+    doc.add_table(rows=1, cols=2).cell(0, 0).text = "cell"
+    doc.add_paragraph("Source: " + ref)
+    doc.add_paragraph("TABLE 19.11 ABNORMAL GAIT PATTERNS")
+    doc.save(docx_path)
+    before = (_final_texts(docx_path), _orig_texts(docx_path))
+
+    root = lxml.html.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "",
+                                       DocxToXhtmlRunsEngine().convert(docx_path)))
+    _save(root, docx_path)
+
+    assert (_final_texts(docx_path), _orig_texts(docx_path)) == before
