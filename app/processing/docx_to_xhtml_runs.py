@@ -1481,6 +1481,98 @@ def _build_numbering_map(doc) -> dict:
     return num_fmt_map
 
 
+def _compute_list_numbers(doc) -> dict:
+    """The number Word shows on each autonumbered paragraph (w:p element -> int).
+
+    HTML restarts every <ol> at 1; Word continues a list across paragraphs between
+    its items and honours level start values and overrides. Counters follow the
+    abstract numbering (lists sharing it continue), a num with a startOverride
+    restarts it on first use, and a level restarts after a higher level."""
+    result = {}
+    try:
+        num_part = doc.part.numbering_part
+    except Exception:
+        return result
+    if num_part is None:
+        return result
+    nx = num_part._element
+    abs_start = {}
+    for an in nx.findall(qn("w:abstractNum")):
+        aid = an.get(qn("w:abstractNumId"))
+        for lvl in an.findall(qn("w:lvl")):
+            st = lvl.find(qn("w:start"))
+            try:
+                abs_start[(aid, int(lvl.get(qn("w:ilvl"))))] = int(st.get(qn("w:val"))) if st is not None else 1
+            except (TypeError, ValueError):
+                pass
+    num_abs, overrides = {}, {}
+    for num in nx.findall(qn("w:num")):
+        nid = num.get(qn("w:numId"))
+        ref = num.find(qn("w:abstractNumId"))
+        if ref is not None:
+            num_abs[nid] = ref.get(qn("w:val"))
+        for ov in num.findall(qn("w:lvlOverride")):
+            so = ov.find(qn("w:startOverride"))
+            if so is not None:
+                try:
+                    overrides[(nid, int(ov.get(qn("w:ilvl"))))] = int(so.get(qn("w:val")))
+                except (TypeError, ValueError):
+                    pass
+    counters, used = {}, set()
+    for p in doc.element.body.iter(qn("w:p")):
+        ppr = p.find(qn("w:pPr"))
+        num_pr = ppr.find(qn("w:numPr")) if ppr is not None else None
+        if num_pr is None:
+            try:
+                num_pr = _style_num_pr(docx.text.paragraph.Paragraph(p, doc).style)
+            except Exception:
+                num_pr = None
+        if num_pr is None:
+            continue
+        nid_el, ilvl_el = num_pr.find(qn("w:numId")), num_pr.find(qn("w:ilvl"))
+        nid = nid_el.get(qn("w:val")) if nid_el is not None else None
+        if not nid or nid == "0" or nid not in num_abs:
+            continue
+        try:
+            ilvl = int(ilvl_el.get(qn("w:val"))) if ilvl_el is not None else 0
+        except ValueError:
+            ilvl = 0
+        aid = num_abs[nid]
+        c = counters.setdefault(aid, [None] * 10)
+        if nid not in used:
+            used.add(nid)
+            for (onid, olvl) in overrides:
+                if onid == nid and 0 <= olvl < 10:
+                    c[olvl] = None
+        if not 0 <= ilvl < 10:
+            continue
+        if c[ilvl] is None:
+            c[ilvl] = overrides.get((nid, ilvl), abs_start.get((aid, ilvl), 1))
+        else:
+            c[ilvl] += 1
+        for deeper in range(ilvl + 1, 10):
+            c[deeper] = None
+        result[p] = c[ilvl]
+    return result
+
+
+def _style_num_pr(style):
+    """numPr a paragraph style (or one it is based on) gives its paragraphs, if any."""
+    seen = set()
+    while style is not None and id(style) not in seen:
+        seen.add(id(style))
+        el = getattr(style, "element", None)
+        ppr = el.find(qn("w:pPr")) if el is not None else None
+        num = ppr.find(qn("w:numPr")) if ppr is not None else None
+        if num is not None:
+            return num
+        try:
+            style = style.base_style
+        except Exception:
+            return None
+    return None
+
+
 def _get_list_info(para, numbering_map=None) -> tuple[bool, str, int, str]:
     """
     Determine if a paragraph is a list item, its type (bullet/number), level (0-indexed), and html_type attribute ('A', '1', 'a', etc.).
@@ -1498,19 +1590,28 @@ def _get_list_info(para, numbering_map=None) -> tuple[bool, str, int, str]:
         if "reference" in style_lower or re.match(r"ref[-_ ]", style_lower):
             return False, "bullet", 0, "1"
 
-    if pPr is not None:
-        numPr = pPr.find(qn("w:numPr"))
-        if numPr is not None:
-            ilvl_el = numPr.find(qn("w:ilvl"))
-            numId_el = numPr.find(qn("w:numId"))
-            if ilvl_el is not None:
-                try:
-                    ilvl = int(ilvl_el.get(qn("w:val")))
-                except ValueError:
-                    pass
-            if numId_el is not None:
-                numId = numId_el.get(qn("w:val"))
-                
+    # Word autonumbering: numPr on the paragraph, else on its style (or a style it is
+    # based on). Nothing else makes a list - a typed "1." or "•" stays text as it is.
+    numPr = pPr.find(qn("w:numPr")) if pPr is not None else None
+    style_ilvl = None
+    if numPr is None:
+        numPr = _style_num_pr(para.style)
+        style_ilvl = 0
+    if numPr is not None:
+        ilvl_el = numPr.find(qn("w:ilvl"))
+        numId_el = numPr.find(qn("w:numId"))
+        if ilvl_el is not None:
+            try:
+                ilvl = int(ilvl_el.get(qn("w:val")))
+            except ValueError:
+                pass
+        elif style_ilvl is not None:
+            ilvl = style_ilvl
+        if numId_el is not None:
+            numId = numId_el.get(qn("w:val"))
+            if numId == "0":  # numbering switched off for this paragraph
+                numId = None
+
     is_list = False
     list_type = "bullet"
     html_type = "1"
@@ -1551,27 +1652,9 @@ def _get_list_info(para, numbering_map=None) -> tuple[bool, str, int, str]:
                     html_type = "a"
                 else:
                     html_type = "1"
-    elif any(x in style_lower for x in ("bullet", "listbullet")) or style_lower.endswith("-bl") or style_lower.endswith("_bl"):
-        is_list = True
-        list_type = "bullet"
-        match = re.search(r"List Bullet\s*(\d+)", style_name, re.IGNORECASE)
-        if match:
-            ilvl = int(match.group(1)) - 1
-    elif any(x in style_lower for x in ("number", "num", "enum", "ordered", "ou1", "ou2", "ou3", "ou4", "ll1", "ll2", "ol1", "ol2")):
-        is_list = True
-        list_type = "number"
-        match = re.search(r"(List Number|List Num|Number|OU|LL|OL)\s*(\d+)", style_name, re.IGNORECASE)
-        if match:
-            ilvl = int(match.group(2)) - 1
-        if "ou1" in style_lower or "ll1" in style_lower or (ilvl == 0 and "ou" in style_lower):
-            html_type = "A"
-        elif "ou2" in style_lower or (ilvl == 1 and "ou" in style_lower):
-            html_type = "1"
-        elif "ou3" in style_lower or "ll2" in style_lower or (ilvl == 2 and "ou" in style_lower):
-            html_type = "a"
-        else:
-            html_type = "1"
-            
+    # No style-name guessing ("-BL", "NL", "LL2", "num"...): such paragraphs carry
+    # their number or bullet as typed text, and an HTML list added a second one.
+
     if ilvl < 0:
         ilvl = 0
         
@@ -1585,10 +1668,21 @@ def _nested_list_to_html(list_items, doc, findings_by_para=None) -> str:
     html_parts = []
     stack = []
     first_item = True
-    
+
+    # Word's own numbers: a list that continues or starts elsewhere opens at that number.
+    numbers = getattr(doc, "_cms_list_numbers", None)
+    if numbers is None:
+        numbers = _compute_list_numbers(doc)
+        try:
+            doc._cms_list_numbers = numbers
+        except Exception:
+            pass
+
     for para, para_idx, list_type, ilvl, html_type in list_items:
         target_tag = "ul" if list_type == "bullet" else "ol"
-        tag_open = f'<ol type="{html_type}">' if list_type == "number" else "<ul>"
+        start = numbers.get(para._p)
+        start_attr = f' start="{start}"' if (list_type == "number" and start and start != 1) else ""
+        tag_open = f'<ol type="{html_type}"{start_attr}>' if list_type == "number" else "<ul>"
         
         if not stack:
             html_parts.append(tag_open)
@@ -1654,6 +1748,19 @@ def _nested_list_to_html(list_items, doc, findings_by_para=None) -> str:
         html_parts.append(f"</li></{closed_tag}>")
         
     return "\n".join(html_parts)
+
+
+def _is_page_break_only(p_elem) -> bool:
+    """True for a paragraph whose only content is one or more page breaks."""
+    brs = [b for b in p_elem.iter(qn("w:br")) if b.get(qn("w:type")) == "page"]
+    if not brs:
+        return False
+    if any((t.text or "").strip() for t in p_elem.iter(qn("w:t"), qn("w:delText"))):
+        return False
+    content = {qn("w:drawing"), qn("w:pict"), qn("w:object"), qn("w:fldChar"), qn("w:instrText"),
+               qn("w:footnoteReference"), qn("w:endnoteReference"), qn("w:commentReference"), qn("w:sym"),
+               "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath"}
+    return not any(el.tag in content for el in p_elem.iter())
 
 
 def _extract_docx_styles_css(doc) -> str:
@@ -1776,6 +1883,14 @@ class DocxToXhtmlRunsEngine:
         # Export standard body body blocks
         for element in doc.element.body:
             tag = etree.QName(element.tag).localname
+            if tag == "p" and _is_page_break_only(element):
+                # A paragraph holding only a page break: the editor's page-break block.
+                # (Run text drops <w:br w:type="page"/>, so it used to vanish on save.)
+                if current_list:
+                    blocks.append(_nested_list_to_html(current_list, doc, findings_by_para=findings_by_para))
+                    current_list = []
+                blocks.append('<div class="page-break" data-type="page-break"><span>Page Break</span></div>')
+                continue
             if tag == "p":
                 para = docx.text.paragraph.Paragraph(element, doc)
                 para_idx = body_p_map.get(element, 0)

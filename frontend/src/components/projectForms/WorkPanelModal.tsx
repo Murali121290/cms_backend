@@ -6,6 +6,7 @@ import { projectFormsApi, type Instruction, type ProjectQuery } from '@/api/proj
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { toast } from '@/store/useToastStore'
+import { useRBAC } from '@/hooks/useRBAC'
 import { ALL_STAGES, QUERY_STATUS_LABEL } from '@/utils/formStages'
 
 interface Props {
@@ -16,6 +17,15 @@ interface Props {
   chapter: string
   /** The Stage Management stage the chapter is in (mapped to its form stage by the server). */
   stageName: string
+  /** Move flow: show "Continue" (to the mail draft) instead of "Continue working"; enabled once the gate is clear. */
+  onContinue?: () => void
+  continueLabel?: string
+  /** Does the server require the viewer's acknowledgement for this move? (default true) */
+  requireAck?: boolean
+  /** Stage the chapter moves to next: a new query defaults to that team. */
+  nextStage?: string | null
+  /** Label of the plain close button (default "Continue working"). */
+  closeLabel?: string
 }
 
 export const QUERY_TONE: Record<string, string> = {
@@ -87,23 +97,26 @@ function IncomingQuery({ q, onDone }: { q: ProjectQuery; onDone: () => void }) {
 }
 
 /** Opens when an employee starts work: ① acknowledge the instructions, ② answer / raise queries. */
-export function WorkPanelModal({ open, onClose, project, chapter, stageName }: Props) {
+export function WorkPanelModal({ open, onClose, project, chapter, stageName, onContinue, continueLabel, requireAck = true, closeLabel, nextStage }: Props) {
   const qc = useQueryClient()
-  const key = ['work-panel', String(project), chapter, stageName]
+  const key = ['work-panel', String(project), chapter, stageName, nextStage ?? '']
   const { data, refetch, isLoading } = useQuery({
     queryKey: key, enabled: open,
-    queryFn: () => projectFormsApi.workPanel(project, chapter, stageName),
+    queryFn: () => projectFormsApi.workPanel(project, chapter, stageName, nextStage),
   })
   const [step, setStep] = useState<'I' | 'Q'>('I')
   const [ticked, setTicked] = useState(false)
   const [newQ, setNewQ] = useState({ to: '', location: '', text: '' })
-  const pendingAcks = data?.gate.pending_acks ?? 0
+  const pendingAcks = requireAck ? data?.gate.pending_acks ?? 0 : 0
+  const unread = data?.gate.pending_acks ?? 0
   const openQs = data?.gate.open_queries ?? 0
 
   useEffect(() => {
     if (!data) return
-    setStep(data.gate.pending_acks ? 'I' : data.instructions.length ? 'I' : 'Q')
-    setNewQ(n => ({ ...n, to: n.to && data.allowed_to.includes(n.to) ? n.to : (data.allowed_to[0] ?? '') }))
+    // Moving with everything read: open on the queries (answer them, or raise one to the next team)
+    setStep(!data.instructions.length || (onContinue && !data.gate.pending_acks) ? 'Q' : 'I')
+    const next = data.next_form_stage && data.allowed_to.includes(data.next_form_stage) ? data.next_form_stage : null
+    setNewQ(n => ({ ...n, to: next ?? (n.to && data.allowed_to.includes(n.to) ? n.to : (data.allowed_to[0] ?? '')) }))
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data?.chapter, data?.stage_name])
 
@@ -134,6 +147,13 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName }: P
     } catch (e) { toast.error(getApiErrorMessage(e, 'Could not raise the query')) }
   }
 
+  const { viewer } = useRBAC()
+  const removeOwn = async (q: ProjectQuery) => {
+    if (!window.confirm(`Remove ${q.q_label}?`)) return
+    try { await projectFormsApi.deleteQuery(q.id); toast.success(`${q.q_label} removed`); await refresh() }
+    catch (e) { toast.error(getApiErrorMessage(e, 'Could not remove')) }
+  }
+
   const groups = data ? [ALL_STAGES, data.form_stage].filter(Boolean).map(s => ({ s: s as string, rows: data.instructions.filter(i => i.form_stage === s) })) : []
 
   return (
@@ -147,7 +167,15 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName }: P
               : openQs ? <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">{openQs} quer{openQs === 1 ? 'y' : 'ies'} to answer</span>
               : <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">Ready: you can hand back / move the chapter</span>}
           </span>
-          <Button variant="secondary" onClick={onClose}>Continue working</Button>
+          {onContinue ? (
+            <span className="flex gap-2">
+              <Button variant="secondary" onClick={onClose}>Cancel</Button>
+              <Button onClick={onContinue} disabled={!data || pendingAcks > 0 || openQs > 0}
+                title={pendingAcks || openQs ? 'Acknowledge the instructions and answer / raise the open queries first' : undefined}>
+                {continueLabel ?? 'Continue →'}
+              </Button>
+            </span>
+          ) : <Button variant="secondary" onClick={onClose}>{closeLabel ?? 'Continue working'}</Button>}
         </div>
       }>
       {isLoading || !data ? <div className="p-6 text-center text-sm text-muted">Loading…</div> : (
@@ -155,7 +183,7 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName }: P
           <div className="flex gap-1 border-b border-border" role="tablist">
             <button role="tab" aria-selected={step === 'I'} onClick={() => setStep('I')}
               className={`border-b-2 px-3 py-2 text-sm font-semibold ${step === 'I' ? 'border-primary text-text' : 'border-transparent text-muted'}`}>
-              ① Instructions {pendingAcks ? `(${pendingAcks} new)` : data.instructions.length ? '✓' : ''}
+              ① Instructions {unread ? `(${unread} new)` : data.instructions.length ? '✓' : ''}
             </button>
             <button role="tab" aria-selected={step === 'Q'} disabled={pendingAcks > 0} onClick={() => setStep('Q')}
               className={`border-b-2 px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${step === 'Q' ? 'border-primary text-text' : 'border-transparent text-muted'}`}>
@@ -172,13 +200,16 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName }: P
                   {g.rows.map(i => <InstructionCard key={i.id} i={i} />)}
                 </div>
               ))}
-              {data.instructions.length > 0 && (pendingAcks ? (
+              {data.instructions.length > 0 && (unread ? (
                 <div className="flex flex-col gap-2 rounded-lg border-2 border-primary bg-accent p-3">
                   <label className="flex items-center gap-2 text-sm font-semibold">
                     <input type="checkbox" className="h-5 w-5" checked={ticked} onChange={e => setTicked(e.target.checked)} />
                     I have read these {data.instructions.length} instructions and will follow them.
                   </label>
-                  <div><Button onClick={ack} disabled={!ticked}>Acknowledge &amp; continue to queries →</Button></div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button onClick={ack} disabled={!ticked}>Acknowledge &amp; continue to queries →</Button>
+                    {!pendingAcks && <Button variant="ghost" onClick={() => setStep('Q')}>Skip: not needed for this move</Button>}
+                  </div>
                 </div>
               ) : (
                 <div className="rounded-lg border border-emerald-500 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200">
@@ -194,13 +225,16 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName }: P
                 <div className="flex flex-col gap-2">{data.incoming.map(q => <IncomingQuery key={q.id} q={q} onDone={refresh} />)}</div>
               </section>
               <section className="rounded-lg border border-border bg-bg p-3">
-                <h3 className="mb-2 text-sm font-bold">Raise a new query from {data.form_stage}</h3>
+                <h3 className="mb-2 text-sm font-bold">
+                  Raise a new query from {data.form_stage}
+                  {data.next_form_stage && data.allowed_to.includes(data.next_form_stage) && <span className="ml-1 font-normal text-muted">· next team: {data.next_form_stage}{onContinue ? ' (optional, before you move)' : ''}</span>}
+                </h3>
                 {data.allowed_to.length ? (
                   <div className="flex flex-col gap-2">
                     <div className="grid gap-2 sm:grid-cols-[200px_1fr]">
                       <label className="flex flex-col gap-1 text-xs font-semibold text-muted">To stage
                         <select className="rounded-md border border-border bg-card p-1.5 text-sm text-text" value={newQ.to} onChange={e => setNewQ({ ...newQ, to: e.target.value })}>
-                          {data.allowed_to.map(s => <option key={s}>{s}</option>)}
+                          {data.allowed_to.map(s => <option key={s} value={s}>{s}{s === data.next_form_stage ? ' (next team)' : ''}</option>)}
                         </select>
                       </label>
                       <label className="flex flex-col gap-1 text-xs font-semibold text-muted">Location
@@ -219,6 +253,9 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName }: P
                   {data.raised.map(q => (
                     <div key={q.id} className="mt-1 text-xs text-muted">
                       {q.q_label} → <b className="text-text">{q.to_stage}</b> <QueryStatusPill status={q.status} /> {q.text}
+                      {(data.is_pm || (q.status === 'Open' && q.raised_by === viewer?.username)) && (
+                        <button className="ml-1 px-1 font-bold text-red-600" title="Remove query" aria-label={`Remove ${q.q_label}`} onClick={() => removeOwn(q)}>✕</button>
+                      )}
                       {(q.customer_response || q.stage_response) && <div>↳ {q.customer_response ? `Customer: ${q.customer_response}` : `${q.responded_by}: ${q.stage_response}`}</div>}
                     </div>
                   ))}

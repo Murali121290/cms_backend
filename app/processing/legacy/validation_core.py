@@ -1698,7 +1698,7 @@ def _get_comments_part(doc):
             f"{{{_W_NS}}}comments",
             nsmap={"w": _W_NS, "mc": _MC_NS, "w14": _W14_NS},
         )
-        root.set(f"{{{_MC_NS}}}Ignorable", "w14 wp14")
+        root.set(f"{{{_MC_NS}}}Ignorable", "w14")  # wp14 is not declared: Word rejects it
 
         blob = _lxml_etree.tostring(
             root, xml_declaration=True, encoding="UTF-8", standalone=True
