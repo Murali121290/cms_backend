@@ -674,6 +674,15 @@ export function BodInternalPage() {
     return 'Delay'
   }
 
+  const getDeliveryTimingDate = (job: any): string | null => {
+    const archiveRuns = job?.stage_history?.Archive?.runs
+    if (Array.isArray(archiveRuns) && archiveRuns.length > 0) {
+      const r0 = archiveRuns.find((r: any) => r?.version === 'R0') || archiveRuns[0]
+      if (r0?.end_time) return r0.end_time
+    }
+    return getCompletedDate(job)
+  }
+
   // Fastrack, Hold, Support, and Reopen counts derived from date/search-filtered baseJobs
   const fastrackJobsCount = baseJobs.filter(j => !isJobCompleted(j) && j.status !== 'Suspended' && Boolean(j.is_fastrack)).length
 
@@ -690,9 +699,9 @@ export function BodInternalPage() {
   const totalBacklogJobs = baseJobs.filter(j => !isDateInPreset(j.created_at, datePreset === 'all' ? 'today' : datePreset)).length
   const completedJobs = baseJobs.filter(isJobCompleted).length
   const activeJobs = baseJobs.filter(j => !isJobCompleted(j))
-  const completedAhead = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Ahead').length
-  const completedOnTime = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'On-time').length
-  const completedDelay = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Delay').length
+  const completedAhead = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'Ahead').length
+  const completedOnTime = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'On-time').length
+  const completedDelay = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'Delay').length
 
   // Add job stage (FTP fetched, awaiting CSV match)
   const addJobStageJobs = activeJobs.filter(j => j.current_stage_name === 'Add job' && j.status !== 'Hold')
@@ -891,7 +900,7 @@ export function BodInternalPage() {
 
   const getJobStatusInfo = (job: any) => {
     if (isJobCompleted(job)) {
-      const timing = getCompletionTiming(getCompletedDate(job), job.due_date)
+      const timing = getCompletionTiming(getDeliveryTimingDate(job), job.due_date)
       if (timing === 'Ahead') {
         return {
           label: 'Completed (Ahead)',
@@ -1103,11 +1112,11 @@ export function BodInternalPage() {
     } else if (cardFilter === 'completed' || cardFilter === 'completed_all') {
       matchesFilter = jobCompleted
     } else if (cardFilter === 'completed_ahead') {
-      matchesFilter = jobCompleted && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Ahead'
+      matchesFilter = jobCompleted && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'Ahead'
     } else if (cardFilter === 'completed_ontime') {
-      matchesFilter = jobCompleted && getCompletionTiming(getCompletedDate(j), j.due_date) === 'On-time'
+      matchesFilter = jobCompleted && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'On-time'
     } else if (cardFilter === 'completed_delay') {
-      matchesFilter = jobCompleted && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Delay'
+      matchesFilter = jobCompleted && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'Delay'
     }
 
     if (!matchesFilter) return false

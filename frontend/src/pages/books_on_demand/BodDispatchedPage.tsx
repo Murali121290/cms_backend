@@ -26,6 +26,15 @@ const getCompletionTiming = (completedAt: string | null, dueAt: string | null): 
   return 'On-time'
 }
 
+const getDeliveryTimingDate = (job: any): string | null => {
+  const archiveRuns = job?.stage_history?.Archive?.runs
+  if (Array.isArray(archiveRuns) && archiveRuns.length > 0) {
+    const r0 = archiveRuns.find((r: any) => r?.version === 'R0') || archiveRuns[0]
+    if (r0?.end_time) return r0.end_time
+  }
+  return getCompletedDate(job)
+}
+
 const toLocalDateStr = (iso: string | null | undefined) => {
   if (!iso) return ''
   const d = new Date(iso)
@@ -85,7 +94,7 @@ export const BodDispatchedPage: React.FC = () => {
     let ontime = 0
     let delay = 0
     for (const j of completedJobs) {
-      const t = getCompletionTiming(getCompletedDate(j), j.due_date)
+      const t = getCompletionTiming(getDeliveryTimingDate(j), j.due_date)
       if (t === 'Ahead') ahead++
       else if (t === 'Delay') delay++
       else ontime++
@@ -97,7 +106,7 @@ export const BodDispatchedPage: React.FC = () => {
     const q = searchQuery.trim().toLowerCase()
     return completedJobs.filter((j) => {
       const completedAt = getCompletedDate(j)
-      const timing = getCompletionTiming(completedAt, j.due_date)
+      const timing = getCompletionTiming(getDeliveryTimingDate(j), j.due_date)
       if (timingFilter === 'ahead' && timing !== 'Ahead') return false
       if (timingFilter === 'ontime' && timing !== 'On-time') return false
       if (timingFilter === 'delay' && timing !== 'Delay') return false
@@ -293,6 +302,7 @@ export const BodDispatchedPage: React.FC = () => {
                   <th className="px-4 py-3">eISBN</th>
                   <th className="px-4 py-3">Title</th>
                   <th className="px-4 py-3">Timing</th>
+                  <th className="px-4 py-3">Due Date</th>
                   <th className="px-4 py-3">Received At</th>
                   <th className="px-4 py-3">Dispatched At</th>
                 </tr>
@@ -300,7 +310,14 @@ export const BodDispatchedPage: React.FC = () => {
               <tbody className="divide-y divide-border/70">
                 {filtered.map((job) => {
                   const completedAt = getCompletedDate(job)
-                  const timing = getCompletionTiming(completedAt, job.due_date)
+                  const timing = getCompletionTiming(getDeliveryTimingDate(job), job.due_date)
+                  const archiveRuns = job?.stage_history?.Archive?.runs
+                  const revVersion =
+                    Array.isArray(archiveRuns) && archiveRuns.length > 1
+                      ? archiveRuns[archiveRuns.length - 1]?.version || `R${archiveRuns.length - 1}`
+                      : job.reopen_count > 0
+                      ? `R${job.reopen_count}`
+                      : null
                   return (
                     <tr
                       key={job.id}
@@ -308,7 +325,14 @@ export const BodDispatchedPage: React.FC = () => {
                       className="hover:bg-accent/50 cursor-pointer transition-colors group"
                     >
                       <td className="px-4 py-3 font-mono font-semibold text-text group-hover:text-emerald-600 transition-colors">
-                        {job.isbn || job.project_name || '—'}
+                        <div className="flex items-center gap-1.5">
+                          <span>{job.isbn || job.project_name || '—'}</span>
+                          {revVersion && (
+                            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600">
+                              {revVersion}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 font-mono text-muted-foreground">{job.eisbn || '—'}</td>
                       <td className="px-4 py-3 font-medium text-text max-w-xs truncate">{job.title || '—'}</td>
@@ -329,6 +353,9 @@ export const BodDispatchedPage: React.FC = () => {
                           />
                           {timing}
                         </span>
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                        {job.due_date ? new Date(job.due_date).toLocaleDateString() : '—'}
                       </td>
                       <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
                         {job.created_at ? new Date(job.created_at).toLocaleString() : '—'}
