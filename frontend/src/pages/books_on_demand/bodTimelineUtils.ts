@@ -149,6 +149,24 @@ export function getChronologicalStageTimeline(
     events.push(currEvent)
   }
 
+  if (isJobDone && events.length > 0 && events[events.length - 1].stageName !== 'Archive') {
+    const last = events[events.length - 1]
+    const archiveTime = jobObj?.stage_history?.Archive?.end_time || jobObj?.dispatched_at || last.endTime || last.startTime
+    const archiveUser = jobObj?.dispatched_by || last.dispatchedBy || last.assignee
+    if (!last.endTime && archiveTime) {
+      last.endTime = archiveTime
+    }
+    events.push({
+      stageName: 'Archive',
+      cycleVersion: last.cycleVersion,
+      startTime: archiveTime,
+      endTime: archiveTime,
+      assignee: archiveUser,
+      dispatchedBy: archiveUser,
+      isCurrent: false,
+    })
+  }
+
   for (let idx = 0; idx < events.length; idx++) {
     const isCur = idx === events.length - 1 && !isJobDone
     events[idx].isCurrent = isCur
