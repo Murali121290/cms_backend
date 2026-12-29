@@ -12863,6 +12863,125 @@ def api_v2_update_client(client_id: int, data: V2ClientUpdate, db: Session = Dep
         raise HTTPException(status_code=404, detail="Client not found")
     return updated
 
+
+class ClientFTPConfigPayload(BaseModel):
+    enabled: bool = True
+    host: str
+    port: int = 21
+    username: str
+    password: str | None = None
+    remote_folder: str = "/"
+    use_tls: bool = True
+    auto_create_mode: str = "ma_first"
+    poll_interval_minutes: int = 10
+
+
+@router.get("/clients/{client_id}/ftp-config")
+def api_v2_get_client_ftp_config(
+    client_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    _require_cookie_user(user)
+    from app.domains.clients.ftp_service import _load_processed_state, load_ftp_configs
+    from app.domains.clients.models import Client
+
+    client = db.query(Client).filter(Client.id == client_id).first()
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    configs = load_ftp_configs()
+    cfg = next(
+        (
+            c
+            for c in configs
+            if c.get("client_id") == client_id
+            or (c.get("client_code") and c["client_code"].lower() == (client.division or "").lower())
+        ),
+        None,
+    )
+    if not cfg:
+        return {"configured": False, "client_id": client_id}
+    recent = _load_processed_state().get(str(client_id), [])[-20:]
+    return {
+        "configured": True,
+        "client_id": client_id,
+        "client_code": cfg.get("client_code"),
+        "enabled": cfg.get("enabled", True),
+        "host": cfg.get("host"),
+        "port": cfg.get("port", 21),
+        "username": cfg.get("username"),
+        "has_password": bool(cfg.get("password")),
+        "remote_folder": cfg.get("remote_folder", "/"),
+        "use_tls": cfg.get("use_tls", True),
+        "auto_create_mode": cfg.get("auto_create_mode", "ma_first"),
+        "poll_interval_minutes": cfg.get("poll_interval_minutes", 10),
+        "recent_folders": list(reversed(recent)),
+    }
+
+
+@router.put("/clients/{client_id}/ftp-config")
+def api_v2_upsert_client_ftp_config(
+    client_id: int,
+    body: ClientFTPConfigPayload,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    _require_cookie_user(user)
+    from app.domains.clients.ftp_service import load_ftp_configs, save_ftp_configs
+    from app.domains.clients.models import Client
+
+    client = db.query(Client).filter(Client.id == client_id).first()
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    configs = load_ftp_configs()
+    idx = next(
+        (
+            i
+            for i, c in enumerate(configs)
+            if c.get("client_id") == client_id
+            or (c.get("client_code") and c["client_code"].lower() == (client.division or "").lower())
+        ),
+        None,
+    )
+    entry = {
+        "client_code": client.division,
+        "client_id": client_id,
+        "enabled": body.enabled,
+        "host": body.host.strip(),
+        "port": body.port,
+        "username": body.username.strip(),
+        "password": body.password if body.password else (configs[idx]["password"] if idx is not None else ""),
+        "remote_folder": body.remote_folder.strip() or "/",
+        "use_tls": body.use_tls,
+        "auto_create_mode": body.auto_create_mode,
+        "poll_interval_minutes": body.poll_interval_minutes,
+    }
+    if idx is None:
+        if not body.password:
+            raise HTTPException(status_code=400, detail="Password is required for new FTP configuration")
+        configs.append(entry)
+    else:
+        configs[idx] = entry
+    save_ftp_configs(configs)
+    return {"status": "saved", "client_id": client_id, "enabled": entry["enabled"]}
+
+
+@router.post("/clients/{client_id}/ftp-fetch")
+def api_v2_trigger_client_ftp_fetch(
+    client_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    _require_cookie_user(user)
+    from app.domains.clients.ftp_service import fetch_client_ftp_folders
+
+    try:
+        return fetch_client_ftp_folders(db, client_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"FTP fetch failed: {exc}")
+
 @router.delete("/clients/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
 def api_v2_delete_client(client_id: int, db: Session = Depends(database.get_db), user=Depends(get_current_user_from_cookie)):
     _require_cookie_user(user)
@@ -12876,6 +12995,125 @@ def api_v2_set_client_status(client_id: int, body: ClientStatusUpdate, db: Sessi
     if not updated:
         raise HTTPException(status_code=404, detail="Client not found")
     return updated
+
+
+class ClientFTPConfigPayload(BaseModel):
+    enabled: bool = True
+    host: str
+    port: int = 21
+    username: str
+    password: str | None = None
+    remote_folder: str = "/"
+    use_tls: bool = True
+    auto_create_mode: str = "ma_first"
+    poll_interval_minutes: int = 10
+
+
+@router.get("/clients/{client_id}/ftp-config")
+def api_v2_get_client_ftp_config(
+    client_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    _require_cookie_user(user)
+    from app.domains.clients.ftp_service import _load_processed_state, load_ftp_configs
+    from app.domains.clients.models import Client
+
+    client = db.query(Client).filter(Client.id == client_id).first()
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    configs = load_ftp_configs()
+    cfg = next(
+        (
+            c
+            for c in configs
+            if c.get("client_id") == client_id
+            or (c.get("client_code") and c["client_code"].lower() == (client.division or "").lower())
+        ),
+        None,
+    )
+    if not cfg:
+        return {"configured": False, "client_id": client_id}
+    recent = _load_processed_state().get(str(client_id), [])[-20:]
+    return {
+        "configured": True,
+        "client_id": client_id,
+        "client_code": cfg.get("client_code"),
+        "enabled": cfg.get("enabled", True),
+        "host": cfg.get("host"),
+        "port": cfg.get("port", 21),
+        "username": cfg.get("username"),
+        "has_password": bool(cfg.get("password")),
+        "remote_folder": cfg.get("remote_folder", "/"),
+        "use_tls": cfg.get("use_tls", True),
+        "auto_create_mode": cfg.get("auto_create_mode", "ma_first"),
+        "poll_interval_minutes": cfg.get("poll_interval_minutes", 10),
+        "recent_folders": list(reversed(recent)),
+    }
+
+
+@router.put("/clients/{client_id}/ftp-config")
+def api_v2_upsert_client_ftp_config(
+    client_id: int,
+    body: ClientFTPConfigPayload,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    _require_cookie_user(user)
+    from app.domains.clients.ftp_service import load_ftp_configs, save_ftp_configs
+    from app.domains.clients.models import Client
+
+    client = db.query(Client).filter(Client.id == client_id).first()
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    configs = load_ftp_configs()
+    idx = next(
+        (
+            i
+            for i, c in enumerate(configs)
+            if c.get("client_id") == client_id
+            or (c.get("client_code") and c["client_code"].lower() == (client.division or "").lower())
+        ),
+        None,
+    )
+    entry = {
+        "client_code": client.division,
+        "client_id": client_id,
+        "enabled": body.enabled,
+        "host": body.host.strip(),
+        "port": body.port,
+        "username": body.username.strip(),
+        "password": body.password if body.password else (configs[idx]["password"] if idx is not None else ""),
+        "remote_folder": body.remote_folder.strip() or "/",
+        "use_tls": body.use_tls,
+        "auto_create_mode": body.auto_create_mode,
+        "poll_interval_minutes": body.poll_interval_minutes,
+    }
+    if idx is None:
+        if not body.password:
+            raise HTTPException(status_code=400, detail="Password is required for new FTP configuration")
+        configs.append(entry)
+    else:
+        configs[idx] = entry
+    save_ftp_configs(configs)
+    return {"status": "saved", "client_id": client_id, "enabled": entry["enabled"]}
+
+
+@router.post("/clients/{client_id}/ftp-fetch")
+def api_v2_trigger_client_ftp_fetch(
+    client_id: int,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    _require_cookie_user(user)
+    from app.domains.clients.ftp_service import fetch_client_ftp_folders
+
+    try:
+        return fetch_client_ftp_folders(db, client_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"FTP fetch failed: {exc}")
 
 class TransitionConfigResponse(BaseModel):
     has_config: bool

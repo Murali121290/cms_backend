@@ -17,11 +17,10 @@ type Rule = { template: string; field: string; form_stage: string }
 const cell = 'border border-border px-2 py-1.5'
 const head = 'sticky top-0 z-10 border border-border bg-accent px-2 py-1.5 text-xs font-semibold'
 const inputCls = 'rounded-md border border-border bg-card px-2 py-1 text-sm'
-const colName = (t: string) => (t === '*' ? 'Stages (any)' : shortStage(t))
 
 const TABS: { key: Tab; label: string; hint: string }[] = [
-  { key: 'routes', label: 'Query routes', hint: 'Which stage may raise a query to which stage (From → To). Off = not offered in "Raise query".' },
-  { key: 'stages', label: 'Form stage ↔ Stage Management', hint: 'Which form stage each workflow stage counts as. Default comes from the stage group; Index stages default to Index.' },
+  { key: 'routes', label: 'Query routes', hint: 'Which stage may raise a query to which stage (From → To). Off = not offered in "Raise query". Pick a workflow to see its own stage groups (projects with workflow stages use these).' },
+  { key: 'stages', label: 'Form stage ↔ Stage Management', hint: 'Which form stage each workflow stage counts as. Default: PM-owned stages → PM, Index stages → Index, else the stage group. Pick a workflow to see its rows as Track › Group.' },
   { key: 'po', label: 'PO → instruction rules', hint: 'Which stage each PO field is drafted to when a project is created from a PO. Template * = every template; unmapped fields go to All stages.' },
 ]
 
@@ -47,7 +46,7 @@ export function ProjectFormsSettings() {
         {TABS.map(t => (
           <button
             key={t.key}
-            onClick={() => setSp({ tab: t.key }, { replace: true })}
+            onClick={() => setSp({ tab: t.key, ...(sp.get('wf') ? { wf: sp.get('wf')! } : {}) }, { replace: true })}
             className={`-mb-px border-b-2 px-3 py-2 text-sm font-semibold ${tab === t.key ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'}`}
           >
             {t.label}
@@ -55,8 +54,8 @@ export function ProjectFormsSettings() {
         ))}
       </div>
       <p className="text-xs text-muted">{current.hint}</p>
-      {tab === 'routes' && <RoutesTab />}
-      {tab === 'stages' && <StageMapTab />}
+      {tab === 'routes' && <RoutesTab wf={sp.get('wf') ?? ''} setWf={wf => setSp({ tab, ...(wf ? { wf } : {}) }, { replace: true })} />}
+      {tab === 'stages' && <StageMapTab wf={sp.get('wf') ?? ''} setWf={wf => setSp({ tab, ...(wf ? { wf } : {}) }, { replace: true })} />}
       {tab === 'po' && <PoRulesTab />}
     </div>
   )
@@ -66,20 +65,41 @@ function ReadOnlyNote({ show }: { show: boolean }) {
   return show ? <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">View only: an Admin or a Manager can change this.</p> : null
 }
 
-function RoutesTab() {
+/** Workflow picker: '' = the old fixed list (projects without workflow stages); a workflow = its stage groups. */
+function WorkflowPicker({ wf, setWf }: { wf: string; setWf: (wf: string) => void }) {
+  const q = useQuery({ queryKey: ['pf-workflows'], queryFn: () => projectFormsApi.workflows() })
+  const list = q.data?.workflows ?? []
+  return (
+    <label className="flex items-center gap-2 text-xs font-semibold text-muted">Workflow
+      <select aria-label="Workflow" className={inputCls} value={wf} onChange={e => setWf(e.target.value)}>
+        <option value="">Old fixed list (projects without workflow stages)</option>
+        {['manuscript', 'art', 'design', ''].map(t => {
+          const ws = list.filter(w => (w.track ?? '') === t || (t === '' && !['manuscript', 'art', 'design'].includes(w.track ?? '')))
+          return ws.length ? <optgroup key={t || 'other'} label={t ? t[0].toUpperCase() + t.slice(1) : 'Other'}>{ws.map(w => <option key={w.workflow} value={w.workflow}>{w.workflow}</option>)}</optgroup> : null
+        })}
+      </select>
+    </label>
+  )
+}
+
+function RoutesTab({ wf, setWf }: { wf: string; setWf: (wf: string) => void }) {
   const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['pf-routes'], queryFn: projectFormsApi.routes })
+  const q = useQuery({ queryKey: ['pf-routes', wf], queryFn: () => projectFormsApi.routes(wf || null) })
   const [draft, setDraft] = useState<Matrix>({})
   const [saving, setSaving] = useState(false)
   useEffect(() => { if (q.data) setDraft(structuredClone(q.data.matrix)) }, [q.data])
   if (q.isLoading || !q.data) return <Spinner />
   const { from, to, matrix, can_edit } = q.data
+  const groups = q.data.groups ?? []
+  const label = (k: string) => groups.find(g => g.key === k)?.label ?? k
+  const tip = (k: string) => { const g = groups.find(x => x.key === k); return g ? `${g.label}: ${g.stages.join(', ')}` : k }
+  const col = (t: string) => (t === '*' ? 'Stages (any)' : groups.length ? t : shortStage(t))
   const dirty = JSON.stringify(draft) !== JSON.stringify(matrix)
   const toggle = (f: string, t: string) => setDraft(d => ({ ...d, [f]: { ...d[f], [t]: !d[f]?.[t] } }))
   const save = async () => {
     setSaving(true)
     try {
-      await projectFormsApi.saveRoutes(draft)
+      await projectFormsApi.saveRoutes(draft, wf || null)
       await qc.invalidateQueries({ queryKey: ['pf-routes'] })
       toast.success('Query routes saved')
     } catch (e) { toast.error(getApiErrorMessage(e, 'Could not save the routes')) } finally { setSaving(false) }
@@ -87,25 +107,29 @@ function RoutesTab() {
   return (
     <div className="space-y-3">
       <ReadOnlyNote show={!can_edit} />
+      <div className="flex flex-wrap items-center gap-3">
+        <WorkflowPicker wf={wf} setWf={setWf} />
+        {wf && <span className="text-xs text-muted">Rows = this workflow&apos;s stage groups. A route is saved by group name, so a group with the same name in another workflow shares it.</span>}
+      </div>
       <div className="overflow-auto rounded-lg border border-border bg-card">
         <table className="border-collapse text-sm">
           <thead>
             <tr>
               <th className={`${head} left-0 z-20 text-left`}>From ↓ / To →</th>
-              {to.map(t => <th key={t} className={`${head} text-center`} title={t}>{colName(t)}</th>)}
+              {to.map(t => <th key={t} className={`${head} text-center`} title={tip(t)}>{col(t)}</th>)}
             </tr>
           </thead>
           <tbody>
             {from.map(f => (
               <tr key={f}>
-                <th className={`${cell} sticky left-0 bg-card text-left font-semibold`}>{f}</th>
+                <th className={`${cell} sticky left-0 bg-card text-left font-semibold`} title={tip(f)}>{label(f)}</th>
                 {to.map(t => {
                   if (t === f) return <td key={t} className={`${cell} bg-surface`} />
                   const on = Boolean(draft[f]?.[t])
                   const changed = on !== Boolean(matrix[f]?.[t])
                   return (
                     <td key={t} className={`${cell} text-center ${changed ? 'bg-amber-50' : ''}`}>
-                      <input type="checkbox" checked={on} disabled={!can_edit} onChange={() => toggle(f, t)} aria-label={`${f} to ${colName(t)}`} />
+                      <input type="checkbox" checked={on} disabled={!can_edit} onChange={() => toggle(f, t)} aria-label={`${f} to ${col(t)}`} />
                     </td>
                   )
                 })}
@@ -124,9 +148,9 @@ function RoutesTab() {
   )
 }
 
-function StageMapTab() {
+function StageMapTab({ wf, setWf }: { wf: string; setWf: (wf: string) => void }) {
   const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['pf-stage-map'], queryFn: projectFormsApi.stageMap })
+  const q = useQuery({ queryKey: ['pf-stage-map', wf], queryFn: () => projectFormsApi.stageMap(wf || null) })
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [filter, setFilter] = useState('')
   const [saving, setSaving] = useState(false)
@@ -140,7 +164,7 @@ function StageMapTab() {
   const save = async () => {
     setSaving(true)
     try {
-      await projectFormsApi.saveStageMap(Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, v || null])))
+      await projectFormsApi.saveStageMap(Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, v || null])), wf || null)
       await qc.invalidateQueries({ queryKey: ['pf-stage-map'] })
       toast.success('Stage mapping saved')
     } catch (e) { toast.error(getApiErrorMessage(e, 'Could not save the mapping')) } finally { setSaving(false) }
@@ -149,7 +173,10 @@ function StageMapTab() {
   return (
     <div className="space-y-3">
       <ReadOnlyNote show={!can_edit} />
-      <input className={`${inputCls} w-72`} placeholder="Filter stage / group…" value={filter} onChange={e => setFilter(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-3">
+        <WorkflowPicker wf={wf} setWf={setWf} />
+        <input className={`${inputCls} w-72`} placeholder="Filter stage / group…" value={filter} onChange={e => setFilter(e.target.value)} />
+      </div>
       <div className="max-h-[65vh] overflow-auto rounded-lg border border-border bg-card">
         <table className="w-full border-collapse text-sm">
           <thead>
@@ -165,11 +192,11 @@ function StageMapTab() {
               const value = s.stage_name in draft ? draft[s.stage_name] : s.override ?? ''
               return (
                 <tr key={s.stage_name} className={s.stage_name in draft ? 'bg-amber-50' : ''}>
-                  <td className={cell}>{s.stage_name}</td>
+                  <td className={cell}>{s.stage_name}{s.pm_owned && <span className="ml-1 rounded-full bg-violet-100 px-1.5 text-[11px] font-semibold text-violet-800" title="Owner: the project's PM">PM-owned</span>}</td>
                   <td className={`${cell} text-muted`}>{s.stage_group || '—'}</td>
                   <td className={cell}>
                     {s.form_stage && form_stages.includes(s.form_stage)
-                      ? <span className="font-medium">{s.form_stage}</span>
+                      ? <span className="font-medium">{s.form_stage_label ?? s.form_stage}</span>
                       : <span className="text-amber-700" title="Not a form stage: queries / instructions won't reach this stage">{s.form_stage || '—'} (unmapped)</span>}
                   </td>
                   <td className={cell}>

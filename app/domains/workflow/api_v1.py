@@ -1433,7 +1433,7 @@ def send_ma_completed_email(
         )
     # The MA team's art plan (Inputs page → Art plan for PM), one line, only when there is one.
     # A batch's own art (Batch 2+, or after approval) wins over the first plan.
-    from app.services.art_labels import art_batch_summary, art_plan_summary
+    from app.services.art_labels import art_batch_summary, art_plan_summary, mail_chapter_name
     _fd = project.file_details if isinstance(getattr(project, "file_details", None), dict) else {}
     _ma = _fd.get("ma_first") if isinstance(_fd.get("ma_first"), dict) else {}
     _b = ((_ma.get("batches") or {}) if isinstance(_ma.get("batches"), dict) else {}).get(str(effective_batch)) or {}
@@ -1454,7 +1454,7 @@ def send_ma_completed_email(
     all_chs.sort(key=lambda c: _ss.chapter_sort_key(c.chapters))
     if all_chs:
         rows_html = "".join(
-            f'<tr><td style="{_TD}">{html.escape(c.chapters)}</td>'
+            f'<tr><td style="{_TD}">{html.escape(mail_chapter_name(c.chapters))}</td>'
             f'<td style="{_TD}">{html.escape(_ss.chapter_track(c.chapters).title())}</td>'
             f'<td style="{_TD}">{c.manuscript_pages or 0}</td>'
             f'<td style="{_TD}">Copy kept in Project Input/{html.escape(batch_folder)}/</td></tr>'
@@ -1465,7 +1465,7 @@ def send_ma_completed_email(
             f'<tr><th style="{_TH}">Chapter</th><th style="{_TH}">Track</th><th style="{_TH}">Pages</th><th style="{_TH}">Input Folder</th></tr>'
             f"{rows_html}</table>"
         )
-        tbl_text = "\n".join(f"- {c.chapters} ({_ss.chapter_track(c.chapters)}, {c.manuscript_pages or 0} pp)" for c in all_chs)
+        tbl_text = "\n".join(f"- {mail_chapter_name(c.chapters)} ({_ss.chapter_track(c.chapters)}, {c.manuscript_pages or 0} pp)" for c in all_chs)
     else:
         tbl_html = ""
         tbl_text = ""
@@ -1651,12 +1651,14 @@ def _text_table(headers: list, rows: list) -> str:
 
 
 def _chapter_display(label: Optional[str]) -> str:
-    """Chapter number only: "Ch 03 - Art" -> "03", "Book 00 - Art" -> "Book", "01" -> "01"."""
+    """Chapter name in the plan mails: "Ch 03 - Art" -> "03", "01" -> "01"; the whole book in words, as in the
+    MA Completed mail: "00" -> "Complete Book", "Book 00 - Art" -> "Book Art"."""
     import re
-    s = (label or "").strip()
+    from app.services.art_labels import mail_chapter_name
+    s = mail_chapter_name(label)
     if stage_service.chapter_track(s) == "art":
         if s.lower().startswith("book"):
-            return "Book"
+            return "Book Art"
         m = re.search(r"(\d+)", s)
         return m.group(1) if m else s
     return s
@@ -1666,6 +1668,9 @@ def _chapter_range(labels: list) -> str:
     shown = [_chapter_display(c) for c in sorted(labels or [], key=stage_service.chapter_sort_key)]
     if not shown:
         return "—"
+    book = [x for x in shown if x in ("Complete Book", "Book Art")]
+    if book and len(book) < len(shown):  # the book by name, the numbered chapters still as a range
+        return ", ".join(book + [_chapter_range([c for c in labels if _chapter_display(c) not in book])])
     if all(x.isdigit() for x in shown):
         nums = [int(x) for x in shown]
         if len(nums) > 1 and nums == list(range(nums[0], nums[0] + len(nums))):
@@ -2127,7 +2132,9 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                 fig = str(len(files)) + (" (" + " · ".join(f"{e} {n}" for e, n in sorted(exts.items())) + ")" if files else "")
                 num = _chapter_display(c)
                 linked = "—"
-                if num.isdigit():
+                if num == "Book Art":
+                    linked = next((_chapter_display(x) for x in ("00", "0") if x in by_label), "—")
+                elif num.isdigit():
                     for cand in (f"{int(num):02d}", str(int(num))):
                         if cand in by_label:
                             linked = cand

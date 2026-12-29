@@ -822,6 +822,10 @@ def suggest_name(
         return ""
 
     if row_type == "Art":
+        art_tpl = (rule.get("art") or "{base}_F{fig}").strip()
+        if "{fig}" in art_tpl and not str(row.get("fig") or "").strip():
+            # No figure number (cover, author photo, ...): keep the client's name, the file only moves to Art.
+            return os.path.basename(orig_name)
         base_val = chapter_base_override
         if base_val is None:
             ms_row = dict(row)
@@ -829,7 +833,6 @@ def suggest_name(
                 ms_row["part"] = "CH"
             base_val = _base_stem(rule, project, ms_row)
         vals = _project_token_values(project, row)
-        art_tpl = (rule.get("art") or "{base}_F{fig}").strip()
         stem = _render_template(art_tpl, vals, base_val=base_val)
         stem = _apply_case(stem, rule.get("case", "keep"))
     else:
@@ -903,8 +906,30 @@ def _extract_figure_number(filename: str) -> str:
     return ""
 
 
-def classify_input(filename: str, rel_path: str = "") -> dict[str, Any]:
-    """Guess {type, part, nn, letter, fig} for an uploaded input file."""
+# Files that belong to a complete book (BEP: BCC, Keyword): own filename, same chapter folder as the book.
+_BOOK_COMPANION_RES = {
+    "bcc": re.compile(r"(?:^|[^a-z])bcc(?:[^a-z]|$)"),
+    "keyword": re.compile(r"(?:^|[^a-z])key[_\s\-]*words?(?:[^a-z]|$)"),
+}
+
+
+def is_book_companion(part: Optional[str]) -> bool:
+    return (part or "").strip().lower() in _BOOK_COMPANION_RES
+
+
+def _book_companion_part(stem: str, rule: Optional[dict[str, Any]]) -> str:
+    """The format's own BCC / Keyword part when the filename says so, else ''."""
+    for part in ((rule or {}).get("parts") or {}):
+        pattern = _BOOK_COMPANION_RES.get(part.lower())
+        if pattern and pattern.search(stem):
+            return part
+    return ""
+
+
+def classify_input(filename: str, rel_path: str = "", rule: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Guess {type, part, nn, letter, fig} for an uploaded input file.
+
+    ``rule``: the client's naming format; lets BCC / Keyword files be recognised when the format has those parts."""
     fname = os.path.basename(filename)
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     rel = (rel_path or filename).replace("\\", "/")
@@ -925,6 +950,11 @@ def classify_input(filename: str, rel_path: str = "") -> dict[str, Any]:
 
     rules = _load_classification_heuristics()
     stem = os.path.splitext(fname)[0].lower()
+
+    if ftype == "Manuscript":
+        companion = _book_companion_part(stem, rule)
+        if companion:
+            return {"type": ftype, "part": companion, "nn": "", "letter": "", "fig": ""}
 
     def get_cat(s: str) -> str:
         for rule in rules:
@@ -1060,7 +1090,9 @@ def validate(
                     msg = f"⚠ chapter {ch_label} already exists"
                     errors.append(msg)
                     row_issues.setdefault(key, []).append(msg)
-                seen_ms_chapters.setdefault(ch_label.lower(), []).append((key, ch_label))
+                # A complete book can have several files in its folder; only their filenames must differ.
+                if part != "Complete Book":
+                    seen_ms_chapters.setdefault(ch_label.lower(), []).append((key, ch_label))
         elif row_type == "Sample":
             try:
                 s_label = sample_chapter_label(row)

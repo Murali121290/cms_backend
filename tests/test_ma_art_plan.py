@@ -48,7 +48,7 @@ def test_ma_create_chapters_names_appendix_and_part_art():
 def test_art_plan_summary_line():
     assert art_labels.art_plan_summary([]) == ""
     rows = [{"part": "Book", "art": 120}, {"part": "CH", "no": "01", "art": 64}, {"part": "FM", "art": None}]
-    assert art_labels.art_plan_summary(rows) == "Art plan: 3 art chapters, 184 art (Book 00 – 120)."
+    assert art_labels.art_plan_summary(rows) == "Art plan: 3 art chapters, 184 art (Book Art – 120)."
 
 
 PLAN = [
@@ -100,7 +100,7 @@ def test_ma_saves_art_plan_pm_applies_it(client, db_session, monkeypatch):
     assert client.post(f"/api/v2/projects/{pid}/inputs/create-chapters").status_code == 200
     assert client.post(f"/api/v2/projects/{pid}/inputs/complete").status_code == 200
     done = next(m for m in sent if "Completed" in m["subject"])
-    assert "Art plan: 8 art chapters, 303 art (Book 00 – 120)." in done["text_body"]
+    assert "Art plan: 8 art chapters, 303 art (Book Art – 120)." in done["text_body"]
 
     # Book Map shows the MA plan's art counts before the PM plans them.
     _login_as(client, users["pm_u"])

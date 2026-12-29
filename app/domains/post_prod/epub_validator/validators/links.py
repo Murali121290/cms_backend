@@ -901,13 +901,13 @@ def validate_external_urls(file_details, rule_config=None):
     for link in soup.find_all("a", href=True):
         href = link["href"].strip()
         if excluded_urls and any(href.lower().rstrip("/").startswith(ex) for ex in excluded_urls):
-            issues.append({
-                "type": "excluded_url",
-                "message": f"External URL '{href}' is excluded from connectivity check.",
-                "category": "Info",
-                "line_number": getattr(link, "sourceline", None),
-                "file_path": file_path,
-            })
+            # issues.append({
+            #     "type": "excluded_url",
+            #     "message": f"External URL '{href}' is excluded from connectivity check.",
+            #     "category": "Info",
+            #     "line_number": getattr(link, "sourceline", None),
+            #     "file_path": file_path,
+            # })
             continue
         line_num = getattr(link, "sourceline", None)
 

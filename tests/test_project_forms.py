@@ -279,3 +279,44 @@ def test_remove_queries_pm_any_raiser_only_open(client, world):
     w.as_(w.pm)
     assert client.post("/api/v2/projects/PRJ1/queries/remove", json={"ids": [b, c]}).json()["removed"] == 2
     assert client.get("/api/v2/projects/PRJ1/queries").json()["queries"] == []
+
+
+def test_instruction_attachment_upload_and_download(client, world, temp_upload_root):
+    iid = client.post("/api/v2/projects/PRJ1/instructions",
+                      json={"form_stage": "Preediting", "text": "See attached: style.pdf", "source": "Client"}).json()["id"]
+    r = client.post(f"/api/v2/instructions/{iid}/attachment", files={"file": ("1-10_Murali.pdf", b"%PDF-1.4 demo", "application/pdf")})
+    assert r.status_code == 200, r.text
+    assert r.json()["has_attachment"] and r.json()["attachment_name"] == "1-10_Murali.pdf"
+    d = client.get(f"/api/v2/instructions/{iid}/attachment")
+    assert d.status_code == 200 and d.content == b"%PDF-1.4 demo"
+    # a JSON body (what the old client sent) is what produced the 422
+    assert client.post(f"/api/v2/instructions/{iid}/attachment", json={}).status_code == 422
+
+
+def test_art_and_design_queries_reach_their_chapter_records():
+    nos = {"03"}                                                   # the project has "Ch 03 - Art"
+    r = svc.receives
+    assert r("00", "Book 00 - Art", nos)                           # LE on CH 00 → Art: the book-level art chapter
+    assert r("05", "Book 00 - Art", nos)                           # no "Ch 05 - Art": the book-level one covers it
+    assert not r("03", "Book 00 - Art", nos)                       # CH 03 has its own art chapter …
+    assert r("03", "Ch 3 - Art", nos)                              # … which gets it
+    assert r("07", "Design", nos) and not r("Design", "07", nos)   # Design queries land on the Design chapter
+    assert r("Ch 03 - Art", "03", nos)                             # art → Preediting lands on manuscript CH 03
+    assert not r("01", "02", nos) and not r("Ch 03 - Art", "Book 00 - Art", nos)
+
+
+def test_work_panel_of_art_chapter_shows_query_raised_on_manuscript_chapter(client, world):
+    from app.domains.workflow.models import ChapterInfo
+    db = _db(client)
+    db.add_all([ChapterInfo(client="C", project="PRJ1", chapters="00", stage_name="BEP-Language Editing", workflow="WF"),
+                ChapterInfo(client="C", project="PRJ1", chapters="Book 00 - Art", stage_name="BEP-Art Processing", workflow="ART")])
+    db.commit()
+    q = svc.ProjectQuery(project_code="PRJ1", chapter="00", query_no=1, from_stage="Language editing", to_stage="Art",
+                         text="Figure missing in chapter 10", status="Open", raised_by="pmuser")
+    db.add(q); db.commit()
+    panel = client.get("/api/v2/projects/PRJ1/work-panel", params={"chapter": "Book 00 - Art", "stage": "BEP-Art Processing"}).json()
+    assert panel["form_stage"] == "Art"
+    assert [x["text"] for x in panel["incoming"]] == ["Figure missing in chapter 10"]
+    assert panel["gate"]["open_queries"] == 1
+    # the manuscript chapter at LE is not blocked by it
+    assert client.get("/api/v2/projects/PRJ1/work-panel", params={"chapter": "00", "stage": "BEP-Language Editing"}).json()["incoming"] == []

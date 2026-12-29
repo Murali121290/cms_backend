@@ -735,6 +735,21 @@ def save_project_language_rules(
     return rule_data
 
 
+def _existing_stage_name(db: Session, *candidates: Optional[str]) -> Optional[str]:
+    """First candidate that exists in stage_master, else None.
+
+    chapter_details.stage_name is a nullable foreign key to stage_master;
+    stage names differ between servers (a server without "Job Initiation"
+    failed every language-rules save with a ForeignKeyViolation).
+    """
+    from app.domains.workflow.models import StageMaster
+
+    for name in candidates:
+        if name and db.query(StageMaster.id).filter(StageMaster.stage_name == name).first():
+            return name
+    return None
+
+
 def _ensure_ce_support_chapter(db: Session, project):
     """Return the CE support chapter for a project, creating it if missing."""
     from app import models
@@ -761,7 +776,9 @@ def _ensure_ce_support_chapter(db: Session, project):
         project=project.project_code,
         chapters="CE support",
         chapter_title="CE Support",
-        stage_name="Job Initiation",
+        stage_name=_existing_stage_name(
+            db, "Job Initiation", sibling.stage_name if sibling else None,
+        ),
         status="In-progress",
         workflow=sibling.workflow if sibling else "WF-01 Fresh Book",
         published_status="Draft",

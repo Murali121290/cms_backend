@@ -23,7 +23,7 @@ from typing import Iterable, Optional
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.domains.project_forms import po_rules, stages as fs
+from app.domains.project_forms import groups as G, po_rules, stages as fs
 from app.domains.project_forms.models import (
     InstructionAck, PoInstructionRule, ProjectInstruction, ProjectQuery, QueryRoute,
 )
@@ -47,9 +47,15 @@ def norm_chapter(c: Optional[str]) -> str:
     return c.zfill(2) if c.isdigit() else c
 
 
-def _valid_stage(stage: str, allow_all: bool = True) -> str:
+def _valid_stage(stage: str, allow_all: bool = True, pg: Optional["G.ProjectGroups"] = None) -> str:
+    """A form row of this project: one of its stage groups (an old fixed name is translated), or All stages.
+    Without `pg` (no project) the old fixed list."""
     stage = (stage or "").strip()
-    if stage in fs.FORM_STAGES or (allow_all and stage == fs.ALL):
+    if pg is not None and not pg.legacy:
+        key = G.resolve_key(stage, pg, allow_all)
+        if key:
+            return key
+    elif stage in fs.FORM_STAGES or (allow_all and stage == fs.ALL):
         return stage
     raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown stage '{stage}'.")
 
@@ -71,9 +77,20 @@ def list_instructions(db: Session, code: str) -> list[ProjectInstruction]:
             .order_by(ProjectInstruction.id).all())
 
 
-def serialize_instruction(i: ProjectInstruction, acks: Optional[dict] = None) -> dict:
+def _pg_of(row, pg):
+    if pg is not None:
+        return pg
+    from sqlalchemy.orm import object_session
+    sess = object_session(row)
+    return G.project_groups(sess, row.project_code) if sess is not None else None
+
+
+def serialize_instruction(i: ProjectInstruction, acks: Optional[dict] = None,
+                          pg: Optional["G.ProjectGroups"] = None) -> dict:
+    pg = _pg_of(i, pg)
     return {
-        "id": i.id, "project_code": i.project_code, "form_stage": i.form_stage, "text": i.text, "source": i.source,
+        "id": i.id, "project_code": i.project_code, "form_stage": i.form_stage,
+        "form_stage_label": pg.label(i.form_stage) if pg else i.form_stage, "text": i.text, "source": i.source,
         "reference": i.reference, "po_field": i.po_field, "chapters": i.chapters, "priority": i.priority,
         "attachment_name": i.attachment_name, "has_attachment": bool(i.attachment_path), "version": i.version,
         "status": i.status, "flag": i.flag, "created_by": i.created_by, "created_at": _iso(i.created_at),
@@ -106,7 +123,8 @@ def create_instruction(db: Session, code: str, data: dict, user: str, publish: b
     if pri not in PRIORITIES:
         raise HTTPException(status_code=422, detail="Priority must be Normal or High.")
     i = ProjectInstruction(
-        project_code=code, form_stage=_valid_stage(data.get("form_stage") or fs.ALL), text=text, source=src,
+        project_code=code, form_stage=_valid_stage(data.get("form_stage") or fs.ALL, pg=G.project_groups(db, code)),
+        text=text, source=src,
         reference=(data.get("reference") or None), po_field=data.get("po_field"), chapters=_chapters(data.get("chapters")),
         priority=pri, version=1, status="Published" if publish else "Draft",
         flag="NEW" if publish else None, created_by=user, updated_by=user,
@@ -126,7 +144,7 @@ def update_instruction(db: Session, i: ProjectInstruction, data: dict, user: str
             continue
         v = data[k]
         if k == "form_stage":
-            v = _valid_stage(v)
+            v = _valid_stage(v, pg=G.project_groups(db, i.project_code))
         elif k == "chapters":
             v = _chapters(v)
         elif k == "text":
@@ -187,12 +205,19 @@ def draft_from_po(db: Session, project, user: Optional[str], template: Optional[
                 db.delete(i)
     fields = {k: getattr(project, k, None) for k in _PROJECT_FIELDS}
     rows = po_rules.draft_rows(fd, fields, template, _po_rules(db))
+    pg = G.project_groups(db, code)
+    n = 0
     for r in rows:
-        db.add(ProjectInstruction(project_code=code, form_stage=r["form_stage"], text=r["text"], source="PO",
-                                  reference=f"PO · {r['po_field']}", po_field=r["po_field"], priority="Normal",
-                                  version=1, status="Draft", created_by=user, updated_by=user))
+        # PO rules keep the old fixed names (shared by every client); each row lands in the project's groups
+        keys, flagged = G.translate_legacy(r["form_stage"], pg)
+        for k in keys:
+            db.add(ProjectInstruction(project_code=code, form_stage=k, text=r["text"], source="PO",
+                                      reference=f"PO · {r['po_field']}", po_field=r["po_field"], priority="Normal",
+                                      version=1, status="Draft", flag=G.CHECK_FLAG if flagged else None,
+                                      created_by=user, updated_by=user))
+            n += 1
     db.flush()
-    return len(rows)
+    return n
 
 
 def copy_instructions(db: Session, to_code: str, from_code: str, ids: Optional[Iterable[int]], user: str) -> int:
@@ -200,8 +225,13 @@ def copy_instructions(db: Session, to_code: str, from_code: str, ids: Optional[I
     if ids is not None:
         wanted = set(ids)
         src = [i for i in src if i.id in wanted]
+    pg = G.project_groups(db, to_code)
     for i in src:
-        db.add(ProjectInstruction(project_code=to_code, form_stage=i.form_stage, text=i.text, source=i.source,
+        # the other project's group may not exist here: translate (old names), else All stages flagged
+        keys, flagged = ([i.form_stage], False) if (i.form_stage in pg.keys or i.form_stage == fs.ALL) \
+            else G.translate_legacy(i.form_stage, pg)
+        db.add(ProjectInstruction(project_code=to_code, form_stage=keys[0], flag=G.CHECK_FLAG if flagged else None,
+                                  text=i.text, source=i.source,
                                   reference=f"Copied from {from_code}" + (f" · {i.reference}" if i.reference else ""),
                                   chapters=None, priority=i.priority, version=1, status="Draft",
                                   created_by=user, updated_by=user))
@@ -209,13 +239,15 @@ def copy_instructions(db: Session, to_code: str, from_code: str, ids: Optional[I
     return len(src)
 
 
-def relevant(db: Session, code: str, chapter: str, form_stage: Optional[str]) -> list[ProjectInstruction]:
+def relevant(db: Session, code: str, chapter: str, form_stage: Optional[str],
+             pg: Optional["G.ProjectGroups"] = None) -> list[ProjectInstruction]:
     ch = norm_chapter(chapter)
     out = []
+    pg = pg or G.project_groups(db, code)
     for i in list_instructions(db, code):
         if i.status != "Published":
             continue
-        if i.form_stage != fs.ALL and i.form_stage != form_stage:
+        if i.form_stage != fs.ALL and not G.matches(i.form_stage, form_stage, pg):
             continue
         if i.chapters and ch not in [norm_chapter(c) for c in i.chapters]:
             continue
@@ -231,12 +263,13 @@ def _acked_keys(db: Session, code: str, chapter: str, username: str) -> set[tupl
     return {(a, v) for a, v in rows}
 
 
-def pending_acks(db: Session, code: str, chapter: str, form_stage: Optional[str], username: Optional[str]) -> list[ProjectInstruction]:
+def pending_acks(db: Session, code: str, chapter: str, form_stage: Optional[str], username: Optional[str],
+                 pg: Optional["G.ProjectGroups"] = None) -> list[ProjectInstruction]:
     # The PM writes and publishes the sheet: PM stages (Job Initiation, Finals…) have nothing to acknowledge.
     if not username or form_stage == fs.PM:
         return []
     done = _acked_keys(db, code, chapter, username)
-    return [i for i in relevant(db, code, chapter, form_stage) if (i.id, i.version) not in done]
+    return [i for i in relevant(db, code, chapter, form_stage, pg) if (i.id, i.version) not in done]
 
 
 def acknowledge(db: Session, code: str, chapter: str, stage_name: Optional[str], form_stage: Optional[str], username: str) -> int:
@@ -254,17 +287,28 @@ ROUTE_TO = [s for s in fs.FORM_STAGES if s != "Manuscript Analysis"] + [fs.ANY]
 ROUTE_FROM = [s for s in fs.FORM_STAGES if s != fs.PM]
 
 
-def route_matrix(db: Session) -> dict[str, dict[str, bool]]:
+def route_keys(pg: Optional["G.ProjectGroups"] = None) -> tuple[list[str], list[str]]:
+    """(From rows, To columns) of the matrix: the old fixed list, or a project's / workflow's groups."""
+    if pg is None or pg.legacy:
+        return ROUTE_FROM, ROUTE_TO
+    return [k for k in pg.keys if k != fs.PM], list(pg.keys) + [fs.ANY]
+
+
+def route_matrix(db: Session, pg: Optional["G.ProjectGroups"] = None) -> dict[str, dict[str, bool]]:
+    """Saved overrides are global (by group name), the default follows the groups (groups.default_route)."""
     saved = {(r.from_stage, r.to_stage): r.enabled for r in db.query(QueryRoute).all()}
-    return {f: {t: saved.get((f, t), fs.default_route(f, t)) for t in ROUTE_TO if t != f} for f in ROUTE_FROM}
+    frm, to = route_keys(pg)
+    dflt = (lambda f, t: G.default_route(pg, f, t)) if pg is not None and not pg.legacy else fs.default_route
+    return {f: {t: saved.get((f, t), dflt(f, t)) for t in to if t != f} for f in frm}
 
 
-def set_routes(db: Session, matrix: dict[str, dict[str, bool]]) -> None:
+def set_routes(db: Session, matrix: dict[str, dict[str, bool]], pg: Optional["G.ProjectGroups"] = None) -> None:
+    frm, to = route_keys(pg)
     for f, row in (matrix or {}).items():
-        if f not in ROUTE_FROM:
+        if f not in frm:
             continue
         for t, on in (row or {}).items():
-            if t not in ROUTE_TO or t == f:
+            if t not in to or t == f:
                 continue
             r = db.get(QueryRoute, {"from_stage": f, "to_stage": t})
             if r is None:
@@ -274,8 +318,17 @@ def set_routes(db: Session, matrix: dict[str, dict[str, bool]]) -> None:
     db.flush()
 
 
-def allowed_targets(db: Session, from_stage: Optional[str], chapter: str, matrix: Optional[dict] = None) -> list[str]:
+def allowed_targets(db: Session, from_stage: Optional[str], chapter: str, matrix: Optional[dict] = None,
+                    pg: Optional["G.ProjectGroups"] = None) -> list[str]:
     """Stages this stage may send a query to for this chapter (matrix + the chapter's track)."""
+    if pg is not None and not pg.legacy:
+        frm, _ = route_keys(pg)
+        if from_stage not in frm:
+            return []
+        row = (matrix if matrix is not None else route_matrix(db, pg)).get(from_stage, {})
+        if row.get(fs.ANY):
+            return [k for k in pg.keys if k != from_stage]
+        return [k for k in pg.keys if k != from_stage and row.get(k)]
     if from_stage not in ROUTE_FROM:
         return []
     row = (matrix if matrix is not None else route_matrix(db)).get(from_stage, {})
@@ -293,10 +346,13 @@ def list_queries(db: Session, code: str) -> list[ProjectQuery]:
     return db.query(ProjectQuery).filter(ProjectQuery.project_code == code).order_by(ProjectQuery.id).all()
 
 
-def serialize_query(q: ProjectQuery) -> dict:
+def serialize_query(q: ProjectQuery, pg: Optional["G.ProjectGroups"] = None) -> dict:
+    pg = _pg_of(q, pg)
+    lab = (lambda v: pg.label(v)) if pg else (lambda v: v)
     return {
         "id": q.id, "project_code": q.project_code, "chapter": q.chapter, "label": fs.chapter_label(q.project_code, q.chapter),
         "query_no": q.query_no, "q_label": f"Q{q.query_no}", "from_stage": q.from_stage, "to_stage": q.to_stage,
+        "from_label": lab(q.from_stage), "to_label": lab(q.to_stage),
         "location": q.location, "category": q.category, "text": q.text, "attachment_name": q.attachment_name,
         "has_attachment": bool(q.attachment_path), "status": q.status, "raised_by": q.raised_by,
         "raised_at": _iso(q.raised_at), "stage_response": q.stage_response, "responded_by": q.responded_by,
@@ -310,13 +366,15 @@ def raise_query(db: Session, code: str, data: dict, user: str) -> ProjectQuery:
     chapter = norm_chapter(data.get("chapter"))
     if not chapter:
         raise HTTPException(status_code=422, detail="Pick the chapter.")
-    frm = _valid_stage(data.get("from_stage"), allow_all=False)
-    to = _valid_stage(data.get("to_stage"), allow_all=False)
+    pg = G.project_groups(db, code)
+    frm = _valid_stage(data.get("from_stage"), allow_all=False, pg=pg)
+    to = _valid_stage(data.get("to_stage"), allow_all=False, pg=pg)
     text = (data.get("text") or "").strip()
     if not text:
         raise HTTPException(status_code=422, detail="Type the query.")
-    if to not in allowed_targets(db, frm, chapter):
-        raise HTTPException(status_code=422, detail=f"{frm} can't send queries to {to} (see the From → To matrix).")
+    if to not in allowed_targets(db, frm, chapter, pg=pg):
+        raise HTTPException(status_code=422, detail=f"{pg.label(frm)} can't send queries to {pg.label(to)} "
+                                                    f"(see the From → To matrix).")
     cat = data.get("category") or None
     if cat and cat not in CATEGORIES:
         raise HTTPException(status_code=422, detail="Unknown category.")
@@ -376,30 +434,96 @@ def add_answer_to_instructions(db: Session, q: ProjectQuery, form_stage: str, us
     return i
 
 
-def open_for_stage(db: Session, code: str, chapter: str, form_stage: Optional[str]) -> list[ProjectQuery]:
+def chapter_no(chapter: Optional[str]) -> Optional[str]:
+    """"00" / "Book 00 - Art" / "Ch 1 - Art" / "01" → "00" / "00" / "01" / "01"; "Design" → None."""
+    m = re.search(r"\d+", chapter or "")
+    return m.group().zfill(2) if m else None
+
+
+def receives(q_chapter: str, recv_chapter: str, art_nos: set) -> bool:
+    """Does the chapter record ``recv_chapter`` handle a query saved on ``q_chapter``?
+
+    Art and Design work on their own chapter records ("Ch 01 - Art", "Book 00 - Art", "Design"), so a query raised
+    on manuscript chapter 01 to Art lands on "Ch 01 - Art" (or, if there is none, the book-level art chapter
+    "Book 00 - Art", linked to the whole book); a query to Design lands on the book's "Design" chapter; and a query
+    raised on an art chapter to a manuscript stage lands on the manuscript chapter with the same number.
+    ``art_nos``: chapter numbers that have their own art chapter in the project."""
+    q, r = norm_chapter(q_chapter), norm_chapter(recv_chapter)
+    if q == r:
+        return True
+    track = fs.chapter_track(r)
+    qn, rn = chapter_no(q), chapter_no(r)
+    if track == "design":
+        return fs.chapter_track(q) != "design"
+    if track == "art":
+        if fs.chapter_track(q) == "art":
+            return False
+        if qn is not None and qn == rn:
+            return True
+        return rn == "00" and qn is not None and qn not in art_nos      # book-level art chapter covers the rest
+    # manuscript chapter: queries raised on its art chapter
+    return fs.chapter_track(q) == "art" and qn is not None and qn == rn
+
+
+def _art_nos(db: Session, code: str) -> set:
+    from app.domains.workflow.models import ChapterInfo
+    rows = db.query(ChapterInfo.chapters).filter(ChapterInfo.project == code).all()
+    return {chapter_no(c) for (c,) in rows if fs.chapter_track(c) == "art" and chapter_no(c) is not None}
+
+
+def incoming_for(db: Session, code: str, chapter: str, form_stage: Optional[str],
+                 pg: Optional["G.ProjectGroups"] = None) -> list[ProjectQuery]:
+    """Queries this chapter record must handle at its form stage (its own + those routed to it, see receives)."""
     if not form_stage:
         return []
-    return db.query(ProjectQuery).filter(
-        ProjectQuery.project_code == code, ProjectQuery.chapter == norm_chapter(chapter),
-        ProjectQuery.to_stage == form_stage, ProjectQuery.status == "Open").all()
+    pg = pg or G.project_groups(db, code)
+    qs = db.query(ProjectQuery).filter(ProjectQuery.project_code == code).order_by(ProjectQuery.id).all()
+    nos = _art_nos(db, code)
+    return [q for q in qs if G.matches(q.to_stage, form_stage, pg) and receives(q.chapter, chapter, nos)]
 
 
-def form_chapters(db: Session, code: str) -> list[dict]:
+def open_for_stage(db: Session, code: str, chapter: str, form_stage: Optional[str],
+                   pg: Optional["G.ProjectGroups"] = None) -> list[ProjectQuery]:
+    return [q for q in incoming_for(db, code, chapter, form_stage, pg) if q.status == "Open"]
+
+
+def chapter_workflow(db: Session, code: str, chapter: str) -> Optional[str]:
+    from app.domains.workflow.models import ChapterInfo
+    ch = norm_chapter(chapter)
+    for r in db.query(ChapterInfo).filter(ChapterInfo.project == code).all():
+        if norm_chapter(r.chapters) == ch:
+            return r.workflow
+    return None
+
+
+def stage_form(db: Session, code: str, chapter: Optional[str], stage_name: Optional[str],
+               pg: Optional["G.ProjectGroups"] = None, workflow: Optional[str] = None) -> Optional[str]:
+    """The form row (project group / PM / Index) of a chapter's stage."""
+    pg = pg or G.project_groups(db, code)
+    if workflow is None and chapter and not pg.legacy:
+        workflow = chapter_workflow(db, code, chapter)
+    return G.group_of_stage(db, pg, stage_name, workflow)
+
+
+def form_chapters(db: Session, code: str, pg: Optional["G.ProjectGroups"] = None) -> list[dict]:
     """The project's chapters (as uploaded / mapped) for the Query Form's chapter picker: label, current stage,
     its form stage, and for each From stage the To stages the matrix allows for that chapter."""
     from app.domains.workflow.models import ChapterInfo
+    pg = pg or G.project_groups(db, code)
     rows = db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
-    matrix = route_matrix(db)
+    matrix = route_matrix(db, pg)
+    frm, _ = route_keys(pg)
     seen, out = set(), []
     for r in rows:
         ch = norm_chapter(r.chapters)
         if not ch or ch in seen:
             continue
         seen.add(ch)
+        form = G.group_of_stage(db, pg, r.stage_name, r.workflow)
         out.append({"chapter": ch, "title": r.chapter_title, "label": fs.chapter_label(code, ch),
-                    "track": fs.chapter_track(ch), "stage_name": r.stage_name,
-                    "form_stage": fs.form_stage_for_name(db, r.stage_name),
-                    "allowed_to": {f: allowed_targets(db, f, ch, matrix) for f in ROUTE_FROM}})
+                    "track": fs.chapter_track(ch), "stage_name": r.stage_name, "workflow": r.workflow,
+                    "form_stage": form, "form_stage_label": pg.label(form),
+                    "allowed_to": {f: allowed_targets(db, f, ch, matrix, pg) for f in frm}})
     key = lambda c: (0 if c["chapter"][:2].isdigit() else 1, c["chapter"])
     return sorted(out, key=key)
 
@@ -407,11 +531,12 @@ def form_chapters(db: Session, code: str) -> list[dict]:
 # ── work gate ────────────────────────────────────────────────────────────────────────────────
 
 def gate(db: Session, code: str, chapter: str, stage_name: str, username: Optional[str]) -> dict:
-    form = fs.form_stage_for_name(db, stage_name)
-    acks = pending_acks(db, code, chapter, form, username)
-    openq = open_for_stage(db, code, chapter, form)
-    return {"form_stage": form, "pending_acks": len(acks), "open_queries": len(openq),
-            "blocked": bool(acks or openq)}
+    pg = G.project_groups(db, code)
+    form = stage_form(db, code, chapter, stage_name, pg)
+    acks = pending_acks(db, code, chapter, form, username, pg)
+    openq = open_for_stage(db, code, chapter, form, pg)
+    return {"form_stage": form, "form_stage_label": pg.label(form), "pending_acks": len(acks),
+            "open_queries": len(openq), "blocked": bool(acks or openq)}
 
 
 def enforce_gate(db: Session, code: Optional[str], chapter: Optional[str], stage_name: Optional[str],
@@ -461,22 +586,24 @@ def _xlsx(title: str, header: list[str], rows: list[list]) -> bytes:
 
 def instructions_xlsx(db: Session, code: str) -> bytes:
     acks = ack_map(db, code)
-    order = {s: n for n, s in enumerate([fs.ALL] + fs.FORM_STAGES)}
-    rows = sorted(list_instructions(db, code), key=lambda i: (order.get(i.form_stage, 99), i.id))
+    pg = G.project_groups(db, code)
+    rows = sorted(list_instructions(db, code), key=lambda i: (pg.order(i.form_stage), i.id))
     return _xlsx(f"Project Instruction Sheet – {code}",
                  ["To stage", "Instruction", "Source", "Reference", "Applies to", "Priority", "Added by", "Version",
                   "Status", "Acknowledged by"],
-                 [[i.form_stage, i.text, i.source, i.reference, ", ".join(i.chapters) if i.chapters else "All",
+                 [[pg.label(i.form_stage), i.text, i.source, i.reference, ", ".join(i.chapters) if i.chapters else "All",
                    i.priority, i.created_by, f"v{i.version}", i.status,
                    ", ".join(sorted({a["username"] for a in acks.get(i.id, [])}))] for i in rows])
 
 
 def queries_xlsx(db: Session, code: str, ids: Optional[set[int]] = None) -> bytes:
     rows = [q for q in list_queries(db, code) if ids is None or q.id in ids]
+    pg = G.project_groups(db, code)
     return _xlsx(f"Query Form – {code}",
                  ["Chapter", "Q#", "From stage", "To stage", "Location", "Category", "Query", "Raised by", "Date",
                   "Status", "Stage response", "Responded by", "Customer response", "Resolved by"],
-                 [[fs.chapter_label(code, q.chapter), f"Q{q.query_no}", q.from_stage, q.to_stage, q.location,
+                 [[fs.chapter_label(code, q.chapter), f"Q{q.query_no}", pg.label(q.from_stage), pg.label(q.to_stage),
+                   q.location,
                    q.category, q.text, q.raised_by, q.raised_at.date().isoformat() if q.raised_at else None,
                    q.status, q.stage_response, q.responded_by, q.customer_response, q.resolved_by] for q in rows])
 

@@ -1,5 +1,7 @@
 /**
- * Instruction Sheet / Query Form stages. Same list and order as app/domains/project_forms/stages.py.
+ * Instruction Sheet / Query Form stages: the old fixed list (app/domains/project_forms/stages.py). A project with
+ * workflow stages uses its own stage groups instead (components/projectForms/groups.tsx, GET /form-groups); these
+ * names stay for older projects and as the keys of the email Suggest / checklist, mapped via legacy_map.
  */
 export const ALL_STAGES = 'All stages'
 export const FORM_STAGES = [
@@ -47,6 +49,67 @@ const GUESS: [RegExp, string][] = [
 export function guessStage(line: string): string {
   for (const [re, s] of GUESS) if (re.test(line)) return s
   return ALL_STAGES
+}
+
+/** What goes in each stage's box (Paste client email). */
+export const STAGE_HINTS: Record<string, string> = {
+  [ALL_STAGES]: 'Applies to every team: style, schedule, general notes',
+  'Manuscript Analysis': 'Files, chapter count, MS checks',
+  Art: 'Figures, sizing, redraws',
+  Design: 'Trim, colour, template, cover',
+  Preediting: 'References, numbering, styles',
+  'Language editing': 'CE level, spelling, house style',
+  'First Proof': 'Proof routing, pages',
+  Revise1: 'Corrections round 1',
+  Revise2: 'Corrections round 2',
+  Index: 'Index type, who prepares it',
+  Digital: 'ePub, alt text, accessibility',
+  PM: 'Dates, contacts, billing',
+}
+
+/** "- References: AMA" / "• x" / "1. x" / "2) x" → the text without the list marker. */
+export function stripMarker(line: string): string {
+  return (line || '').replace(/^\s*(?:[-*•–]+|\d+[.)])\s*/, '').trim()
+}
+
+/** Selected email text → clean lines for a stage box (markers stripped, blank lines dropped). */
+export function cleanLines(text: string): string[] {
+  return (text || '').split(/\n+/).map(stripMarker).filter(Boolean)
+}
+
+/**
+ * Optional "Suggest stages" for a pasted email: only the instruction lines (bullets / numbered; if the email has
+ * none, lines that name a stage) go into the box of the stage they mention. Greetings, names, signatures and
+ * automated footers stay in the email. Never adds a line a box already has.
+ */
+export function suggestFromEmail(text: string, boxes: Record<string, string>, toKey: (stage: string) => string = s => s): { boxes: Record<string, string>; added: number } {
+  const raw = (text || '').split(/\n/)
+  const bullets = raw.filter(l => /^\s*(?:[-*•–]|\d+[.)])\s+\S/.test(l))
+  const pool = bullets.length ? bullets : raw.filter(l => GUESS.some(([re]) => re.test(l)))
+  const out = { ...boxes }
+  let added = 0
+  for (const l of pool) {
+    const t = stripMarker(l)
+    if (!t) continue
+    const stage = toKey(guessStage(t))   // old fixed name → the project's stage group
+    const cur = (out[stage] ?? '').split('\n').map(x => x.trim())
+    if (cur.includes(t)) continue
+    out[stage] = out[stage] ? `${out[stage]}\n${t}` : t
+    added += 1
+  }
+  return { boxes: out, added }
+}
+
+/** Stage boxes → draft rows: one per filled box, or one per line when perLine. */
+export function boxRows(boxes: Record<string, string>, perLine: boolean, keys: string[] = SHEET_STAGES): { form_stage: string; text: string }[] {
+  const out: { form_stage: string; text: string }[] = []
+  for (const s of keys) {
+    const v = (boxes[s] ?? '').trim()
+    if (!v) continue
+    if (perLine) cleanLines(v).forEach(t => out.push({ form_stage: s, text: t }))
+    else out.push({ form_stage: s, text: v })
+  }
+  return out
 }
 
 /** Client email → instruction lines (greetings and sign-offs dropped). */
