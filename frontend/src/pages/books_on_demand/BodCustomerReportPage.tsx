@@ -512,6 +512,15 @@ export function BodCustomerReportPage() {
     }
   }
 
+  const getDeliveryTimingDate = (job: any): string | null => {
+    const archiveRuns = job?.stage_history?.Archive?.runs
+    if (Array.isArray(archiveRuns) && archiveRuns.length > 0) {
+      const r0 = archiveRuns.find((r: any) => r?.version === 'R0') || archiveRuns[0]
+      if (r0?.end_time) return r0.end_time
+    }
+    return getCompletedDate(job)
+  }
+
   const isOverdue = (dateStr: string | null | undefined, asOfDate?: Date) => {
     const dueDate = parseSafeDate(dateStr)
     if (!dueDate || isNaN(dueDate.getTime())) return false
@@ -656,7 +665,7 @@ export function BodCustomerReportPage() {
     let completionTiming: 'Ahead' | 'On-time' | 'Delay' | null = null
 
     if (isJobCompleted(job)) {
-      completionTiming = getCompletionTiming(getCompletedDate(job), job.due_date)
+      completionTiming = getCompletionTiming(getDeliveryTimingDate(job), job.due_date)
       finalStatus = completionTiming ? `Delivered (${completionTiming})` : 'Delivered'
     } else if (job.status === 'Hold') {
       finalStatus = 'Hold'
@@ -782,9 +791,9 @@ export function BodCustomerReportPage() {
 
   // Completed metrics
   const completedJobs = baseJobs.filter(isJobCompleted).length
-  const completedAhead = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Ahead').length
-  const completedOnTime = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'On-time').length
-  const completedDelay = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getCompletedDate(j), j.due_date) === 'Delay').length
+  const completedAhead = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'Ahead').length
+  const completedOnTime = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'On-time').length
+  const completedDelay = baseJobs.filter(j => isJobCompleted(j) && getCompletionTiming(getDeliveryTimingDate(j), j.due_date) === 'Delay').length
   const completionPercentage = totalJobs > 0 ? Math.round((completedJobs / totalJobs) * 100) : 0
 
 
