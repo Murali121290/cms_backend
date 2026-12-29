@@ -495,7 +495,7 @@ const TodaySchedule = () => {
 
         return {
           id: item.id,
-          client: item.client || "—",
+          client: projectClientMap.get(item.project)?.clientName || (item as { client_name?: string }).client_name || item.client || "—",
           projectCode: item.project || "—",
           projectTitle: projectTitleMap.get(item.project) || item.project_title || "—",
           chapterNumber: item.chapters || "—",
@@ -723,8 +723,13 @@ const TodaySchedule = () => {
       return true;
     });
 
-    // Sort result
+    // Always sort by Client ascending, then Project ascending, then active sortKey
     result.sort((a, b) => {
+      const clientCmp = (a.client || "").localeCompare(b.client || "");
+      if (clientCmp !== 0) return clientCmp;
+      const projCmp = (a.projectCode || "").localeCompare(b.projectCode || "");
+      if (projCmp !== 0) return projCmp;
+
       let valA = a[sortKey] as any;
       let valB = b[sortKey] as any;
 
@@ -787,20 +792,14 @@ const TodaySchedule = () => {
     const exportData = filteredRows.map((r) => ({
       Client: r.client,
       "Project Code": r.projectCode,
-      "Project Title": r.projectTitle,
       Chapter: formatReportChapter(r.chapterNumber),
       "Planned Stage": r.stageName,
+      "Due Date": r.plannedEnd,
       "Current Stage": r.currentStage,
       Assignee: r.assignee,
       "Project Manager": r.projectManager,
-      "Planned Start": r.plannedStart,
-      "Planned End": r.plannedEnd,
-      "Actual Start": r.actualStart,
-      "Actual End": r.actualEnd,
-      "Stage Status": r.stageStatus,
+      "Stage Status": r.isDelayed ? `Delay (${r.delayDays}d)` : r.stageStatus,
       "Today Planned": r.isTodayPlanned ? "Yes" : "No",
-      Delayed: r.isDelayed ? `Yes (${r.delayDays} days)` : "No",
-      Workflow: r.workflow,
     }));
 
     const headers = exportData.length > 0 ? Object.keys(exportData[0]) : [];
@@ -1224,18 +1223,11 @@ const TodaySchedule = () => {
                   >
                     Project Code
                   </th>
-                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">Project Title</th>
                   <th
                     onClick={() => handleSort("chapterNumber")}
                     className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
                   >
                     Chapter
-                  </th>
-                  <th
-                    onClick={() => handleSort("workflow")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Workflow
                   </th>
                   <th
                     onClick={() => handleSort("stageName")}
@@ -1244,36 +1236,18 @@ const TodaySchedule = () => {
                     Planned Stage
                   </th>
                   <th
+                    onClick={() => handleSort("plannedEnd")}
+                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
+                  >
+                    Due Date
+                  </th>
+                  <th
                     onClick={() => handleSort("currentStage")}
                     className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
                   >
                     Current Stage
                   </th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Assignee</th>
-                  <th
-                    onClick={() => handleSort("plannedStart")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Planned Start
-                  </th>
-                  <th
-                    onClick={() => handleSort("plannedEnd")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Planned End
-                  </th>
-                  <th
-                    onClick={() => handleSort("actualStart")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Actual Start
-                  </th>
-                  <th
-                    onClick={() => handleSort("actualEnd")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Actual End
-                  </th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Operational Status</th>
                 </tr>
               </thead>
@@ -1304,32 +1278,35 @@ const TodaySchedule = () => {
                         </span>
                       </td>
 
-                      {/* Project Title */}
-                      <td className="px-3.5 py-3 text-text font-medium max-w-[260px] truncate" title={row.projectTitle}>
-                        {row.projectId && row.projectTitle !== "—"
-                          ? <Link to={uiPaths.clientProject(row.clientId, row.projectId)} className="hover:underline">{row.projectTitle}</Link>
-                          : row.projectTitle}
-                      </td>
-
                       {/* Chapter */}
                       <td className="px-3.5 py-3 font-semibold text-text whitespace-nowrap">
                         {(() => {
-                          const label = formatReportChapterHeading(row.chapterNumber);
+                          const label = formatReportChapter(row.chapterNumber);
                           return row.projectId && row.chapterId
                             ? <Link to={uiPaths.clientChapter(row.clientId, row.projectId, row.chapterId)} className="hover:underline">{label}</Link>
                             : label;
                         })()}
                       </td>
 
-                      {/* Workflow */}
-                      <td className="px-3.5 py-3 text-muted whitespace-nowrap text-[11px]">
-                        {row.workflow}
-                      </td>
-
                       {/* Planned Stage Name */}
                       <td className="px-3.5 py-3 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1 font-semibold text-text">
                           {row.stageName}
+                        </span>
+                      </td>
+
+                      {/* Due Date (stage planned end date) */}
+                      <td className="px-3.5 py-3 whitespace-nowrap font-mono">
+                        <span
+                          className={
+                            row.isDelayed
+                              ? "text-red-600 font-bold"
+                              : row.isTodayPlanned
+                                ? "text-violet-600 font-bold"
+                                : "text-muted"
+                          }
+                        >
+                          {row.plannedEnd}
                         </span>
                       </td>
 
@@ -1346,46 +1323,6 @@ const TodaySchedule = () => {
                           <span className="font-medium">{row.assignee}</span>
                         ) : (
                           <span className="text-muted italic">Unassigned</span>
-                        )}
-                      </td>
-
-                      {/* Planned Start */}
-                      <td className="px-3.5 py-3 text-muted whitespace-nowrap font-mono">
-                        {row.plannedStart}
-                      </td>
-
-                      {/* Planned End */}
-                      <td className="px-3.5 py-3 whitespace-nowrap font-mono">
-                        <span
-                          className={
-                            row.isDelayed
-                              ? "text-red-600 font-bold"
-                              : row.isTodayPlanned
-                                ? "text-violet-600 font-bold"
-                                : "text-muted"
-                          }
-                        >
-                          {row.plannedEnd}
-                        </span>
-                      </td>
-
-                      {/* Actual Start */}
-                      <td className="px-3.5 py-3 text-muted whitespace-nowrap font-mono">
-                        {row.actualStart !== "—" ? (
-                          <span className="text-text font-medium">{row.actualStart}</span>
-                        ) : (
-                          <span className="text-muted/60">—</span>
-                        )}
-                      </td>
-
-                      {/* Actual End */}
-                      <td className="px-3.5 py-3 whitespace-nowrap font-mono">
-                        {row.actualEnd !== "—" ? (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                            {row.actualEnd}
-                          </span>
-                        ) : (
-                          <span className="text-muted/60">—</span>
                         )}
                       </td>
 
