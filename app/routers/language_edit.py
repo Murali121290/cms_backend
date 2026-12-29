@@ -713,6 +713,35 @@ def _sha256_of_rules_input(
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+_UK_PROFILE_KEYS = frozenset({"uk", "canadian"})
+
+
+def _resolve_document_variant(project_rules_cfg: dict) -> str:
+    """Resolve the effective ``document_variant`` for this project.
+
+    Order:
+      1. An explicit ``document_variant`` on the project wins.
+      2. Else infer from ``profile_keys``: ``uk`` / ``canadian`` → ``en-GB``.
+      3. Else ``en-US``.
+
+    Previously both call sites hard-coded ``project_rules_cfg.get(
+    "document_variant") or "en-GB"``. That silenced every workbook rule
+    tagged ``US only`` (SV-019 collective-noun agreement, PU-010 US
+    quote-punct convention, PU-020 US date format) on every project that
+    hadn't explicitly set the variant — including the LWW / Wolters
+    Kluwer US titles the QA report was built from. Inferring from the
+    style profile keeps UK-profiled projects on en-GB without silently
+    mislabelling the rest of the fleet."""
+    explicit = project_rules_cfg.get("document_variant")
+    if explicit:
+        return explicit
+    profile_keys = project_rules_cfg.get("profile_keys") or []
+    for key in profile_keys:
+        if str(key).strip().lower() in _UK_PROFILE_KEYS:
+            return "en-GB"
+    return "en-US"
+
+
 def _acquire_file_analysis_lock(db: Session, file_id: int) -> None:
     """Postgres: serialise concurrent analyzes on the same file via a
     transaction-scoped advisory lock. SQLite: no-op (tests + dev); the
@@ -907,7 +936,7 @@ def start_language_edit_analysis(
     # NIH …). Direction-aware — a UK project gets 'colour', 'organise'
     # etc; a US project gets 'color', 'organize'.
     from app.processing.language_editing import uk_us_spelling as _uk_us
-    document_variant = project_rules_cfg.get("document_variant") or "en-GB"
+    document_variant = _resolve_document_variant(project_rules_cfg)
     try:
         uk_us_whitelist = _uk_us.preferred_terms_for(document_variant)
         uk_us_common = _uk_us._common_spellings_lc()
@@ -1618,7 +1647,7 @@ def start_spell_check_only(
         )
 
     project_rules_cfg = get_project_language_rules(db, project_id=file_record.project_id)
-    document_variant = project_rules_cfg.get("document_variant") or "en-GB"
+    document_variant = _resolve_document_variant(project_rules_cfg)
     variant_to_canonical = project_rules_cfg.get("variant_to_canonical", {}) or {}
 
     # Compiled term lists feed the spell-check whitelist (project
