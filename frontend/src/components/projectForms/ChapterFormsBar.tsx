@@ -41,7 +41,7 @@ export function ChapterFormsBar({ project, projectId, clientId, chapter, stageNa
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
-        <b className="text-sm">{data.label} · {data.form_stage}</b>
+        <b className="text-sm">{data.label} · {data.form_stage_label ?? data.form_stage}</b>
         <span className="rounded-full bg-accent px-2 py-0.5 font-semibold">
           📋 {data.instructions.length} instruction{data.instructions.length === 1 ? '' : 's'}
           {acks ? <span className="ml-1 text-red-600">· {acks} to acknowledge</span> : data.instructions.length ? ' ✓' : ''}

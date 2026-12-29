@@ -345,6 +345,42 @@ describe('MA-First workflow pages', () => {
     expect(screen.getByTestId('sample-chip-201').textContent).toBe('FM - Sample')
   })
 
+  it('MaInputsPage offers BCC / Keyword next to Complete Book when the format has them', async () => {
+    const file = (file_id: number, filename: string, part: string) => ({
+      file_id, chapter_id: 500, filename, original_filename: filename, version: 1, versions: [], status: 'original',
+      not_needed: false, type: 'Manuscript' as const, part, nn: '', suggested: filename, new_name: filename, warnings: [],
+    })
+    const bepPayload = {
+      project_id: 99, project_code: 'BEP_1', batch: 1, chapter_label: 'Inputs', step: 'prepare' as const,
+      due: '2026-12-10', ma_first: { enabled: true, step: 'prepare' },
+      format: { id: 3, name: 'BEP', kind: 'book' },
+      rule: { ...LWW_FORMAT.rule, parts: { FM: 'x_FM', 'Complete Book': 'x_Complete Book', BCC: 'x_BCC', Keyword: 'x_Keyword' } },
+      files: [file(301, 'Manuscript.docx', 'CH'), file(302, 'Allen_BCC.docx', 'BCC')],
+      errors: [], warnings: [], created_chapters: [],
+    }
+    vi.mocked(inputsApi.get).mockResolvedValue(bepPayload)
+    vi.mocked(inputsApi.preview).mockResolvedValue(bepPayload)
+    vi.mocked(projectsApi.getById).mockResolvedValue({ project: { id: 99, code: 'BEP_1' } } as any)
+    vi.mocked(chaptersApi.getByProject).mockResolvedValue([])
+
+    render(
+      <MemoryRouter initialEntries={['/projects/99/inputs']}>
+        <Routes>
+          <Route path="/projects/:projectId/inputs" element={<MaInputsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const partSelect = (await screen.findByDisplayValue('CH')) as HTMLSelectElement
+    const values = Array.from(partSelect.options).map(o => o.value)
+    const at = values.indexOf('Complete Book')
+    expect(values.slice(at, at + 3)).toEqual(['Complete Book', 'BCC', 'Keyword'])
+    expect(screen.getByDisplayValue('BCC')).toBeTruthy()
+
+    fireEvent.change(partSelect, { target: { value: 'Complete Book' } })
+    expect(screen.getByDisplayValue('Complete Book - BCC')).toBeTruthy()
+  })
+
   it('ProjectWorkflow renders single Project Input card inside chapter grid without counting Inputs as a chapter, and offers batch MA-first', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.mocked(projectsApi.getById).mockResolvedValue({

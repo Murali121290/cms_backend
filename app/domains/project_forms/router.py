@@ -19,7 +19,8 @@
   POST   /queries/{qid}/resolve · /add-to-instructions    PM
   POST   /queries/{qid}/attachment · GET
   GET    /projects/{ref}/queries/export.xlsx
-  GET|PUT /project-forms/routes · /stage-map · /po-rules  setup (Admin / manager)
+  GET|PUT /project-forms/routes · /stage-map · /po-rules  setup (Admin / manager); ?workflow= → its groups
+  GET    /projects/{ref}/form-groups                      the project's own stage groups (Track › Group, PM)
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app import database
 from app.domains.auth.models import User
-from app.domains.project_forms import po_rules, service as svc, stages as fs
+from app.domains.project_forms import groups as G, po_rules, service as svc, stages as fs
 from app.domains.project_forms.models import PoInstructionRule, ProjectInstruction, ProjectQuery
 from app.domains.projects.models import Project
 from app.domains.workflow import access
@@ -140,10 +141,22 @@ def get_instructions(ref: str, db: Session = Depends(database.get_db), user: Use
     p = _project(db, ref)
     acks = svc.ack_map(db, p.project_code)
     rows = svc.list_instructions(db, p.project_code)
+    pg = G.project_groups(db, p.project_code)
     fd = p.file_details if isinstance(p.file_details, dict) else {}
     return {"project_code": p.project_code, "can_edit": is_pm(db, user, p),
             "has_po": bool(fd.get("po_filename") or fd.get("po_template")),
-            "instructions": [svc.serialize_instruction(i, acks) for i in rows]}
+            "instructions": [svc.serialize_instruction(i, acks, pg) for i in rows]}
+
+
+@router.get("/projects/{ref}/form-groups")
+def form_groups(ref: str, db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
+    """The project's own stage groups (Track › Group, PM-owned stages → PM, Index separate) the forms use."""
+    p = _project(db, ref)
+    pg = G.project_groups(db, p.project_code)
+    # old fixed names (email "Suggest", the checklist, PO rules) → this project's rows
+    legacy_map = {s: G.translate_legacy(s, pg)[0] for s in [fs.ALL] + fs.FORM_STAGES}
+    return {"project_code": p.project_code, "legacy": pg.legacy, "all": fs.ALL, "groups": pg.as_list(),
+            "legacy_map": legacy_map, "workflows": G.project_workflows(db, p.project_code)}
 
 
 @router.post("/projects/{ref}/instructions")
@@ -293,20 +306,26 @@ def work_panel(ref: str, chapter: str = Query(...), stage: str = Query(...), nex
                user: User = Depends(access.require_workflow_actor)):
     p = _project(db, ref)
     code, ch = p.project_code, svc.norm_chapter(chapter)
-    form = fs.form_stage_for_name(db, stage)
+    pg = G.project_groups(db, code)
+    wf = svc.chapter_workflow(db, code, ch)
+    form = svc.stage_form(db, code, ch, stage, pg, wf)
+    nxt = svc.stage_form(db, code, ch, next_stage, pg, wf) if next_stage else None
     done = svc._acked_keys(db, code, ch, user.username)
-    rel = svc.relevant(db, code, ch, form)
+    rel = svc.relevant(db, code, ch, form, pg)
     qs = [q for q in svc.list_queries(db, code) if q.chapter == ch]
     return {
         "project_code": code, "project_id": p.id, "chapter": ch, "label": fs.chapter_label(code, ch),
-        "stage_name": stage, "form_stage": form,
+        "stage_name": stage, "form_stage": form, "form_stage_label": pg.label(form), "legacy": pg.legacy,
+        "groups": pg.as_list(),
         # PM stages need no acknowledgement (the PM owns the sheet): shown as read
-        "instructions": [{**svc.serialize_instruction(i), "acked": form == fs.PM or (i.id, i.version) in done} for i in rel],
-        "incoming": [svc.serialize_query(q) for q in qs if form and q.to_stage == form],
-        "raised": [svc.serialize_query(q) for q in qs if form and q.from_stage == form],
-        "allowed_to": svc.allowed_targets(db, form, ch),
+        "instructions": [{**svc.serialize_instruction(i, None, pg), "acked": form == fs.PM or (i.id, i.version) in done}
+                         for i in rel],
+        # its own + those routed to this chapter record (manuscript CH 01 → "Ch 01 - Art" / "Book 00 - Art" / "Design")
+        "incoming": [svc.serialize_query(q, pg) for q in svc.incoming_for(db, code, ch, form, pg)],
+        "raised": [svc.serialize_query(q, pg) for q in qs if form and G.matches(q.from_stage, form, pg)],
+        "allowed_to": svc.allowed_targets(db, form, ch, pg=pg),
         # the team the chapter moves to next (move flow: default "To" for a new query)
-        "next_form_stage": fs.form_stage_for_name(db, next_stage) if next_stage else None,
+        "next_form_stage": nxt, "next_form_stage_label": pg.label(nxt) if nxt else None,
         "gate": svc.gate(db, code, ch, stage, user.username),
         "is_pm": is_pm(db, user, p),
     }
@@ -320,7 +339,7 @@ class AckIn(BaseModel):
 @router.post("/projects/{ref}/instructions/ack")
 def ack(ref: str, body: AckIn, db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
     p = _project(db, ref)
-    form = fs.form_stage_for_name(db, body.stage_name)
+    form = svc.stage_form(db, p.project_code, body.chapter, body.stage_name)
     n = svc.acknowledge(db, p.project_code, body.chapter, body.stage_name, form, user.username)
     db.commit()
     return {"acknowledged": n, "gate": svc.gate(db, p.project_code, body.chapter, body.stage_name, user.username)}
@@ -362,8 +381,9 @@ class QueryIn(BaseModel):
 @router.get("/projects/{ref}/queries")
 def get_queries(ref: str, db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
     p = _project(db, ref)
+    pg = G.project_groups(db, p.project_code)
     return {"project_code": p.project_code, "is_pm": is_pm(db, user, p), "customer_contact": p.customer_contact,
-            "queries": [svc.serialize_query(q) for q in svc.list_queries(db, p.project_code)]}
+            "queries": [svc.serialize_query(q, pg) for q in svc.list_queries(db, p.project_code)]}
 
 
 @router.post("/projects/{ref}/queries")
@@ -501,35 +521,75 @@ def export_queries(ref: str, db: Session = Depends(database.get_db), user: User 
 
 # ── setup: routes matrix, stage map, PO rules ────────────────────────────────────────────────
 
+@router.get("/project-forms/workflows")
+def list_workflows(db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
+    """Shared workflows (not project copies) for the setup pages' workflow picker."""
+    from app.domains.workflow.models import WorkflowMaster as W
+    rows = (db.query(W.workflow_name, W.track).filter(W.project_code.is_(None), W.active_status.is_(True))
+            .distinct().order_by(W.workflow_name).all())
+    seen, out = set(), []
+    for name, track in rows:
+        if name not in seen:
+            seen.add(name)
+            out.append({"workflow": name, "track": track})
+    return {"workflows": out}
+
+
 @router.get("/project-forms/routes")
-def get_routes(db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
-    return {"from": svc.ROUTE_FROM, "to": svc.ROUTE_TO, "matrix": svc.route_matrix(db),
+def get_routes(workflow: Optional[str] = Query(None), db: Session = Depends(database.get_db),
+               user: User = Depends(access.require_workflow_actor)):
+    """The From → To matrix. With ?workflow= it lists that workflow's groups (+ PM); without, the old fixed list."""
+    pg = G.workflow_groups(db, workflow) if workflow else None
+    frm, to = svc.route_keys(pg)
+    return {"from": frm, "to": to, "matrix": svc.route_matrix(db, pg), "workflow": workflow,
+            "groups": pg.as_list() if pg is not None else None, "legacy": pg is None or pg.legacy,
             "can_edit": access.is_admin(user) or access.is_manager_level(user)}
 
 
 class RoutesIn(BaseModel):
     matrix: dict[str, dict[str, bool]]
+    workflow: Optional[str] = None
 
 
 @router.put("/project-forms/routes")
 def put_routes(body: RoutesIn, db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
     _ensure_setup(user)
-    svc.set_routes(db, body.matrix)
+    pg = G.workflow_groups(db, body.workflow) if body.workflow else None
+    svc.set_routes(db, body.matrix, pg)
     db.commit()
-    return {"matrix": svc.route_matrix(db)}
+    return {"matrix": svc.route_matrix(db, pg)}
 
 
 @router.get("/project-forms/stage-map")
-def get_stage_map(db: Session = Depends(database.get_db), user: User = Depends(access.require_workflow_actor)):
+def get_stage_map(workflow: Optional[str] = Query(None), db: Session = Depends(database.get_db),
+                  user: User = Depends(access.require_workflow_actor)):
+    """Every stage and its form row. With ?workflow= only that workflow's stages, resolved to its groups
+    (Track › Group / PM / Index)."""
     from app.domains.workflow.models import StageMaster
-    rows = db.query(StageMaster).order_by(StageMaster.stage_name).all()
-    return {"form_stages": fs.FORM_STAGES, "can_edit": access.is_admin(user) or access.is_manager_level(user),
+    if workflow:
+        pg = G.workflow_groups(db, workflow)
+        from app.domains.workflow.stage_edits import ordered_rows
+        names = [r.stage_name for r in ordered_rows(db, workflow)]
+        sms = {s.stage_name: s for s in db.query(StageMaster).filter(StageMaster.stage_name.in_(names)).all()}
+        rows = [sms[n] for n in names if n in sms]
+        resolved = {s.stage_name: pg.stage_key.get((workflow, s.stage_name)) for s in rows}
+        choices = [k for k in pg.keys]
+    else:
+        pg = None
+        rows = db.query(StageMaster).order_by(StageMaster.stage_name).all()
+        resolved = {s.stage_name: fs.form_stage_of(s) for s in rows}
+        choices = list(fs.FORM_STAGES)
+    return {"form_stages": choices, "workflow": workflow,
+            "can_edit": access.is_admin(user) or access.is_manager_level(user),
             "stages": [{"stage_name": s.stage_name, "stage_group": s.stage_group, "override": s.form_stage,
-                        "form_stage": fs.form_stage_of(s)} for s in rows]}
+                        "form_stage": resolved.get(s.stage_name),
+                        "form_stage_label": pg.label(resolved.get(s.stage_name)) if pg else resolved.get(s.stage_name),
+                        "pm_owned": access.owner_per_project(s)} for s in rows]}
 
 
 class StageMapIn(BaseModel):
     overrides: dict[str, Optional[str]]   # stage_name → form stage ("" / null = back to the default)
+    workflow: Optional[str] = None
 
 
 @router.put("/project-forms/stage-map")
@@ -540,11 +600,13 @@ def put_stage_map(body: StageMapIn, db: Session = Depends(database.get_db), user
         s = db.query(StageMaster).filter(StageMaster.stage_name == name).first()
         if not s:
             continue
-        if form and form not in fs.FORM_STAGES:
+        form = (form or "").strip()
+        # an old fixed form stage, PM, Index, or a group name (the project's group of that name is used)
+        if form and (len(form) > 50 or form == fs.ALL):
             raise HTTPException(status_code=422, detail=f"Unknown form stage '{form}'.")
         s.form_stage = form or None
     db.commit()
-    return get_stage_map(db, user)
+    return get_stage_map(body.workflow, db, user)
 
 
 @router.get("/project-forms/po-rules")

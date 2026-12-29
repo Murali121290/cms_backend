@@ -276,13 +276,15 @@ def ingest_inputs_for_ma(
     inputs_root = os.path.join(file_service.UPLOAD_DIR, client_folder, project_code, "Inputs", batch_folder)
     os.makedirs(inputs_root, exist_ok=True)
 
+    fmt = file_naming.get_format_for_project(db, project)
+    naming_rule = fmt.rule if fmt else None
     temp_dir, extracted = _iter_extracted_uploads(uploads)
     created_files: list[models.File] = []
     initial_draft: list[dict[str, Any]] = []
     try:
         for rel_path, src_path in extracted:
             fname = os.path.basename(rel_path)
-            guess = file_naming.classify_input(fname, rel_path)
+            guess = file_naming.classify_input(fname, rel_path, naming_rule)
             disk_cat = _category_disk_folder(guess["type"])
             rel_dir = os.path.dirname(rel_path)
             folder_id = _ensure_chapter_folder_path(
@@ -589,8 +591,10 @@ def _resolve_chapter_number(row: dict[str, Any], *, has_book: bool = False) -> t
         return ch, f"Appendix {letter}"
     if part == "Complete Book" or nn == "00":
         return "00", "Complete Book"
+    if has_book and file_naming.is_book_companion(part):
+        return "00", "Complete Book"  # BCC / Keyword sit in the complete book's folder
     if part not in {"CH", "PT", ""}:
-        # Other parts (Spread sheet, or a format's own extras such as BCC / Keyword) go with back matter,
+        # Other parts (Spread sheet, or BCC / Keyword without a complete book) go with back matter,
         # not into chapter 01.
         return "BM", "Back matter"
     digits = nn.zfill(2) if nn.isdigit() else (nn or "01")
@@ -674,6 +678,10 @@ def create_chapters_from_files(
         for r in rows
         if not r.get("not_needed")
     )
+    # BCC / Keyword sent in a later batch still join the complete book made earlier.
+    book_exists = has_book or bool(
+        db.query(ChapterInfo).filter(ChapterInfo.project == project_code, ChapterInfo.chapters == "00").first()
+    )
 
     fd = dict(project.file_details or {}) if isinstance(project.file_details, dict) else {}
     track_wfs = fd.get("track_workflows") if isinstance(fd.get("track_workflows"), dict) else {}
@@ -737,7 +745,8 @@ def create_chapters_from_files(
                             existing_df.path = dest_path
             continue
 
-        ch_num, ch_title = _resolve_chapter_number(row, has_book=has_book)
+        ch_num, ch_title = _resolve_chapter_number(
+            row, has_book=book_exists if row_type == "Manuscript" else has_book)
         if not ch_num:
             continue
 

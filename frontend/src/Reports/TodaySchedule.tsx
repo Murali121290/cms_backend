@@ -119,7 +119,7 @@ const TodaySchedule = () => {
   const [usersLookup, setUsersLookup] = useState<{ id?: number; username: string; full_name: string; role?: string }[]>([]);
 
   // Filtering states
-  const [activeTab, setActiveTab] = useState<ActiveTab>("all");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("today");
   const [globalSearch, setGlobalSearch] = useState("");
   const [selectedClient, setSelectedClient] = useState("--ALL--");
   const [selectedStage, setSelectedStage] = useState("--ALL--");
@@ -329,21 +329,27 @@ const TodaySchedule = () => {
   }, [stagesMaster]);
 
   // Project code to title & client metadata lookup
-  const { projectTitleMap, projectClientMap } = useMemo(() => {
+  const { projectTitleMap, projectClientMap, divisionToCompanyMap } = useMemo(() => {
     const titleMap = new Map<string, string>();
     const clientMap = new Map<string, { clientName?: string; divisionCode?: string }>();
+    const divMap = new Map<string, string>();
     for (const p of projectsList) {
       const code = p.code || p.project_code || "";
       const title = p.title || p.project_title || "";
+      const clientName = (p.client_name || p.client?.company || "").trim();
+      const divisionCode = (p.division_code || p.client?.division || "").trim();
+      if (clientName && divisionCode && !divMap.has(divisionCode)) {
+        divMap.set(divisionCode, clientName);
+      }
       if (code) {
         titleMap.set(code, title);
         clientMap.set(code, {
-          clientName: p.client_name || p.client?.company,
-          divisionCode: p.division_code || p.client?.division,
+          clientName: clientName || undefined,
+          divisionCode: divisionCode || undefined,
         });
       }
     }
-    return { projectTitleMap: titleMap, projectClientMap: clientMap };
+    return { projectTitleMap: titleMap, projectClientMap: clientMap, divisionToCompanyMap: divMap };
   }, [projectsList]);
 
   // Normalized customer tokens the non-admin user is permitted to see
@@ -495,7 +501,12 @@ const TodaySchedule = () => {
 
         return {
           id: item.id,
-          client: item.client || "—",
+          client:
+            projectClientMap.get(item.project)?.clientName ||
+            (item as { client_name?: string }).client_name ||
+            (item.client ? divisionToCompanyMap.get(item.client.trim()) : undefined) ||
+            item.client ||
+            "—",
           projectCode: item.project || "—",
           projectTitle: projectTitleMap.get(item.project) || item.project_title || "—",
           chapterNumber: item.chapters || "—",
@@ -521,7 +532,7 @@ const TodaySchedule = () => {
           roles: matchedRoles,
         };
       });
-  }, [stageDetails, stageRolesMap, projectTitleMap, projectClientMap, allowedCustomerTokens, userInfo.isAdmin, currentChapterStageMap, usersLookup, getUserDisplayName]);
+  }, [stageDetails, stageRolesMap, projectTitleMap, projectClientMap, divisionToCompanyMap, allowedCustomerTokens, userInfo.isAdmin, currentChapterStageMap, usersLookup, getUserDisplayName]);
 
   const roleMappedStages = useMemo(() => {
     if (userInfo.canViewAllTeams) return [] as string[];
@@ -719,12 +730,18 @@ const TodaySchedule = () => {
       if (activeTab === "delayed" && !row.isDelayed) return false;
       if (activeTab === "inProgress" && !row.isInProgress) return false;
       if (activeTab === "yts" && !row.isYTS) return false;
-      if (activeTab === "completed" && !row.isCompleted) return false;
+      if (activeTab === "completed") return row.isCompleted;
+      if (row.isCompleted) return false;
       return true;
     });
 
-    // Sort result
+    // Always sort by Client ascending, then Project ascending, then active sortKey
     result.sort((a, b) => {
+      const clientCmp = (a.client || "").localeCompare(b.client || "");
+      if (clientCmp !== 0) return clientCmp;
+      const projCmp = (a.projectCode || "").localeCompare(b.projectCode || "");
+      if (projCmp !== 0) return projCmp;
+
       let valA = a[sortKey] as any;
       let valB = b[sortKey] as any;
 
@@ -787,20 +804,15 @@ const TodaySchedule = () => {
     const exportData = filteredRows.map((r) => ({
       Client: r.client,
       "Project Code": r.projectCode,
-      "Project Title": r.projectTitle,
       Chapter: formatReportChapter(r.chapterNumber),
       "Planned Stage": r.stageName,
+      "Start Date": r.plannedStart,
+      "Due Date": r.plannedEnd,
       "Current Stage": r.currentStage,
       Assignee: r.assignee,
       "Project Manager": r.projectManager,
-      "Planned Start": r.plannedStart,
-      "Planned End": r.plannedEnd,
-      "Actual Start": r.actualStart,
-      "Actual End": r.actualEnd,
-      "Stage Status": r.stageStatus,
+      "Stage Status": r.isDelayed ? `Delay (${r.delayDays}d)` : r.stageStatus,
       "Today Planned": r.isTodayPlanned ? "Yes" : "No",
-      Delayed: r.isDelayed ? `Yes (${r.delayDays} days)` : "No",
-      Workflow: r.workflow,
     }));
 
     const headers = exportData.length > 0 ? Object.keys(exportData[0]) : [];
@@ -882,17 +894,17 @@ const TodaySchedule = () => {
 
           {/* Scope: Team selector for Admin/PM; Stage selector/badge for role-mapped users */}
           {canSwitchScope ? (
-            <div className="flex items-center gap-1.5 bg-surface border border-border rounded-xl px-3 py-1.5 shadow-xs">
-              <span className="text-[11px] font-semibold text-muted">
+            <div className="flex items-center gap-2 bg-card/90 border border-border/80 hover:border-primary/40 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15 rounded-xl px-3.5 py-2 shadow-sm transition-all">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                 {userInfo.canViewAllTeams || roleMappedStages.length === 0 ? "Team Scope:" : "Stage Scope:"}
               </span>
               <div className="relative">
                 <select
                   value={selectedTeam}
                   onChange={(e) => setSelectedTeam(e.target.value)}
-                  className="appearance-none bg-transparent pr-5 text-xs font-semibold text-text outline-none cursor-pointer"
+                  className="appearance-none bg-transparent pr-6 text-xs font-semibold text-text outline-none cursor-pointer"
                 >
-                  <option value="auto">
+                  <option value="auto" className="bg-card text-text">
                     {userInfo.canViewAllTeams
                       ? `All Teams (${configuredTeams.length})`
                       : roleMappedStages.length > 0
@@ -900,12 +912,12 @@ const TodaySchedule = () => {
                         : `My Teams (${userInfo.teams.length})`}
                   </option>
                   {availableScopeOptions.map((opt) => (
-                    <option key={opt} value={opt}>
+                    <option key={opt} value={opt} className="bg-card text-text">
                       {opt}
                     </option>
                   ))}
                 </select>
-                <ChevronDown size={12} className="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 text-muted" />
+                <ChevronDown size={14} className="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 text-muted" />
               </div>
             </div>
           ) : (
@@ -1209,7 +1221,7 @@ const TodaySchedule = () => {
         <div className="bg-card border border-border rounded-2xl shadow-xs overflow-hidden flex flex-col">
           {/* Scrollable Container with sticky header */}
           <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-320px)] scrollbar-thin scrollbar-thumb-border/60 hover:scrollbar-thumb-border">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full text-left border-collapse [&_th]:border [&_th]:border-border/70 [&_td]:border [&_td]:border-border/70">
               <thead className="sticky top-0 z-20 shadow-xs bg-card">
                 <tr className="border-b border-border bg-card text-left text-[11px] font-bold uppercase tracking-wider text-muted select-none">
                   <th
@@ -1224,18 +1236,11 @@ const TodaySchedule = () => {
                   >
                     Project Code
                   </th>
-                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">Project Title</th>
                   <th
                     onClick={() => handleSort("chapterNumber")}
                     className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
                   >
                     Chapter
-                  </th>
-                  <th
-                    onClick={() => handleSort("workflow")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Workflow
                   </th>
                   <th
                     onClick={() => handleSort("stageName")}
@@ -1244,36 +1249,25 @@ const TodaySchedule = () => {
                     Planned Stage
                   </th>
                   <th
+                    onClick={() => handleSort("plannedStart")}
+                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
+                  >
+                    Start Date
+                  </th>
+                  <th
+                    onClick={() => handleSort("plannedEnd")}
+                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
+                  >
+                    Due Date
+                  </th>
+                  <th
                     onClick={() => handleSort("currentStage")}
                     className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
                   >
                     Current Stage
                   </th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Assignee</th>
-                  <th
-                    onClick={() => handleSort("plannedStart")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Planned Start
-                  </th>
-                  <th
-                    onClick={() => handleSort("plannedEnd")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Planned End
-                  </th>
-                  <th
-                    onClick={() => handleSort("actualStart")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Actual Start
-                  </th>
-                  <th
-                    onClick={() => handleSort("actualEnd")}
-                    className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
-                  >
-                    Actual End
-                  </th>
+                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">PM</th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Operational Status</th>
                 </tr>
               </thead>
@@ -1304,32 +1298,40 @@ const TodaySchedule = () => {
                         </span>
                       </td>
 
-                      {/* Project Title */}
-                      <td className="px-3.5 py-3 text-text font-medium max-w-[260px] truncate" title={row.projectTitle}>
-                        {row.projectId && row.projectTitle !== "—"
-                          ? <Link to={uiPaths.clientProject(row.clientId, row.projectId)} className="hover:underline">{row.projectTitle}</Link>
-                          : row.projectTitle}
-                      </td>
-
                       {/* Chapter */}
                       <td className="px-3.5 py-3 font-semibold text-text whitespace-nowrap">
                         {(() => {
-                          const label = formatReportChapterHeading(row.chapterNumber);
+                          const label = formatReportChapter(row.chapterNumber);
                           return row.projectId && row.chapterId
                             ? <Link to={uiPaths.clientChapter(row.clientId, row.projectId, row.chapterId)} className="hover:underline">{label}</Link>
                             : label;
                         })()}
                       </td>
 
-                      {/* Workflow */}
-                      <td className="px-3.5 py-3 text-muted whitespace-nowrap text-[11px]">
-                        {row.workflow}
-                      </td>
-
                       {/* Planned Stage Name */}
                       <td className="px-3.5 py-3 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1 font-semibold text-text">
                           {row.stageName}
+                        </span>
+                      </td>
+
+                      {/* Start Date (stage planned start date) */}
+                      <td className="px-3.5 py-3 text-muted whitespace-nowrap font-mono">
+                        {row.plannedStart}
+                      </td>
+
+                      {/* Due Date (stage planned end date) */}
+                      <td className="px-3.5 py-3 whitespace-nowrap font-mono">
+                        <span
+                          className={
+                            row.isDelayed
+                              ? "text-red-600 font-bold"
+                              : row.isTodayPlanned
+                                ? "text-violet-600 font-bold"
+                                : "text-muted"
+                          }
+                        >
+                          {row.plannedEnd}
                         </span>
                       </td>
 
@@ -1349,44 +1351,9 @@ const TodaySchedule = () => {
                         )}
                       </td>
 
-                      {/* Planned Start */}
-                      <td className="px-3.5 py-3 text-muted whitespace-nowrap font-mono">
-                        {row.plannedStart}
-                      </td>
-
-                      {/* Planned End */}
-                      <td className="px-3.5 py-3 whitespace-nowrap font-mono">
-                        <span
-                          className={
-                            row.isDelayed
-                              ? "text-red-600 font-bold"
-                              : row.isTodayPlanned
-                                ? "text-violet-600 font-bold"
-                                : "text-muted"
-                          }
-                        >
-                          {row.plannedEnd}
-                        </span>
-                      </td>
-
-                      {/* Actual Start */}
-                      <td className="px-3.5 py-3 text-muted whitespace-nowrap font-mono">
-                        {row.actualStart !== "—" ? (
-                          <span className="text-text font-medium">{row.actualStart}</span>
-                        ) : (
-                          <span className="text-muted/60">—</span>
-                        )}
-                      </td>
-
-                      {/* Actual End */}
-                      <td className="px-3.5 py-3 whitespace-nowrap font-mono">
-                        {row.actualEnd !== "—" ? (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                            {row.actualEnd}
-                          </span>
-                        ) : (
-                          <span className="text-muted/60">—</span>
-                        )}
+                      {/* PM */}
+                      <td className="px-3.5 py-3 text-text font-medium whitespace-nowrap">
+                        {row.projectManager}
                       </td>
 
                       {/* Status Badges */}

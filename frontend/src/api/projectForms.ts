@@ -6,6 +6,8 @@ export interface Instruction {
   id: number
   project_code: string
   form_stage: string
+  /** "Manuscript › Language Editing" (the project's stage group), PM, All stages. */
+  form_stage_label?: string
   text: string
   source: 'Client' | 'PM' | 'PO'
   reference: string | null
@@ -16,7 +18,8 @@ export interface Instruction {
   has_attachment: boolean
   version: number
   status: 'Draft' | 'Published'
-  flag: 'NEW' | 'CHANGED' | null
+  /** CHECK = an old row that matched none of the project's groups (moved to All stages). */
+  flag: 'NEW' | 'CHANGED' | 'CHECK' | null
   created_by: string | null
   created_at: string | null
   updated_by: string | null
@@ -47,6 +50,8 @@ export interface ProjectQuery {
   q_label: string
   from_stage: string
   to_stage: string
+  from_label?: string
+  to_label?: string
   location: string | null
   category: string | null
   text: string
@@ -69,6 +74,7 @@ export interface ProjectQuery {
 
 export interface Gate {
   form_stage: string | null
+  form_stage_label?: string | null
   pending_acks: number
   open_queries: number
   blocked: boolean
@@ -81,6 +87,10 @@ export interface WorkPanel {
   label: string
   stage_name: string
   form_stage: string | null
+  form_stage_label?: string | null
+  /** The project's stage groups (labels for To / From). */
+  groups?: FormGroup[]
+  legacy?: boolean
   instructions: Instruction[]
   incoming: ProjectQuery[]
   raised: ProjectQuery[]
@@ -89,6 +99,27 @@ export interface WorkPanel {
   is_pm: boolean
   /** Form stage of the stage the chapter moves to next (when asked with next_stage). */
   next_form_stage?: string | null
+  next_form_stage_label?: string | null
+}
+
+/** One row of the forms: a stage group of the project's workflows (Track › Group), Index, or PM. */
+export interface FormGroup {
+  key: string
+  label: string
+  track: 'manuscript' | 'art' | 'design' | 'pm' | string
+  stages: string[]
+  workflows: string[]
+}
+
+export interface FormGroups {
+  project_code: string
+  /** true: the project has no workflow stages yet → the old fixed list. */
+  legacy: boolean
+  all: string
+  groups: FormGroup[]
+  /** Old fixed names (email Suggest, checklist, PO rules) → this project's rows. */
+  legacy_map: Record<string, string[]>
+  workflows: string[]
 }
 
 export interface FormsMeta {
@@ -112,10 +143,15 @@ export interface FormChapter {
   label: string
   track: string
   stage_name: string | null
+  workflow?: string | null
   form_stage: string | null
+  form_stage_label?: string | null
   /** From stage → the To stages allowed for this chapter. */
   allowed_to: Record<string, string[]>
 }
+
+// The shared client defaults to JSON: file uploads must say multipart (else FastAPI answers 422)
+const MULTIPART = { headers: { 'Content-Type': 'multipart/form-data' } }
 
 const enc = encodeURIComponent
 
@@ -143,7 +179,7 @@ export const projectFormsApi = {
   attachInstruction: (id: number, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    return api.post<Instruction>(`/instructions/${id}/attachment`, fd).then(r => r.data)
+    return api.post<Instruction>(`/instructions/${id}/attachment`, fd, MULTIPART).then(r => r.data)
   },
   instructionAttachmentUrl: (id: number) => `/api/v2/instructions/${id}/attachment`,
   instructionsExportUrl: (ref: string | number) => `/api/v2/projects/${enc(String(ref))}/instructions/export.xlsx`,
@@ -152,6 +188,8 @@ export const projectFormsApi = {
     api.get<WorkPanel>(`/projects/${enc(String(ref))}/work-panel`, { params: { chapter, stage, ...(nextStage ? { next_stage: nextStage } : {}) } }).then(r => r.data),
   acknowledge: (ref: string | number, chapter: string, stageName: string) =>
     api.post<{ acknowledged: number; gate: Gate }>(`/projects/${enc(String(ref))}/instructions/ack`, { chapter, stage_name: stageName }).then(r => r.data),
+  formGroups: (ref: string | number) =>
+    api.get<FormGroups>(`/projects/${enc(String(ref))}/form-groups`).then(r => r.data),
   formChapters: (ref: string | number) =>
     api.get<{ chapters: FormChapter[] }>(`/projects/${enc(String(ref))}/form-chapters`).then(r => r.data),
   myGates: () => api.get<{ items: MyGateItem[] }>('/work-gate/mine').then(r => r.data),
@@ -170,15 +208,16 @@ export const projectFormsApi = {
   attachQuery: (id: number, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    return api.post<ProjectQuery>(`/queries/${id}/attachment`, fd).then(r => r.data)
+    return api.post<ProjectQuery>(`/queries/${id}/attachment`, fd, MULTIPART).then(r => r.data)
   },
   queryAttachmentUrl: (id: number) => `/api/v2/queries/${id}/attachment`,
   queriesExportUrl: (ref: string | number) => `/api/v2/projects/${enc(String(ref))}/queries/export.xlsx`,
 
-  routes: () => api.get<{ from: string[]; to: string[]; matrix: Record<string, Record<string, boolean>>; can_edit: boolean }>('/project-forms/routes').then(r => r.data),
-  saveRoutes: (matrix: Record<string, Record<string, boolean>>) => api.put('/project-forms/routes', { matrix }).then(r => r.data),
-  stageMap: () => api.get<{ form_stages: string[]; can_edit: boolean; stages: { stage_name: string; stage_group: string | null; override: string | null; form_stage: string | null }[] }>('/project-forms/stage-map').then(r => r.data),
-  saveStageMap: (overrides: Record<string, string | null>) => api.put('/project-forms/stage-map', { overrides }).then(r => r.data),
+  workflows: () => api.get<{ workflows: { workflow: string; track: string | null }[] }>('/project-forms/workflows').then(r => r.data),
+  routes: (workflow?: string | null) => api.get<{ from: string[]; to: string[]; matrix: Record<string, Record<string, boolean>>; can_edit: boolean; workflow?: string | null; groups?: FormGroup[] | null; legacy?: boolean }>('/project-forms/routes', { params: workflow ? { workflow } : {} }).then(r => r.data),
+  saveRoutes: (matrix: Record<string, Record<string, boolean>>, workflow?: string | null) => api.put('/project-forms/routes', { matrix, ...(workflow ? { workflow } : {}) }).then(r => r.data),
+  stageMap: (workflow?: string | null) => api.get<{ form_stages: string[]; can_edit: boolean; workflow?: string | null; stages: { stage_name: string; stage_group: string | null; override: string | null; form_stage: string | null; form_stage_label?: string | null; pm_owned?: boolean }[] }>('/project-forms/stage-map', { params: workflow ? { workflow } : {} }).then(r => r.data),
+  saveStageMap: (overrides: Record<string, string | null>, workflow?: string | null) => api.put('/project-forms/stage-map', { overrides, ...(workflow ? { workflow } : {}) }).then(r => r.data),
   poRules: () => api.get<{ stages: string[]; can_edit: boolean; rules: { template: string; field: string; form_stage: string }[] }>('/project-forms/po-rules').then(r => r.data),
   savePoRules: (rules: { template: string; field: string; form_stage: string }[]) => api.put('/project-forms/po-rules', { rules }).then(r => r.data),
 }

@@ -54,6 +54,16 @@ from app.domains.books_on_demand.config import (
     BOD_QUERY_CATALOG,
 )
 
+def _resolve_delivery_subdir_fmt(job, settings) -> str:
+    """Use Correction_%Y_%m_%d for revised/reopened dispatches, else BOD_FTP_DELIVERY_SUBDIR_FORMAT."""
+    if job is not None and (
+        (getattr(job, "reopen_count", 0) or 0) > 0
+        or bool(getattr(job, "reopen_history", None))
+    ):
+        return "Correction_%Y_%m_%d"
+    return (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
@@ -421,7 +431,7 @@ def get_dispatch_email_defaults(current_user = Depends(get_current_user_from_coo
     cc_list = _bod_cc_emails() or []
     customer_contact = os.getenv("BOD_CUSTOMER_CONTACT") or "Customer"
     delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
-    delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+    delivery_subdir_fmt = _resolve_delivery_subdir_fmt(job if "job" in locals() else None, settings)
     if delivery_dir and delivery_subdir_fmt:
         from app.domains.books_on_demand.config import BOD_TIMEZONE
         today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
@@ -3615,7 +3625,7 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
     delivery_dir = settings.BOD_FTP_DELIVERY_PATH
     if not delivery_dir:
         return False, "BOD_FTP_DELIVERY_PATH is missing from environment configuration."
-    delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+    delivery_subdir_fmt = _resolve_delivery_subdir_fmt(job if "job" in locals() else None, settings)
     if delivery_subdir_fmt:
         from app.domains.books_on_demand.config import BOD_TIMEZONE
         today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
@@ -3655,6 +3665,24 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
     history = dict(job.stage_history) if job.stage_history else {}
     current_stage = job.current_stage_name
     stage_data = history.get(current_stage, {})
+    if current_stage == "Ready to Dispatch":
+        rtd_runs = list(stage_data.get("runs", []))
+        if not rtd_runs and stage_data.get("end_time"):
+            rtd_runs.append({
+                "version": "R0",
+                "start_time": stage_data.get("start_time"),
+                "end_time": stage_data.get("end_time"),
+                "dispatched_by": stage_data.get("dispatched_by"),
+                "assignee": stage_data.get("assignee"),
+            })
+        rtd_runs.append({
+            "version": f"R{len(rtd_runs)}",
+            "start_time": stage_data.get("start_time") or now_iso,
+            "end_time": now_iso,
+            "dispatched_by": dispatched_by,
+            "assignee": stage_data.get("assignee") or dispatched_by,
+        })
+        stage_data["runs"] = rtd_runs
     stage_data["end_time"] = now_iso
     stage_data["dispatched_by"] = dispatched_by
     if not stage_data.get("assignee"):
@@ -3671,6 +3699,23 @@ def _execute_dispatch_and_upload(job: BodJob, db: Session, settings, dispatched_
     job.bod_review_status = "WIP"
 
     new_stage_data = history.get("Archive", {})
+    archive_runs = list(new_stage_data.get("runs", []))
+    if not archive_runs and new_stage_data.get("end_time"):
+        archive_runs.append({
+            "version": "R0",
+            "start_time": new_stage_data.get("start_time"),
+            "end_time": new_stage_data.get("end_time"),
+            "dispatched_by": new_stage_data.get("dispatched_by"),
+            "assignee": new_stage_data.get("assignee"),
+        })
+    archive_runs.append({
+        "version": f"R{len(archive_runs)}",
+        "start_time": now_iso,
+        "end_time": now_iso,
+        "dispatched_by": dispatched_by,
+        "assignee": dispatched_by,
+    })
+    new_stage_data["runs"] = archive_runs
     new_stage_data["start_time"] = now_iso
     new_stage_data["end_time"] = now_iso
     new_stage_data["dispatched_by"] = dispatched_by
@@ -3763,6 +3808,24 @@ def manual_dispatch_job(
     history = dict(job.stage_history) if job.stage_history else {}
     current_stage = job.current_stage_name
     stage_data = history.get(current_stage, {})
+    if current_stage == "Ready to Dispatch":
+        rtd_runs = list(stage_data.get("runs", []))
+        if not rtd_runs and stage_data.get("end_time"):
+            rtd_runs.append({
+                "version": "R0",
+                "start_time": stage_data.get("start_time"),
+                "end_time": stage_data.get("end_time"),
+                "dispatched_by": stage_data.get("dispatched_by"),
+                "assignee": stage_data.get("assignee"),
+            })
+        rtd_runs.append({
+            "version": f"R{len(rtd_runs)}",
+            "start_time": stage_data.get("start_time") or now_iso,
+            "end_time": now_iso,
+            "dispatched_by": dispatched_by,
+            "assignee": stage_data.get("assignee") or dispatched_by,
+        })
+        stage_data["runs"] = rtd_runs
     stage_data["end_time"] = now_iso
     stage_data["dispatched_by"] = user_identifier
     if not stage_data.get("assignee"):
@@ -3871,7 +3934,7 @@ def bulk_dispatch_jobs(
         parsed_cc = [e.strip() for e in payload.cc_emails.split(",") if e.strip()] if payload.cc_emails is not None else None
         if customer_email:
             delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
-            delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+            delivery_subdir_fmt = _resolve_delivery_subdir_fmt(job if "job" in locals() else None, settings)
             if delivery_dir and delivery_subdir_fmt:
                 from app.domains.books_on_demand.config import BOD_TIMEZONE
                 today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)
@@ -3997,7 +4060,7 @@ def bulk_manual_dispatch_jobs(
         parsed_cc = [e.strip() for e in payload.cc_emails.split(",") if e.strip()] if payload.cc_emails is not None else None
         if customer_email:
             delivery_dir = (getattr(settings, "BOD_FTP_DELIVERY_PATH", "") or "").strip()
-            delivery_subdir_fmt = (getattr(settings, "BOD_FTP_DELIVERY_SUBDIR_FORMAT", "dispatch_%Y_%m_%d") or "").strip()
+            delivery_subdir_fmt = _resolve_delivery_subdir_fmt(job if "job" in locals() else None, settings)
             if delivery_dir and delivery_subdir_fmt:
                 from app.domains.books_on_demand.config import BOD_TIMEZONE
                 today_dispatch_dir = datetime.now(BOD_TIMEZONE).strftime(delivery_subdir_fmt)

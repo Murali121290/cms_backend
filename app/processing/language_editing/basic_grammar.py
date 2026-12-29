@@ -332,19 +332,26 @@ def _style_dependency_matches(dep: Any, document_variant: str) -> bool:
       * 'No' / 'None'       — always runs
       * 'US only'           — runs when document_variant starts with 'en-US'
       * 'UK only'           — runs when document_variant starts with 'en-GB'
-      * 'House style'       — never runs by default (needs explicit opt-in)
+      * 'House style'       — runs by default; projects suppress individual
+                              rules through ``rule_overrides[rule_id]``
+
+    ``House style`` originally returned ``False`` with a comment claiming
+    "needs explicit opt-in" — but no opt-in path ever existed, so the
+    workbook's SV-003 (``data is``), PU-013 (comma after ``e.g.``),
+    PU-016 (colon interrupting a clause), CA-007 (ALL-CAPS runs) and
+    AR-014 (US agency after preposition) were silenced in every project.
+    They are standard language conventions, not optional stylistic
+    choices; shipping them off by default was a bug, not a policy.
     """
     if not dep:
         return True
     d = str(dep).strip().lower()
-    if d in ("", "no", "none"):
+    if d in ("", "no", "none", "house style"):
         return True
     if d.startswith("us only"):
         return document_variant.startswith("en-US")
     if d.startswith("uk only"):
         return document_variant.startswith("en-GB")
-    if d.startswith("house style"):
-        return False
     # Unknown value → run. Logged once for visibility.
     logger.debug("basic_grammar: unrecognised style_dependency %r — defaulting to on", dep)
     return True

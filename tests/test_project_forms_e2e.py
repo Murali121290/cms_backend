@@ -31,11 +31,15 @@ def _user(db, username, role, **kw):
 @pytest.fixture()
 def world(db_session):
     db = db_session
-    _stage(db, "Copyediting", "Language Editing", "Team Lead - Language Editing")      # counts as "Language editing"
+    # the project's workflow WF: groups Pre-editing › Language Editing › FIrstProof (+ PM)
+    _stage(db, "Preedit", "Pre-editing", "Team Lead - Language Editing")
+    _stage(db, "Copyediting", "Language Editing", "Team Lead - Language Editing")
     _stage(db, "Typesetting", "FIrstProof", "Team Lead - Production")
     db.commit()
-    db.add_all([WorkflowMaster(workflow_name="WF", stage_name="Copyediting", next_stage="Typesetting"),
-                WorkflowMaster(workflow_name="WF", stage_name="Typesetting", next_stage=None)])
+    db.add_all([WorkflowMaster(workflow_name="WF", stage_name="Preedit", next_stage="Copyediting"),
+                WorkflowMaster(workflow_name="WF", stage_name="Copyediting", previous_stage="Preedit",
+                               next_stage="Typesetting"),
+                WorkflowMaster(workflow_name="WF", stage_name="Typesetting", previous_stage="Copyediting", next_stage=None)])
     people = {"lead": _user(db, "ce_lead", "Team Lead - Language Editing"),
               "emp": _user(db, "ce_priya", "Copyeditor"),
               "qa": _user(db, "ce_david", "Copyeditor"),
@@ -65,9 +69,10 @@ def test_instructions_and_queries_gate_handback_and_move(world, auth_cookie_clie
     t = world["task"].id
     lead, emp, qa, pm = (auth_cookie_client(world[k]) for k in ("lead", "emp", "qa", "pm"))
 
-    # PM publishes a Language editing instruction
+    # PM publishes a Language editing instruction (the old fixed name lands in the project's group)
     r = pm.post("/api/v2/projects/P1/instructions", json={"form_stage": "Language editing", "text": "Use AMA 11", "source": "Client"})
     assert r.status_code == 200, r.text
+    assert r.json()["form_stage"] == "Language Editing" and r.json()["form_stage_label"] == "Manuscript › Language Editing"
     assert pm.post("/api/v2/projects/P1/instructions/publish").json()["published"] == 1
 
     r = lead.post(f"/api/v2/workspace/tasks/{t}/assign", json={"assignee": "ce_priya", "qa_assignee": "ce_david",
@@ -76,7 +81,7 @@ def test_instructions_and_queries_gate_handback_and_move(world, auth_cookie_clie
 
     # the popup lists it and "my gates" shows the chapter as blocked
     panel = emp.get("/api/v2/projects/P1/work-panel", params={"chapter": "Ch01", "stage": "Copyediting"}).json()
-    assert panel["form_stage"] == "Language editing" and panel["gate"]["pending_acks"] == 1
+    assert panel["form_stage"] == "Language Editing" and panel["gate"]["pending_acks"] == 1
     mine = emp.get("/api/v2/work-gate/mine").json()["items"]
     assert [(g["project_code"], g["stage_name"], g["blocked"]) for g in mine] == [("P1", "Copyediting", True)]
 
@@ -92,10 +97,11 @@ def test_instructions_and_queries_gate_handback_and_move(world, auth_cookie_clie
     r = qa.post(f"/api/v2/workspace/tasks/{t}/review", json={"decision": "approve", "expected_custody_status": "returned_for_review"})
     assert r.status_code == 200, r.text
 
-    # an open query sent to Language editing blocks the move, even for the stage owner
-    q = emp.post("/api/v2/projects/P1/queries", json={"chapter": "Ch01", "from_stage": "Manuscript Analysis",
-                                                      "to_stage": "Language editing", "text": "Refs are Vancouver?"})
+    # an open query sent to Language Editing blocks the move, even for the stage owner
+    q = emp.post("/api/v2/projects/P1/queries", json={"chapter": "Ch01", "from_stage": "Pre-editing",
+                                                      "to_stage": "Language Editing", "text": "Refs are Vancouver?"})
     assert q.status_code == 200, q.text
+    assert q.json()["to_label"] == "Manuscript › Language Editing"
     r = lead.post(f"/api/v2/workspace/tasks/{t}/move-next", json={"expected_custody_status": "qa_approved"})
     assert r.status_code == 409 and "open quer" in r.text
 

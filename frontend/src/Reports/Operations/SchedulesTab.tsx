@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { opsApi, type ScheduleFilters } from './api'
@@ -169,7 +169,7 @@ export function SchedulesTab() {
         <div className="max-h-[540px] overflow-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr>{['Client', 'Project', 'Type / Group', 'Project status', 'Workflow', 'Department', 'Chapter', 'Stage', 'Assignee', 'Received', 'Planned start', 'Planned end', 'MSS pg', 'Status', 'Track'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
+              <tr>{['Client', 'Project', 'Chapter Title', 'Received Date', 'Priority', 'Stage', 'Assignee', 'PM', 'Planned Start Date', 'Planned Completion Date', 'MSS Pages', 'Project Type', 'Project Group', 'Project Status', 'Chapter Status'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
             </thead>
             <tbody>
               {(d?.rows || []).map((c) => {
@@ -178,19 +178,19 @@ export function SchedulesTab() {
                   <tr key={c.project + '|' + c.chapter}>
                     <td className={td}>{c.client}</td>
                     <td className={td}><b>{c.project}</b></td>
-                    <td className={td}>{c.project_type}<div className="text-xs text-muted">{c.project_group}</div></td>
-                    <td className={td}>{c.project_status || '—'}</td>
-                    <td className={td} title={c.workflow || undefined}>{workflowDisplayName(c.workflow) || '—'}</td>
-                    <td className={td}>{c.department || <Pill tone="am">Not allocated</Pill>}</td>
-                    <td className={td}>{c.chapter}</td>
+                    <td className={td}>{c.chapter_title || c.chapter}</td>
+                    <td className={td}>{fmtDate(c.received)}</td>
+                    <td className={td}>{c.priority || '—'}</td>
                     <td className={td}>{s ? <><Swatch color={stageColor(c.stage_index, n)} />{s.name}</> : <Pill tone="ok">Done</Pill>}</td>
                     <td className={td}>{c.assignee ? personName(d!.people, c.assignee) : c.stage_index < n ? <Pill tone="pr">unassigned</Pill> : '—'}</td>
-                    <td className={td}>{fmtDate(c.received)}</td>
+                    <td className={td}>{c.pm ? personName(d!.people, c.pm) : '—'}</td>
                     <td className={td}>{fmtDate(c.planned_start)}</td>
                     <td className={td}>{fmtDate(c.planned_end)}</td>
                     <td className={td}>{c.mss_pages || ''}</td>
+                    <td className={td}>{c.project_type || '—'}</td>
+                    <td className={td}>{c.project_group || '—'}</td>
+                    <td className={td}>{c.project_status || '—'}</td>
                     <td className={td}><StatusPill status={c.status} />{c.delay_days ? <span className="ml-1 text-xs text-muted">{c.delay_days}d</span> : null}</td>
-                    <td className={td}><TrackBadges track={c.track} trial={c.trial} /></td>
                   </tr>
                 )
               })}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
@@ -7,11 +7,12 @@ import { projectFormsApi, type Instruction, type InstructionInput, type ProjectQ
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { QueryStatusPill } from '@/components/projectForms/WorkPanelModal'
+import { GroupOptions, useProjectGroups, type ProjectGroups } from '@/components/projectForms/groups'
 import { toast } from '@/store/useToastStore'
 import { useRBAC } from '@/hooks/useRBAC'
 import {
-  ALL_STAGES, FORM_STAGES, QUERY_STATUS_LABEL, SHEET_STAGES, STAGE_CHECKLIST, checklistRows, guessStage,
-  parseChapters, shortStage, splitEmail,
+  ALL_STAGES, QUERY_STATUS_LABEL, STAGE_CHECKLIST, boxRows, checklistRows, cleanLines,
+  parseChapters, suggestFromEmail,
 } from '@/utils/formStages'
 
 type Tab = 'instructions' | 'add' | 'queries'
@@ -34,6 +35,7 @@ export function ProjectFormsPage() {
   const code = sheet.data?.project_code ?? queries.data?.project_code ?? ''
   const canEdit = !!sheet.data?.can_edit
   const withPm = (queries.data?.queries ?? []).filter(q => q.status === 'WithPM').length
+  const groups = useProjectGroups(projectId)
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -41,6 +43,7 @@ export function ProjectFormsPage() {
         <div>
           <button className="text-xs text-muted hover:underline" onClick={() => navigate(back)}>← Back to project</button>
           <h1 className="text-lg font-bold">{code || 'Project'} · Instructions &amp; queries</h1>
+          {!groups.legacy && <div className="text-xs text-muted">Stages = this project&apos;s own stage groups ({groups.forms.length - 1} groups + PM). PM-owned stages count as PM.</div>}
         </div>
         <div className="flex gap-2 text-xs">
           <a className="rounded-md border border-border px-2 py-1 hover:bg-accent" href={projectFormsApi.instructionsExportUrl(projectId)}>⬇ Instruction Sheet (Excel)</a>
@@ -72,6 +75,7 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
   projectId: string; canEdit: boolean; rows: Instruction[]; hasPo: boolean; resolved: ProjectQuery[]; loading: boolean; onAdd: () => void
 }) {
   const qc = useQueryClient()
+  const pg = useProjectGroups(projectId)
   const [f, setF] = useState({ stage: '', source: '', status: '', text: '' })
   const [adding, setAdding] = useState(false)
   const [picked, setPicked] = useState<Set<number>>(new Set())
@@ -117,7 +121,7 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
         )}
       </div>
 
-      <StageStrip rows={rows} />
+      <StageStrip rows={rows} pg={pg} />
 
       {loading ? <div className="text-sm text-muted">Loading…</div> : !rows.length ? (
         <div className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted">
@@ -130,7 +134,7 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
               <tr>{['#', 'To stage', 'Instruction', 'Source', 'Reference', 'Applies to', 'Priority', 'Attachment', 'Added by', 'Ver', 'Status', 'Acknowledged', ''].map(h => <th key={h} className={head}>{h}</th>)}</tr>
               <tr>
                 <th className={head} />
-                <th className={head}><select aria-label="Filter stage" className={inputCls} value={f.stage} onChange={e => setF({ ...f, stage: e.target.value })}><option value="">All</option>{SHEET_STAGES.map(s => <option key={s}>{s}</option>)}</select></th>
+                <th className={head}><select aria-label="Filter stage" className={inputCls} value={f.stage} onChange={e => setF({ ...f, stage: e.target.value })}><option value="">All</option><GroupOptions pg={pg} withAll /></select></th>
                 <th className={head}><input aria-label="Filter text" className={inputCls} placeholder="Filter" value={f.text} onChange={e => setF({ ...f, text: e.target.value })} /></th>
                 <th className={head}><select aria-label="Filter source" className={inputCls} value={f.source} onChange={e => setF({ ...f, source: e.target.value })}><option value="">All</option>{['Client', 'PM', 'PO'].map(s => <option key={s}>{s}</option>)}</select></th>
                 <th className={head} colSpan={6} />
@@ -139,11 +143,11 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
               </tr>
             </thead>
             <tbody>
-              {SHEET_STAGES.map(stage => {
+              {[...pg.sheet, ...Array.from(new Set(shown.map(r => r.form_stage))).filter(s => !pg.sheet.includes(s))].map(stage => {
                 const g = shown.filter(r => r.form_stage === stage)
                 if (!g.length) return null
                 return [
-                  <tr key={`g-${stage}`}><td colSpan={13} className="border border-border bg-amber-50 px-2 py-1 text-xs font-bold uppercase tracking-wide dark:bg-amber-900/20">{stage} · {g.length}</td></tr>,
+                  <tr key={`g-${stage}`}><td colSpan={13} className="border border-border bg-amber-50 px-2 py-1 text-xs font-bold uppercase tracking-wide dark:bg-amber-900/20" title={pg.hint(stage)}>{pg.label(stage)} · {g.length}</td></tr>,
                   ...g.map(i => {
                     n += 1
                     const ackUsers = Array.from(new Set(i.acks.map(a => a.username)))
@@ -153,8 +157,8 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
                           {canEdit && <input type="checkbox" className="mr-1 align-middle" aria-label={`Select instruction ${n}`} checked={picked.has(i.id)} onChange={() => togglePick(i.id)} />}{n}
                         </td>
                         <td className={cell}>{canEdit ? (
-                          <select aria-label="To stage" className={inputCls} value={i.form_stage} onChange={e => save(i, { form_stage: e.target.value })}>{SHEET_STAGES.map(s => <option key={s}>{s}</option>)}</select>
-                        ) : i.form_stage}</td>
+                          <select aria-label="To stage" className={inputCls} value={i.form_stage} onChange={e => save(i, { form_stage: e.target.value })}><GroupOptions pg={pg} withAll current={i.form_stage} /></select>
+                        ) : <span title={pg.hint(i.form_stage)}>{i.form_stage_label ?? pg.label(i.form_stage)}</span>}</td>
                         <td className={`${cell} min-w-[360px] max-w-[520px]`}>{canEdit ? (
                           <textarea aria-label="Instruction" className={`${inputCls} min-h-[56px]`} defaultValue={i.text} key={`${i.id}-${i.version}-${i.updated_at}`}
                             onBlur={e => e.target.value.trim() !== i.text && save(i, { text: e.target.value })} />
@@ -181,7 +185,8 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
                         <td className={`${cell} text-xs`}>v{i.version}</td>
                         <td className={`${cell} text-xs`}>
                           <span className={`rounded-full px-2 py-0.5 font-semibold ${i.status === 'Draft' ? 'bg-accent text-muted' : 'bg-emerald-100 text-emerald-800'}`}>{i.status}</span>
-                          {i.flag && <span className={`ml-1 rounded-full px-2 py-0.5 font-semibold text-white ${i.flag === 'NEW' ? 'bg-red-600' : 'bg-amber-600'}`}>{i.flag}</span>}
+                          {i.flag && <span title={i.flag === 'CHECK' ? 'Its old stage matched none of this project’s groups: moved to All stages. Pick the right stage.' : undefined}
+                            className={`ml-1 rounded-full px-2 py-0.5 font-semibold text-white ${i.flag === 'NEW' ? 'bg-red-600' : i.flag === 'CHECK' ? 'bg-violet-600' : 'bg-amber-600'}`}>{i.flag}</span>}
                         </td>
                         <td className={`${cell} text-xs`} title={ackUsers.join(', ')}>{i.status === 'Draft' ? '–' : ackUsers.length ? ackUsers.join(', ') : <span className="text-muted">nobody yet</span>}</td>
                         <td className={cell}>{canEdit && <button className="px-1 font-bold text-red-600" title="Remove" aria-label="Remove instruction"
@@ -202,16 +207,16 @@ function InstructionSheet({ projectId, canEdit, rows, hasPo, resolved, loading, 
   )
 }
 
-function StageStrip({ rows }: { rows: { form_stage: string; status?: string }[] }) {
+function StageStrip({ rows, pg }: { rows: { form_stage: string; status?: string }[]; pg: ProjectGroups }) {
   const all = rows.filter(r => r.form_stage === ALL_STAGES).length
   return (
     <div className="flex flex-wrap gap-1 text-xs">
-      {SHEET_STAGES.map(s => {
+      {pg.sheet.map(s => {
         const n = rows.filter(r => r.form_stage === s).length
         const gap = !n && s !== ALL_STAGES
         return (
-          <span key={s} className={`flex items-center gap-1 rounded-md border px-2 py-0.5 ${gap ? 'border-red-300 bg-red-50 text-red-700 dark:bg-red-900/20' : 'border-emerald-300 bg-emerald-50 dark:bg-emerald-900/20'}`}>
-            <b>{shortStage(s)}</b>{s === ALL_STAGES ? `${n} → every stage` : n ? n : `only All (${all})`}
+          <span key={s} title={`${pg.label(s)}${s === ALL_STAGES ? '' : ` · ${pg.hint(s)}`}`} className={`flex items-center gap-1 rounded-md border px-2 py-0.5 ${gap ? 'border-red-300 bg-red-50 text-red-700 dark:bg-red-900/20' : 'border-emerald-300 bg-emerald-50 dark:bg-emerald-900/20'}`}>
+            <b>{pg.short(s)}</b>{s === ALL_STAGES ? `${n} → every stage` : n ? n : `only All (${all})`}
           </span>
         )
       })}
@@ -223,6 +228,7 @@ function AddOneModal({ projectId, onClose, onDone }: { projectId: string; onClos
   const [v, setV] = useState({ form_stage: ALL_STAGES, source: 'Client' as 'Client' | 'PM', text: '', reference: '', chapters: '', priority: 'Normal' as 'Normal' | 'High' })
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
+  const pg = useProjectGroups(projectId)
   const submit = async () => {
     if (!v.text.trim()) { toast.error('Type the instruction'); return }
     setBusy(true)
@@ -238,7 +244,7 @@ function AddOneModal({ projectId, onClose, onDone }: { projectId: string; onClos
       footer={<div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit} disabled={busy}>Add &amp; publish</Button></div>}>
       <div className="grid gap-3 text-sm">
         <div className="grid grid-cols-2 gap-3">
-          <label className="grid gap-1 text-xs font-semibold text-muted">To stage<select className={inputCls} value={v.form_stage} onChange={e => setV({ ...v, form_stage: e.target.value })}>{SHEET_STAGES.map(s => <option key={s}>{s}</option>)}</select></label>
+          <label className="grid gap-1 text-xs font-semibold text-muted">To stage<select className={inputCls} value={v.form_stage} onChange={e => setV({ ...v, form_stage: e.target.value })}><GroupOptions pg={pg} withAll /></select></label>
           <label className="grid gap-1 text-xs font-semibold text-muted">Source<select className={inputCls} value={v.source} onChange={e => setV({ ...v, source: e.target.value as 'Client' | 'PM' })}><option>Client</option><option>PM</option></select></label>
         </div>
         <label className="grid gap-1 text-xs font-semibold text-muted">Instruction<textarea className={`${inputCls} min-h-[90px]`} value={v.text} onChange={e => setV({ ...v, text: e.target.value })} /></label>
@@ -257,7 +263,7 @@ function AddOneModal({ projectId, onClose, onDone }: { projectId: string; onClos
 
 function CustomerAnswers({ projectId, rows, onDone }: { projectId: string; rows: ProjectQuery[]; onDone: () => void }) {
   const [stage, setStage] = useState<Record<number, string>>({})
-  void projectId
+  const pg = useProjectGroups(projectId)
   return (
     <section className="rounded-lg border border-border bg-card p-4">
       <h2 className="font-bold">Customer answers you can add to the sheet</h2>
@@ -268,7 +274,7 @@ function CustomerAnswers({ projectId, rows, onDone }: { projectId: string; rows:
           <tr key={q.id}>
             <td className={cell}>{q.label} {q.q_label} · {q.text}</td>
             <td className={`${cell} font-semibold`}>{q.customer_response}</td>
-            <td className={cell}><select aria-label="Add to stage" className={inputCls} value={stage[q.id] ?? (q.escalated_from || q.from_stage)} onChange={e => setStage({ ...stage, [q.id]: e.target.value })}>{SHEET_STAGES.map(s => <option key={s}>{s}</option>)}</select></td>
+            <td className={cell}><select aria-label="Add to stage" className={inputCls} value={stage[q.id] ?? (q.escalated_from || q.from_stage)} onChange={e => setStage({ ...stage, [q.id]: e.target.value })}><GroupOptions pg={pg} withAll current={q.escalated_from || q.from_stage} /></select></td>
             <td className={cell}><Button size="sm" onClick={async () => {
               try { await projectFormsApi.addToInstructions(q.id, stage[q.id] ?? (q.escalated_from || q.from_stage)); toast.success('Added as a Client instruction (NEW)'); onDone() }
               catch (e) { toast.error(getApiErrorMessage(e, 'Could not add')) }
@@ -284,25 +290,32 @@ function CustomerAnswers({ projectId, rows, onDone }: { projectId: string; rows:
 
 interface DraftRow { form_stage: string; text: string; source: 'Client' | 'PM'; how: string; file?: File | null }
 
-function AddInstructions({ projectId, code, onDone }: { projectId: string; code: string; onDone: () => void }) {
+export function AddInstructions({ projectId, code, onDone }: { projectId: string; code: string; onDone: () => void }) {
   const qc = useQueryClient()
   const [way, setWay] = useState<'check' | 'copy' | 'email' | 'file'>('check')
   const [rows, setRows] = useState<DraftRow[]>([])
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [email, setEmail] = useState('')
-  const [lines, setLines] = useState<{ text: string; stage: string; use: boolean }[] | null>(null)
+  // ③ Paste client email: the email stays whole; its parts go into one box per stage
+  const emailRef = useRef<HTMLTextAreaElement>(null)
+  const [boxes, setBoxes] = useState<Record<string, string>>({})
+  const [perLine, setPerLine] = useState(false)
+  const [keepWhole, setKeepWhole] = useState(false)
+  const [emailSource, setEmailSource] = useState<'Client' | 'PM'>('Client')
+  const [dropOn, setDropOn] = useState('')
   const [fromCode, setFromCode] = useState('')
   const [src, setSrc] = useState<Instruction[] | null>(null)
   const [pick, setPick] = useState<Record<number, boolean>>({})
   const [file, setFile] = useState<File | null>(null)
   const [fileStages, setFileStages] = useState<string[]>([ALL_STAGES])
   const [busy, setBusy] = useState(false)
+  const pg = useProjectGroups(projectId)
   const add = (r: DraftRow[]) => { setRows(x => [...x, ...r]); toast.success(`${r.length} row(s) added to the draft`) }
 
   const ways: [typeof way, string, string][] = [
     ['check', '① Stage checklist', 'Short questions per stage with quick picks. Each answer becomes an instruction.'],
     ['copy', '② Copy from a project', 'The previous edition or a similar project. Copied as drafts.'],
-    ['email', '③ Paste client email', 'Split into lines; each line gets a guessed stage you can correct.'],
+    ['email', '③ Paste client email', 'Keep the email whole; put each part into the box of the stage it is for.'],
     ['file', '④ Attach client file', 'A style sheet or spec goes to the chosen stages as “See attached”.'],
   ]
 
@@ -317,16 +330,27 @@ function AddInstructions({ projectId, code, onDone }: { projectId: string; code:
   }
   const create = async () => {
     setBusy(true)
+    let done = 0
     try {
       for (const r of rows) {
         const i = await projectFormsApi.addInstruction(projectId, { form_stage: r.form_stage, text: r.text, source: r.source, reference: r.how })
-        if (r.file) await projectFormsApi.attachInstruction(i.id, r.file)
+        if (r.file) {
+          try { await projectFormsApi.attachInstruction(i.id, r.file) }
+          catch (e) { await projectFormsApi.deleteInstruction(i.id).catch(() => undefined); throw e }   // no "See attached" row without its file
+        }
+        done += 1
       }
       toast.success(`${rows.length} draft instruction(s) created. Review and publish them on the Instruction Sheet.`)
       setRows([])
-      void qc.invalidateQueries({ queryKey: ['project-instructions', projectId] })
       onDone()
-    } catch (e) { toast.error(getApiErrorMessage(e, 'Could not create the drafts')) } finally { setBusy(false) }
+    } catch (e) {
+      // Keep only the rows not saved yet, so "Create" again doesn't duplicate the ones that went through
+      setRows(rs => rs.slice(done))
+      toast.error(`${done ? `${done} created; ` : ''}${getApiErrorMessage(e, 'Could not create the drafts')}`)
+    } finally {
+      setBusy(false)
+      void qc.invalidateQueries({ queryKey: ['project-instructions', projectId] })
+    }
   }
 
   return (
@@ -349,7 +373,8 @@ function AddInstructions({ projectId, code, onDone }: { projectId: string; code:
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {Object.entries(STAGE_CHECKLIST).map(([stage, qs]) => (
                 <div key={stage} className="rounded-lg border border-border bg-bg p-3">
-                  <h3 className="mb-2 text-sm font-bold">{stage}</h3>
+                  <h3 className="mb-2 text-sm font-bold">{pg.label(pg.fromLegacy(stage))}
+                    {!pg.legacy && pg.fromLegacy(stage) !== stage && <span className="ml-1 text-[11px] font-normal text-muted">({stage})</span>}</h3>
                   {qs.map(([q, picks], i) => {
                     const k = `${stage}|${i}`
                     return (
@@ -366,7 +391,7 @@ function AddInstructions({ projectId, code, onDone }: { projectId: string; code:
                 </div>
               ))}
             </div>
-            <div className="mt-3"><Button onClick={() => { const r = checklistRows(answers); if (!r.length) { toast.error('Answer at least one question'); return } add(r.map(x => ({ ...x, source: 'PM', how: 'Stage checklist' }))); setAnswers({}) }}>Add answered questions to draft</Button></div>
+            <div className="mt-3"><Button onClick={() => { const r = checklistRows(answers).map(x => ({ ...x, form_stage: pg.fromLegacy(x.form_stage) })); if (!r.length) { toast.error('Answer at least one question'); return } add(r.map(x => ({ ...x, source: 'PM', how: 'Stage checklist' }))); setAnswers({}) }}>Add answered questions to draft</Button></div>
           </>
         )}
         {way === 'copy' && (
@@ -380,43 +405,105 @@ function AddInstructions({ projectId, code, onDone }: { projectId: string; code:
                 <table className="w-full border-collapse text-sm"><thead><tr>{['Copy', 'To stage', 'Instruction'].map(h => <th key={h} className={head}>{h}</th>)}</tr></thead>
                   <tbody>{src.map(i => (
                     <tr key={i.id}><td className={`${cell} text-center`}><input type="checkbox" aria-label="Copy" checked={!!pick[i.id]} onChange={e => setPick({ ...pick, [i.id]: e.target.checked })} /></td>
-                      <td className={cell}>{i.form_stage}</td><td className={cell}>{i.text}</td></tr>
+                      <td className={cell}>{i.form_stage_label ?? i.form_stage}</td><td className={cell}>{i.text}</td></tr>
                   ))}</tbody></table>
                 <div><Button onClick={copy}>Copy ticked ({Object.values(pick).filter(Boolean).length}) as drafts</Button></div>
               </>
             ) : <div className="text-sm text-muted">That project has no instructions.</div>)}
           </div>
         )}
-        {way === 'email' && (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="flex flex-col gap-2">
-              <label className="text-xs font-semibold text-muted" htmlFor="client-email">Client email or notes</label>
-              <textarea id="client-email" className={`${inputCls} min-h-[180px]`} value={email} onChange={e => setEmail(e.target.value)} />
-              <div><Button variant="outline" onClick={() => setLines(splitEmail(email).map(t => ({ text: t, stage: guessStage(t), use: true })))}>Split into instructions →</Button></div>
+        {way === 'email' && (() => {
+          const appendTo = (stage: string, text: string) => {
+            const incoming = cleanLines(text)
+            if (!incoming.length) return
+            setBoxes(b => {
+              const cur = (b[stage] ?? '').split('\n').map(x => x.trim()).filter(Boolean)
+              const next = [...cur, ...incoming.filter(t => !cur.includes(t))]
+              return { ...b, [stage]: next.join('\n') }
+            })
+          }
+          const sendSelection = (stage: string) => {
+            const t = emailRef.current
+            const sel = t ? t.value.substring(t.selectionStart, t.selectionEnd) : ''
+            if (!sel.trim()) { toast.error('Select some text in the email first'); return }
+            appendTo(stage, sel)
+          }
+          const draft = boxRows(boxes, perLine, pg.sheet)
+          const filled = pg.sheet.filter(st => (boxes[st] ?? '').trim()).length
+          const total = draft.length + (keepWhole && email.trim() ? 1 : 0)
+          const toDraft = () => {
+            const today = new Date().toLocaleDateString('en-GB').replace(/\//g, '-')
+            const r: DraftRow[] = draft.map(d => ({ ...d, source: emailSource, how: 'Client email' }))
+            if (keepWhole && email.trim()) r.unshift({ form_stage: ALL_STAGES, text: email.trim(), source: emailSource, how: `Client email ${today} (whole)` })
+            if (!r.length) { toast.error('Fill at least one stage box'); return }
+            add(r); setBoxes({}); setEmail(''); setKeepWhole(false)
+          }
+          return (
+            <div className="grid gap-4 xl:grid-cols-[minmax(320px,1fr)_1.4fr]">
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-semibold text-muted" htmlFor="client-email">Client email (stays whole — nothing is split)</label>
+                <textarea id="client-email" ref={emailRef} className={`${inputCls} min-h-[340px] font-mono text-xs`} value={email}
+                  onChange={e => setEmail(e.target.value)} placeholder="Paste the client's email here" />
+                <div className="text-xs text-muted"><b>Select</b> text in the email, then send it to a stage (or drag it onto a box):</div>
+                <div className="flex flex-wrap gap-1">{pg.sheet.map(st => (
+                  <button key={st} onClick={() => sendSelection(st)} aria-label={`Send selection to ${st}`} title={pg.label(st)}
+                    className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold hover:bg-accent ${st === ALL_STAGES ? 'border-primary text-primary' : 'border-border'}`}>→ {pg.short(st)}</button>
+                ))}</div>
+                <label className="flex items-center gap-2 text-xs text-muted">
+                  <input type="checkbox" checked={keepWhole} onChange={e => setKeepWhole(e.target.checked)} /> Also keep the whole email as one <b>All stages</b> reference
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="outline" disabled={!email.trim()} onClick={() => {
+                    const r = suggestFromEmail(email, boxes, pg.fromLegacy); setBoxes(r.boxes)
+                    if (r.added) toast.success(`${r.added} line(s) suggested — check each box`); else toast.info('No instruction lines found: select text and send it to a stage')
+                  }}>✨ Suggest stages from keywords</Button>
+                  <span className="text-xs text-muted">optional — only the instruction lines; greetings and signatures stay out</span>
+                </div>
+              </div>
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-muted">Instructions by stage — one box per stage; type or paste into any box</span>
+                  <span className="text-xs text-muted">{filled} of {pg.sheet.length} stages filled</span>
+                </div>
+                <div className="grid gap-2 md:grid-cols-2">
+                  {pg.sheet.map(st => {
+                    const v = boxes[st] ?? ''
+                    return (
+                      <div key={st}
+                        onDragOver={e => { e.preventDefault(); setDropOn(st) }} onDragLeave={() => setDropOn('')}
+                        onDrop={e => { e.preventDefault(); setDropOn(''); appendTo(st, e.dataTransfer.getData('text')) }}
+                        className={`rounded-lg border p-2 ${st === ALL_STAGES ? 'border-primary bg-amber-50/60 md:col-span-2 dark:bg-amber-900/10' : 'border-border bg-card'} ${v.trim() ? 'border-l-4 border-l-emerald-600' : ''} ${dropOn === st ? 'outline-dashed outline-2 outline-primary' : ''}`}>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <b className="text-xs">{st === ALL_STAGES ? 'All stages — every team' : pg.label(st)}</b>
+                          <span className="flex items-center gap-2 text-right text-[11px] text-muted">{pg.hint(st)}
+                            {v && <button className="hover:text-text" onClick={() => setBoxes(b => ({ ...b, [st]: '' }))}>clear</button>}</span>
+                        </div>
+                        <textarea aria-label={`Instructions for ${st}`} className={`${inputCls} min-h-[56px] text-xs`} value={v}
+                          onChange={e => setBoxes(b => ({ ...b, [st]: e.target.value }))}
+                          placeholder={st === ALL_STAGES ? 'Anything for every stage…' : `Nothing for ${pg.label(st)} (still gets All stages)`} />
+                      </div>
+                    )
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1 text-xs text-muted">Source
+                    <select className={inputCls} value={emailSource} onChange={e => setEmailSource(e.target.value as 'Client' | 'PM')}><option>Client</option><option>PM</option></select>
+                  </label>
+                  <label className="flex items-center gap-1 text-xs text-muted"><input type="checkbox" checked={perLine} onChange={e => setPerLine(e.target.checked)} /> one instruction per line inside a box</label>
+                  <Button onClick={toDraft} disabled={!total}>Add {total} instruction{total === 1 ? '' : 's'} to draft ↓</Button>
+                </div>
+              </div>
             </div>
-            <div>{lines ? (
-              <>
-                <table className="w-full border-collapse text-sm"><thead><tr>{['Use', 'To stage (guessed)', 'Line'].map(h => <th key={h} className={head}>{h}</th>)}</tr></thead>
-                  <tbody>{lines.map((l, idx) => (
-                    <tr key={idx}>
-                      <td className={`${cell} text-center`}><input type="checkbox" aria-label="Use line" checked={l.use} onChange={e => setLines(lines.map((x, j) => j === idx ? { ...x, use: e.target.checked } : x))} /></td>
-                      <td className={cell}><select aria-label="Stage" className={inputCls} value={l.stage} onChange={e => setLines(lines.map((x, j) => j === idx ? { ...x, stage: e.target.value } : x))}>{SHEET_STAGES.map(s => <option key={s}>{s}</option>)}</select></td>
-                      <td className={cell}><input aria-label="Line" className={inputCls} value={l.text} onChange={e => setLines(lines.map((x, j) => j === idx ? { ...x, text: e.target.value } : x))} /></td>
-                    </tr>
-                  ))}</tbody></table>
-                <div className="mt-2"><Button onClick={() => { add(lines.filter(l => l.use && l.text.trim()).map(l => ({ form_stage: l.stage, text: l.text, source: 'Client', how: 'Client email' }))); setLines(null); setEmail('') }}>Add ticked lines to draft</Button></div>
-              </>
-            ) : <div className="p-6 text-sm text-muted">Paste the email and click <b>Split into instructions</b>.</div>}</div>
-          </div>
-        )}
+          )
+        })()}
         {way === 'file' && (
           <div className="flex flex-wrap items-end gap-4">
             <label className="grid gap-1 text-xs font-semibold text-muted">Client file<input type="file" onChange={e => setFile(e.target.files?.[0] ?? null)} /></label>
             <div>
               <div className="mb-1 text-xs font-semibold text-muted">Applies to</div>
-              <div className="flex flex-wrap gap-1">{SHEET_STAGES.map(s => (
-                <button key={s} aria-pressed={fileStages.includes(s)} onClick={() => setFileStages(fileStages.includes(s) ? fileStages.filter(x => x !== s) : [...fileStages, s])}
-                  className={`rounded-full border px-2 py-0.5 text-[11px] ${fileStages.includes(s) ? 'border-primary bg-accent' : 'border-border'}`}>{s}</button>
+              <div className="flex flex-wrap gap-1">{pg.sheet.map(s => (
+                <button key={s} aria-pressed={fileStages.includes(s)} onClick={() => setFileStages(fileStages.includes(s) ? fileStages.filter(x => x !== s) : [...fileStages, s])} title={pg.hint(s)}
+                  className={`rounded-full border px-2 py-0.5 text-[11px] ${fileStages.includes(s) ? 'border-primary bg-accent' : 'border-border'}`}>{pg.label(s)}</button>
               ))}</div>
             </div>
             <Button disabled={!file || !fileStages.length} onClick={() => { add(fileStages.map(s => ({ form_stage: s, text: `See attached: ${file!.name}`, source: 'Client', how: 'Attachment', file }))); setFile(null) }}>Add “See attached”</Button>
@@ -429,13 +516,13 @@ function AddInstructions({ projectId, code, onDone }: { projectId: string; code:
           <div><h2 className="font-bold">Draft for {code} ({rows.length})</h2><div className="text-xs text-muted">Edit, change the stage, or remove rows, then create the drafts.</div></div>
           <Button onClick={create} disabled={!rows.length || busy}>Create draft instructions ({rows.length})</Button>
         </div>
-        <StageStrip rows={rows} />
+        <StageStrip rows={rows} pg={pg} />
         {rows.length > 0 && (
           <table className="mt-2 w-full border-collapse text-sm">
             <thead><tr>{['To stage', 'Instruction', 'Source', 'Added via', ''].map(h => <th key={h} className={head}>{h}</th>)}</tr></thead>
             <tbody>{rows.map((r, idx) => (
               <tr key={idx}>
-                <td className={cell}><select aria-label="To stage" className={inputCls} value={r.form_stage} onChange={e => setRows(rows.map((x, j) => j === idx ? { ...x, form_stage: e.target.value } : x))}>{SHEET_STAGES.map(s => <option key={s}>{s}</option>)}</select></td>
+                <td className={cell}><select aria-label="To stage" className={inputCls} value={r.form_stage} onChange={e => setRows(rows.map((x, j) => j === idx ? { ...x, form_stage: e.target.value } : x))}><GroupOptions pg={pg} withAll current={r.form_stage} /></select></td>
                 <td className={cell}><input aria-label="Instruction" className={inputCls} value={r.text} onChange={e => setRows(rows.map((x, j) => j === idx ? { ...x, text: e.target.value } : x))} /></td>
                 <td className={cell}><select aria-label="Source" className={inputCls} value={r.source} onChange={e => setRows(rows.map((x, j) => j === idx ? { ...x, source: e.target.value as 'Client' | 'PM' } : x))}><option>Client</option><option>PM</option></select></td>
                 <td className={`${cell} text-xs text-muted`}>{r.how}</td>
@@ -464,13 +551,17 @@ function QueryForm({ projectId, data, loading }: {
   const [sel, setSel] = useState<Set<number>>(new Set())
   const [sending, setSending] = useState(false)
   const [answers, setAnswers] = useState<Record<number, string>>({})
-  const [nq, setNq] = useState({ chapter: '', from_stage: 'Manuscript Analysis', to_stage: 'Preediting', location: '', text: '' })
+  const pg = useProjectGroups(projectId)
+  const [nq, setNq] = useState({ chapter: '', from_stage: '', to_stage: '', location: '', text: '' })
   // Chapter picker: the project's uploaded chapters; picking one fills From (its current stage) and To (next allowed)
   const chaptersQ = useQuery({ queryKey: ['form-chapters', projectId], queryFn: () => projectFormsApi.formChapters(projectId) })
   const chapters = chaptersQ.data?.chapters ?? []
   const picked = chapters.find(c => c.chapter === nq.chapter)
-  const fromOptions: string[] = picked ? Object.keys(picked.allowed_to) : FORM_STAGES.filter(s => s !== "PM")
-  const toOptions: string[] = picked ? picked.allowed_to[nq.from_stage] ?? [] : [...FORM_STAGES]
+  const fromOptions: string[] = picked ? Object.keys(picked.allowed_to) : pg.forms.filter(s => s !== 'PM')
+  const toOptions: string[] = picked ? picked.allowed_to[nq.from_stage] ?? [] : pg.forms.filter(s => s !== nq.from_stage)
+  // nothing picked yet: the first group / the next one
+  const fromValue = nq.from_stage || fromOptions[0] || ''
+  const toValue = nq.to_stage || (picked ? toOptions[0] : pg.forms[pg.forms.indexOf(fromValue) + 1]) || ''
   const pickChapter = (ch: string) => {
     const c = chapters.find(x => x.chapter === ch)
     if (!c) { setNq({ ...nq, chapter: ch }); return }
@@ -479,7 +570,7 @@ function QueryForm({ projectId, data, loading }: {
     setNq({ ...nq, chapter: ch, from_stage: from, to_stage: tos.includes(nq.to_stage) ? nq.to_stage : tos[0] ?? '' })
   }
   const pickFrom = (from: string) => {
-    const tos: string[] = picked ? picked.allowed_to[from] ?? [] : [...FORM_STAGES]
+    const tos: string[] = picked ? picked.allowed_to[from] ?? [] : pg.forms.filter(s => s !== from)
     setNq({ ...nq, from_stage: from, to_stage: tos.includes(nq.to_stage) ? nq.to_stage : tos[0] ?? '' })
   }
 
@@ -506,8 +597,8 @@ function QueryForm({ projectId, data, loading }: {
   }
   const raise = async () => {
     try {
-      await projectFormsApi.raiseQuery(projectId, nq)
-      toast.success(`Query sent to ${nq.to_stage}`); setNq({ ...nq, text: '', location: '' }); reload()
+      await projectFormsApi.raiseQuery(projectId, { ...nq, from_stage: fromValue, to_stage: toValue })
+      toast.success(`Query sent to ${pg.label(toValue)}`); setNq({ ...nq, from_stage: fromValue, to_stage: toValue, text: '', location: '' }); reload()
     } catch (e) { toast.error(getApiErrorMessage(e, 'Could not raise the query')) }
   }
 
@@ -528,7 +619,7 @@ function QueryForm({ projectId, data, loading }: {
                   <td className={`${cell} text-center`}>{q.status === 'WithPM' && <input type="checkbox" aria-label={`Select ${q.q_label}`} checked={sel.has(q.id)}
                     onChange={e => { const s = new Set(sel); if (e.target.checked) s.add(q.id); else s.delete(q.id); setSel(s) }} />}</td>
                   <td className={cell}>{q.label}</td><td className={cell}><b>{q.q_label}</b></td>
-                  <td className={cell}>{q.from_stage}{q.escalated_from && <div className="text-xs text-muted">raised to PM by {q.escalated_from}</div>}</td>
+                  <td className={cell}>{q.from_label ?? pg.label(q.from_stage)}{q.escalated_from && <div className="text-xs text-muted">raised to PM by {pg.label(q.escalated_from)}</div>}</td>
                   <td className={cell}>{q.location}</td>
                   <td className={`${cell} max-w-[420px]`}>{q.text}{q.stage_response && <div className="text-xs text-muted">{q.stage_response}</div>}</td>
                   <td className={cell}><QueryStatusPill status={q.status} /></td>
@@ -554,7 +645,7 @@ function QueryForm({ projectId, data, loading }: {
                 <option value="">Select chapter…</option>
                 {chapters.map(c => (
                   <option key={c.chapter} value={c.chapter}>
-                    {c.label.replace(/^.*? - /, '')}{c.title ? ` · ${c.title}` : ''}{c.stage_name ? ` (${c.stage_name})` : ''}
+                    {c.label.replace(/^.*? - /, '')}{c.title ? ` · ${c.title}` : ''}{c.stage_name ? ` (${c.stage_name}${c.form_stage && !pg.legacy ? ` · ${pg.label(c.form_stage)}` : ''})` : ''}
                   </option>
                 ))}
               </select>
@@ -563,14 +654,14 @@ function QueryForm({ projectId, data, loading }: {
                 placeholder={chaptersQ.isLoading ? 'Loading…' : '01 / Ch 01 - Art'} title="No chapters uploaded yet: type the chapter" />
             )}
           </label>
-          <label className="grid gap-1 text-xs font-semibold text-muted">From stage<select className={inputCls} value={nq.from_stage} onChange={e => pickFrom(e.target.value)}>{fromOptions.map(s => <option key={s} value={s}>{s}{picked?.form_stage === s ? ' (current)' : ''}</option>)}</select></label>
-          <label className="grid gap-1 text-xs font-semibold text-muted">To stage<select className={inputCls} value={nq.to_stage} onChange={e => setNq({ ...nq, to_stage: e.target.value })} disabled={picked && !toOptions.length}>
-            {picked && !toOptions.length && <option value="">No route from {nq.from_stage}</option>}
-            {toOptions.map(s => <option key={s} value={s}>{s === '*' ? 'Any stage' : s}</option>)}
+          <label className="grid gap-1 text-xs font-semibold text-muted">From stage<select className={inputCls} value={fromValue} onChange={e => pickFrom(e.target.value)} title={pg.hint(fromValue)}>{fromOptions.map(s => <option key={s} value={s} title={pg.hint(s)}>{pg.label(s)}{picked?.form_stage === s ? ' (current)' : ''}</option>)}</select></label>
+          <label className="grid gap-1 text-xs font-semibold text-muted">To stage<select className={inputCls} value={toValue} onChange={e => setNq({ ...nq, from_stage: fromValue, to_stage: e.target.value })} disabled={picked && !toOptions.length} title={pg.hint(toValue)}>
+            {picked && !toOptions.length && <option value="">No route from {pg.label(fromValue)}</option>}
+            <GroupOptions pg={pg} keys={toOptions.filter(s => s !== '*')} />
           </select></label>
           <label className="grid gap-1 text-xs font-semibold text-muted">Location<input className={inputCls} value={nq.location} onChange={e => setNq({ ...nq, location: e.target.value })} /></label>
           <label className="grid gap-1 text-xs font-semibold text-muted">Query<input className={inputCls} value={nq.text} onChange={e => setNq({ ...nq, text: e.target.value })} /></label>
-          <Button onClick={raise} disabled={!nq.chapter.trim() || !nq.text.trim() || !nq.to_stage}>+ Raise</Button>
+          <Button onClick={raise} disabled={!nq.chapter.trim() || !nq.text.trim() || !toValue}>+ Raise</Button>
         </div>
         <p className="mt-1 text-xs text-muted">
           {chapters.length ? `${chapters.length} chapters from the uploaded files. Picking a chapter sets From to its current stage; To lists only the routes allowed for that chapter (From → To matrix).`
@@ -588,8 +679,8 @@ function QueryForm({ projectId, data, loading }: {
                 <th className={head} />
                 <th className={head}><input aria-label="Filter chapter" className={inputCls} value={f.chapter} onChange={e => setF({ ...f, chapter: e.target.value })} placeholder="Filter" /></th>
                 <th className={head} />
-                <th className={head}><select aria-label="Filter from" className={inputCls} value={f.from} onChange={e => setF({ ...f, from: e.target.value })}><option value="">All</option>{FORM_STAGES.map(s => <option key={s}>{s}</option>)}</select></th>
-                <th className={head}><select aria-label="Filter to" className={inputCls} value={f.to} onChange={e => setF({ ...f, to: e.target.value })}><option value="">All</option>{FORM_STAGES.map(s => <option key={s}>{s}</option>)}</select></th>
+                <th className={head}><select aria-label="Filter from" className={inputCls} value={f.from} onChange={e => setF({ ...f, from: e.target.value })}><option value="">All</option><GroupOptions pg={pg} /></select></th>
+                <th className={head}><select aria-label="Filter to" className={inputCls} value={f.to} onChange={e => setF({ ...f, to: e.target.value })}><option value="">All</option><GroupOptions pg={pg} /></select></th>
                 <th className={head} />
                 <th className={head}><input aria-label="Filter query" className={inputCls} value={f.text} onChange={e => setF({ ...f, text: e.target.value })} placeholder="Filter" /></th>
                 <th className={head} />
@@ -606,7 +697,7 @@ function QueryForm({ projectId, data, loading }: {
                       onChange={() => setRm(p => { const n = new Set(p); if (n.has(q.id)) n.delete(q.id); else n.add(q.id); return n })} />}{idx + 1}
                   </td>
                   <td className={cell}>{q.label}</td><td className={cell}><b>{q.q_label}</b></td>
-                  <td className={cell}>{q.from_stage}</td><td className={cell}>{q.to_stage}</td><td className={cell}>{q.location}</td>
+                  <td className={cell}>{q.from_label ?? pg.label(q.from_stage)}</td><td className={cell}>{q.to_label ?? pg.label(q.to_stage)}</td><td className={cell}>{q.location}</td>
                   <td className={`${cell} max-w-[380px] whitespace-pre-wrap`}>{q.text}</td>
                   <td className={`${cell} text-xs`}>{q.raised_by}</td>
                   <td className={cell}><QueryStatusPill status={q.status} /></td>

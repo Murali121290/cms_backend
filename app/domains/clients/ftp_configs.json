@@ -1,0 +1,16 @@
+{
+  "clients": [
+    {
+      "client_code": "BEP001",
+      "enabled": true,
+      "host": "ftps://ftp.s4carlisle.org",
+      "port": 21,
+      "username": "common_share",
+      "password": "FSvu*RW23cs",
+      "remote_folder": "/ToS4C",
+      "use_tls": true,
+      "auto_create_mode": "ma_first",
+      "poll_interval_minutes": 10
+    }
+  ]
+}

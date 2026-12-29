@@ -511,9 +511,16 @@ def test_style_dependency_no_matcher():
         assert bg._style_dependency_matches(None, dv) is True
 
 
-def test_style_dependency_house_style_never_runs_by_default():
+def test_style_dependency_house_style_runs_by_default():
+    """``House style`` is always on. The gate originally returned
+    ``False`` with a code comment claiming "needs explicit opt-in" but
+    no opt-in path existed, so SV-003 / PU-013 / PU-016 / CA-007 /
+    AR-014 were silenced in every project despite being standard
+    English conventions. Projects suppress individual rules through
+    ``rule_overrides`` instead."""
     for dv in ("en-US", "en-GB", "en-GB-oxendict"):
-        assert bg._style_dependency_matches("House style", dv) is False
+        assert bg._style_dependency_matches("House style", dv) is True
+        assert bg._style_dependency_matches("house style", dv) is True
 
 
 # ─── Guard-aware executor ──────────────────────────────────────────
@@ -870,21 +877,33 @@ def test_autocorrect_safe_Y_rules_still_ship_as_suggestions():
 
 # ─── Safety: House-style rules are off by default ─────────────────
 
-def test_house_style_rules_do_not_fire_by_default():
-    """GK-003 serial-comma consistency has style_dependency='House style'.
-    Per spec §9 it must stay off until a project explicitly opts in.
-    The style gate ``_style_dependency_matches('House style', …)``
-    returns False for every variant, so the rule's detector never runs
-    even though it is implemented in code."""
-    text = (
-        "We used cats, dogs, and mice. "
-        "We also used rats, hamsters and gerbils."
-    )
-    for dv in ("en-US", "en-GB", "en-GB-oxendict"):
-        findings = bg.analyze_basic_grammar(text, document_variant=dv)
-        assert not any(f.rule_id == "GK-003" for f in findings), (
-            f"GK-003 (House style) wrongly fired under {dv}"
-        )
+def test_house_style_rules_fire_by_default():
+    """Workbook rows tagged ``style_dependency='House style'`` run by
+    default. SV-003 (``data is/was/has``), PU-013 (comma after
+    ``e.g.``/``i.e.``), PU-016 (colon that interrupts a clause),
+    CA-007 (ALL-CAPS runs) and AR-014 (US agency after preposition)
+    are standard language conventions, not optional stylistic
+    choices. Projects that want to suppress a specific rule use
+    ``rule_overrides`` — the same path every other workbook rule
+    honours.
+
+    Previously the gate returned ``False`` for ``House style`` with a
+    code comment claiming "needs explicit opt-in", but no opt-in path
+    ever existed. QA report on the Jensen chapters ultimately traced
+    back to this silent-silencing: ``data is complete`` on ch005
+    paragraph 450 matched SV-003 but never surfaced."""
+    cases = [
+        ("The data is complete.",                                       "SV-003"),
+        ("Use anti-inflammatory drugs, e.g. aspirin and ibuprofen.",    "PU-013"),
+        ("The study includes: the following items.",                    "PU-016"),
+    ]
+    for text, rule_id in cases:
+        for dv in ("en-US", "en-GB"):
+            findings = bg.analyze_basic_grammar(text, document_variant=dv)
+            assert any(f.rule_id == rule_id for f in findings), (
+                f"{rule_id} (House style) must fire by default on "
+                f"{text!r} under {dv}"
+            )
 
 
 # ─── Document-scope detectors respect router-side exclusions ─────
@@ -989,6 +1008,7 @@ _SVA_REGRESSION_PARAGRAPH = (
 _SVA_MUST_FLAG = [
     ("criteria was", "SV-001: plural Latin noun with singular verb"),
     ("hypothesis were", "SV-002: singular Latin noun with plural verb"),
+    ("data was", "SV-003: data as plural (House-style, now on by default)"),
     ("results was", "SV-004: plural noun with singular verb"),
     ("patient were", "SV-005: singular noun with plural verb"),
     ("Each sample were", "SV-006: 'each' + plural verb"),
@@ -1016,9 +1036,13 @@ _SVA_MUST_FLAG = [
 # is plural in form). Flagging any of these requires a parser or
 # project-level style decision — exactly the rules the workbook keeps
 # off the regex executor (REQUIRES_PARSING / REQUIRES_CONTEXT /
-# MANUAL_REVIEW / House-style gated).
+# MANUAL_REVIEW).
+#
+# ``data was`` was previously in this list because SV-003 was House-
+# style gated and the gate had no opt-in. That gate is now lifted — the
+# rule fires by default, so ``data was`` is tested in
+# ``_SVA_MUST_FLAG`` instead.
 _SVA_MUST_NOT_FLAG_EN_GB = [
-    "data was",              # SV-003 is House-style gated (data as plural)
     "committee have",        # SV-019 is US-only (BrE accepts collective + plural)
     "dose and the duration", # SV-020 compound subject — needs parsing
     "nurse were",            # SV-021 proximity rule — needs parsing
@@ -1148,6 +1172,53 @@ def test_sva_findings_do_not_auto_apply_corrections():
     sv = [f for f in findings if f.rule_id.startswith("SV-")]
     for f in sv:
         assert f.autofixable is False, f"{f.rule_id} must not be autofixable"
+
+
+def test_sentence_advisory_does_not_suppress_actionable_finding_inside():
+    """Regression for QA miss on Jensen ch005 p538: SS-001 (subordinate-
+    clause advisory) overlaps SV-004 (``findings is → findings are``)
+    in the same question. The pre-fix ``resolve_overlaps`` sorted by
+    ``(start, severity, end)`` and silently dropped SV-004 because SS-001
+    started earlier in the paragraph, so the reviewer saw only the
+    generic sentence hint and never the actionable SVA rewrite. The
+    engine now carves advisory findings out of the overlap pass (same
+    pattern the genus_species detector uses) so both findings reach
+    the UI."""
+    from app.processing.language_editing import engine, segmenter
+    from app.processing.language_editing.rules import (
+        load_rules_from_dict, load_house_style_from_dict,
+    )
+
+    text = (
+        "1. Bob’s vital signs are as follows: temperature 36.6 °C, "
+        "temporal; pulse 102 beats/min, irregular, 1+; respirations 16 "
+        "breaths/min, regular, no use of accessory muscles; BP 162/88 "
+        "mm Hg, right arm; pulse oximetry 94%. Which of the findings is "
+        "abnormal? (Select all that apply)"
+    )
+
+    findings = engine.analyze(
+        text,
+        load_rules_from_dict([]),
+        load_house_style_from_dict({}),
+        segmenter.sentences(text),
+        document_variant="en-US",
+    )
+    rule_ids = {f.rule_id for f in findings}
+    assert "SV-004" in rule_ids, (
+        "SV-004 'findings is → findings are' was swallowed by the SS-001 "
+        "sentence advisory that encloses the same clause. Advisories "
+        "must not suppress actionable findings on the same span."
+    )
+    assert "SS-001" in rule_ids, (
+        "SS-001 subordinate-clause advisory should still fire alongside "
+        "SV-004 — the fix carves advisories out of overlap resolution, "
+        "it does not drop them."
+    )
+    sv004 = next(f for f in findings if f.rule_id == "SV-004")
+    assert sv004.advisory is False
+    assert sv004.suggestion == "findings are"
+    assert sv004.original == "findings is"
 
 
 # Deterministic verb-swap outputs. Each pair is a needle substring in
