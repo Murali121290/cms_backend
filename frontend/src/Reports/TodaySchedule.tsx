@@ -1221,7 +1221,7 @@ const TodaySchedule = () => {
         <div className="bg-card border border-border rounded-2xl shadow-xs overflow-hidden flex flex-col">
           {/* Scrollable Container with sticky header */}
           <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-320px)] scrollbar-thin scrollbar-thumb-border/60 hover:scrollbar-thumb-border">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full text-left border-collapse [&_th]:border [&_th]:border-border/70 [&_td]:border [&_td]:border-border/70">
               <thead className="sticky top-0 z-20 shadow-xs bg-card">
                 <tr className="border-b border-border bg-card text-left text-[11px] font-bold uppercase tracking-wider text-muted select-none">
                   <th
