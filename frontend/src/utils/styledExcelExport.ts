@@ -65,7 +65,11 @@ function buildCellXml(
     const numStyle = styleIndex === 2 ? 5 : styleIndex === 3 ? 6 : 4;
     return `<c r="${ref}" s="${numStyle}" t="n"><v>${value}</v></c>`;
   }
-  const text = value == null ? "" : String(value);
+  let text = value == null ? "" : String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const [y, m, d] = text.split("-");
+    text = `${d}-${m}-${y}`;
+  }
   const strStyle = text === "—" ? (styleIndex === 2 ? 5 : styleIndex === 3 ? 6 : 4) : styleIndex;
   return `<c r="${ref}" s="${strStyle}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`;
 }
