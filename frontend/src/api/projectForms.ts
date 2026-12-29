@@ -117,6 +117,9 @@ export interface FormChapter {
   allowed_to: Record<string, string[]>
 }
 
+// The shared client defaults to JSON: file uploads must say multipart (else FastAPI answers 422)
+const MULTIPART = { headers: { 'Content-Type': 'multipart/form-data' } }
+
 const enc = encodeURIComponent
 
 export const projectFormsApi = {
@@ -143,7 +146,7 @@ export const projectFormsApi = {
   attachInstruction: (id: number, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    return api.post<Instruction>(`/instructions/${id}/attachment`, fd).then(r => r.data)
+    return api.post<Instruction>(`/instructions/${id}/attachment`, fd, MULTIPART).then(r => r.data)
   },
   instructionAttachmentUrl: (id: number) => `/api/v2/instructions/${id}/attachment`,
   instructionsExportUrl: (ref: string | number) => `/api/v2/projects/${enc(String(ref))}/instructions/export.xlsx`,
@@ -170,7 +173,7 @@ export const projectFormsApi = {
   attachQuery: (id: number, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    return api.post<ProjectQuery>(`/queries/${id}/attachment`, fd).then(r => r.data)
+    return api.post<ProjectQuery>(`/queries/${id}/attachment`, fd, MULTIPART).then(r => r.data)
   },
   queryAttachmentUrl: (id: number) => `/api/v2/queries/${id}/attachment`,
   queriesExportUrl: (ref: string | number) => `/api/v2/projects/${enc(String(ref))}/queries/export.xlsx`,

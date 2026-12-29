@@ -4,7 +4,11 @@ import logging
 
 from app.core.celery_app import celery_app
 from app.database import SessionLocal
-from app.domains.clients.ftp_service import fetch_client_ftp_folders, load_ftp_configs
+from app.domains.clients.ftp_service import (
+    FtpFolderNotFoundError,
+    fetch_client_ftp_folders,
+    load_ftp_configs,
+)
 
 logger = logging.getLogger("app.worker.client_ftp")
 
@@ -25,7 +29,10 @@ def poll_client_ftp_folders() -> dict:
                 )
                 results.append(res)
             except Exception as exc:
-                logger.exception("Error polling FTP for config %s", cfg.get("client_code") or cfg.get("client_id"))
+                if isinstance(exc, FtpFolderNotFoundError):
+                    logger.error("%s", exc)
+                else:
+                    logger.exception("Error polling FTP for config %s", cfg.get("client_code") or cfg.get("client_id"))
                 results.append(
                     {
                         "client_id": cfg.get("client_id"),

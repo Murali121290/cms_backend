@@ -32,6 +32,8 @@ const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', '
 const PART_OPTIONS = ['CH', 'FM', 'BM', 'Index', 'Reference', 'Appendix', 'TOC', 'Complete Book', 'PT', 'Spread sheet']
 // A client sample is a chapter (CH nn), front / back matter or the whole book: "Ch 03 - Sample", "FM - Sample", …
 const SAMPLE_PART_OPTIONS = ['CH', 'FM', 'BM', 'Book']
+// Files that go in the complete book's folder under their own name (offered when the client's format has them).
+const isBookCompanion = (part: string) => ['bcc', 'keyword'].includes(part.toLowerCase())
 const hasPartNo = (type: MaInputFileRow['type']) => type === 'Manuscript' || type === 'Art' || type === 'Sample'
 
 /** Chapter a Sample row becomes ("Ch 03 - Sample"), or '' while the number is missing. */
@@ -120,8 +122,14 @@ export function MaInputsPage() {
   const partOptions = useMemo(() => {
     const extra = Object.keys(payload?.rule?.parts ?? {})
       .filter(k => !PART_OPTIONS.some(p => p.toLowerCase() === k.toLowerCase()))
-    return [...PART_OPTIONS, ...extra]
+    const companions = extra.filter(isBookCompanion)
+    return [
+      ...PART_OPTIONS.flatMap(p => (p === 'Complete Book' ? [p, ...companions] : [p])),
+      ...extra.filter(k => !isBookCompanion(k)),
+    ]
   }, [payload?.rule])
+  // With a complete book in the list, BCC / Keyword files are created inside its folder.
+  const hasCompleteBook = rows.some(r => !r.not_needed && r.type === 'Manuscript' && r.part === 'Complete Book')
 
   async function handleAssignBatch(nextAssignee: string) {
     setAssigning(true)
@@ -792,7 +800,11 @@ export function MaInputsPage() {
                               onChange={e => updateRow(row.file_id, { part: e.target.value })}
                               className="rounded border border-border bg-card px-2 py-1 text-xs"
                             >
-                              {(row.type === 'Sample' ? SAMPLE_PART_OPTIONS : partOptions).map(p => <option key={p} value={p}>{p}</option>)}
+                              {(row.type === 'Sample' ? SAMPLE_PART_OPTIONS : partOptions).map(p => (
+                                <option key={p} value={p}>
+                                  {row.type === 'Manuscript' && hasCompleteBook && isBookCompanion(p) ? `Complete Book - ${p}` : p}
+                                </option>
+                              ))}
                             </select>
                           ) : (
                             <span className="text-muted">—</span>

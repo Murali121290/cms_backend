@@ -178,7 +178,7 @@ def _build_rows_payload(
                     continue
             elif effective_batch > 1 and inputs_ci.chapters == "Inputs":
                 continue
-            guess = file_naming.classify_input(f.filename)
+            guess = file_naming.classify_input(f.filename, rule=rule)
             entry = {
                 "file_id": f.id,
                 "original_filename": f.filename,
@@ -235,7 +235,7 @@ def _build_rows_payload(
             suggested = file_naming.suggest_name(rule, project, row_ctx)
             effective = (row_ctx.get("new_name") or "").strip() or suggested
             key = row_ctx["nn"].zfill(2) if row_ctx["part"] == "CH" and row_ctx["nn"].isdigit() else row_ctx["part"]
-            if key and effective:
+            if key and effective and not (key == "Complete Book" and key in ms_base_by_ch):
                 ms_base_by_ch[key] = os.path.splitext(os.path.basename(effective))[0]
 
     out_rows: list[dict[str, Any]] = []
@@ -784,7 +784,8 @@ def resolve_unmatched_inputs(
             target.uploaded_at = now_ist_naive()
             updated_entries[target.id] = {"status": "updated", "updated_by": actor_disp, "updated_at": now_iso}
         elif item.action == "new":
-            guess = file_naming.classify_input(fname)
+            fmt = file_naming.get_format_for_project(db, project)
+            guess = file_naming.classify_input(fname, rule=fmt.rule if fmt else None)
             disk_cat = ma_intake._category_disk_folder(guess["type"])
             folder_id = ma_intake._ensure_chapter_folder_path(
                 db,

@@ -61,7 +61,7 @@ function InstructionCard({ i }: { i: Instruction }) {
   )
 }
 
-function IncomingQuery({ q, onDone }: { q: ProjectQuery; onDone: () => void }) {
+function IncomingQuery({ q, onDone, here }: { q: ProjectQuery; onDone: () => void; here?: string }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const open = q.status === 'Open'
@@ -78,7 +78,7 @@ function IncomingQuery({ q, onDone }: { q: ProjectQuery; onDone: () => void }) {
   return (
     <div className={`rounded-lg border border-border border-l-4 p-3 text-sm ${open ? 'border-l-amber-500' : q.status === 'WithPM' ? 'border-l-violet-500' : 'border-l-emerald-500'}`}>
       <div className="flex items-center justify-between gap-2"><b>{q.q_label} · from {q.from_stage}</b><QueryStatusPill status={q.status} /></div>
-      <div className="text-xs text-muted">{q.raised_by} · {q.location || '—'}</div>
+      <div className="text-xs text-muted">{q.raised_by} · {q.location || '—'}{here && q.label !== here && <> · <b className="text-text">raised on {q.label.replace(/^.*? - /, '')}</b></>}</div>
       <p className="mt-1 whitespace-pre-wrap">{q.text}</p>
       {open ? (
         <>
@@ -222,7 +222,7 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName, onC
               <section className="rounded-lg border border-border bg-bg p-3">
                 <h3 className="mb-2 text-sm font-bold">Queries sent to {data.form_stage} ({data.incoming.length})</h3>
                 {!data.incoming.length && <div className="text-sm text-muted">None 👍</div>}
-                <div className="flex flex-col gap-2">{data.incoming.map(q => <IncomingQuery key={q.id} q={q} onDone={refresh} />)}</div>
+                <div className="flex flex-col gap-2">{data.incoming.map(q => <IncomingQuery key={q.id} q={q} onDone={refresh} here={data.label} />)}</div>
               </section>
               <section className="rounded-lg border border-border bg-bg p-3">
                 <h3 className="mb-2 text-sm font-bold">

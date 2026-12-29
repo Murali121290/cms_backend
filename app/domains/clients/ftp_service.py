@@ -26,6 +26,10 @@ FTP_CONFIG_PATH = Path(__file__).resolve().parent / "ftp_configs.json"
 FTP_STATE_PATH = Path(getattr(get_settings(), "UPLOAD_DIR", "data/cms_runtime_data/uploads")) / "ftp_processed.json"
 
 
+class FtpFolderNotFoundError(RuntimeError):
+    """The configured `remote_folder` is missing or not accessible on the FTP server."""
+
+
 def load_ftp_configs(config_path: Path = FTP_CONFIG_PATH) -> list[dict[str, Any]]:
     """Load per-client FTP configurations from JSON."""
     if not config_path.exists():
@@ -337,6 +341,15 @@ def fetch_client_ftp_folders(
     ftp = _connect_ftp(config)
     try:
         remote_root = config.get("remote_folder") or "/"
+        try:
+            ftp.cwd(remote_root)
+        except ftplib.error_perm as exc:
+            if not str(exc).startswith("550"):
+                raise
+            raise FtpFolderNotFoundError(
+                f"FTP folder '{remote_root}' for client {config.get('client_code') or client.id} "
+                f"not found or not accessible; check remote_folder in the FTP config (server said: {exc})"
+            ) from exc
         subfolders = _list_subfolders(ftp, remote_root)
         for folder_name in subfolders:
             if folder_name in already_processed:

@@ -376,12 +376,55 @@ def add_answer_to_instructions(db: Session, q: ProjectQuery, form_stage: str, us
     return i
 
 
-def open_for_stage(db: Session, code: str, chapter: str, form_stage: Optional[str]) -> list[ProjectQuery]:
+def chapter_no(chapter: Optional[str]) -> Optional[str]:
+    """"00" / "Book 00 - Art" / "Ch 1 - Art" / "01" → "00" / "00" / "01" / "01"; "Design" → None."""
+    m = re.search(r"\d+", chapter or "")
+    return m.group().zfill(2) if m else None
+
+
+def receives(q_chapter: str, recv_chapter: str, art_nos: set) -> bool:
+    """Does the chapter record ``recv_chapter`` handle a query saved on ``q_chapter``?
+
+    Art and Design work on their own chapter records ("Ch 01 - Art", "Book 00 - Art", "Design"), so a query raised
+    on manuscript chapter 01 to Art lands on "Ch 01 - Art" (or, if there is none, the book-level art chapter
+    "Book 00 - Art", linked to the whole book); a query to Design lands on the book's "Design" chapter; and a query
+    raised on an art chapter to a manuscript stage lands on the manuscript chapter with the same number.
+    ``art_nos``: chapter numbers that have their own art chapter in the project."""
+    q, r = norm_chapter(q_chapter), norm_chapter(recv_chapter)
+    if q == r:
+        return True
+    track = fs.chapter_track(r)
+    qn, rn = chapter_no(q), chapter_no(r)
+    if track == "design":
+        return fs.chapter_track(q) != "design"
+    if track == "art":
+        if fs.chapter_track(q) == "art":
+            return False
+        if qn is not None and qn == rn:
+            return True
+        return rn == "00" and qn is not None and qn not in art_nos      # book-level art chapter covers the rest
+    # manuscript chapter: queries raised on its art chapter
+    return fs.chapter_track(q) == "art" and qn is not None and qn == rn
+
+
+def _art_nos(db: Session, code: str) -> set:
+    from app.domains.workflow.models import ChapterInfo
+    rows = db.query(ChapterInfo.chapters).filter(ChapterInfo.project == code).all()
+    return {chapter_no(c) for (c,) in rows if fs.chapter_track(c) == "art" and chapter_no(c) is not None}
+
+
+def incoming_for(db: Session, code: str, chapter: str, form_stage: Optional[str]) -> list[ProjectQuery]:
+    """Queries this chapter record must handle at its form stage (its own + those routed to it, see receives)."""
     if not form_stage:
         return []
-    return db.query(ProjectQuery).filter(
-        ProjectQuery.project_code == code, ProjectQuery.chapter == norm_chapter(chapter),
-        ProjectQuery.to_stage == form_stage, ProjectQuery.status == "Open").all()
+    qs = db.query(ProjectQuery).filter(ProjectQuery.project_code == code, ProjectQuery.to_stage == form_stage) \
+        .order_by(ProjectQuery.id).all()
+    nos = _art_nos(db, code)
+    return [q for q in qs if receives(q.chapter, chapter, nos)]
+
+
+def open_for_stage(db: Session, code: str, chapter: str, form_stage: Optional[str]) -> list[ProjectQuery]:
+    return [q for q in incoming_for(db, code, chapter, form_stage) if q.status == "Open"]
 
 
 def form_chapters(db: Session, code: str) -> list[dict]:

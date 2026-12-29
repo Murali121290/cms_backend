@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
@@ -10,8 +10,8 @@ import { QueryStatusPill } from '@/components/projectForms/WorkPanelModal'
 import { toast } from '@/store/useToastStore'
 import { useRBAC } from '@/hooks/useRBAC'
 import {
-  ALL_STAGES, FORM_STAGES, QUERY_STATUS_LABEL, SHEET_STAGES, STAGE_CHECKLIST, checklistRows, guessStage,
-  parseChapters, shortStage, splitEmail,
+  ALL_STAGES, FORM_STAGES, QUERY_STATUS_LABEL, SHEET_STAGES, STAGE_CHECKLIST, STAGE_HINTS, boxRows, checklistRows, cleanLines,
+  parseChapters, shortStage, suggestFromEmail,
 } from '@/utils/formStages'
 
 type Tab = 'instructions' | 'add' | 'queries'
@@ -284,13 +284,19 @@ function CustomerAnswers({ projectId, rows, onDone }: { projectId: string; rows:
 
 interface DraftRow { form_stage: string; text: string; source: 'Client' | 'PM'; how: string; file?: File | null }
 
-function AddInstructions({ projectId, code, onDone }: { projectId: string; code: string; onDone: () => void }) {
+export function AddInstructions({ projectId, code, onDone }: { projectId: string; code: string; onDone: () => void }) {
   const qc = useQueryClient()
   const [way, setWay] = useState<'check' | 'copy' | 'email' | 'file'>('check')
   const [rows, setRows] = useState<DraftRow[]>([])
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [email, setEmail] = useState('')
-  const [lines, setLines] = useState<{ text: string; stage: string; use: boolean }[] | null>(null)
+  // ③ Paste client email: the email stays whole; its parts go into one box per stage
+  const emailRef = useRef<HTMLTextAreaElement>(null)
+  const [boxes, setBoxes] = useState<Record<string, string>>({})
+  const [perLine, setPerLine] = useState(false)
+  const [keepWhole, setKeepWhole] = useState(false)
+  const [emailSource, setEmailSource] = useState<'Client' | 'PM'>('Client')
+  const [dropOn, setDropOn] = useState('')
   const [fromCode, setFromCode] = useState('')
   const [src, setSrc] = useState<Instruction[] | null>(null)
   const [pick, setPick] = useState<Record<number, boolean>>({})
@@ -302,7 +308,7 @@ function AddInstructions({ projectId, code, onDone }: { projectId: string; code:
   const ways: [typeof way, string, string][] = [
     ['check', '① Stage checklist', 'Short questions per stage with quick picks. Each answer becomes an instruction.'],
     ['copy', '② Copy from a project', 'The previous edition or a similar project. Copied as drafts.'],
-    ['email', '③ Paste client email', 'Split into lines; each line gets a guessed stage you can correct.'],
+    ['email', '③ Paste client email', 'Keep the email whole; put each part into the box of the stage it is for.'],
     ['file', '④ Attach client file', 'A style sheet or spec goes to the chosen stages as “See attached”.'],
   ]
 
@@ -317,16 +323,27 @@ function AddInstructions({ projectId, code, onDone }: { projectId: string; code:
   }
   const create = async () => {
     setBusy(true)
+    let done = 0
     try {
       for (const r of rows) {
         const i = await projectFormsApi.addInstruction(projectId, { form_stage: r.form_stage, text: r.text, source: r.source, reference: r.how })
-        if (r.file) await projectFormsApi.attachInstruction(i.id, r.file)
+        if (r.file) {
+          try { await projectFormsApi.attachInstruction(i.id, r.file) }
+          catch (e) { await projectFormsApi.deleteInstruction(i.id).catch(() => undefined); throw e }   // no "See attached" row without its file
+        }
+        done += 1
       }
       toast.success(`${rows.length} draft instruction(s) created. Review and publish them on the Instruction Sheet.`)
       setRows([])
-      void qc.invalidateQueries({ queryKey: ['project-instructions', projectId] })
       onDone()
-    } catch (e) { toast.error(getApiErrorMessage(e, 'Could not create the drafts')) } finally { setBusy(false) }
+    } catch (e) {
+      // Keep only the rows not saved yet, so "Create" again doesn't duplicate the ones that went through
+      setRows(rs => rs.slice(done))
+      toast.error(`${done ? `${done} created; ` : ''}${getApiErrorMessage(e, 'Could not create the drafts')}`)
+    } finally {
+      setBusy(false)
+      void qc.invalidateQueries({ queryKey: ['project-instructions', projectId] })
+    }
   }
 
   return (
@@ -387,28 +404,90 @@ function AddInstructions({ projectId, code, onDone }: { projectId: string; code:
             ) : <div className="text-sm text-muted">That project has no instructions.</div>)}
           </div>
         )}
-        {way === 'email' && (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="flex flex-col gap-2">
-              <label className="text-xs font-semibold text-muted" htmlFor="client-email">Client email or notes</label>
-              <textarea id="client-email" className={`${inputCls} min-h-[180px]`} value={email} onChange={e => setEmail(e.target.value)} />
-              <div><Button variant="outline" onClick={() => setLines(splitEmail(email).map(t => ({ text: t, stage: guessStage(t), use: true })))}>Split into instructions →</Button></div>
+        {way === 'email' && (() => {
+          const appendTo = (stage: string, text: string) => {
+            const incoming = cleanLines(text)
+            if (!incoming.length) return
+            setBoxes(b => {
+              const cur = (b[stage] ?? '').split('\n').map(x => x.trim()).filter(Boolean)
+              const next = [...cur, ...incoming.filter(t => !cur.includes(t))]
+              return { ...b, [stage]: next.join('\n') }
+            })
+          }
+          const sendSelection = (stage: string) => {
+            const t = emailRef.current
+            const sel = t ? t.value.substring(t.selectionStart, t.selectionEnd) : ''
+            if (!sel.trim()) { toast.error('Select some text in the email first'); return }
+            appendTo(stage, sel)
+          }
+          const draft = boxRows(boxes, perLine)
+          const filled = SHEET_STAGES.filter(st => (boxes[st] ?? '').trim()).length
+          const total = draft.length + (keepWhole && email.trim() ? 1 : 0)
+          const toDraft = () => {
+            const today = new Date().toLocaleDateString('en-GB').replace(/\//g, '-')
+            const r: DraftRow[] = draft.map(d => ({ ...d, source: emailSource, how: 'Client email' }))
+            if (keepWhole && email.trim()) r.unshift({ form_stage: ALL_STAGES, text: email.trim(), source: emailSource, how: `Client email ${today} (whole)` })
+            if (!r.length) { toast.error('Fill at least one stage box'); return }
+            add(r); setBoxes({}); setEmail(''); setKeepWhole(false)
+          }
+          return (
+            <div className="grid gap-4 xl:grid-cols-[minmax(320px,1fr)_1.4fr]">
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-semibold text-muted" htmlFor="client-email">Client email (stays whole — nothing is split)</label>
+                <textarea id="client-email" ref={emailRef} className={`${inputCls} min-h-[340px] font-mono text-xs`} value={email}
+                  onChange={e => setEmail(e.target.value)} placeholder="Paste the client's email here" />
+                <div className="text-xs text-muted"><b>Select</b> text in the email, then send it to a stage (or drag it onto a box):</div>
+                <div className="flex flex-wrap gap-1">{SHEET_STAGES.map(st => (
+                  <button key={st} onClick={() => sendSelection(st)} aria-label={`Send selection to ${st}`}
+                    className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold hover:bg-accent ${st === ALL_STAGES ? 'border-primary text-primary' : 'border-border'}`}>→ {shortStage(st)}</button>
+                ))}</div>
+                <label className="flex items-center gap-2 text-xs text-muted">
+                  <input type="checkbox" checked={keepWhole} onChange={e => setKeepWhole(e.target.checked)} /> Also keep the whole email as one <b>All stages</b> reference
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="outline" disabled={!email.trim()} onClick={() => {
+                    const r = suggestFromEmail(email, boxes); setBoxes(r.boxes)
+                    if (r.added) toast.success(`${r.added} line(s) suggested — check each box`); else toast.info('No instruction lines found: select text and send it to a stage')
+                  }}>✨ Suggest stages from keywords</Button>
+                  <span className="text-xs text-muted">optional — only the instruction lines; greetings and signatures stay out</span>
+                </div>
+              </div>
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-muted">Instructions by stage — one box per stage; type or paste into any box</span>
+                  <span className="text-xs text-muted">{filled} of {SHEET_STAGES.length} stages filled</span>
+                </div>
+                <div className="grid gap-2 md:grid-cols-2">
+                  {SHEET_STAGES.map(st => {
+                    const v = boxes[st] ?? ''
+                    return (
+                      <div key={st}
+                        onDragOver={e => { e.preventDefault(); setDropOn(st) }} onDragLeave={() => setDropOn('')}
+                        onDrop={e => { e.preventDefault(); setDropOn(''); appendTo(st, e.dataTransfer.getData('text')) }}
+                        className={`rounded-lg border p-2 ${st === ALL_STAGES ? 'border-primary bg-amber-50/60 md:col-span-2 dark:bg-amber-900/10' : 'border-border bg-card'} ${v.trim() ? 'border-l-4 border-l-emerald-600' : ''} ${dropOn === st ? 'outline-dashed outline-2 outline-primary' : ''}`}>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <b className="text-xs">{st === ALL_STAGES ? 'All stages — every team' : st}</b>
+                          <span className="flex items-center gap-2 text-[11px] text-muted">{STAGE_HINTS[st]}
+                            {v && <button className="hover:text-text" onClick={() => setBoxes(b => ({ ...b, [st]: '' }))}>clear</button>}</span>
+                        </div>
+                        <textarea aria-label={`Instructions for ${st}`} className={`${inputCls} min-h-[56px] text-xs`} value={v}
+                          onChange={e => setBoxes(b => ({ ...b, [st]: e.target.value }))}
+                          placeholder={st === ALL_STAGES ? 'Anything for every stage…' : `Nothing for ${st} (still gets All stages)`} />
+                      </div>
+                    )
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1 text-xs text-muted">Source
+                    <select className={inputCls} value={emailSource} onChange={e => setEmailSource(e.target.value as 'Client' | 'PM')}><option>Client</option><option>PM</option></select>
+                  </label>
+                  <label className="flex items-center gap-1 text-xs text-muted"><input type="checkbox" checked={perLine} onChange={e => setPerLine(e.target.checked)} /> one instruction per line inside a box</label>
+                  <Button onClick={toDraft} disabled={!total}>Add {total} instruction{total === 1 ? '' : 's'} to draft ↓</Button>
+                </div>
+              </div>
             </div>
-            <div>{lines ? (
-              <>
-                <table className="w-full border-collapse text-sm"><thead><tr>{['Use', 'To stage (guessed)', 'Line'].map(h => <th key={h} className={head}>{h}</th>)}</tr></thead>
-                  <tbody>{lines.map((l, idx) => (
-                    <tr key={idx}>
-                      <td className={`${cell} text-center`}><input type="checkbox" aria-label="Use line" checked={l.use} onChange={e => setLines(lines.map((x, j) => j === idx ? { ...x, use: e.target.checked } : x))} /></td>
-                      <td className={cell}><select aria-label="Stage" className={inputCls} value={l.stage} onChange={e => setLines(lines.map((x, j) => j === idx ? { ...x, stage: e.target.value } : x))}>{SHEET_STAGES.map(s => <option key={s}>{s}</option>)}</select></td>
-                      <td className={cell}><input aria-label="Line" className={inputCls} value={l.text} onChange={e => setLines(lines.map((x, j) => j === idx ? { ...x, text: e.target.value } : x))} /></td>
-                    </tr>
-                  ))}</tbody></table>
-                <div className="mt-2"><Button onClick={() => { add(lines.filter(l => l.use && l.text.trim()).map(l => ({ form_stage: l.stage, text: l.text, source: 'Client', how: 'Client email' }))); setLines(null); setEmail('') }}>Add ticked lines to draft</Button></div>
-              </>
-            ) : <div className="p-6 text-sm text-muted">Paste the email and click <b>Split into instructions</b>.</div>}</div>
-          </div>
-        )}
+          )
+        })()}
         {way === 'file' && (
           <div className="flex flex-wrap items-end gap-4">
             <label className="grid gap-1 text-xs font-semibold text-muted">Client file<input type="file" onChange={e => setFile(e.target.files?.[0] ?? null)} /></label>

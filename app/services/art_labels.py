@@ -85,8 +85,18 @@ def parse_art_label(label: str | None) -> tuple[str, str] | None:
     return None
 
 
+def mail_chapter_name(label: str | None) -> str:
+    """Chapter name shown in the MA Completed mail: "00" -> "Complete Book", "Book 00 - Art" -> "Book Art".
+
+    Display only; the stored chapter names stay "00" / "Book 00 - Art"."""
+    raw = (label or "").strip()
+    if raw.isdigit() and int(raw) == 0:
+        return "Complete Book"
+    return "Book Art" if raw == "Book 00 - Art" else raw
+
+
 def art_plan_summary(rows) -> str:
-    """One line for the MA Completed email, e.g. "Art plan: 4 art chapters, 312 art (Book 00 – 120)." ("" = no plan)."""
+    """One line for the MA Completed email, e.g. "Art plan: 4 art chapters, 312 art (Book Art – 120)." ("" = no plan)."""
     rows = [r for r in (rows or []) if isinstance(r, dict)]
     if not rows:
         return ""
@@ -95,7 +105,7 @@ def art_plan_summary(rows) -> str:
     n = len(rows)
     line = f"Art plan: {n} art chapter{'s' if n != 1 else ''}, {total} art"
     if book is not None:
-        line += f" (Book 00 – {int(book.get('art') or 0)})"
+        line += f" (Book Art – {int(book.get('art') or 0)})"
     return line + "."
 
 
@@ -104,7 +114,9 @@ def art_batch_summary(rows) -> str:
     rows = [r for r in (rows or []) if isinstance(r, dict) and r.get("label")]
     if not rows:
         return ""
-    parts = [f"{r['label']} ({int(r['art'])})" if r.get("art") is not None else r["label"] for r in rows]
+    parts = [
+        mail_chapter_name(r["label"]) + (f" ({int(r['art'])})" if r.get("art") is not None else "") for r in rows
+    ]
     return "Art in this batch: " + ", ".join(parts) + "."
 
 

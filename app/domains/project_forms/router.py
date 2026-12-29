@@ -302,7 +302,8 @@ def work_panel(ref: str, chapter: str = Query(...), stage: str = Query(...), nex
         "stage_name": stage, "form_stage": form,
         # PM stages need no acknowledgement (the PM owns the sheet): shown as read
         "instructions": [{**svc.serialize_instruction(i), "acked": form == fs.PM or (i.id, i.version) in done} for i in rel],
-        "incoming": [svc.serialize_query(q) for q in qs if form and q.to_stage == form],
+        # its own + those routed to this chapter record (manuscript CH 01 → "Ch 01 - Art" / "Book 00 - Art" / "Design")
+        "incoming": [svc.serialize_query(q) for q in svc.incoming_for(db, code, ch, form)],
         "raised": [svc.serialize_query(q) for q in qs if form and q.from_stage == form],
         "allowed_to": svc.allowed_targets(db, form, ch),
         # the team the chapter moves to next (move flow: default "To" for a new query)
