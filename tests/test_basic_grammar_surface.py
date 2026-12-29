@@ -25,7 +25,7 @@ def _cold_cache():
 
 def test_surface_returns_all_420_workbook_rules():
     rules = ws.list_basic_grammar_rules()
-    assert len(rules) == 420
+    assert len(rules) == 453
 
 
 def test_every_rule_carries_required_wire_fields():
@@ -59,11 +59,11 @@ def test_rule_counts_per_sheet_match_the_workbook():
     counts = Counter(r["worksheet"] for r in ws.list_basic_grammar_rules())
     assert counts == {
         "Grammar_Rules": 96,
-        "Article_Usage": 21,
-        "Subject_Verb_Agreement": 28,
-        "Punctuation_Capitalization": 42,
-        "Common_Misuse": 102,
-        "Word_Phrase_Choice": 115,
+        "Article_Usage": 27,
+        "Subject_Verb_Agreement": 34,
+        "Punctuation_Capitalization": 49,
+        "Common_Misuse": 107,
+        "Word_Phrase_Choice": 124,
         "Sentence_Structure": 16,
     }
 
@@ -213,9 +213,9 @@ def test_override_can_force_enable_a_normally_disabled_rule():
 
 # ─── Summary counts ───────────────────────────────────────────────
 
-def test_summary_counts_add_up_to_420():
+def test_summary_counts_add_up_to_453():
     s = ws.basic_grammar_rule_summary()
-    assert s["total"] == 420
+    assert s["total"] == 453
     # enabled + reused + disabled + manual_review == total
     assert (
         s["enabled"] + s["reused"] + s["disabled"] + s["manual_review"]

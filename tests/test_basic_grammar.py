@@ -1,6 +1,6 @@
 """Regression tests for the Basic Grammar & Punctuation workbook.
 
-The workbook ships its own Detection_Logic sheet with 920 rows — one
+The workbook ships its own Detection_Logic sheet with 986 rows — one
 positive + one negative per executable rule plus stress tests. We run
 those rows through the live module so a regression in the loader,
 guard-aware executor, or rule-based detectors fails the build.
@@ -34,7 +34,7 @@ def _cold_cache():
 # ─── Runtime summary ───────────────────────────────────────────────
 
 def test_runtime_summary_matches_ratified_counts():
-    """342 executable rules = 337 READY_REGEX + 5 READY_RULE_BASED.
+    """375 executable rules = 370 READY_REGEX + 5 READY_RULE_BASED.
 
     The 5 READY_RULE_BASED detectors are:
       * GV-005 irregular_participle
@@ -51,12 +51,12 @@ def test_runtime_summary_matches_ratified_counts():
     5 implemented above = 12.
 
     Drift here means the workbook was re-imported without updating
-    the reuse/disable frozensets. 420 total rules are always
+    the reuse/disable frozensets. 453 total rules are always
     registered regardless."""
     s = bg.runtime_summary()
-    assert s["total_registered"] == 420
-    assert s["executable"] == 342
-    assert s["by_status"].get("READY_REGEX") == 337
+    assert s["total_registered"] == 453
+    assert s["executable"] == 375
+    assert s["by_status"].get("READY_REGEX") == 370
     assert s["by_status"].get("READY_RULE_BASED") == 5
 
 
