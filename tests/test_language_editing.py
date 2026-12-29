@@ -350,3 +350,46 @@ def test_spell_check_preserves_case_of_document():
     assert not any(f.original.lower() == "cholecalciferol" for f in findings)
 
 
+# ─── document_variant resolver ──────────────────────────────────────
+
+def test_resolve_document_variant_explicit_setting_wins():
+    """An explicit ``document_variant`` on the project is always
+    honoured, even when it contradicts the project's style profile."""
+    from app.routers.language_edit import _resolve_document_variant
+    assert _resolve_document_variant({"document_variant": "en-GB"}) == "en-GB"
+    assert _resolve_document_variant({"document_variant": "en-US"}) == "en-US"
+    assert _resolve_document_variant(
+        {"document_variant": "en-GB", "profile_keys": ["us", "apa"]}
+    ) == "en-GB"
+
+
+def test_resolve_document_variant_infers_en_gb_from_uk_profile_keys():
+    """Projects without an explicit variant but whose style profile
+    identifies as UK / Canadian resolve to ``en-GB`` so UK/CA rules
+    still fire and US-only rules (SV-019 collective-noun, PU-010 US
+    quote-punct, PU-020 US date) stay silent."""
+    from app.routers.language_edit import _resolve_document_variant
+    assert _resolve_document_variant({"profile_keys": ["uk"]}) == "en-GB"
+    assert _resolve_document_variant({"profile_keys": ["canadian"]}) == "en-GB"
+    assert _resolve_document_variant(
+        {"profile_keys": ["ama", "uk"]}
+    ) == "en-GB"
+
+
+def test_resolve_document_variant_defaults_to_en_us():
+    """Field default: a project with no explicit variant and no
+    UK/CA profile key resolves to ``en-US``. Replaces the previous
+    silent fallback to ``en-GB`` that silenced US-only rules on every
+    US title that hadn't explicitly configured the variant — the
+    original QA report was built from LWW / Wolters Kluwer chapters
+    where this default was wrong."""
+    from app.routers.language_edit import _resolve_document_variant
+    assert _resolve_document_variant({}) == "en-US"
+    assert _resolve_document_variant({"profile_keys": []}) == "en-US"
+    assert _resolve_document_variant({"profile_keys": ["apa"]}) == "en-US"
+    assert _resolve_document_variant({"profile_keys": ["ama"]}) == "en-US"
+    assert _resolve_document_variant(
+        {"profile_keys": ["us", "chicago"]}
+    ) == "en-US"
+
+
