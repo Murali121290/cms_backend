@@ -2,6 +2,20 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { Check, X, User, Bot } from "lucide-react";
 import { collectChanges } from "./TrackChanges";
 import { isToolAuthor } from "./reviewStage";
+import { authorColor } from "./authorColors";
+
+function AuthorSwatch({ author }: { author: string }) {
+  const c = authorColor(author);
+  if (!c) return null;
+  return (
+    <span
+      className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+      style={{ background: c }}
+      data-testid="author-swatch"
+      title={`${author}'s colour`}
+    />
+  );
+}
 
 function authorKindBadge(author: string) {
   if (isToolAuthor(author)) {
@@ -135,11 +149,20 @@ export function ChangesReviewPanel({ editor }: ChangesReviewPanelProps) {
           {authors.map((a) => (
             <label key={a} className="inline-flex items-center gap-1 cursor-pointer">
               <input type="checkbox" checked={!hidden.has(a)} onChange={() => toggle(a)} />
+              <AuthorSwatch author={a} />
               <span>{a}</span>
+              <span className="text-slate-500" data-testid="author-count">
+                ({allChanges.filter((c) => (c.author || "Unknown") === a).length})
+              </span>
               {authorKindBadge(a)}
             </label>
           ))}
         </div>
+      )}
+      {allChanges.length > 0 && (
+        <p className="mb-3 text-[9px] text-slate-500" data-testid="word-colour-help">
+          Each author has their own colour here. To get colours by author in Word: Review → Track Changes Options → Color: By author.
+        </p>
       )}
 
       <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 min-h-0">
@@ -187,6 +210,7 @@ export function ChangesReviewPanel({ editor }: ChangesReviewPanelProps) {
                     {isToolAuthor(change.author)
                       ? <Bot className="w-3 h-3 text-amber-400 shrink-0" />
                       : <User className="w-3 h-3 text-indigo-400 shrink-0" />}
+                    <AuthorSwatch author={change.author || ""} />
                     <span className="truncate">{change.author}</span>
                   </span>
                   {authorKindBadge(change.author)}

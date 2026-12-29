@@ -136,6 +136,14 @@ function applyWordEscapes(escapedTerm: string): string {
   return out;
 }
 
+/**
+ * A space in a plain (non-regex) search matches any space-like character:
+ * documents hold non-breaking / thin / narrow spaces (older typing, Word),
+ * and "human immunodeficiency" typed with normal spaces must still find them.
+ */
+export const ANY_SPACE_CLASS = "[ \\u00a0\\u2002\\u2003\\u2007\\u2008\\u2009\\u200a\\u202f]";
+const SPACE_IN_TERM = /[ \u00a0\u2002\u2003\u2007\u2008\u2009\u200a\u202f]/g;
+
 function buildRegex(
   term: string,
   opts: { regexMode: boolean; wholeWord: boolean; caseSensitive: boolean }
@@ -147,7 +155,7 @@ function buildRegex(
       pattern = opts.wholeWord ? `\\b(?:${term})\\b` : term;
     } else {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const withCodes = applyWordEscapes(escaped);
+      const withCodes = applyWordEscapes(escaped).replace(SPACE_IN_TERM, ANY_SPACE_CLASS);
       pattern = opts.wholeWord ? `\\b${withCodes}\\b` : withCodes;
     }
     const flags = opts.caseSensitive ? "g" : "gi";
