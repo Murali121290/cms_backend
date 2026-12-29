@@ -66,6 +66,13 @@ import { IgnoredTermsPanel } from '@/features/language_edit/IgnoredTermsPanel'
 import { HighlightedTermsPanel } from '@/features/language_edit/HighlightedTermsPanel'
 import { scanForChosenExpansion, extractParagraphsFromEditor } from '@/features/language_edit/ambiguousScan'
 import { computeReplacementDisplay } from '@/features/language_edit/replacementLabel'
+import {
+  DecisionHistory,
+  attachDecisionHistory,
+  closeUndoStep,
+  type DecisionChange,
+  type HistoryOutcome,
+} from '@/features/language_edit/decisionHistory'
 
 interface Finding {
   id: number
@@ -313,13 +320,13 @@ export function LanguageReviewPage() {
   // Punctuation and Capitalization tab. ``hyphenation`` is labelled
   // "Hyphenated Words" in the UI. Backend finding categories stay the
   // same — this change is presentation + grouping only.
-  const [activeRightTab, setActiveRightTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules' | 'ignored' | 'highlights'>('all')
+  const [activeRightTab, setActiveRightTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'project_specific' | 'comments' | 'rules' | 'ignored' | 'highlights'>('all')
   // Remembers which tab the reviewer was on when they clicked the
   // ``Ignored Items`` button, so the panel's Back affordance returns
   // them exactly where they came from. Falls back to 'all' when the
   // user opens the Ignored view some other way (e.g. a direct deep
   // link, or a browser back-navigation that skipped the entry point).
-  const [preIgnoredTab, setPreIgnoredTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules'>('all')
+  const [preIgnoredTab, setPreIgnoredTab] = useState<'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'project_specific' | 'comments' | 'rules'>('all')
   const openIgnoredPanel = useCallback(() => {
     setActiveRightTab(prev => {
       if (prev !== 'ignored') {
@@ -351,7 +358,7 @@ export function LanguageReviewPage() {
   const [highlightsCategoryFilter, setHighlightsCategoryFilter] = useState<string>('all')
   const [removingHighlightIds, setRemovingHighlightIds] = useState<Set<number>>(new Set())
   const [preHighlightsTab, setPreHighlightsTab] = useState<
-    'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'comments' | 'rules'
+    'all' | 'grammar' | 'spelling' | 'sentence' | 'bias' | 'typo' | 'hyphenation' | 'abbreviations' | 'medical_terms' | 'genus_species' | 'project_specific' | 'comments' | 'rules'
   >('all')
   const openHighlightsPanel = useCallback(() => {
     setActiveRightTab(prev => {
@@ -525,6 +532,46 @@ export function LanguageReviewPage() {
     const ed = editorRef.current?.editor as any
     return !!ed?.storage?.trackChanges?.enabled
   }, [])
+
+  // ── Ctrl+Z / Redo of decisions made from the findings tabs ──────
+  // Each Accept / Edit / Highlight that writes into the editor is
+  // remembered with the editor's undo depth. When Ctrl+Z takes its text
+  // back, the finding returns to its tab (and to pending on the server);
+  // Redo applies the decision again. See decisionHistory.ts.
+  const decisionWiringRef = useRef<{
+    editor: any
+    record: (changes: DecisionChange[]) => void
+    detach: () => void
+  } | null>(null)
+  // Server writes per finding, chained so an undo waits for the decide it reverts
+  const findingWritesRef = useRef<Map<number, Promise<unknown>>>(new Map())
+  const chainFindingWrite = useCallback((id: number, write: () => Promise<unknown>) => {
+    const prev = findingWritesRef.current.get(id) ?? Promise.resolve()
+    const next = prev.catch(() => undefined).then(write)
+    findingWritesRef.current.set(id, next)
+    return next
+  }, [])
+  const applyHistoryOutcomeRef = useRef<(o: HistoryOutcome) => void>(() => {})
+  const ensureDecisionWiring = useCallback(() => {
+    const ed = editorRef.current?.editor as any
+    if (!ed || ed.isDestroyed) return null
+    if (decisionWiringRef.current?.editor !== ed) {
+      decisionWiringRef.current?.detach()
+      const wiring = attachDecisionHistory(ed, new DecisionHistory(), (o) => applyHistoryOutcomeRef.current(o))
+      decisionWiringRef.current = { editor: ed, ...wiring }
+    }
+    return decisionWiringRef.current
+  }, [])
+  useEffect(() => () => decisionWiringRef.current?.detach(), [])
+  /** Call right before a decision's editor edit: it gets an undo step of its own. */
+  const beginDecisionEdit = useCallback(() => {
+    const wiring = ensureDecisionWiring()
+    if (wiring) closeUndoStep(wiring.editor)
+  }, [ensureDecisionWiring])
+  /** Call right after a decision's editor edit succeeded. */
+  const recordDecisionEdit = useCallback((changes: DecisionChange[]) => {
+    ensureDecisionWiring()?.record(changes)
+  }, [ensureDecisionWiring])
 
   const viewer = useSessionStore((s) => s.viewer)
   const currentUser = humanAuthor(viewer)
@@ -1118,6 +1165,62 @@ export function LanguageReviewPage() {
   }, [])
   const clearSelection = useCallback(() => setSelectedFindingIds(new Set()), [])
 
+  // Undo / Redo in the editor reached decisions made from the tabs:
+  // put each finding back (revert) or decide it again (reapply), locally
+  // at once and on the server in order behind any decide still in flight.
+  applyHistoryOutcomeRef.current = (o: HistoryOutcome) => {
+    const moves = [
+      ...o.revert.map((c) => ({ c, status: c.from, text: null as string | null | undefined })),
+      ...o.reapply.map((c) => ({ c, status: c.to, text: c.editedText })),
+    ]
+    if (!moves.length) return
+    const bucket = (s: string) =>
+      s === 'accepted' ? 'accepted_count' : s === 'edited' ? 'edited_count' : s === 'rejected' ? 'rejected_count' : null
+    setFindings((prev) =>
+      prev.map((f) => {
+        const m = moves.filter((x) => x.c.id === f.id).pop()
+        return m ? { ...f, status: m.status, edited_text: m.status === 'edited' ? (m.text ?? f.edited_text) : f.edited_text } : f
+      }),
+    )
+    setJob((prev) => {
+      if (!prev) return prev
+      const next: any = { ...prev }
+      for (const m of moves) {
+        const fromStatus = m.status === m.c.from ? m.c.to : m.c.from
+        const out = bucket(fromStatus)
+        const inn = bucket(m.status)
+        if (out) next[out] = Math.max(0, (next[out] || 0) - 1)
+        if (inn) next[inn] = (next[inn] || 0) + 1
+      }
+      return next
+    })
+    for (const m of moves) {
+      const id = m.c.id
+      const current = m.status === m.c.from ? m.c.to : m.c.from
+      chainFindingWrite(id, async () => {
+        try {
+          // back to pending first, then to the wanted status
+          if (current === 'highlighted') await apiClient.post(`/language-edit/findings/${id}/unhighlight`)
+          else if (current !== 'pending') await apiClient.post(`/language-edit/findings/${id}/restore`)
+          if (m.status !== 'pending') {
+            await apiClient.post(`/language-edit/findings/${id}/decide`, {
+              status: m.status,
+              edited_text: m.status === 'edited' ? (m.text ?? undefined) : undefined,
+              reviewer: 'editor',
+            })
+          }
+        } catch (err) {
+          console.warn('Could not save the undone / redone decision', id, err)
+        }
+      })
+    }
+    if (o.revert.length) {
+      toast.info(`Undo: ${o.revert.length} finding${o.revert.length === 1 ? '' : 's'} back in the tab`)
+    } else {
+      toast.info(`Redo: ${o.reapply.length} finding${o.reapply.length === 1 ? '' : 's'} applied again`)
+    }
+  }
+
   // Handle Finding Decision
   //
   // ``Ignore`` is now a single action — the backend defaults scope to
@@ -1173,6 +1276,7 @@ export function LanguageReviewPage() {
     //    take seconds on large documents). The reviewer sees the
     //    document mutate the moment they click.
     let editorMutated = false
+    if (editorRef.current && finding && status !== 'rejected') beginDecisionEdit()
     if (editorRef.current && finding) {
       const occ: Occurrence = {
         para_index: finding.para_index,
@@ -1199,6 +1303,14 @@ export function LanguageReviewPage() {
         // replaceOccurrence throws should not block the decide call —
         // the server still owns the authoritative state. Continue.
         editorMutated = false
+      }
+      if (editorMutated && prevStatus) {
+        recordDecisionEdit([{
+          id: findingId,
+          from: prevStatus,
+          to: status,
+          editedText: status === 'edited' ? editedText : finding.edited_text,
+        }])
       }
     }
 
@@ -1234,11 +1346,12 @@ export function LanguageReviewPage() {
     }
 
     try {
-      const resp = await apiClient.post(`/language-edit/findings/${findingId}/decide`, {
+      const decideCall = chainFindingWrite(findingId, () => apiClient.post(`/language-edit/findings/${findingId}/decide`, {
         status,
         edited_text: status === 'edited' ? editedText : undefined,
         reviewer: 'editor',
-      })
+      }))
+      const resp = (await decideCall) as any
 
       // AB Accept / Edit triggers a server-side re-analysis
       // (``_reanalyze_abbreviations_for_job``). The response carries
@@ -1452,7 +1565,8 @@ export function LanguageReviewPage() {
       // length changes.
       for (const f of [...sorted].reverse()) {
         try {
-          editorRef.current.replaceOccurrence(
+          beginDecisionEdit()
+          const ok = editorRef.current.replaceOccurrence(
             {
               para_index: f.para_index,
               match_start: f.start_offset,
@@ -1463,6 +1577,8 @@ export function LanguageReviewPage() {
             f.suggestion || '',
             replaceOptionsFor('accepted', isTrackChangesEnabled()),
           )
+          // one undo step per finding: Ctrl+Z brings them back one by one
+          if (ok !== false) recordDecisionEdit([{ id: f.id, from: f.status, to: 'accepted' }])
         } catch {
           // Single-replace failures are non-fatal; the backend still
           // owns the authoritative state and will report any issues
@@ -1503,13 +1619,18 @@ export function LanguageReviewPage() {
     )
 
     try {
-      const resp = await apiClient.post(
+      const batchCall = apiClient.post(
         `/language-edit/jobs/${job.job_id}/batch-decide`,
         {
           status,
           decisions: targets.map((f) => ({ finding_id: f.id })),
         },
       )
+      // an undo of one of these waits for the batch to be saved first
+      for (const f of targets) {
+        findingWritesRef.current.set(f.id, batchCall.catch(() => undefined))
+      }
+      const resp = await batchCall
       const data: any = resp?.data || {}
       const processed: number[] = Array.isArray(data.processed) ? data.processed : []
       const failedList: Array<{ finding_id: number; reason: string }> =
@@ -1943,6 +2064,7 @@ export function LanguageReviewPage() {
     // track-changes markup. The case-conversion buttons feed through this
     // same path, so UPPERCASE/lowercase/Title Case replacements are tracked
     // when TC is ON.
+    beginDecisionEdit()
     const ok = editorRef.current?.replaceOccurrence(
       occ,
       newText,
@@ -1953,13 +2075,14 @@ export function LanguageReviewPage() {
       closeInlinePopover()
       return
     }
+    recordDecisionEdit([{ id: target.id, from: target.status, to: 'edited', editedText: newText }])
 
     // Persist decision — non-blocking.
-    apiClient.post(`/language-edit/findings/${target.id}/decide`, {
+    chainFindingWrite(target.id, () => apiClient.post(`/language-edit/findings/${target.id}/decide`, {
       status: 'edited',
       edited_text: newText,
       reviewer: 'editor',
-    }).catch(err => console.warn('Failed to persist edit decision:', err))
+    })).catch(err => console.warn('Failed to persist edit decision:', err))
 
     // Mark this finding `edited` and record the new text. editorOccurrences
     // reads `edited_text` as the new decoration surface so the highlight
@@ -1995,7 +2118,7 @@ export function LanguageReviewPage() {
 
     toast.success('Replaced')
     closeInlinePopover()
-  }, [inlinePopover, findings, closeInlinePopover])
+  }, [inlinePopover, findings, closeInlinePopover, beginDecisionEdit, recordDecisionEdit, chainFindingWrite])
 
   // Bi-directional click: when user clicks an occurrence in WysiwygEditor canvas,
   // (a) select the matching sidebar card, (b) open the inline edit popover.
@@ -2142,6 +2265,159 @@ export function LanguageReviewPage() {
     [pendingFindings],
   )
 
+  // Project-Specific Terms — new category populated by the backend
+  // per-project detector. Configuration lives on the Project row;
+  // the CE seeds via the dedicated endpoints and the sidebar surfaces
+  // results. Chip visibility is gated on the PROJECT CONFIGURATION
+  // (enabled + at least one term) — not on per-chapter finding
+  // counts — so the CE always sees the chip while the feature is
+  // active, even when the current chapter happens to have zero
+  // matches. Field report: "the chip never appeared" — resolved by
+  // dropping the ``findings.length > 0`` gate below.
+  const projectSpecificFindings = useMemo(
+    () => pendingFindings.filter(f => f.category === 'project_specific'),
+    [pendingFindings],
+  )
+  // Full Project-Specific config: used both by the chip visibility
+  // gate and by the inline Manage Terms panel. ``terms`` carries
+  // ``{id, term, selected, preferred, case_insensitive, group?}``
+  // mirroring the backend shape.
+  type ProjectSpecificTerm = {
+    id: string
+    term: string
+    selected: boolean
+    preferred: boolean
+    case_insensitive?: boolean
+    group?: string | null
+  }
+  type ProjectSpecificConfig = {
+    configured: boolean
+    enabled: boolean
+    label: string | null
+    terms: ProjectSpecificTerm[]
+  }
+  const emptyProjectSpecificConfig: ProjectSpecificConfig = {
+    configured: false, enabled: false, label: null, terms: [],
+  }
+  const [projectSpecificConfig, setProjectSpecificConfig] =
+    useState<ProjectSpecificConfig>(emptyProjectSpecificConfig)
+  const [projectSpecificSaving, setProjectSpecificSaving] = useState<boolean>(false)
+  const [projectSpecificSeeding, setProjectSpecificSeeding] = useState<boolean>(false)
+  const projectSpecificConfigured =
+    projectSpecificConfig.configured && projectSpecificConfig.enabled
+
+  const refreshProjectSpecificConfig = useCallback(async () => {
+    if (!parsedProjectId) return
+    try {
+      const res = await apiClient.get(`/projects/${parsedProjectId}/project-specific`)
+      const data = res.data as any
+      // eslint-disable-next-line no-console
+      console.info('[project_specific] config fetched', {
+        configured: data?.configured,
+        enabled: data?.enabled,
+        terms: Array.isArray(data?.terms) ? data.terms.length : 0,
+      })
+      setProjectSpecificConfig({
+        configured: Boolean(data?.configured),
+        enabled: Boolean(data?.enabled),
+        label: data?.label ?? null,
+        terms: Array.isArray(data?.terms) ? data.terms as ProjectSpecificTerm[] : [],
+      })
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('[project_specific] config fetch failed', err)
+      setProjectSpecificConfig(emptyProjectSpecificConfig)
+    }
+  }, [parsedProjectId])
+
+  useEffect(() => { refreshProjectSpecificConfig() }, [refreshProjectSpecificConfig])
+
+  const updateProjectSpecificTerm = useCallback(
+    (id: string, patch: Partial<ProjectSpecificTerm>) => {
+      setProjectSpecificConfig(prev => ({
+        ...prev,
+        terms: prev.terms.map(t => (t.id === id ? { ...t, ...patch } : t)),
+      }))
+    },
+    [],
+  )
+
+  // "Preferred" is per-variant group — at most one preferred row per
+  // group. Choosing a preferred clears the flag on sibling rows that
+  // share the same group so the backend's group-aware detector gets
+  // an unambiguous target.
+  const setProjectSpecificPreferred = useCallback((id: string) => {
+    setProjectSpecificConfig(prev => {
+      const row = prev.terms.find(t => t.id === id)
+      if (!row) return prev
+      const group = row.group || null
+      return {
+        ...prev,
+        terms: prev.terms.map(t => {
+          if (t.id === id) return { ...t, preferred: true, selected: true }
+          if (group && t.group === group) return { ...t, preferred: false }
+          return t
+        }),
+      }
+    })
+  }, [])
+
+  const clearProjectSpecificPreferred = useCallback((id: string) => {
+    updateProjectSpecificTerm(id, { preferred: false })
+  }, [updateProjectSpecificTerm])
+
+  const saveProjectSpecificConfig = useCallback(async () => {
+    if (!parsedProjectId) return
+    setProjectSpecificSaving(true)
+    try {
+      const body = {
+        enabled: projectSpecificConfig.enabled,
+        label: projectSpecificConfig.label,
+        terms: projectSpecificConfig.terms.map(t => ({
+          id: t.id,
+          term: t.term,
+          selected: t.selected,
+          preferred: t.preferred,
+          case_insensitive: Boolean(t.case_insensitive),
+          group: t.group ?? null,
+        })),
+      }
+      const res = await apiClient.put(
+        `/projects/${parsedProjectId}/project-specific`,
+        body,
+      )
+      const saved = res.data?.config
+      if (saved && Array.isArray(saved.terms)) {
+        setProjectSpecificConfig(prev => ({
+          ...prev,
+          configured: true,
+          enabled: Boolean(saved.enabled),
+          label: saved.label ?? prev.label,
+          terms: saved.terms as ProjectSpecificTerm[],
+        }))
+      }
+      toast.success('Project-Specific terms saved for this project.')
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to save project-specific terms'))
+    } finally {
+      setProjectSpecificSaving(false)
+    }
+  }, [parsedProjectId, projectSpecificConfig])
+
+  const seedProjectSpecificJensen = useCallback(async () => {
+    if (!parsedProjectId) return
+    setProjectSpecificSeeding(true)
+    try {
+      await apiClient.post(`/projects/${parsedProjectId}/project-specific/seed-jensen`)
+      await refreshProjectSpecificConfig()
+      toast.success('Jensen defaults installed. Review and save.')
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to seed Jensen defaults'))
+    } finally {
+      setProjectSpecificSeeding(false)
+    }
+  }, [parsedProjectId, refreshProjectSpecificConfig])
+
   // Ignored Terms list — every finding the reviewer has ignored
   // (status === 'rejected'). Sourced from the full ``findings`` array,
   // not ``pendingFindings`` (which excludes rejected rows by design), so
@@ -2218,6 +2494,7 @@ export function LanguageReviewPage() {
     else if (activeRightTab === 'abbreviations') list = abbreviationFindings
     else if (activeRightTab === 'medical_terms') list = medicalTermsFindings
     else if (activeRightTab === 'genus_species') list = genusSpeciesFindings
+    else if (activeRightTab === 'project_specific') list = projectSpecificFindings
 
     if (!searchQuery.trim()) return list
     const q = searchQuery.toLowerCase()
@@ -2227,7 +2504,7 @@ export function LanguageReviewPage() {
         f.message.toLowerCase().includes(q) ||
         f.rule_id.toLowerCase().includes(q),
     )
-  }, [activeRightTab, pendingFindings, grammarFindings, spellingFindings, sentenceFindings, inclusiveFindings, typoFindings, hyphenationFindings, abbreviationFindings, medicalTermsFindings, genusSpeciesFindings, searchQuery])
+  }, [activeRightTab, pendingFindings, grammarFindings, spellingFindings, sentenceFindings, inclusiveFindings, typoFindings, hyphenationFindings, abbreviationFindings, medicalTermsFindings, genusSpeciesFindings, projectSpecificFindings, searchQuery])
 
   // Abbreviation grouping — AB-tab only. Coalesces occurrences that
   // share (rule_id, abbreviation, canonical expansion) into a single
@@ -2325,7 +2602,7 @@ export function LanguageReviewPage() {
   // then auto-switched to All.
   useEffect(() => {
     const t = activeRightTab
-    if (t === 'all' || t === 'rules' || t === 'ignored' || t === 'highlights') return
+    if (t === 'all' || t === 'rules' || t === 'ignored' || t === 'highlights' || t === 'project_specific') return
     if (t === 'bias' || t === 'comments') {
       if (!categoryWorkflow.allActionableCategoriesComplete) {
         setActiveRightTab('all')
@@ -4045,6 +4322,28 @@ export function LanguageReviewPage() {
                 </button>
                 )}
 
+                {/* Project-Specific — visible whenever the project has
+                    the feature configured AND enabled (not gated on
+                    per-chapter finding count). Keeps the chip row quiet
+                    on non-opted-in projects (eg. non-Jensen titles)
+                    while letting the CE see at a glance that the
+                    feature is active for the current chapter even when
+                    this chapter has zero matches. */}
+                {projectSpecificConfigured && (
+                <button
+                  onClick={() => setActiveRightTab('project_specific')}
+                  className={`chip px-3 py-1.5 rounded-full text-xs font-medium ${
+                    activeRightTab === 'project_specific'
+                      ? 'bg-fuchsia-600 text-white shadow-sm'
+                      : 'bg-fuchsia-50 text-fuchsia-700 hover:bg-fuchsia-100'
+                  }`}
+                  title="Project-Specific term consistency — selected terms validated across every chapter in the project"
+                  data-testid="chip-project_specific"
+                >
+                  Project-Specific {projectSpecificFindings.length}
+                </button>
+                )}
+
                 {isChipVisible('hyphenation') && (
                 <button
                   onClick={() => setActiveRightTab('hyphenation')}
@@ -4288,6 +4587,155 @@ export function LanguageReviewPage() {
                   isRemoving={isRemovingHighlight}
                   onBack={closeHighlightsPanel}
                 />
+              ) : activeRightTab === 'project_specific' ? (
+                <div className="space-y-3" data-testid="project-specific-view">
+                  {/* Manage Terms — inline panel so the CE doesn't need
+                      a modal. Lists every configured term with a
+                      per-row enable / preferred control, then shows the
+                      Save button. Findings for THIS chapter render
+                      below so the CE can edit the configuration and see
+                      which matches would survive in one place. */}
+                  <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4 space-y-3" data-testid="project-specific-manage">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <h3 className="text-xs font-semibold text-slate-800">
+                          Manage Project-Specific Terms
+                          {projectSpecificConfig.label ? (
+                            <span className="ml-2 text-fuchsia-700">· {projectSpecificConfig.label}</span>
+                          ) : null}
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Project-level configuration. Changes apply to every chapter in this project on the next analyze.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 whitespace-nowrap">
+                          <input
+                            type="checkbox"
+                            checked={projectSpecificConfig.enabled}
+                            onChange={e => setProjectSpecificConfig(prev => ({ ...prev, enabled: e.target.checked }))}
+                            data-testid="project-specific-enabled"
+                          />
+                          Feature enabled
+                        </label>
+                        {projectSpecificConfig.terms.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={seedProjectSpecificJensen}
+                            disabled={projectSpecificSeeding}
+                            className="px-2.5 py-1 rounded-full bg-white hover:bg-fuchsia-50 border border-fuchsia-200 text-[11px] font-semibold text-fuchsia-700 flex items-center gap-1 transition-colors disabled:opacity-50 whitespace-nowrap"
+                            data-testid="project-specific-seed"
+                          >
+                            {projectSpecificSeeding ? <Loader2 size={11} className="animate-spin" /> : null}
+                            Install Jensen defaults
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={saveProjectSpecificConfig}
+                          disabled={projectSpecificSaving}
+                          className="px-3 py-1 rounded-full bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-[11px] font-semibold flex items-center gap-1 transition-colors disabled:opacity-50 whitespace-nowrap"
+                          data-testid="project-specific-save"
+                        >
+                          {projectSpecificSaving ? <Loader2 size={11} className="animate-spin" /> : null}
+                          Save
+                        </button>
+                      </div>
+                    </div>
+
+                    {projectSpecificConfig.terms.length === 0 ? (
+                      <div className="py-8 text-center text-slate-400 text-xs border border-dashed border-slate-200 rounded-xl">
+                        No terms configured for this project yet.
+                        Click <strong className="text-slate-600">Install Jensen defaults</strong> to pre-populate the 10 canonical variants.
+                      </div>
+                    ) : (
+                      <ul className="divide-y divide-slate-100" data-testid="project-specific-term-list">
+                        {projectSpecificConfig.terms.map(t => {
+                          const group = t.group || null
+                          const preferredOnOtherInGroup =
+                            group
+                              ? projectSpecificConfig.terms.some(x => x.id !== t.id && x.group === group && x.preferred)
+                              : false
+                          return (
+                            <li
+                              key={t.id}
+                              data-testid="project-specific-term-row"
+                              data-term-id={t.id}
+                              className="py-2 flex items-start gap-3 flex-wrap"
+                            >
+                              <label className="inline-flex items-center gap-1.5 pt-0.5">
+                                <input
+                                  type="checkbox"
+                                  checked={t.selected}
+                                  onChange={e => updateProjectSpecificTerm(t.id, { selected: e.target.checked })}
+                                  data-testid="project-specific-term-selected"
+                                  data-term-id={t.id}
+                                />
+                              </label>
+                              <div className="flex-1 min-w-0">
+                                <div className="text-sm text-slate-800 font-medium break-words">
+                                  {t.term}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap mt-0.5">
+                                  <span className="font-mono text-slate-400">{t.id}</span>
+                                  {group ? (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                                      group: {group}
+                                    </span>
+                                  ) : (
+                                    <span className="italic text-slate-400">standalone — no sibling variants</span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 whitespace-nowrap">
+                                {group ? (
+                                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                                    <input
+                                      type="radio"
+                                      name={`ps-preferred-${group}`}
+                                      checked={t.preferred}
+                                      onChange={() => setProjectSpecificPreferred(t.id)}
+                                      data-testid="project-specific-term-preferred"
+                                      data-term-id={t.id}
+                                    />
+                                    Preferred
+                                  </label>
+                                ) : null}
+                                {t.preferred && (
+                                  <button
+                                    type="button"
+                                    onClick={() => clearProjectSpecificPreferred(t.id)}
+                                    className="text-[11px] text-slate-400 hover:text-slate-600 underline decoration-dotted"
+                                    data-testid="project-specific-term-preferred-clear"
+                                  >
+                                    clear
+                                  </button>
+                                )}
+                                {!group && preferredOnOtherInGroup ? null : null}
+                              </div>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* Live findings list for THIS chapter. Reuses the
+                      per-finding card renderer so the cards look and
+                      behave identically to every other category. The
+                      "configured terms" count (above) is deliberately
+                      independent of this "findings" count (below) —
+                      selecting more terms does not immediately create
+                      findings; they appear on the next analyze. */}
+                  {projectSpecificFindings.length === 0 ? (
+                    <div className="py-8 text-center text-slate-400 text-xs bg-white rounded-2xl border border-slate-100 p-6 shadow-sm">
+                      No project-specific matches in this chapter.
+                      Open the <strong className="text-slate-600">All Chapters</strong> endpoint or navigate to another chapter to see matches elsewhere in the project.
+                    </div>
+                  ) : (
+                    activeCategoryFindings.map(renderFlatFindingCard)
+                  )}
+                </div>
               ) : activeRightTab !== 'rules' ? (
                 loading ? (
                   <div

@@ -1,0 +1,81 @@
+{
+  "entries": [
+    {
+      "term_list_id": 1,
+      "term_list_name": "Artech House Style Guide",
+      "scope": "client",
+      "source_client_id": 1,
+      "expected_client_company": "Artech House"
+    },
+    {
+      "term_list_id": 2,
+      "term_list_name": "Aspen Macro",
+      "scope": "client",
+      "source_client_id": 2,
+      "expected_client_company": "Aspen Publishing"
+    },
+    {
+      "term_list_id": 3,
+      "term_list_name": "BEP Terms",
+      "scope": "client",
+      "source_client_id": 4,
+      "expected_client_company": "Business Expert Press"
+    },
+    {
+      "term_list_id": 4,
+      "term_list_name": "HSP House Style",
+      "scope": "client",
+      "source_client_id": 15,
+      "expected_client_company": "Henry Stewart Publications LLP"
+    },
+    {
+      "term_list_id": 5,
+      "term_list_name": "Human Kinetics House Style",
+      "scope": "client",
+      "source_client_id": 6,
+      "expected_client_company": "Human Kinetics"
+    },
+    {
+      "term_list_id": 6,
+      "term_list_name": "Springer Macro",
+      "scope": "client",
+      "source_client_id": 10,
+      "expected_client_company": "Springer Publishing Company"
+    },
+    {
+      "term_list_id": 7,
+      "term_list_name": "Ascend ATI Terms",
+      "scope": "client",
+      "source_client_id": 7,
+      "expected_client_company": "Jones & Bartlett Learning"
+    },
+    {
+      "term_list_id": 8,
+      "term_list_name": "APA Bias-Free Guidelines 7e",
+      "scope": "generic",
+      "source_client_id": null,
+      "expected_client_company": null
+    },
+    {
+      "term_list_id": 10,
+      "term_list_name": "LWW",
+      "scope": "generic",
+      "source_client_id": null,
+      "expected_client_company": null
+    },
+    {
+      "term_list_id": 11,
+      "term_list_name": "LWW_NE",
+      "scope": "client",
+      "source_client_id": 11,
+      "expected_client_company": "Wolters Kluwer Health"
+    },
+    {
+      "term_list_id": 12,
+      "term_list_name": "test",
+      "scope": "client",
+      "source_client_id": 11,
+      "expected_client_company": "Wolters Kluwer Health"
+    }
+  ]
+}

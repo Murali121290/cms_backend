@@ -24,6 +24,7 @@ from docx.text.run import Run
 from lxml import etree
 
 from app.processing import word_notes  # registers footnotes/endnotes as live XML parts
+from app.processing.docx_to_xhtml_runs import _is_page_break_only
 from app.processing.word_image_utils import (
     append_image_to_xml_parent,
     decode_image_data_uri as _decode_image_data_uri,
@@ -95,34 +96,46 @@ def _ensure_paragraph_style(doc, style_name: str) -> None:
 
 # ─── Lookup Helpers ───────────────────────────────────────────────────────────
 
-def _get_unique_bookmark_id(doc) -> int:
-    """Finds a unique bookmark integer ID in the document."""
-    if not hasattr(doc, "_next_bookmark_id"):
-        used_ids = set()
-        for bm_start in doc.element.body.findall(f".//{qn('w:bookmarkStart')}"):
-            bm_id = bm_start.get(qn("w:id"))
-            if bm_id is not None:
-                try:
-                    used_ids.add(int(bm_id))
-                except ValueError:
-                    pass
-        
-        for rel_id, part in doc.part.related_parts.items():
+def _shared_id_counter(doc) -> list:
+    """One ``[next_id]`` list for the whole save, shared by every paragraph patch.
+
+    Bookmarks, w:ins/w:del, rPrChange and move ranges all take their w:id from
+    it. It starts above every w:id already in the body and notes (bookmarks AND
+    revisions). Each paragraph used to get a fresh ``[n]`` one above the last
+    *handed out* id while consuming many more locally, so the next paragraph
+    reused them: duplicate bookmark / revision ids, which Word reports as
+    "problems with the contents".
+    """
+    counter = getattr(doc, "_shared_next_id", None)
+    if counter is None:
+        used = 0
+
+        def scan(root):
+            nonlocal used
+            for el in root.iter():
+                if not isinstance(el.tag, str):
+                    continue
+                v = el.get(qn("w:id"))
+                if v is not None and v.isdigit():
+                    used = max(used, int(v))
+
+        scan(doc.element.body)
+        for part in doc.part.related_parts.values():
             if "footnotes" in part.partname or "endnotes" in part.partname:
                 try:
-                    for bm_start in part._element.findall(f".//{qn('w:bookmarkStart')}"):
-                        bm_id = bm_start.get(qn("w:id"))
-                        if bm_id is not None:
-                            try:
-                                used_ids.add(int(bm_id))
-                            except ValueError:
-                                pass
+                    scan(part._element)
                 except Exception:
                     pass
-        doc._next_bookmark_id = max(used_ids) + 1 if used_ids else 1
+        counter = [used + 1]
+        doc._shared_next_id = counter
+    return counter
 
-    next_id = doc._next_bookmark_id
-    doc._next_bookmark_id += 1
+
+def _get_unique_bookmark_id(doc) -> int:
+    """Finds a unique bookmark integer ID in the document."""
+    counter = _shared_id_counter(doc)
+    next_id = counter[0]
+    counter[0] += 1
     return next_id
 
 
@@ -153,7 +166,9 @@ def _fresh_comments_tree():
     """Return an empty `<w:comments>` root with the correct w: prefix."""
     from lxml import etree as _et
     root = _et.Element(f"{{{_W_COMMENTS_NS}}}comments", nsmap=_COMMENTS_NSMAP)
-    root.set(f"{{{_MC_COMMENTS_NS}}}Ignorable", "w14 wp14")
+    # Only prefixes declared on the root: Word refuses a part whose mc:Ignorable
+    # names an undeclared prefix ("problems with the contents").
+    root.set(f"{{{_MC_COMMENTS_NS}}}Ignorable", "w14")
     return root
 
 
@@ -350,6 +365,209 @@ def _flush_comments_into_docx_zip(
     shutil.move(tmp_zip, docx_path)
 
 
+# ─── Run formatting: keep the original, apply only the editor's changes ─────────
+# DOCX→XHTML puts every run's original <w:rPr> in data-rpr and shows a few of its
+# properties (bold, italic, underline, sup/sub, size, font, colour, highlight,
+# small caps, character style). A run rebuilt only from what the HTML shows lost
+# everything else — colour "auto", character spacing, scaling, position,
+# language, complex-script bold/italic, shading — and with it the direct
+# formatting that overrides the publisher's styles (white/teal text, page-1 gap).
+
+_PARA_MARK_ONLY = ("ins", "del", "moveFrom", "moveTo", "rPrChange")
+
+
+def _decode_rpr(b64: str):
+    import base64
+    if not b64:
+        return None
+    try:
+        el = etree.fromstring(base64.b64decode(b64))
+    except Exception:
+        return None
+    return el if etree.QName(el).localname == "rPr" else None
+
+
+def _clean_base_rpr(rpr, for_new_text: bool = False):
+    """A copy usable as a run's rPr: no paragraph-mark-only / tracked-change children.
+    For text typed in the editor (inheriting a neighbour) also no character style,
+    highlight or shading, so typing after a citation does not create a citation."""
+    from copy import deepcopy
+    out = deepcopy(rpr) if rpr is not None else etree.Element(qn("w:rPr"))
+    drop = set(_PARA_MARK_ONLY)
+    if for_new_text:
+        drop |= {"rStyle", "highlight", "shd"}
+    for ch in list(out):
+        if isinstance(ch.tag, str) and etree.QName(ch).localname in drop:
+            out.remove(ch)
+    return out
+
+
+def _on(el) -> bool:
+    return el is not None and el.get(qn("w:val")) not in ("false", "0", "off", "none")
+
+
+def _visible_fmt(rpr) -> dict:
+    """What DOCX→XHTML shows of an rPr (mirror of docx_to_xhtml_runs._get_run_formatting)."""
+    f = {"bold": False, "italic": False, "underline": False, "superscript": False,
+         "subscript": False, "size_pt": None, "font_name": None, "color": None,
+         "highlight": False, "small_caps": False, "strike": False}
+    if rpr is None:
+        return f
+    f["bold"] = _on(rpr.find(qn("w:b")))
+    f["italic"] = _on(rpr.find(qn("w:i")))
+    u = rpr.find(qn("w:u"))
+    f["underline"] = u is not None and u.get(qn("w:val")) != "none"
+    va = rpr.find(qn("w:vertAlign"))
+    if va is not None:
+        f["superscript"] = va.get(qn("w:val")) == "superscript"
+        f["subscript"] = va.get(qn("w:val")) == "subscript"
+    sz = rpr.find(qn("w:sz"))
+    if sz is not None and sz.get(qn("w:val")):
+        try:
+            f["size_pt"] = float(sz.get(qn("w:val"))) / 2.0
+        except ValueError:
+            pass
+    rf = rpr.find(qn("w:rFonts"))
+    if rf is not None:
+        f["font_name"] = rf.get(qn("w:ascii"))
+    c = rpr.find(qn("w:color"))
+    if c is not None and c.get(qn("w:val")) not in (None, "auto"):
+        f["color"] = c.get(qn("w:val")).upper()
+    hl = rpr.find(qn("w:highlight"))
+    f["highlight"] = (hl is not None and hl.get(qn("w:val")) not in (None, "none")) \
+        or rpr.find(qn("w:shd")) is not None
+    f["small_caps"] = _on(rpr.find(qn("w:smallCaps")))
+    f["strike"] = _on(rpr.find(qn("w:strike")))
+    return f
+
+
+def _set_toggle(rpr, name: str, value: bool) -> None:
+    """Direct on/off: <w:b/> or <w:b w:val="0"/> (off must be explicit: a style may set it)."""
+    for old in rpr.findall(qn(f"w:{name}")):
+        rpr.remove(old)
+    el = etree.SubElement(rpr, qn(f"w:{name}"))
+    if not value:
+        el.set(qn("w:val"), "0")
+
+
+def _merge_run_rpr(base, *, bold, italic, underline, strike, color, bg_color, font_size,
+                   font_name, superscript, subscript, small_caps, char_style_id,
+                   structured_ref: bool):
+    """Original rPr + only the differences the HTML shows. Properties the HTML
+    cannot show are kept as they were; a property the HTML shows is changed only
+    when it differs from what the original would have shown."""
+    from app.processing.ooxml_order import _order_rpr
+    rpr = base
+    vis = _visible_fmt(rpr)
+    if bool(bold) != vis["bold"]:
+        _set_toggle(rpr, "b", bool(bold))
+    if bool(italic) != vis["italic"]:
+        _set_toggle(rpr, "i", bool(italic))
+    if not structured_ref and bool(underline) != vis["underline"]:
+        for old in rpr.findall(qn("w:u")):
+            rpr.remove(old)
+        etree.SubElement(rpr, qn("w:u")).set(qn("w:val"), "single" if underline else "none")
+    if strike and not vis["strike"]:
+        _set_toggle(rpr, "strike", True)
+    if (bool(superscript), bool(subscript)) != (vis["superscript"], vis["subscript"]):
+        for old in rpr.findall(qn("w:vertAlign")):
+            rpr.remove(old)
+        if superscript or subscript:
+            etree.SubElement(rpr, qn("w:vertAlign")).set(
+                qn("w:val"), "superscript" if superscript else "subscript")
+        elif vis["superscript"] or vis["subscript"]:
+            etree.SubElement(rpr, qn("w:vertAlign")).set(qn("w:val"), "baseline")
+    if font_size:
+        try:
+            want = float(font_size)
+        except (TypeError, ValueError):
+            want = None
+        if want and (vis["size_pt"] is None or abs(vis["size_pt"] - want) > 0.01):
+            for tag in ("sz", "szCs"):
+                for old in rpr.findall(qn(f"w:{tag}")):
+                    rpr.remove(old)
+                etree.SubElement(rpr, qn(f"w:{tag}")).set(qn("w:val"), str(int(round(want * 2))))
+    if font_name and font_name != vis["font_name"]:
+        rf = rpr.find(qn("w:rFonts"))
+        if rf is None:
+            rf = etree.SubElement(rpr, qn("w:rFonts"))
+        for a in ("ascii", "hAnsi", "cs"):
+            rf.set(qn(f"w:{a}"), font_name)
+        for a in ("asciiTheme", "hAnsiTheme", "cstheme"):
+            rf.attrib.pop(qn(f"w:{a}"), None)
+    if color and not structured_ref and color.upper() != (vis["color"] or ""):
+        for old in rpr.findall(qn("w:color")):
+            rpr.remove(old)
+        etree.SubElement(rpr, qn("w:color")).set(qn("w:val"), color.upper())
+    if bg_color and not vis["highlight"]:
+        shd = etree.SubElement(rpr, qn("w:shd"))
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:color"), "auto")
+        shd.set(qn("w:fill"), bg_color.upper())
+    if small_caps and not vis["small_caps"]:
+        _set_toggle(rpr, "smallCaps", True)
+    if char_style_id:
+        rs = rpr.find(qn("w:rStyle"))
+        if rs is None:
+            rs = etree.SubElement(rpr, qn("w:rStyle"))
+        rs.set(qn("w:val"), char_style_id)
+    _order_rpr(rpr)
+    return rpr
+
+
+def _copy_template_ppr(p_el, style_name: str, doc_body_paras, cursor_idx: int, doc) -> None:
+    """Give a new paragraph the paragraph formatting the document uses for its style.
+
+    Template: the nearest paragraph of the same style (looking back from the
+    cursor first, then forward), else the paragraph the new one follows. Section
+    breaks, tracked paragraph changes and (for a different-style fallback) list
+    numbering are not copied.
+    """
+    from copy import deepcopy
+    sid = style_name
+    try:
+        sid = doc.styles[style_name].style_id
+    except Exception:
+        pass
+
+    def style_of(p):
+        ppr = p.find(qn("w:pPr"))
+        ps = ppr.find(qn("w:pStyle")) if ppr is not None else None
+        return ps.get(qn("w:val")) if ps is not None else "Normal"
+
+    tpl, same_style = None, False
+    n = len(doc_body_paras)
+    order = list(range(min(cursor_idx, n - 1), -1, -1)) + list(range(max(cursor_idx + 1, 0), n))
+    for i in order:
+        cand = doc_body_paras[i]._p
+        if cand is not p_el and style_of(cand) == sid:
+            tpl, same_style = cand, True
+            break
+    if tpl is None:
+        prev = p_el.getprevious()
+        while prev is not None and prev.tag != qn("w:p"):
+            prev = prev.getprevious()
+        tpl = prev
+    if tpl is None or tpl.find(qn("w:pPr")) is None:
+        return
+    ppr = deepcopy(tpl.find(qn("w:pPr")))
+    for tag in ("sectPr", "pPrChange"):
+        for el in ppr.findall(qn(f"w:{tag}")):
+            ppr.remove(el)
+    if not same_style:
+        for tag in ("pStyle", "numPr"):
+            for el in ppr.findall(qn(f"w:{tag}")):
+                ppr.remove(el)
+    mark = ppr.find(qn("w:rPr"))
+    if mark is not None:
+        for ch in list(mark):
+            if isinstance(ch.tag, str) and etree.QName(ch).localname in _PARA_MARK_ONLY:
+                mark.remove(ch)
+    for old in p_el.findall(qn("w:pPr")):
+        p_el.remove(old)
+    p_el.insert(0, ppr)
+
+
 def _move_name(author: str, date: str) -> str:
     """Word pairs a moveFrom with its moveTo by range name; same author + date = same move."""
     import zlib
@@ -529,6 +747,67 @@ def _normalize_match_text(t: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]", "", t or "").lower()
 
 
+_W_DEL_TAGS = (qn("w:del"), qn("w:moveFrom"))
+_W_INS_TAGS = (qn("w:ins"), qn("w:moveTo"))
+
+
+def _docx_para_views(p_el):
+    """(final, original) text of a DOCX paragraph: changes accepted / rejected.
+
+    python-docx's Paragraph.text skips every run inside w:ins and w:del, so a
+    paragraph with tracked changes never matched its own HTML block."""
+    final, orig = [], []
+    for t in p_el.iter(qn("w:t"), qn("w:delText")):
+        anc = [a.tag for a in t.iterancestors()]
+        in_del = t.tag == qn("w:delText") or any(a in _W_DEL_TAGS for a in anc)
+        in_ins = any(a in _W_INS_TAGS for a in anc)
+        if not in_del:
+            final.append(t.text or "")
+        if not in_ins:
+            orig.append(t.text or "")
+    return "".join(final), "".join(orig)
+
+
+def _html_block_views(el):
+    """(final, original) text of an HTML block: tracked changes accepted / rejected."""
+    final, orig = [], []
+
+    def walk(node, in_ins, in_del):
+        if not isinstance(node.tag, str):
+            return
+        cls = " %s " % (node.get("class") or "")
+        d = in_del or node.tag == "del" or " tc-delete " in cls
+        i = in_ins or node.tag == "ins" or " tc-insert " in cls
+        if node.text:
+            if not d:
+                final.append(node.text)
+            if not i:
+                orig.append(node.text)
+        for ch in node:
+            walk(ch, i, d)
+            if ch.tail:
+                if not in_del:
+                    final.append(ch.tail)
+                if not in_ins:
+                    orig.append(ch.tail)
+
+    walk(el, False, False)
+    return "".join(final), "".join(orig)
+
+
+def _views_match(a, b) -> bool:
+    """Two (final, original) text pairs belong to the same paragraph."""
+    af, ao = (_normalize_match_text(x) for x in a)
+    bf, bo = (_normalize_match_text(x) for x in b)
+    if not (af or ao or bf or bo):
+        return True
+    if af and bf and _is_paragraph_text_match(af, bf):
+        return True
+    if ao and bo and _is_paragraph_text_match(ao, bo):
+        return True
+    return False
+
+
 def _is_paragraph_text_match(t1: str, t2: str) -> bool:
     n1 = _normalize_match_text(t1)
     n2 = _normalize_match_text(t2)
@@ -573,6 +852,27 @@ def _is_trailing_blank_after_notes(el) -> bool:
     if el.tag != "p" or (el.text_content() or "").strip() or len(el.xpath(".//img|.//*[@data-omml]")):
         return False
     return any(sib.tag == "section" and "notes" in _classes(sib) for sib in el.itersiblings(preceding=True))
+
+
+def _is_editor_list_placeholder(el) -> bool:
+    """An empty list item the editor made up, never a paragraph of the DOCX.
+
+    DOCX→XHTML writes a list that starts at level 2 as <ol><ol><li>…: ProseMirror
+    cannot hold a list inside a list without an item, so it ends the outer list
+    with an empty <li><p></p></li>. That <p> has no bookmark, no data-para-idx
+    and no content; written back it would add one blank paragraph per list on
+    every save.
+    """
+    if el.tag != "p" or el.get("data-bookmark") or el.get("data-para-idx") is not None:
+        return False
+    parent = el.getparent()
+    if parent is None or parent.tag != "li":
+        return False
+    if _normalize_match_text(el.text_content()):
+        return False
+    # Anything that is content without text (picture, equation, note, comment, change).
+    return not el.xpath(".//img | .//math | .//ins | .//del"
+                        " | .//*[@data-omml or @data-note-ref or @data-comment-id or @data-math]")
 
 
 def _note_ref_key(el):
@@ -774,7 +1074,30 @@ class XhtmlToDocxDeltaEngine:
                 has_nested_block = any(child.tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6") for child in el.iterdescendants())
                 if has_nested_block:
                     continue
+            if _is_editor_list_placeholder(el):
+                continue
             html_blocks.append(el)
+
+        doc_body_pos = {dp._p: i for i, dp in enumerate(doc_body_paras)}
+
+        # Text matching compares like with like: (accepted, rejected) views on both
+        # sides. A paragraph is claimed before it is patched, so a cached view of an
+        # unclaimed paragraph stays valid.
+        _pv_cache = {}
+
+        def pviews(p):
+            v = _pv_cache.get(p._p)
+            if v is None:
+                v = _pv_cache[p._p] = _docx_para_views(p._p)
+            return v
+
+        _bv_cache = {}
+
+        def bviews(el):
+            v = _bv_cache.get(el)
+            if v is None:
+                v = _bv_cache[el] = _html_block_views(el)
+            return v
 
         last_target_para = None
         last_doc_body_idx = -1
@@ -784,7 +1107,40 @@ class XhtmlToDocxDeltaEngine:
         for idx, block_el in enumerate(html_blocks):
             is_page_break = block_el.tag in ("div", "hr") and "page-break" in (block_el.get("class") or "")
             if is_page_break:
-                # Find the nearest upcoming element that has a bookmark
+                # The converter emits a page-break block for each break-only paragraph
+                # (docx_to_xhtml_runs._is_page_break_only). Claim that paragraph again
+                # (untouched), so a resave neither drops the break nor adds a second one.
+                existing = None
+                for d_idx in range(last_doc_body_idx + 1, min(len(doc_body_paras), last_doc_body_idx + 4)):
+                    cand = doc_body_paras[d_idx]
+                    if cand._p in claimed_target_paras:
+                        continue
+                    if _is_page_break_only(cand._p):
+                        existing = (d_idx, cand)
+                        break
+                    if any(_normalize_match_text(x) for x in pviews(cand)):
+                        break
+                if existing is not None:
+                    last_doc_body_idx, cand = existing
+                    claimed_target_paras.add(cand._p)
+                    last_target_para = cand
+                    continue
+                # A page break the user added in the editor: a new break paragraph after
+                # the last placed one.
+                if last_target_para is not None:
+                    try:
+                        from docx.enum.text import WD_BREAK
+                        new_p_el = OxmlElement("w:p")
+                        last_target_para._p.addnext(new_p_el)
+                        new_p = Paragraph(new_p_el, doc)
+                        new_p.add_run().add_break(WD_BREAK.PAGE)
+                        last_target_para = new_p
+                        claimed_target_paras.add(new_p_el)
+                        patched += 1
+                    except Exception as e:
+                        logger.warning(f"Failed to insert page break in delta: {e}")
+                    continue
+                # Nothing placed yet: before the nearest upcoming bookmarked element.
                 target_para = None
                 for next_el in html_blocks[idx + 1:]:
                     next_bm = next_el.get("data-bookmark")
@@ -806,6 +1162,19 @@ class XhtmlToDocxDeltaEngine:
             b_txt = block_el.text_content().strip()
             bm_name = block_el.get("data-bookmark")
             target_para = None
+            # An empty block "matches" every empty paragraph in the document. Text
+            # cannot place it, so it may only take a paragraph right next to the
+            # last match: a far-away hit moves the cursor past real content, and
+            # every block after it is then inserted or written in the wrong place
+            # (Review Questions copied in between the end tables).
+            b_empty = not _normalize_match_text(b_txt)
+            b_views = bviews(block_el)
+
+            def _near_cursor(p, slack=3):
+                pos = doc_body_pos.get(p._p)
+                if pos is None:
+                    return False
+                return last_doc_body_idx < pos <= last_doc_body_idx + slack
 
             # 1. Bookmark match
             if bm_name:
@@ -821,13 +1190,23 @@ class XhtmlToDocxDeltaEngine:
                         p_i = int(para_idx_str)
                         if 0 <= p_i < len(all_body_paras):
                             cand = all_body_paras[p_i]
-                            if cand._p not in claimed_target_paras and _is_paragraph_text_match(cand.text, b_txt):
+                            if (cand._p not in claimed_target_paras
+                                    and _views_match(pviews(cand), b_views)
+                                    and (not b_empty or _near_cursor(cand))):
                                 target_para = cand
                     except ValueError:
                         pass
 
             # 3. Search in doc_body_paras around last_doc_body_idx with text match
-            if target_para is None:
+            if target_para is None and b_empty:
+                cand_idx = last_doc_body_idx + 1
+                if cand_idx < len(doc_body_paras):
+                    cand = doc_body_paras[cand_idx]
+                    if cand._p not in claimed_target_paras and not any(
+                            _normalize_match_text(x) for x in pviews(cand)):
+                        target_para = cand
+                        last_doc_body_idx = cand_idx
+            elif target_para is None:
                 best_cand = None
                 best_dist = 999999
                 best_idx = -1
@@ -836,7 +1215,7 @@ class XhtmlToDocxDeltaEngine:
                     cand = doc_body_paras[d_idx]
                     if cand._p in claimed_target_paras:
                         continue
-                    if _is_paragraph_text_match(cand.text, b_txt):
+                    if _views_match(pviews(cand), b_views):
                         dist = abs(d_idx - (last_doc_body_idx + 1))
                         if dist < best_dist:
                             best_dist = dist
@@ -849,7 +1228,7 @@ class XhtmlToDocxDeltaEngine:
                         cand = doc_body_paras[d_idx]
                         if cand._p in claimed_target_paras:
                             continue
-                        if _is_paragraph_text_match(cand.text, b_txt):
+                        if _views_match(pviews(cand), b_views):
                             best_cand = cand
                             best_idx = d_idx
                             break
@@ -859,15 +1238,16 @@ class XhtmlToDocxDeltaEngine:
                     last_doc_body_idx = best_idx
 
             # 4. In-place edit fallback: if text was modified in the editor,
-            # verify if the next unclaimed doc_body_para was modified in-place
-            if target_para is None:
+            # verify if the next unclaimed doc_body_para was modified in-place.
+            # Never for an empty block: it would blank out the next paragraph's text.
+            if target_para is None and not b_empty:
                 cand_idx = last_doc_body_idx + 1
                 if cand_idx < len(doc_body_paras):
                     cand = doc_body_paras[cand_idx]
                     if cand._p not in claimed_target_paras:
                         future_match = False
                         for f_idx in range(idx + 1, min(len(html_blocks), idx + 8)):
-                            if _is_paragraph_text_match(cand.text, html_blocks[f_idx].text_content().strip()):
+                            if _views_match(pviews(cand), bviews(html_blocks[f_idx])):
                                 future_match = True
                                 break
                         if not future_match:
@@ -875,12 +1255,14 @@ class XhtmlToDocxDeltaEngine:
                             last_doc_body_idx = cand_idx
 
             # 5. Truly newly added paragraph by the user in the editor
+            is_new_para = False
             if target_para is None:
                 if last_target_para is not None:
                     try:
                         new_p_el = OxmlElement("w:p")
                         last_target_para._p.addnext(new_p_el)
                         target_para = Paragraph(new_p_el, doc)
+                        is_new_para = True
                         logger.info(f"Inserted new DOCX paragraph after last_target_para for: '{b_txt[:30]}'")
                     except Exception as ins_err:
                         logger.warning(f"Failed to insert new DOCX paragraph: {ins_err}")
@@ -890,10 +1272,14 @@ class XhtmlToDocxDeltaEngine:
 
             claimed_target_paras.add(target_para._p)
             last_target_para = target_para
-            for d_idx, dp in enumerate(doc_body_paras):
-                if dp._p == target_para._p:
-                    last_doc_body_idx = d_idx
-                    break
+            if target_para._p in doc_body_pos:
+                last_doc_body_idx = doc_body_pos[target_para._p]
+
+            # HTML from before page-break blocks shows a break-only paragraph as an
+            # empty block: leave it as it is, or patching its runs deletes the break.
+            if (b_empty and not is_new_para and _is_page_break_only(target_para._p)
+                    and not block_el.xpath(".//img | .//*[local-name()='math']")):
+                continue
 
             if block_el.tag == "li":
                 new_style = _determine_list_style(block_el)
@@ -913,6 +1299,16 @@ class XhtmlToDocxDeltaEngine:
             if not para:
                 logger.info(f"Paragraph for block not found in DOCX (skip in-place)")
                 continue
+
+            # 1b. A new paragraph takes the paragraph formatting of the document's own
+            # paragraphs (same style nearby, else the one it follows): with none it
+            # shows the bare style - publisher colours, shading, page breaks.
+            if is_new_para:
+                try:
+                    _copy_template_ppr(target_para._p, new_style, doc_body_paras,
+                                       last_doc_body_idx, doc)
+                except Exception as tpl_err:
+                    logger.warning(f"Could not copy paragraph formatting for new paragraph: {tpl_err}")
 
             # 2. Update paragraph-level style if changed
             try:
@@ -938,6 +1334,10 @@ class XhtmlToDocxDeltaEngine:
                 align_match = re.search(r"text-align\s*:\s*(left|center|right|justify)", inline_style)
                 pPr = para._p.get_or_add_pPr()
                 for existing in pPr.findall(qn("w:jc")):
+                    # values the editor cannot show (start, end, distribute, …) are kept
+                    if not align_match and (existing.get(qn("w:val")) or "") not in (
+                            "left", "center", "right", "both", "justify"):
+                        continue
                     pPr.remove(existing)
                 if align_match:
                     val = align_match.group(1)
@@ -1010,14 +1410,11 @@ class XhtmlToDocxDeltaEngine:
             logger.warning(f"Failed to ensure reference char style highlights: {ref_err}")
         _d_phase("ensure_ref_char_styles", _t)
 
-        _t = _time.perf_counter()
-        # Apply final manuscript formatting (Times New Roman, 12pt, double spacing)
-        # to all styles (paragraph, character, table) and docDefaults.
-        try:
-            apply_final_docx_formatting(doc)
-        except Exception as fmt_err:
-            logger.warning(f"Failed to apply final document formatting in delta: {fmt_err}")
-        _d_phase("apply_final_docx_formatting", _t)
+        # No apply_final_docx_formatting here: a save keeps the file's own look.
+        # Forcing Times New Roman 12 into every style and double spacing onto every
+        # paragraph changed how a manuscript looks on every save (publisher styles
+        # with colours, shading and page breaks came through). A "final manuscript
+        # format" is an export step of its own, not part of saving an edit.
 
         _t = _time.perf_counter()
         # Comment markers: drop deleted comments, re-anchor comments the edited HTML
@@ -1673,7 +2070,7 @@ class XhtmlToDocxDeltaEngine:
         timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         
         # Track unique revision/bookmark IDs
-        next_id = [_get_unique_bookmark_id(doc)]  # Use list to allow mutation
+        next_id = _shared_id_counter(doc)  # shared across paragraphs: ids never repeat
         # Track user-authored bookmark names (data-bookmark-role set) already
         # emitted in this traversal — a Reference Review REF{n} mark can
         # render as multiple <a> chunks when the paragraph has mixed
@@ -1692,93 +2089,23 @@ class XhtmlToDocxDeltaEngine:
 
         small_caps_depth = [0]  # > 0 while inside a small-caps element (see the traverse wrapper)
 
+        # Original run formatting (data-rpr of the enclosing converter run span) and
+        # what new text inherits: the previous original run, else the paragraph mark.
+        base_rpr_stack: list = []
+        last_base_rpr = [None]
+        _ppr = p_elem.find(qn("w:pPr"))
+        para_mark_rpr = _ppr.find(qn("w:rPr")) if _ppr is not None else None
+
         def add_rich_run(parent_element, text, bold=False, italic=False, underline=False, strike=False, color=None, bg_color=None, font_size=None, font_name=None, superscript=False, subscript=False, is_link=False, is_del=False, char_style=None):
             if not text:
                 return
             r = OxmlElement('w:r')
 
-            rPr = OxmlElement('w:rPr')
-            has_rPr = False
-
-            if bold:
-                b = OxmlElement('w:b')
-                rPr.append(b)
-                has_rPr = True
-            if italic:
-                i = OxmlElement('w:i')
-                rPr.append(i)
-                has_rPr = True
-            if strike:
-                s_el = OxmlElement('w:strike')
-                rPr.append(s_el)
-                has_rPr = True
-
-            # Do NOT synthesise inline underline / blue color from is_link.
-            # Real hyperlinks are emitted as `<w:hyperlink>` wrappers by the
-            # `<a>` branch below; runs inside a wrapper inherit the Hyperlink
-            # character style (blue + underline) automatically. Stamping the
-            # styling directly on `<w:rPr>` also fires for `<a>` tags that have
-            # no href — e.g. the WYSIWYG editor's per-part reference anchors —
-            # which is what made every reference run look like a hyperlink in
-            # the exported DOCX. Runs carrying a `bib_*` / `cite_*` character
-            # style additionally suppress explicit underline/color, because
-            # those styles fully own the run's appearance (matches golden).
             is_structured_ref_run = bool(
                 char_style
                 and (char_style.startswith("bib_") or char_style.startswith("cite_"))
             )
-            final_underline = underline
-            final_color = color
-            if is_structured_ref_run:
-                final_underline = False
-                final_color = None
-
-            if final_underline:
-                u = OxmlElement('w:u')
-                u.set(qn('w:val'), 'single')
-                rPr.append(u)
-                has_rPr = True
-            if final_color:
-                c = OxmlElement('w:color')
-                c.set(qn('w:val'), final_color.upper())
-                rPr.append(c)
-                has_rPr = True
-            if bg_color:
-                shd = OxmlElement('w:shd')
-                shd.set(qn('w:val'), 'clear')
-                shd.set(qn('w:color'), 'auto')
-                shd.set(qn('w:fill'), bg_color.upper())
-                rPr.append(shd)
-                has_rPr = True
-            if font_size:
-                sz_val = str(int(float(font_size) * 2))
-                sz = OxmlElement('w:sz')
-                sz.set(qn('w:val'), sz_val)
-                szCs = OxmlElement('w:szCs')
-                szCs.set(qn('w:val'), sz_val)
-                rPr.append(sz)
-                rPr.append(szCs)
-                has_rPr = True
-            if font_name:
-                rFonts = OxmlElement('w:rFonts')
-                rFonts.set(qn('w:ascii'), font_name)
-                rFonts.set(qn('w:hAnsi'), font_name)
-                rFonts.set(qn('w:cs'), font_name)
-                rPr.append(rFonts)
-                has_rPr = True
-            if small_caps_depth[0] > 0:
-                rPr.append(OxmlElement('w:smallCaps'))
-                has_rPr = True
-            if superscript:
-                va = OxmlElement('w:vertAlign')
-                va.set(qn('w:val'), 'superscript')
-                rPr.append(va)
-                has_rPr = True
-            elif subscript:
-                va = OxmlElement('w:vertAlign')
-                va.set(qn('w:val'), 'subscript')
-                rPr.append(va)
-                has_rPr = True
+            actual_style_id = None
             if char_style and char_style != "Default Paragraph Font":
                 actual_style_id = char_style
                 if doc is not None and hasattr(doc, "styles") and doc.styles is not None:
@@ -1786,20 +2113,31 @@ class XhtmlToDocxDeltaEngine:
                         actual_style_id = doc.styles[char_style].style_id
                     except Exception:
                         pass
-                rStyle = OxmlElement('w:rStyle')
-                rStyle.set(qn('w:val'), actual_style_id)
-                rPr.insert(0, rStyle)  # w:rStyle must be first child of w:rPr per OOXML schema
-                has_rPr = True
-
-            if has_rPr:
+            if base_rpr_stack:
+                base = _clean_base_rpr(base_rpr_stack[-1])
+            else:
+                base = _clean_base_rpr(last_base_rpr[0] if last_base_rpr[0] is not None else para_mark_rpr,
+                                       for_new_text=True)
+            rPr = _merge_run_rpr(
+                base, bold=bold, italic=italic, underline=underline, strike=strike,
+                color=color, bg_color=bg_color, font_size=font_size, font_name=font_name,
+                superscript=superscript, subscript=subscript,
+                small_caps=small_caps_depth[0] > 0, char_style_id=actual_style_id,
+                structured_ref=is_structured_ref_run,
+            )
+            if len(rPr):
                 r.append(rPr)
-
-            t = OxmlElement('w:delText' if is_del else 'w:t')
-            if text.startswith(' ') or text.endswith(' '):
-                t.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
-            t.text = text
-            r.append(t)
-
+            # A tab is <w:tab/>, as in the original run, not a tab character in w:t.
+            for k, seg in enumerate(text.split('\t')):
+                if k:
+                    r.append(OxmlElement('w:tab'))
+                if not seg:
+                    continue
+                t = OxmlElement('w:delText' if is_del else 'w:t')
+                if seg.startswith(' ') or seg.endswith(' '):
+                    t.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+                t.text = seg
+                r.append(t)
             parent_element.append(r)
 
         # Helper to wrap children in a bookmark Start/End
@@ -2376,6 +2714,32 @@ class XhtmlToDocxDeltaEngine:
                 notes_state["emitted"].add((kind, nid))
             if el.tail:
                 add_rich_run(parent_xml, el.tail, **{k: kw[k] for k in _run_keys if k in kw})
+
+        # A converter run span (<span data-run="1" data-rpr="…">): its text is written
+        # on the original rPr (an empty one when the run had none). The tail belongs to
+        # the parent, so it is written after the original is popped.
+        _traverse_rpr_inner = traverse
+        _rpr_cache: dict = {}
+
+        def traverse(el, parent_xml, **kw):  # noqa: F811 - wraps the traverse defined above
+            if not (isinstance(el.tag, str) and el.get("data-run") == "1"):
+                return _traverse_rpr_inner(el, parent_xml, **kw)
+            raw = el.get("data-rpr") or ""
+            if raw not in _rpr_cache:
+                _rpr_cache[raw] = _decode_rpr(raw) if raw else etree.Element(qn("w:rPr"))
+            base = _rpr_cache[raw]
+            if base is None:  # undecodable: behave as before (HTML formatting only)
+                return _traverse_rpr_inner(el, parent_xml, **kw)
+            tail, el.tail = el.tail, None
+            base_rpr_stack.append(base)
+            try:
+                _traverse_rpr_inner(el, parent_xml, **kw)
+            finally:
+                base_rpr_stack.pop()
+                el.tail = tail
+            last_base_rpr[0] = base
+            if tail:
+                add_rich_run(parent_xml, tail, **{k: kw[k] for k in _run_keys if k in kw})
 
         # Parse root element's initial styles (if any)
         root_style = html_el.get("style", "")

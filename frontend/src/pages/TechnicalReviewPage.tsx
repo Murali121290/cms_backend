@@ -28,6 +28,7 @@ import {
   CommentsPanel,
   ReviewStageProvider,
   humanAuthor,
+  invalidateManuscript,
   type Occurrence,
   type OnlyOfficeEditorHandle,
 } from "@/features/editor";
@@ -1070,7 +1071,7 @@ export function TechnicalReviewPage() {
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["technical-review", editorFileId] }),
-        queryClient.invalidateQueries({ queryKey: ["file-xhtml", editorFileId] }),
+        invalidateManuscript(queryClient, editorFileId),
       ]);
 
       if (res && res.new_file_id && res.new_file_id !== editorFileId) {

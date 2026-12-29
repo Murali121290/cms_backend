@@ -367,6 +367,40 @@ def validate_accessibility_feature(book_details, rule_config=None):
     return {"issues_count": len(issues), "issues": issues}
 
 
+def _detect_wcag_level_from_images(opf_path: str, default_level: str = "AA") -> str:
+    """Determine WCAG level (AA, A, Inaccessible) from <img> alt-text coverage in the EPUB."""
+    epub_root = os.path.dirname(os.path.abspath(opf_path))
+    curr = epub_root
+    while curr and curr != "/":
+        if os.path.exists(os.path.join(curr, "mimetype")):
+            epub_root = curr
+            break
+        curr = os.path.dirname(curr)
+
+    total_images = 0
+    missing_alt = 0
+    for root, _, files in os.walk(epub_root):
+        for fname in files:
+            if not fname.lower().endswith((".xhtml", ".html", ".htm")):
+                continue
+            fpath = os.path.join(root, fname)
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="replace") as xf:
+                    xsoup = BeautifulSoup(xf.read(), "html.parser")
+                for img in xsoup.find_all("img"):
+                    total_images += 1
+                    if not (img.get("alt") or "").strip():
+                        missing_alt += 1
+            except Exception:
+                continue
+
+    if total_images == 0 or missing_alt == 0:
+        return "AA", total_images, missing_alt
+    if missing_alt > 5:
+        return "Inaccessible", total_images, missing_alt
+    return "A", total_images, missing_alt
+
+
 @rule("COM-META-009")
 def validate_accessibility_summary(book_details, rule_config=None):
     """Validate schema:accessibilitySummary requirements based on configuration or detected language."""
@@ -415,10 +449,13 @@ def validate_accessibility_summary(book_details, rule_config=None):
         if not lang_entry and "en" in expected_by_lang:
             lang_entry = expected_by_lang["en"]
 
+        detected_level = default_level
+        total_images = 0
+        missing_alt = 0
         if lang_entry:
             if isinstance(lang_entry, dict):
-                # Strict AA check
-                target_expected = lang_entry.get("AA") or lang_entry.get(default_level)
+                detected_level, total_images, missing_alt = _detect_wcag_level_from_images(book_details.get("full_path", ""), default_level)
+                target_expected = lang_entry.get(detected_level) or lang_entry.get(default_level)
             elif isinstance(lang_entry, str):
                 target_expected = lang_entry
 
@@ -459,7 +496,11 @@ def validate_accessibility_summary(book_details, rule_config=None):
         if actual_summary != expected_norm:
             issues.append({
                 "type": "invalid_accessibilitySummary",
-                "message": f"schema:accessibilitySummary does not match the expected AA accessibility text for language '{lang_key if expected_by_lang else 'default'}'.",
+                "message": (
+                    f"schema:accessibilitySummary does not match the expected {detected_level} accessibility text "
+                    f"for language '{lang_key if expected_by_lang else 'default'}' "
+                    f"(Detected WCAG level: {detected_level}; total images: {total_images}, missing alt: {missing_alt})."
+                ),
                 "category": "Error",
                 "line_number": _find_line(lines, "schema:accessibilitySummary"),
                 "extract": actual_summary,
@@ -521,20 +562,40 @@ def validate_conforms_to(book_details, rule_config=None):
             "extract": "dcterms:conformsTo",
         })
     else:
-        if tag.get_text(strip=True) != expected_text:
+        detected_level, total_images, missing_alt = _detect_wcag_level_from_images(book_details.get("full_path", ""), "AA")
+        actual_conforms = tag.get_text(strip=True)
+        if detected_level == "Inaccessible":
             issues.append({
                 "type": "invalid_conformsTo",
-                "message": f"Expected dcterms:conformsTo to be '{expected_text}'",
+                "message": (
+                    f"dcterms:conformsTo '{actual_conforms}' is invalid because the EPUB is Inaccessible "
+                    f"(Detected WCAG level: {detected_level}; total images: {total_images}, missing alt: {missing_alt})."
+                ),
                 "category": "Error",
-                "line_number": getattr(tag, "sourceline", _find_line(lines, "dcterms:conformsTo")),
-                "extract": tag.get_text(strip=True),
+                "line_number": getattr(tag, "sourceline", None) or _find_line(lines, "dcterms:conformsTo"),
+                "extract": actual_conforms,
             })
+        else:
+            effective_expected = expected_text
+            if detected_level == "A" and expected_text.endswith("Level AA"):
+                effective_expected = expected_text[:-2] + "A"
+            if actual_conforms != effective_expected:
+                issues.append({
+                    "type": "invalid_conformsTo",
+                    "message": (
+                        f"Expected dcterms:conformsTo to be '{effective_expected}' "
+                        f"(Detected WCAG level: {detected_level}; total images: {total_images}, missing alt: {missing_alt})."
+                    ),
+                    "category": "Error",
+                    "line_number": getattr(tag, "sourceline", None) or _find_line(lines, "dcterms:conformsTo"),
+                    "extract": actual_conforms,
+                })
         if not tag.get("id"):
             issues.append({
                 "type": "missing_id_conformsTo",
                 "message": "dcterms:conformsTo must have an 'id' attribute",
                 "category": "Error",
-                "line_number": getattr(tag, "sourceline", _find_line(lines, "dcterms:conformsTo")),
+                "line_number": getattr(tag, "sourceline", None) or _find_line(lines, "dcterms:conformsTo"),
                 "extract": "id attribute missing",
             })
             

@@ -8,6 +8,10 @@ export function useFileXhtmlRunsQuery(fileId: number | null) {
     queryKey: ["file-xhtml-runs", fileId],
     queryFn: () => getFileXhtmlRuns(fileId as number),
     enabled: fileId !== null,
-    staleTime: 60_000,
+    // Refetched whenever a page opens it: Technical / Language Review save the same
+    // manuscript under ["file-xhtml"], and a 60 s cache here showed (and on save
+    // overwrote) the document from before their tracked changes.
+    staleTime: 0,
+    refetchOnWindowFocus: false,
   });
 }

@@ -506,7 +506,7 @@ export function BodInternalJobPage() {
 
     const expectedIsbn = resolveBodJobEisbn(job)
     const expectedVersion = job.epub_version || '1'
-    const expectedFilename = `${expectedIsbn}_${expectedVersion}_ePub_all.epub`
+    const expectedFilename = `${expectedIsbn}_${expectedVersion}_epub_all.epub`
 
     if (!expectedIsbn || file.name !== expectedFilename) {
       toast.error(`File name incorrect. Expected "${expectedFilename}"`)

@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { chaptersApi } from "@/api/chapters";
 import { getApiErrorMessage } from "@/api/client";
 import { Button } from "@/components/ui/Button";
+import { MoveCheckModal } from "@/components/projectForms/MoveCheckModal";
 import { WsModal as Modal } from "../components/WsModal";
 import { cn } from "@/utils/cn";
 
@@ -25,11 +26,32 @@ interface Props {
 }
 
 /**
+ * Move to next stage, step ① Instructions & queries for the chapters (skipped when there is nothing to read
+ * or answer), then step ② the hand-off mail draft. Chapters still blocked can be left out ("Continue with N ready").
+ */
+export function BulkMoveModal(props: Props) {
+  const { items, isEligible, onClose } = props;
+  const [cleared, setCleared] = useState<number[] | null>(null);
+  const movable = items.filter((i) => (isEligible ? isEligible("move_next", i) : i.custody_status === "qa_approved"));
+  if (cleared === null && movable.length) {
+    return (
+      <MoveCheckModal
+        items={movable.map((i) => ({ id: i.id, project: i.project, chapter: i.chapters, stageName: i.stage_name, title: chapterOf(i), requireAck: Boolean(i.direct_move), nextStage: i.next_stage }))}
+        onClose={onClose}
+        onContinue={setCleared}
+      />
+    );
+  }
+  const shown = cleared ? items.filter((i) => cleared.includes(i.id) || !movable.includes(i)) : items;
+  return <MoveMailModal {...props} items={shown} />;
+}
+
+/**
  * Group "Move to next stage" with the hand-off email the user can edit before sending
  * (To / Cc / Subject / Body + shipment notes; defaults from the client's stage-transition settings).
  * Without a valid To address it warns and offers to move without an email.
  */
-export function BulkMoveModal({ items, nameOf, isEligible, onConfirm, onClose }: Props) {
+function MoveMailModal({ items, nameOf, isEligible, onConfirm, onClose }: Props) {
   const movable = items.filter((i) => (isEligible ? isEligible("move_next", i) : i.custody_status === "qa_approved"));
   // One stage at a time: each stage has its own next stage and its own hand-off email template.
   const stageCounts = useMemo(() => {

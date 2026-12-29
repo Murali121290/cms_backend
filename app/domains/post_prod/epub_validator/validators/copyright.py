@@ -559,7 +559,7 @@ def validate_copyright_publisher_address_by_language(file_details, rule_config=N
     Validates that the copyright page contains the required publisher address and URL based on language:
     - German (DE/GE):
         Text: "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg"
-        URL:  "http://www.bod.de"
+        URL:  "https://www.bod.de"
     - Swiss (CH):
         Text: "BoD · Books on Demand GmbH, Überseering 33, 22297 Hamburg, Deutschland"
         URL:  "http://www.bod.ch/"
@@ -695,8 +695,7 @@ def validate_copyright_publisher_address_by_language(file_details, rule_config=N
         return s.strip().lower()
 
     def normalize_url(url: str) -> str:
-        u = (url or "").strip().lower()
-        u = re.sub(r"^https?://", "", u)
+        u = (url or "").strip()
         return u.rstrip("/")
 
     norm_expected_address = normalize_str(expected_address)

@@ -854,6 +854,37 @@ def validate_internal_xhtml_links(file_details, rule_config=None):
     return {"issues_count": len(issues), "issues": issues}
 
 
+@rule("BOD-URL-001")
+def validate_bod_dnb_link(file_details, rule_config=None):
+    """Flag legacy/incorrect DNB links (dnb.d-nb.de, dnb.dnb.de); correct link is http://www.dnb.de/."""
+    file_path = file_details["full_path"]
+    rel_path = file_details.get("relative_path") or file_details.get("file_name")
+    issues = []
+
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            soup = BeautifulSoup(f.read(), "html.parser")
+    except Exception:
+        return {"issues_count": 0, "issues": []}
+
+    for link in soup.find_all("a", href=True):
+        href = link["href"].strip()
+        href_lower = href.lower()
+        if "dnb.d-nb.de" in href_lower or "dnb.dnb.de" in href_lower:
+            issues.append({
+                "rule_name": "Incorrect DNB Link",
+                "type": "incorrect_dnb_link",
+                "message": f"Incorrect DNB link '{href}'. The correct link to DNB is http://www.dnb.de/ (www.dnb.de).",
+                "category": "Error",
+                "file_path": rel_path,
+                "href": href,
+                "line_number": getattr(link, "sourceline", None),
+                "extract": str(link),
+            })
+
+    return {"issues_count": len(issues), "issues": issues}
+
+
 @rule("URL002")
 def validate_external_urls(file_details, rule_config=None):
     file_path = file_details["full_path"]
@@ -1005,7 +1036,7 @@ def validate_bare_url_text(file_details, rule_config=None):
     url_pattern = re.compile(
         r'https?://[^\s<>"\']*|'
         r'www\.[^\s<>"\']+\.[^\s<>"\']{2,}|'
-        r'\b(?:[a-zA-Z0-9-]+\.)+(?:'
+        r'\b(?:[a-zA-Z0-9-]{2,}\.)+(?:'
         r'com|org|net|edu|gov|info|biz|dev|store|shop|tech|online|site|xyz|'
         r'eu|'
         r'uk|fr|de|nl|be|lu|ie|ch|at|dk|se|no|fi|is|'

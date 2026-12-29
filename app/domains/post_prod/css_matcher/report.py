@@ -13,6 +13,7 @@ import csv
 import datetime as _dt
 import html
 import io
+import re
 
 from .css_diff import (
     ADDITIONAL_MARKER_RE,
@@ -42,6 +43,7 @@ def build_report(
     package_filenames=None,
     expected_sidecars=None,
     epub_bytes=None,
+    only_used_classes: bool = False,
 ) -> dict:
     package_filenames = package_filenames or []
 
@@ -133,7 +135,12 @@ def build_report(
     diffs = compare(master_rules, parse_css(primary.text), primary.text) if primary else []
     has_marker = bool(ADDITIONAL_MARKER_RE.search(primary.text)) if primary else False
 
+    used_classes_set = set(epub.used_classes or [])
     for d in diffs:
+        if only_used_classes:
+            selector_classes = re.findall(r"\.([A-Za-z_-][A-Za-z0-9_-]*)", d.selector or "")
+            if selector_classes and not any(c in used_classes_set for c in selector_classes):
+                continue
         entry = {
             "media": d.media,
             "selector": d.selector,
@@ -341,13 +348,18 @@ def to_html(report: dict) -> str:
         cat = "ok" if c["found"] else "sidecar_missing"
         rows.append(f"<tr data-cat='{cat}'><td>&mdash;</td><td><code>{e(c['name'])}</code></td>"
                     f"<td>{badge(c['severity'], 'Found' if c['found'] else 'Missing')}</td><td></td><td>{e(c['note'])}</td></tr>")
+    meta_items = []
     for c in report["encoding_checks"]:
-        cat = "ok" if c["is_utf8"] else "encoding_error"
-        rows.append(f"<tr data-cat='{cat}'><td>&mdash;</td><td><code>{e(c['path'])}</code></td>"
-                    f"<td>{badge(c['severity'], 'UTF-8' if c['is_utf8'] else 'Error')}</td><td></td><td>{e(c['note'])}</td></tr>")
+        meta_items.append(
+            f"<span><strong>Encoding (<code>{e(c['path'])}</code>):</strong> "
+            f"{badge(c['severity'], 'UTF-8' if c['is_utf8'] else 'Error')} {e(c['note'])}</span>"
+        )
     vc = report["version_check"]
-    rows.append(f"<tr data-cat='{'ok' if vc['match'] else 'version_mismatch'}'><td><strong>Stylesheet Banner</strong></td><td><strong>Stylesheet Banner</strong></td>"
-                f"<td>{badge(vc['severity'], 'Matching' if vc['match'] else 'Mismatch')}</td><td></td><td>{e(vc['note'])}</td></tr>")
+    meta_items.append(
+        f"<span><strong>Stylesheet Banner:</strong> "
+        f"{badge(vc['severity'], 'Matching' if vc['match'] else 'Mismatch')} {e(vc['note'])}</span>"
+    )
+    meta_bar_html = f"<div class='meta-bar' style='display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:8px 0 12px;padding:10px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;'>{' '.join(meta_items)}</div>"
 
     for r in report["rule_diffs"]:
         media = e(r.get("media") or "")
@@ -453,6 +465,7 @@ def to_html(report: dict) -> str:
  <button type="button" class="card" data-filter="additional_marked"><b>{s['additional_marked']}</b><span>Additional (Marked)</span></button>
  <button type="button" class="card" data-filter="additional_unmarked"><b>{s['additional_unmarked']}</b><span>Additional (Unmarked)</span></button>
  <button type="button" class="card" data-filter="missing"><b>{s['missing']}</b><span>Missing Selectors</span></button>
+ <button type="button" class="card" data-filter="undefined_class"><b>{len(report.get('undefined_classes', []))}</b><span>Undefined Classes</span></button>
  <button type="button" class="card" data-filter="encoding_error"><b>{s['encoding_errors']}</b><span>Encoding Errors</span></button>
  <button type="button" class="card" data-filter="sidecar_missing"><b>{s['sidecar_missing']}</b><span>Sidecar Missing</span></button>
  <button type="button" class="card" data-filter="validation_error"><b>{s.get('validation_errors',0)}</b><span>Validation Errors</span></button>
@@ -465,6 +478,7 @@ def to_html(report: dict) -> str:
  </div>
  <input type="text" id="searchInput" class="search-box" placeholder="Search selector, property, or remark..." />
 </div>
+{meta_bar_html}
 <table><thead><tr><th>Input Selector (Master)</th><th>EPUB Selector</th><th>Status</th><th>Media Query</th><th>Detail / Warning Remarks</th></tr></thead>
 <tbody id="reportBody">{''.join(rows)}
 <tr id="emptyRow" class="empty-row" style="display:none;"><td colspan="5">No matching entries for the selected filter.</td></tr>

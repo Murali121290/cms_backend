@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useImperativeHandle, forwardRef } from "react";
 import { Editor } from "@tinymce/tinymce-react";
 import { Save, Loader2, CheckCircle2, MessageSquare, Check, X, CheckCheck, XCircle, FileText, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { TC_AUTHOR_CSS, authorColorKey } from "./authorColors";
 import { Button } from "@/components/ui/Button";
 
 export interface TinyMceEditorProps {
@@ -1253,9 +1254,33 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
     };
 
     // Track Changes Acceptance Logic
+    // Word-style: with text selected, Accept / Reject every tracked change the
+    // selection touches (all authors); with just a caret, the change under it.
+    const resolveChangesInSelection = (accept: boolean): boolean => {
+      const editor = editorRef.current;
+      if (!editor) return false;
+      const rng = editor.selection.getRng();
+      if (!rng || rng.collapsed) return false;
+      const doc = editor.getDoc();
+      const hits = Array.from(
+        doc.querySelectorAll<HTMLElement>("ins.tc-insert, span.tc-insert, del.tc-delete, span.tc-delete"),
+      ).filter((el: HTMLElement) => rng.intersectsNode(el));
+      if (hits.length === 0) return false;
+      hits.forEach((el) => {
+        const isIns = el.matches("ins.tc-insert, span.tc-insert");
+        // accept: unwrap ins, drop del; reject: drop ins, unwrap del
+        editor.dom.remove(el, accept ? isIns : !isIns);
+      });
+      editor.nodeChanged();
+      editor.undoManager.add();
+      setIsDirty(true);
+      return true;
+    };
+
     const acceptCurrentChange = () => {
       const editor = editorRef.current;
       if (!editor) return;
+      if (resolveChangesInSelection(true)) return;
       const node = editor.selection.getNode();
       const ins = editor.dom.getParent(node, "ins.tc-insert, span.tc-insert");
       const del = editor.dom.getParent(node, "del.tc-delete, span.tc-delete");
@@ -1276,6 +1301,7 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
     const rejectCurrentChange = () => {
       const editor = editorRef.current;
       if (!editor) return;
+      if (resolveChangesInSelection(false)) return;
       const node = editor.selection.getNode();
       const ins = editor.dom.getParent(node, "ins.tc-insert, span.tc-insert");
       const del = editor.dom.getParent(node, "del.tc-delete, span.tc-delete");
@@ -1476,6 +1502,8 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
         border-radius: 2px !important;
         display: inline !important;
       }
+      /* one colour per author (tools fixed, people from a palette); set by colourTrackedChanges */
+      ${TC_AUTHOR_CSS}
       mark.doc-comment {
         background-color: #fef08a !important;
         color: #854d0e !important;
@@ -1822,14 +1850,14 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
             <div className="flex items-center bg-slate-900 border border-slate-800 rounded p-0.5">
               <button
                 onClick={acceptCurrentChange}
-                title="Accept Current Change"
+                title="Accept — changes in the selected text (or the change at the cursor)"
                 className="p-1 hover:bg-slate-800 text-emerald-400 rounded transition-colors"
               >
                 <Check className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={rejectCurrentChange}
-                title="Reject Current Change"
+                title="Reject — changes in the selected text (or the change at the cursor)"
                 className="p-1 hover:bg-slate-800 text-rose-400 rounded transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
@@ -2090,6 +2118,19 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
                   editor.on("init", () => {
                     injectCustomCssIntoEditor(editor, customCssRef.current);
                   });
+
+                  // Colour each tracked change by its author (data-tc-c read by TC_AUTHOR_CSS)
+                  const colourTrackedChanges = () => {
+                    try {
+                      (editor.getDoc() as Document | null)?.querySelectorAll("ins[data-author], del[data-author], .tc-insert[data-author], .tc-delete[data-author]")
+                        .forEach((el: Element) => {
+                          const k = authorColorKey(el.getAttribute("data-author"));
+                          if (k && el.getAttribute("data-tc-c") !== k) el.setAttribute("data-tc-c", k);
+                        });
+                    } catch { /* editor not ready */ }
+                  };
+                  editor.on("SetContent", colourTrackedChanges);
+                  editor.on("NodeChange", colourTrackedChanges);
 
                   // Collapse nested bold/italic/sup/sub spans when opening TinyMCE Source Code (<>) view,
                   // and expand them back when applying Source Code edits into the live editor.

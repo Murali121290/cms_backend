@@ -1049,6 +1049,38 @@ def generate_xhtml(db: Session, *, file_id: int, logger) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"XHTML generation failed: {str(e)}")
 
 
+def _guarded_engine_convert(convert, docx_path: str, xhtml_path: str, file_id: int, logger) -> None:
+    """Write the editor HTML into the DOCX, refusing a write that would duplicate paragraphs.
+
+    The editor reopens its own cached HTML after a save, so text a save wrote twice into
+    the DOCX stayed invisible until the file was opened in Word. On such a write the
+    previous DOCX is kept and the user is told; the edits stay in the editor's cached HTML.
+    """
+    from app.processing.docx_duplicate_repair import DuplicateWriteError, guarded_convert
+    from app.processing.mass_tracking import MassTrackingWriteError
+    try:
+        guarded_convert(convert, docx_path, xhtml_path)
+    except DuplicateWriteError as e:
+        logger.error("save.guard file=%s refused: would duplicate %d paragraph(s): %s",
+                     file_id, len(e.texts), " | ".join(t[:60] for t in e.texts[:5]))
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Save stopped: writing these edits to the Word file would have duplicated "
+                    f"{len(e.texts)} paragraph(s). The Word file was not changed and your edits are "
+                    f"kept in the editor. Please report file {file_id} to support."),
+        )
+    except MassTrackingWriteError as e:
+        logger.error("save.guard file=%s refused: mass tracking by %s (%.0f%% -> %.0f%% of the text)",
+                     file_id, e.author, e.before * 100, e.after * 100)
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Save stopped: this save would mark {e.after:.0%} of the document as inserted by "
+                    f"{e.author} (before: {e.before:.0%}). This usually comes from an accidental undo "
+                    f"(Ctrl+Z). The Word file was not changed. Undo that step, or reject those "
+                    f"insertions, then save again. If the problem continues, report file {file_id} to support."),
+        )
+
+
 def save_xhtml_and_convert(
     db: Session,
     *,
@@ -1186,8 +1218,12 @@ def save_xhtml_and_convert(
 
         # 3. Patch in-place directly on the existing file path!
         engine = XhtmlToDocxDeltaEngine()
-        engine.convert(xhtml_path, processed_path, username=username,
-                       comment_records=comment_records_for_save(db, file_id))
+        _records = comment_records_for_save(db, file_id)
+        _guarded_engine_convert(
+            lambda: engine.convert(xhtml_path, processed_path, username=username,
+                                   comment_records=_records),
+            processed_path, xhtml_path, file_id, logger,
+        )
         persist_comment_ids(db, file_id, getattr(engine, "comment_assignments", {}) or {})
         logger.info(f"Style-patched DOCX version {file_record.version + 1} in-place: {processed_path}")
 
@@ -1219,6 +1255,8 @@ def save_xhtml_and_convert(
             "note_events": getattr(engine, "note_events", []) or [],
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"XHTML save/convert failed: {e}", exc_info=True)
         if os.path.exists(tmp_docx):
@@ -1458,11 +1496,14 @@ def save_xhtml_delta_and_convert(
 
         _t = _time.perf_counter()
         engine = XhtmlToDocxDeltaEngine()
-        engine.convert(
-            xhtml_path,
-            source_path,
-            username=username,
-            comment_records=_comment_records,
+        _guarded_engine_convert(
+            lambda: engine.convert(
+                xhtml_path,
+                source_path,
+                username=username,
+                comment_records=_comment_records,
+            ),
+            source_path, xhtml_path, file_id, logger,
         )
         _phase("xhtml_to_docx_delta_engine", _t)
 

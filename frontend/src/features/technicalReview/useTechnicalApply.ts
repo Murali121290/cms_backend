@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { getApiErrorMessage } from "@/api/client";
 import { applyTechnicalReview } from "@/api/technicalReview";
+import { invalidateManuscript } from "@/features/editor/invalidateManuscript";
 import type { TechnicalApplyResponse } from "@/types/api";
 
 interface UseTechnicalApplyOptions {
@@ -48,9 +49,7 @@ export function useTechnicalApply({
       queryClient.invalidateQueries({
         queryKey: ["technical-review", fileId],
       }),
-      queryClient.invalidateQueries({
-        queryKey: ["file-xhtml", fileId],
-      }),
+      invalidateManuscript(queryClient, fileId),
       queryClient.invalidateQueries({
         queryKey: ["chapter-detail", projectId, chapterId],
       }),
@@ -101,7 +100,7 @@ export function useTechnicalApply({
       const newFileId = response?.new_file_id;
       if (newFileId && newFileId !== fileId) {
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["file-xhtml", newFileId] }),
+          invalidateManuscript(queryClient, newFileId),
           queryClient.invalidateQueries({ queryKey: ["technical-review", newFileId] }),
           queryClient.invalidateQueries({ queryKey: ["onlyoffice-config", newFileId] }),
         ]);

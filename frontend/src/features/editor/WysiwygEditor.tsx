@@ -84,7 +84,9 @@ import { Button } from "@/components/ui/Button";
 import { useSidebarStore } from "@/store/useSidebarStore";
 import Paragraph from "@tiptap/extension-paragraph";
 import Heading from "@tiptap/extension-heading";
-import { TrackChanges, collectChanges } from "./TrackChanges";
+import { TrackChanges, collectChanges, type LargeChangeInfo } from "./TrackChanges";
+import { TC_AUTHOR_CSS } from "./authorColors";
+import { clearUndoHistory } from "./undoHistory";
 import { OccurrenceHighlight, type Occurrence } from "./OccurrenceHighlight";
 import { ReferenceHighlight } from "./ReferenceHighlight";
 import { RunAnchor } from "./RunAnchor";
@@ -108,6 +110,7 @@ import { SdtBlock } from "./SdtBlock";
 import { SdtInline } from "./SdtInline";
 import { ImageNode, readFileAsDataUrl, normalizeWordClipboardHtml } from "./ImageNode";
 import { SpecialSpaceMarks } from "./SpecialSpaceMarks";
+import { NormalTypedSpaces } from "./NormalTypedSpaces";
 import { SpecialCharPicker, insertSpecialChar } from "./SpecialCharPicker";
 import { MerriamWebsterContextMenu } from "./MerriamWebsterContextMenu";
 
@@ -862,6 +865,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         SdtInline,
         ImageNode,
         SpecialSpaceMarks,
+        NormalTypedSpaces,
         CustomListShortcuts,
       ],
       content: "",
@@ -983,11 +987,14 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         const prevEnabled = tcStorage?.enabled;
         try {
           if (tcStorage) tcStorage.enabled = false;
-          if (options) {
-            (editor.commands as any).setContent(html, options);
-          } else {
-            editor.commands.setContent(html);
-          }
+          // A load is not an edit: keep it out of the undo history, so one Ctrl+Z
+          // after a (re)load cannot swap the whole document back in, which the
+          // track-changes plugin used to mark as one huge insertion.
+          (editor.chain() as any)
+            .setMeta("addToHistory", false)
+            .setContent(html, options ?? {})
+            .run();
+          clearUndoHistory(editor);
         } finally {
           if (tcStorage) tcStorage.enabled = prevEnabled;
         }
@@ -1087,6 +1094,18 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         }
       }
     }, [manualAuthor, editor]);
+
+    // Large-change guard: one action that would mark a very large amount of text as
+    // inserted is not tracked automatically; the user decides (undo it / keep it tracked).
+    const [largeChange, setLargeChange] = useState<LargeChangeInfo | null>(null);
+    useEffect(() => {
+      const store = (editor as any)?.storage?.trackChanges;
+      if (!store) return;
+      store.onLargeChange = (info: LargeChangeInfo) => setLargeChange(info);
+      return () => {
+        if (store.onLargeChange) store.onLargeChange = null;
+      };
+    }, [editor]);
 
     // Helpers for routing formatting to a selected math node vs. text ranges.
     // Detects two cases:
@@ -2588,9 +2607,34 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
               TC {tcEnabled ? "ON" : "OFF"}
             </button>
 
-            {/* Accept/Reject All Buttons (when TC is ON) */}
-            {tcEnabled && (
-              <div className="flex items-center gap-1 bg-[#0c1b30] border border-emerald-900/60 rounded-md p-0.5 shrink-0" title="Bulk Resolve Changes">
+            {/* Accept / Reject (selection or change at caret) + Accept/Reject All —
+                like Word's Review tab: shown when TC is ON or the document has any
+                tracked change (from any stage / author) */}
+            {(tcEnabled || trackedChanges.length > 0) && (
+              <div className="flex items-center gap-1 bg-[#0c1b30] border border-emerald-900/60 rounded-md p-0.5 shrink-0" title="Resolve Changes">
+                <button
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    editor?.chain().focus().acceptChangesInSelection().run();
+                  }}
+                  className="p-1 hover:bg-slate-800 text-[10px] font-bold text-emerald-400 rounded flex items-center gap-0.5 cursor-pointer border-none bg-transparent"
+                  title="Accept — the tracked changes in the selected text (or the change at the cursor)"
+                  data-testid="tc-accept-selection"
+                >
+                  <Check className="w-3 h-3" /> Accept
+                </button>
+                <button
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    editor?.chain().focus().rejectChangesInSelection().run();
+                  }}
+                  className="p-1 hover:bg-slate-800 text-[10px] font-bold text-rose-400 rounded flex items-center gap-0.5 cursor-pointer border-none bg-transparent"
+                  title="Reject — the tracked changes in the selected text (or the change at the cursor)"
+                  data-testid="tc-reject-selection"
+                >
+                  <X className="w-3.5 h-3.5" /> Reject
+                </button>
+                <div className="w-px h-3 bg-emerald-900/40" />
                 <button
                   onClick={() => {
                     editor?.commands.acceptAllChanges();
@@ -3474,6 +3518,46 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                     Changes, or caret position — it's pure read. */}
                 <MerriamWebsterContextMenu editor={editor as any} />
 
+                {/* Large-change guard (Track Changes): one action would mark a very
+                    large amount of text as inserted - the user decides */}
+                {largeChange && (
+                  <div className="fixed inset-0 z-[95] bg-black/30 flex items-center justify-center" data-testid="tc-large-change">
+                    <div className="bg-white rounded-lg shadow-2xl w-[440px] p-5 font-sans text-sm text-slate-700">
+                      <div className="font-semibold text-slate-900 mb-2">Very large change</div>
+                      <p className="mb-2">
+                        This action would mark{" "}
+                        <b>{largeChange.chars.toLocaleString()} characters</b> ({Math.round(largeChange.share * 100)}% of
+                        the document) as inserted by <b>{largeChange.author}</b>. It has not been tracked.
+                      </p>
+                      <p className="mb-4 text-slate-500">
+                        If this was an accidental Ctrl+Z, paste or replace, undo it. If you meant it (for example a long passage you pasted), keep it as a tracked insertion.
+                      </p>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          className="px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50"
+                          data-testid="tc-large-change-undo"
+                          onClick={() => {
+                            editor?.chain().focus().undo().run();
+                            setLargeChange(null);
+                          }}
+                        >
+                          Undo it
+                        </button>
+                        <button
+                          className="px-3 py-1.5 rounded bg-sky-600 text-white hover:bg-sky-700"
+                          data-testid="tc-large-change-keep"
+                          onClick={() => {
+                            editor?.chain().focus().trackRangesAsInserted(largeChange.ranges).run();
+                            setLargeChange(null);
+                          }}
+                        >
+                          Keep it as tracked
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Gutter Style Selector Popup */}
                 {activeGutter && (
                   <>
@@ -3900,7 +3984,11 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           outline: none;
           position: relative;
           word-wrap: break-word;
-          white-space: normal;
+          /* pre-wrap, as ProseMirror requires: with "normal" the browser typed
+             a non-breaking space (U+00A0) for every space at the end of a text
+             run, so typed text was full of special spaces Find could not match.
+             The text is parsed with whitespace collapsed, so nothing else shows. */
+          white-space: pre-wrap;
           color: #0f172a !important;
         }
         .ProseMirror p,
@@ -3951,6 +4039,9 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         del:hover, .tc-delete:hover {
           background-color: transparent !important;
         }
+        /* One colour per author (tools fixed, people from a palette): overrides the
+           green / red above only on marks that carry an author */
+        ${TC_AUTHOR_CSS}
         /* Moves (Word moveFrom / moveTo) and formatting changes (rPrChange) */
         del[data-move], ins[data-move] {
           text-decoration-style: double !important;
@@ -4541,84 +4632,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-bottom: 0.25rem !important;
         }
 
-        .ProseMirror p[data-style-label="BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="BL-MID"]::before,
-        .ProseMirror p[data-style-label="BL-LAST"]::before,
-        .ProseMirror p[data-style-label="TBL-FIRST"]::before,
-        .ProseMirror p[data-style-label="TBL-MID"]::before,
-        .ProseMirror p[data-style-label="TBL-LAST"]::before,
-        .ProseMirror p[data-style-label="TBL-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="TBL-BL-MID"]::before,
-        .ProseMirror p[data-style-label="TBL-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="TB-BulletList1"]::before,
-        .ProseMirror p[data-style-label="TB-BulletList"]::before,
-        .ProseMirror p[data-style-label="UN-TB-BulletList1"]::before,
-        .ProseMirror p[data-style-label="BX1-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="BX1-BL-MID"]::before,
-        .ProseMirror p[data-style-label="BX1-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="BX1-UL-FIRST"]::before,
-        .ProseMirror p[data-style-label="BX1-UL-MID"]::before,
-        .ProseMirror p[data-style-label="BX1-UL-LAST"]::before,
-        .ProseMirror p[data-style-label="FN-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="FN-BL-MID"]::before,
-        .ProseMirror p[data-style-label="FN-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="KP-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="KP-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="KP-BL-MID"]::before,
-        .ProseMirror p[data-style-label="KT-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="KT-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="KT-BL-MID"]::before,
-        .ProseMirror p[data-style-label="NBX-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="NBX-BL-MID"]::before,
-        .ProseMirror p[data-style-label="NBX-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="OBJ-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="OBJ-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="OBJ-BL-MID"]::before,
-        .ProseMirror p[data-style-label="OBJ-UL-FIRST"]::before,
-        .ProseMirror p[data-style-label="OBJ-UL-LAST"]::before,
-        .ProseMirror p[data-style-label="OBJ-UL-MID"]::before,
-        .ProseMirror p[data-style-label="SBBL-FIRST"]::before,
-        .ProseMirror p[data-style-label="SBBL-LAST"]::before,
-        .ProseMirror p[data-style-label="SBBL-MID"]::before,
-        .ProseMirror p[data-style-label="SBUL-FIRST"]::before,
-        .ProseMirror p[data-style-label="SBUL"]::before,
-        .ProseMirror p[data-style-label="TFN-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="TFN-BL-MID"]::before,
-        .ProseMirror p[data-style-label="TFN-BL-LAST"]::before,
-        .ProseMirror p[data-style-label="TUL-FIRST"]::before,
-        .ProseMirror p[data-style-label="TUL-MID"]::before,
-        .ProseMirror p[data-style-label="UL-FIRST"]::before,
-        .ProseMirror p[data-style-label="UL-LAST"]::before,
-        .ProseMirror p[data-style-label="UL-MID"]::before,
-        .ProseMirror p[data-style-label="UNBX-BL"]::before,
-        .ProseMirror p[data-style-label="UNBX-UL"]::before,
-        .ProseMirror p[data-style-label="UNT-BL"]::before,
-        .ProseMirror p[data-style-label="UNT-UL"]::before,
-        .ProseMirror p[data-style-label="GLOS-BL-FIRST"]::before,
-        .ProseMirror p[data-style-label="GLOS-BL-MID"]::before,
-        .ProseMirror p[data-style-label*="BulletList1"]::before,
-        .ProseMirror p[data-style-label*="TB-Bullet"]::before,
-        .ProseMirror p.TBL-FIRST::before,
-        .ProseMirror p.TBL-MID::before,
-        .ProseMirror p.TBL-LAST::before,
-        .ProseMirror p.TBL-BL-FIRST::before,
-        .ProseMirror p.TBL-BL-MID::before,
-        .ProseMirror p.TBL-BL-LAST::before,
-        .ProseMirror p.TB-BulletList1::before,
-        .ProseMirror p.BL-FIRST::before,
-        .ProseMirror p.BL-MID::before,
-        .ProseMirror p.BL-LAST::before,
-        .ProseMirror p.UL-FIRST::before,
-        .ProseMirror p.UL-MID::before,
-        .ProseMirror p.UL-LAST::before {
-          content: "•" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         /* Level 2 Bullet List Styles */
         .ProseMirror p[data-style-label="BL2-MID"],
         .ProseMirror p[data-style-label="BL2-FIRST"],
@@ -4639,27 +4652,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL2-MID"]::before,
-        .ProseMirror p[data-style-label="BL2-FIRST"]::before,
-        .ProseMirror p[data-style-label="BL2-LAST"]::before,
-        .ProseMirror p[data-style-label="TBL2-FIRST"]::before,
-        .ProseMirror p[data-style-label="TBL2-MID"]::before,
-        .ProseMirror p[data-style-label="TBL2-LAST"]::before,
-        .ProseMirror p[data-style-label="TB-BulletList2"]::before,
-        .ProseMirror p[data-style-label="BX1-BL2-MID"]::before,
-        .ProseMirror p[data-style-label="NBX-BL2-MID"]::before,
-        .ProseMirror p.TBL2-FIRST::before,
-        .ProseMirror p.TBL2-MID::before,
-        .ProseMirror p.TBL2-LAST::before,
-        .ProseMirror p.BL2-MID::before {
-          content: "◦" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         /* Level 3 Bullet List Styles */
         .ProseMirror p[data-style-label="BL3-MID"],
         .ProseMirror p[data-style-label="TBL3-FIRST"],
@@ -4673,20 +4665,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL3-MID"]::before,
-        .ProseMirror p[data-style-label="TBL3-FIRST"]::before,
-        .ProseMirror p[data-style-label="TBL3-MID"]::before,
-        .ProseMirror p[data-style-label="TBL3-LAST"]::before,
-        .ProseMirror p[data-style-label="TB-BulletList3"]::before,
-        .ProseMirror p.TBL3-MID::before {
-          content: "▪" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         /* Levels 4, 5, 6 Bullet List Styles */
         .ProseMirror p[data-style-label="BL4-MID"] {
           position: relative !important;
@@ -4695,15 +4673,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL4-MID"]::before {
-          content: "•" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         .ProseMirror p[data-style-label="BL5-MID"] {
           position: relative !important;
           margin-left: 6.25rem !important;
@@ -4711,15 +4680,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL5-MID"]::before {
-          content: "◦" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         .ProseMirror p[data-style-label="BL6-MID"] {
           position: relative !important;
           margin-left: 7.5rem !important;
@@ -4727,15 +4687,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-        .ProseMirror p[data-style-label="BL6-MID"]::before {
-          content: "▪" !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
-
         /* Numbered List Styles Indentation */
         .ProseMirror p[data-style-label="NL-FIRST"],
         .ProseMirror p[data-style-label="NL-MID"],
@@ -4784,57 +4735,8 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           margin-top: 0.25rem !important;
           margin-bottom: 0.25rem !important;
         }
-
-        /* Numbered List Auto-numbering */
-        .ProseMirror {
-          counter-reset: structured-num-list;
-        }
-
-        /* Reset the counter for a new sequence of consecutive numbered list items */
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label^="NL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label*="-NL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label$="-NL"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label^="TNL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label*="-TNL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label^="EXER-"][data-style-label*="-NL-"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p[data-style-label*="NumberList"],
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p.TNL-MID,
-        .ProseMirror > *:not(p[data-style-label^="NL-"]):not(p[data-style-label*="-NL-"]):not(p[data-style-label$="-NL"]):not(p[data-style-label^="TNL-"]):not(p[data-style-label*="-TNL-"]):not(p[data-style-label$="-TNL"]):not(p[data-style-label^="EXER-"][data-style-label*="-NL-"]):not(p[data-style-label*="NumberList"]):not(p.TNL-MID):not(p.NL-MID) + p.NL-MID {
-          counter-reset: structured-num-list;
-        }
-
-        /* Increment counter for each list item */
-        .ProseMirror p[data-style-label^="NL-"],
-        .ProseMirror p[data-style-label*="-NL-"],
-        .ProseMirror p[data-style-label$="-NL"],
-        .ProseMirror p[data-style-label^="TNL-"],
-        .ProseMirror p[data-style-label*="-TNL-"],
-        .ProseMirror p[data-style-label$="-TNL"],
-        .ProseMirror p[data-style-label^="EXER-"][data-style-label*="-NL-"],
-        .ProseMirror p[data-style-label*="NumberList"],
-        .ProseMirror p.TNL-MID,
-        .ProseMirror p.NL-MID {
-          counter-increment: structured-num-list;
-        }
-
-        /* Display the counter value */
-        .ProseMirror p[data-style-label^="NL-"]::before,
-        .ProseMirror p[data-style-label*="-NL-"]::before,
-        .ProseMirror p[data-style-label$="-NL"]::before,
-        .ProseMirror p[data-style-label^="TNL-"]::before,
-        .ProseMirror p[data-style-label*="-TNL-"]::before,
-        .ProseMirror p[data-style-label$="-TNL"]::before,
-        .ProseMirror p[data-style-label^="EXER-"][data-style-label*="-NL-"]::before,
-        .ProseMirror p[data-style-label*="NumberList"]::before,
-        .ProseMirror p.TNL-MID::before,
-        .ProseMirror p.NL-MID::before {
-          content: counter(structured-num-list) ". " !important;
-          position: absolute !important;
-          left: -1rem !important;
-          top: 0 !important;
-          font-weight: bold !important;
-          color: inherit !important;
-        }
+        /* No list markers from CSS: Word autonumbering comes in as real <ol>/<ul>;
+           a typed "1." or "•" is text and shows as it is. */
       `}</style>
       </div>
     );

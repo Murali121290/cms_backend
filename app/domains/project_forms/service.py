@@ -224,14 +224,16 @@ def relevant(db: Session, code: str, chapter: str, form_stage: Optional[str]) ->
 
 
 def _acked_keys(db: Session, code: str, chapter: str, username: str) -> set[tuple[int, int]]:
+    # Read once, done: acknowledging an instruction version on one chapter covers every chapter of the project
+    # (chapter-specific instructions only show on their chapters anyway).
     rows = db.query(InstructionAck.instruction_id, InstructionAck.version).filter(
-        InstructionAck.project_code == code, InstructionAck.chapter == norm_chapter(chapter),
-        InstructionAck.username == username).all()
+        InstructionAck.project_code == code, InstructionAck.username == username).all()
     return {(a, v) for a, v in rows}
 
 
 def pending_acks(db: Session, code: str, chapter: str, form_stage: Optional[str], username: Optional[str]) -> list[ProjectInstruction]:
-    if not username:
+    # The PM writes and publishes the sheet: PM stages (Job Initiation, Finals…) have nothing to acknowledge.
+    if not username or form_stage == fs.PM:
         return []
     done = _acked_keys(db, code, chapter, username)
     return [i for i in relevant(db, code, chapter, form_stage) if (i.id, i.version) not in done]
@@ -272,11 +274,11 @@ def set_routes(db: Session, matrix: dict[str, dict[str, bool]]) -> None:
     db.flush()
 
 
-def allowed_targets(db: Session, from_stage: Optional[str], chapter: str) -> list[str]:
+def allowed_targets(db: Session, from_stage: Optional[str], chapter: str, matrix: Optional[dict] = None) -> list[str]:
     """Stages this stage may send a query to for this chapter (matrix + the chapter's track)."""
     if from_stage not in ROUTE_FROM:
         return []
-    row = route_matrix(db).get(from_stage, {})
+    row = (matrix if matrix is not None else route_matrix(db)).get(from_stage, {})
     chain = fs.CHAINS[fs.chapter_track(chapter)]
     later = chain[chain.index(from_stage) + 1:] if from_stage in chain else [fs.PM]
     out = [t for t in later if row.get(t)]
@@ -380,6 +382,26 @@ def open_for_stage(db: Session, code: str, chapter: str, form_stage: Optional[st
     return db.query(ProjectQuery).filter(
         ProjectQuery.project_code == code, ProjectQuery.chapter == norm_chapter(chapter),
         ProjectQuery.to_stage == form_stage, ProjectQuery.status == "Open").all()
+
+
+def form_chapters(db: Session, code: str) -> list[dict]:
+    """The project's chapters (as uploaded / mapped) for the Query Form's chapter picker: label, current stage,
+    its form stage, and for each From stage the To stages the matrix allows for that chapter."""
+    from app.domains.workflow.models import ChapterInfo
+    rows = db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
+    matrix = route_matrix(db)
+    seen, out = set(), []
+    for r in rows:
+        ch = norm_chapter(r.chapters)
+        if not ch or ch in seen:
+            continue
+        seen.add(ch)
+        out.append({"chapter": ch, "title": r.chapter_title, "label": fs.chapter_label(code, ch),
+                    "track": fs.chapter_track(ch), "stage_name": r.stage_name,
+                    "form_stage": fs.form_stage_for_name(db, r.stage_name),
+                    "allowed_to": {f: allowed_targets(db, f, ch, matrix) for f in ROUTE_FROM}})
+    key = lambda c: (0 if c["chapter"][:2].isdigit() else 1, c["chapter"])
+    return sorted(out, key=key)
 
 
 # ── work gate ────────────────────────────────────────────────────────────────────────────────

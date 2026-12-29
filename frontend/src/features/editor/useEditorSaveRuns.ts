@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { saveFileXhtmlRuns } from "@/api/technicalReview";
 import { getApiErrorMessage } from "@/api/client";
 import { useState } from "react";
+import { invalidateManuscript } from "./invalidateManuscript";
 
 /** Save hook that uses the delta-patch xhtml-runs/save endpoint. */
 export function useEditorSaveRuns(fileId: number | null, stage?: string | null) {
@@ -17,9 +18,8 @@ export function useEditorSaveRuns(fileId: number | null, stage?: string | null) 
     onSuccess: async () => {
       setStatusMessage("Document saved and converted to DOCX");
       setErrorMessage(null);
-      // Invalidate both query keys so content refreshes after save
-      await queryClient.invalidateQueries({ queryKey: ["file-xhtml-runs", fileId] });
-      await queryClient.invalidateQueries({ queryKey: ["file-xhtml", fileId] });
+      // Refresh the manuscript on every page
+      await invalidateManuscript(queryClient, fileId);
     },
     onError: (error: any) => {
       setErrorMessage(getApiErrorMessage(error, "Failed to save document"));

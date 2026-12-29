@@ -2572,7 +2572,7 @@ _COMMENTS_CT  = "application/vnd.openxmlformats-officedocument.wordprocessingml.
 def _fresh_comments_tree():
     """Return a minimal lxml comments root with correct w: namespace prefix."""
     root = _lxml_etree.Element(f"{{{_W_NS}}}comments", nsmap=_NSMAP)
-    root.set(f"{{{_MC_NS}}}Ignorable", "w14 wp14")
+    root.set(f"{{{_MC_NS}}}Ignorable", "w14")  # wp14 is not declared: Word rejects it
     return root
 
 def _comments_part_for(doc):

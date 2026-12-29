@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { saveFileXhtml } from "@/api/technicalReview";
 import { getApiErrorMessage } from "@/api/client";
 import { useState } from "react";
+import { invalidateManuscript } from "./invalidateManuscript";
 
 export function useEditorSave(fileId: number | null, stage?: string | null) {
   const queryClient = useQueryClient();
@@ -47,8 +48,8 @@ export function useEditorSave(fileId: number | null, stage?: string | null) {
     onSuccess: async () => {
       setStatusMessage("Document saved and converted to DOCX");
       setErrorMessage(null);
-      // Invalidate xhtml query to refresh content
-      await queryClient.invalidateQueries({ queryKey: ["file-xhtml", fileId] });
+      // Refresh the manuscript on every page (Structuring keeps it under another key)
+      await invalidateManuscript(queryClient, fileId);
     },
     onError: (error: any) => {
       setErrorMessage(getApiErrorMessage(error, "Failed to save document"));
