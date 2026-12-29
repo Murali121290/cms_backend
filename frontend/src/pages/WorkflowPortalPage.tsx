@@ -516,7 +516,11 @@ export function WorkflowPortalPage() {
 
   const handleGeneralHubClick = (hub: HubData) => {
     if (hub.title === 'Support Portal' || hub.title === 'QMS (Quality Management)') {
-      const targetUrl = hub.title === 'Support Portal' ? 'http://10.1.6.72:7000' : 'http://10.1.6.72:8080/'
+      // Set per server in frontend/.env (e.g. VITE_QUALITYHUB_URL=http://10.1.6.24:8090/). Default: same host as this page.
+      const host = window.location.hostname
+      const targetUrl = hub.title === 'Support Portal'
+        ? (import.meta.env.VITE_SUPPORT_URL || `http://${host}:7000`)
+        : (import.meta.env.VITE_QUALITYHUB_URL || `http://${host}:8090/`)
       if (sessionQuery.data?.authenticated && sessionQuery.data.viewer) {
         const v: any = sessionQuery.data.viewer
         const role = v.access_level || (v.roles?.includes('Admin') ? 'Admin' : 'Employee')

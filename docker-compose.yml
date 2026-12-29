@@ -240,6 +240,53 @@ services:
       disable: true
     restart: always
 
+  # ── Quality Hub Backend (Flask) ───────────────────────────────────────────
+  # Turned on only where COMPOSE_PROFILES=quality is set in .env (so machines without
+  # Quality Hub are not affected). QH_DIR = folder of the Quality Hub code, default ../../QualityHub.
+  qualityhub_backend:
+    profiles: ["quality"]
+    build: ${QH_DIR:-../../QualityHub}/backend
+    image: qualityhub-backend
+    container_name: qualityhub_backend
+    restart: unless-stopped
+    environment:
+      QH_DB_URL: postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:-cms_password}@db:5432/${POSTGRES_DB:-cms_db}
+      CMS_DB_URL: postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:-cms_password}@db:5432/${POSTGRES_DB:-cms_db}
+      PEOPLEHUB_DB_URL: postgresql+psycopg2://${PEOPLEHUB_DB_USER:-postgres}:${PEOPLEHUB_DB_PASSWORD:-postgres}@peoplehub_postgres:5432/peoplehub_db
+      CC_PREFIX: S4C-QH
+      SEED_DEMO: "0"
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-.env}
+      TOKEN_HOURS: ${TOKEN_HOURS:-10}
+      SSO_SHARED_SECRET: ${SSO_SHARED_SECRET:-}
+      SSO_ALLOW_UNSIGNED: ${SSO_ALLOW_UNSIGNED:-0}
+      UPLOAD_DIR: /app/data/uploads
+      SETTINGS_FILE: /app/data/qh_settings.json
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - ${QH_DIR:-../../QualityHub}/data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - default
+      - people
+
+  # ── Quality Hub Frontend (nginx) ─────────────────────────────────────────────────────
+  qualityhub_frontend:
+    profiles: ["quality"]
+    image: nginx:alpine
+    container_name: qualityhub_frontend
+    restart: unless-stopped
+    volumes:
+      - ${QH_DIR:-../../QualityHub}/frontend/dist:/usr/share/nginx/html:ro
+      - ${QH_DIR:-../../QualityHub}/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${QH_WEB_PORT:-8090}:80"
+    depends_on:
+      - qualityhub_backend
+    networks:
+      - default
+
   # ── Nginx Reverse Proxy ───────────────────────────────────────────────────
   # Serves:
   #   /ui/           → React SPA (built frontend/dist mounted read-only)
@@ -285,3 +332,9 @@ volumes:
   postgres_data:
   certbot_webroot:
   ref_cache:
+
+networks:
+  default:
+  people:
+    external: true
+    name: peoplehub_default
