@@ -512,9 +512,9 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
             "rows": [_chapter_out(c) for c in chunk], "people": _people(w, refs)}
 
 
-EXPORT_HEAD = ["Client", "Project", "Chapter title", "Received", "Priority", "Stage", "Assignee", "PM",
-               "Planned start", "Planned end", "MSS pages", "Project type", "Project group",
-               "Project status", "Chapter status"]
+EXPORT_HEAD = ["Client", "Project", "Chapter Title", "Received Date", "Priority", "Stage", "Assignee", "PM",
+               "Planned Start Date", "Planned Completion Date", "MSS Pages", "Project Type", "Project Group",
+               "Project Status", "Chapter Status"]
 
 
 def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
@@ -554,12 +554,12 @@ def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
                    full_name(pm_usr) or (c.pm or ""),
                    _dmy(c.planned_start), _dmy(c.planned_end), c.mss, c.ptype, c.pgroup, c.pstatus,
                    status_val])
-    for col, width in zip("ABCDEFGHIJKLMNO", (22, 14, 28, 12, 10, 20, 20, 20, 12, 12, 10, 12, 18, 14, 22)):
+    for col, width in zip("ABCDEFGHIJKLMNO", (22, 14, 28, 14, 10, 20, 20, 20, 14, 16, 10, 12, 18, 14, 22)):
         ws.column_dimensions[col].width = width
-    status_col = EXPORT_HEAD.index("Chapter status") + 1
+    status_col = EXPORT_HEAD.index("Chapter Status") + 1
     delay_fill = PatternFill(start_color="FECACA", end_color="FECACA", fill_type="solid")
     delay_font = Font(bold=True, color="991B1B")
-    center_cols = {EXPORT_HEAD.index("MSS pages") + 1}
+    center_cols = {EXPORT_HEAD.index("MSS Pages") + 1}
     align_center = Alignment(horizontal="center", vertical="center")
     align_left = Alignment(horizontal="left", vertical="center")
     grid_side = Side(style="thin", color="CBD5E1")

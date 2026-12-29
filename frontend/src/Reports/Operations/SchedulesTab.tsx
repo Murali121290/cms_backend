@@ -169,7 +169,7 @@ export function SchedulesTab() {
         <div className="max-h-[540px] overflow-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr>{['Client', 'Project', 'Chapter title', 'Received', 'Priority', 'Stage', 'Assignee', 'PM', 'Planned start', 'Planned end', 'MSS pages', 'Project type', 'Project group', 'Project status', 'Chapter status'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
+              <tr>{['Client', 'Project', 'Chapter Title', 'Received Date', 'Priority', 'Stage', 'Assignee', 'PM', 'Planned Start Date', 'Planned Completion Date', 'MSS Pages', 'Project Type', 'Project Group', 'Project Status', 'Chapter Status'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
             </thead>
             <tbody>
               {(d?.rows || []).map((c) => {
