@@ -77,7 +77,7 @@ function IncomingQuery({ q, onDone, here }: { q: ProjectQuery; onDone: () => voi
   }
   return (
     <div className={`rounded-lg border border-border border-l-4 p-3 text-sm ${open ? 'border-l-amber-500' : q.status === 'WithPM' ? 'border-l-violet-500' : 'border-l-emerald-500'}`}>
-      <div className="flex items-center justify-between gap-2"><b>{q.q_label} · from {q.from_stage}</b><QueryStatusPill status={q.status} /></div>
+      <div className="flex items-center justify-between gap-2"><b>{q.q_label} · from {q.from_label ?? q.from_stage}</b><QueryStatusPill status={q.status} /></div>
       <div className="text-xs text-muted">{q.raised_by} · {q.location || '—'}{here && q.label !== here && <> · <b className="text-text">raised on {q.label.replace(/^.*? - /, '')}</b></>}</div>
       <p className="mt-1 whitespace-pre-wrap">{q.text}</p>
       {open ? (
@@ -154,12 +154,18 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName, onC
     catch (e) { toast.error(getApiErrorMessage(e, 'Could not remove')) }
   }
 
-  const groups = data ? [ALL_STAGES, data.form_stage].filter(Boolean).map(s => ({ s: s as string, rows: data.instructions.filter(i => i.form_stage === s) })) : []
+  // "Track › Group" of the project's stage groups (server labels; the old fixed names show as they are)
+  const lab = (k?: string | null) => (k ? data?.groups?.find(g => g.key === k)?.label ?? k : '')
+  // the server sends only the instructions for All stages + this form stage (an unconverted old name counts too)
+  const groups = data ? [ALL_STAGES, data.form_stage].filter(Boolean).map(s => ({
+    s: s as string, label: s === ALL_STAGES ? ALL_STAGES : lab(s),
+    rows: data.instructions.filter(i => (s === ALL_STAGES) === (i.form_stage === ALL_STAGES)),
+  })) : []
 
   return (
     <Modal isOpen={open} onClose={onClose} size="2xl"
       title={data ? `${data.label} · ${data.stage_name}` : 'Instructions & queries'}
-      description={data ? (data.form_stage ? `Form stage: ${data.form_stage}. Read and acknowledge the instructions first, then deal with the queries.` : 'This stage is not mapped to an Instruction Sheet / Query Form stage (Settings › Instructions & queries).') : undefined}
+      description={data ? (data.form_stage ? `Form stage: ${data.form_stage_label ?? lab(data.form_stage)}. Read and acknowledge the instructions first, then deal with the queries.` : 'This stage is not mapped to an Instruction Sheet / Query Form stage (Settings › Instructions & queries).') : undefined}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span className="text-xs">
@@ -196,7 +202,7 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName, onC
               {!data.instructions.length && <div className="rounded-lg border border-border p-4 text-sm text-muted">No instructions have been published for this stage yet.</div>}
               {groups.filter(g => g.rows.length).map(g => (
                 <div key={g.s} className="flex flex-col gap-2">
-                  <h3 className="text-sm font-bold">{g.s === ALL_STAGES ? 'All stages – every stage' : `${g.s} – your stage`}</h3>
+                  <h3 className="text-sm font-bold">{g.s === ALL_STAGES ? 'All stages – every stage' : `${g.label} – your stage`}</h3>
                   {g.rows.map(i => <InstructionCard key={i.id} i={i} />)}
                 </div>
               ))}
@@ -220,21 +226,21 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName, onC
           ) : (
             <div className="flex flex-col gap-3">
               <section className="rounded-lg border border-border bg-bg p-3">
-                <h3 className="mb-2 text-sm font-bold">Queries sent to {data.form_stage} ({data.incoming.length})</h3>
+                <h3 className="mb-2 text-sm font-bold">Queries sent to {lab(data.form_stage)} ({data.incoming.length})</h3>
                 {!data.incoming.length && <div className="text-sm text-muted">None 👍</div>}
                 <div className="flex flex-col gap-2">{data.incoming.map(q => <IncomingQuery key={q.id} q={q} onDone={refresh} here={data.label} />)}</div>
               </section>
               <section className="rounded-lg border border-border bg-bg p-3">
                 <h3 className="mb-2 text-sm font-bold">
-                  Raise a new query from {data.form_stage}
-                  {data.next_form_stage && data.allowed_to.includes(data.next_form_stage) && <span className="ml-1 font-normal text-muted">· next team: {data.next_form_stage}{onContinue ? ' (optional, before you move)' : ''}</span>}
+                  Raise a new query from {lab(data.form_stage)}
+                  {data.next_form_stage && data.allowed_to.includes(data.next_form_stage) && <span className="ml-1 font-normal text-muted">· next team: {lab(data.next_form_stage)}{onContinue ? ' (optional, before you move)' : ''}</span>}
                 </h3>
                 {data.allowed_to.length ? (
                   <div className="flex flex-col gap-2">
                     <div className="grid gap-2 sm:grid-cols-[200px_1fr]">
                       <label className="flex flex-col gap-1 text-xs font-semibold text-muted">To stage
                         <select className="rounded-md border border-border bg-card p-1.5 text-sm text-text" value={newQ.to} onChange={e => setNewQ({ ...newQ, to: e.target.value })}>
-                          {data.allowed_to.map(s => <option key={s} value={s}>{s}{s === data.next_form_stage ? ' (next team)' : ''}</option>)}
+                          {data.allowed_to.map(s => <option key={s} value={s} title={data.groups?.find(g => g.key === s)?.stages.join(', ')}>{lab(s)}{s === data.next_form_stage ? ' (next team)' : ''}</option>)}
                         </select>
                       </label>
                       <label className="flex flex-col gap-1 text-xs font-semibold text-muted">Location
@@ -249,10 +255,10 @@ export function WorkPanelModal({ open, onClose, project, chapter, stageName, onC
               </section>
               {data.raised.length > 0 && (
                 <section className="rounded-lg border border-border bg-bg p-3">
-                  <h3 className="mb-2 text-sm font-bold">Queries raised by {data.form_stage} ({data.raised.length})</h3>
+                  <h3 className="mb-2 text-sm font-bold">Queries raised by {lab(data.form_stage)} ({data.raised.length})</h3>
                   {data.raised.map(q => (
                     <div key={q.id} className="mt-1 text-xs text-muted">
-                      {q.q_label} → <b className="text-text">{q.to_stage}</b> <QueryStatusPill status={q.status} /> {q.text}
+                      {q.q_label} → <b className="text-text">{q.to_label ?? lab(q.to_stage)}</b> <QueryStatusPill status={q.status} /> {q.text}
                       {(data.is_pm || (q.status === 'Open' && q.raised_by === viewer?.username)) && (
                         <button className="ml-1 px-1 font-bold text-red-600" title="Remove query" aria-label={`Remove ${q.q_label}`} onClick={() => removeOwn(q)}>✕</button>
                       )}

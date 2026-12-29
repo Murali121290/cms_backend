@@ -74,10 +74,36 @@ describe('ProjectFormsSettings', () => {
   it('stage map: flags unmapped stages and sends only the changed override', async () => {
     renderAt('stages')
     expect(await screen.findByText(/BEP-Odd \(unmapped\)/)).toBeTruthy()
-    const selects = screen.getAllByRole('combobox')
-    fireEvent.change(selects[1], { target: { value: 'Index' } })
+    const selects = screen.getAllByRole('combobox')   // [0] = Workflow picker, then one override per stage
+    fireEvent.change(selects[2], { target: { value: 'Index' } })
     fireEvent.click(screen.getByRole('button', { name: /Save mapping/ }))
     await waitFor(() => expect(apiMock.put).toHaveBeenCalledWith('/project-forms/stage-map', { overrides: { 'BEP-Odd': 'Index' } }))
+  })
+
+  it('routes: a picked workflow shows its own stage groups and saves with the workflow', async () => {
+    apiMock.get.mockImplementation((url: string, cfg?: { params?: { workflow?: string } }) => {
+      if (url.endsWith('/workflows')) return Promise.resolve({ data: { workflows: [{ workflow: 'BEP-Full Service', track: 'manuscript' }] } })
+      if (url.endsWith('/routes') && cfg?.params?.workflow) return Promise.resolve({ data: {
+        from: ['Input', 'Language Editing'], to: ['Input', 'Language Editing', 'PM', '*'], can_edit: true, legacy: false,
+        matrix: { Input: { 'Language Editing': true, PM: true, '*': false }, 'Language Editing': { Input: false, PM: true, '*': false } },
+        groups: [{ key: 'Input', label: 'Manuscript › Input', track: 'manuscript', stages: ['BEP-MA'], workflows: [] },
+          { key: 'Language Editing', label: 'Manuscript › Language Editing', track: 'manuscript', stages: ['BEP-CE-Cleanup'], workflows: [] },
+          { key: 'PM', label: 'PM', track: 'pm', stages: ['BEP-AU Review'], workflows: [] }],
+      } })
+      return Promise.resolve({ data: url.endsWith('/routes') ? ROUTES : RULES })
+    })
+    renderAt('routes')
+    await screen.findByLabelText('Design to Art')
+    await screen.findByRole('option', { name: 'BEP-Full Service' })
+    fireEvent.change(screen.getByLabelText('Workflow'), { target: { value: 'BEP-Full Service' } })
+    expect(await screen.findByText('Manuscript › Language Editing')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Language Editing to Input'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save routes' }))
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalled())
+    const [url, body] = apiMock.put.mock.calls[0]
+    expect(url).toBe('/project-forms/routes')
+    expect(body.workflow).toBe('BEP-Full Service')
+    expect(body.matrix['Language Editing'].Input).toBe(true)
   })
 
   it('po rules: a changed and an added rule are saved together', async () => {

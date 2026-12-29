@@ -64,3 +64,37 @@ describe('Paste client email → stage boxes', () => {
     expect((screen.getByLabelText('Instructions for All stages') as HTMLTextAreaElement).value).toBe('')
   })
 })
+
+const WKH_GROUPS = {
+  project_code: 'WKH-27-01-003', legacy: false, all: 'All stages', workflows: ['WKH-FullService', 'WKH-ART'],
+  groups: [
+    { key: 'Input', label: 'Manuscript › Input', track: 'manuscript', stages: ['Manuscript Analysis'], workflows: [] },
+    { key: 'Pre-editing', label: 'Manuscript › Pre-editing', track: 'manuscript', stages: ['WKH-Pre-editing'], workflows: [] },
+    { key: 'Language Editing', label: 'Manuscript › Language Editing', track: 'manuscript', stages: ['WKH-Language Editing'], workflows: [] },
+    { key: 'Art', label: 'Art › Art', track: 'art', stages: ['WKH-Art assessment'], workflows: [] },
+    { key: 'PM', label: 'PM', track: 'pm', stages: ['WKH-Job Initiation'], workflows: [] },
+  ],
+  legacy_map: { 'All stages': ['All stages'], Preediting: ['Pre-editing'], Art: ['Art'], 'Language editing': ['Language Editing'],
+    PM: ['PM'], Digital: ['All stages'], Index: ['All stages'] },
+}
+
+describe('Paste client email → the project’s own stage groups', () => {
+  beforeEach(() => {
+    apiMock.get.mockImplementation((url: string) => Promise.resolve({ data: url.endsWith('/form-groups') ? WKH_GROUPS : {} }))
+  })
+
+  it('one box per project group; Suggest maps the old names onto the groups', async () => {
+    renderIt()
+    expect(await screen.findByLabelText('Instructions for Pre-editing')).toBeTruthy()
+    expect(screen.getAllByLabelText(/^Instructions for /)).toHaveLength(6)        // All stages + 5 groups
+    expect(screen.getByText('Manuscript › Pre-editing')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(/Client email/), { target: { value: EMAIL } })
+    fireEvent.click(screen.getByRole('button', { name: /Suggest stages/ }))
+    expect((screen.getByLabelText('Instructions for Pre-editing') as HTMLTextAreaElement).value).toMatch(/AMA 11th/)
+    expect((screen.getByLabelText('Instructions for Art') as HTMLTextAreaElement).value).toMatch(/redraw/)
+    fireEvent.click(screen.getByRole('button', { name: 'Add 2 instructions to draft ↓' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create draft instructions (2)' }))
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledTimes(2))
+    expect(apiMock.post.mock.calls.map(c => c[1].form_stage)).toEqual(['Pre-editing', 'Art'])
+  })
+})
