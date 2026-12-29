@@ -225,7 +225,10 @@ def guarded_convert(convert, docx_path: str, html_path: str) -> None:
     import os
     import shutil
 
+    from app.processing.mass_tracking import _shares_or_none, check_mass_tracking
+
     before = _extra_texts(docx_path, html_path)
+    shares_before = _shares_or_none(docx_path)
     backup = docx_path + ".presave"
     shutil.copy2(docx_path, backup)
     try:
@@ -235,6 +238,8 @@ def guarded_convert(convert, docx_path: str, html_path: str) -> None:
         if added:
             os.replace(backup, docx_path)
             raise DuplicateWriteError(added)
+        # nor may a save suddenly mark most of the document as one person's insertion
+        check_mass_tracking(shares_before, docx_path)  # raises MassTrackingWriteError
     except Exception:
         if os.path.exists(backup):
             os.replace(backup, docx_path)  # any failure: the DOCX stays as it was

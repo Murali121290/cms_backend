@@ -1057,6 +1057,7 @@ def _guarded_engine_convert(convert, docx_path: str, xhtml_path: str, file_id: i
     previous DOCX is kept and the user is told; the edits stay in the editor's cached HTML.
     """
     from app.processing.docx_duplicate_repair import DuplicateWriteError, guarded_convert
+    from app.processing.mass_tracking import MassTrackingWriteError
     try:
         guarded_convert(convert, docx_path, xhtml_path)
     except DuplicateWriteError as e:
@@ -1067,6 +1068,16 @@ def _guarded_engine_convert(convert, docx_path: str, xhtml_path: str, file_id: i
             detail=(f"Save stopped: writing these edits to the Word file would have duplicated "
                     f"{len(e.texts)} paragraph(s). The Word file was not changed and your edits are "
                     f"kept in the editor. Please report file {file_id} to support."),
+        )
+    except MassTrackingWriteError as e:
+        logger.error("save.guard file=%s refused: mass tracking by %s (%.0f%% -> %.0f%% of the text)",
+                     file_id, e.author, e.before * 100, e.after * 100)
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Save stopped: this save would mark {e.after:.0%} of the document as inserted by "
+                    f"{e.author} (before: {e.before:.0%}). This usually comes from an accidental undo "
+                    f"(Ctrl+Z). The Word file was not changed. Undo that step, or reject those "
+                    f"insertions, then save again. If the problem continues, report file {file_id} to support."),
         )
 
 

@@ -66,6 +66,13 @@ import { IgnoredTermsPanel } from '@/features/language_edit/IgnoredTermsPanel'
 import { HighlightedTermsPanel } from '@/features/language_edit/HighlightedTermsPanel'
 import { scanForChosenExpansion, extractParagraphsFromEditor } from '@/features/language_edit/ambiguousScan'
 import { computeReplacementDisplay } from '@/features/language_edit/replacementLabel'
+import {
+  DecisionHistory,
+  attachDecisionHistory,
+  closeUndoStep,
+  type DecisionChange,
+  type HistoryOutcome,
+} from '@/features/language_edit/decisionHistory'
 
 interface Finding {
   id: number
@@ -525,6 +532,46 @@ export function LanguageReviewPage() {
     const ed = editorRef.current?.editor as any
     return !!ed?.storage?.trackChanges?.enabled
   }, [])
+
+  // ── Ctrl+Z / Redo of decisions made from the findings tabs ──────
+  // Each Accept / Edit / Highlight that writes into the editor is
+  // remembered with the editor's undo depth. When Ctrl+Z takes its text
+  // back, the finding returns to its tab (and to pending on the server);
+  // Redo applies the decision again. See decisionHistory.ts.
+  const decisionWiringRef = useRef<{
+    editor: any
+    record: (changes: DecisionChange[]) => void
+    detach: () => void
+  } | null>(null)
+  // Server writes per finding, chained so an undo waits for the decide it reverts
+  const findingWritesRef = useRef<Map<number, Promise<unknown>>>(new Map())
+  const chainFindingWrite = useCallback((id: number, write: () => Promise<unknown>) => {
+    const prev = findingWritesRef.current.get(id) ?? Promise.resolve()
+    const next = prev.catch(() => undefined).then(write)
+    findingWritesRef.current.set(id, next)
+    return next
+  }, [])
+  const applyHistoryOutcomeRef = useRef<(o: HistoryOutcome) => void>(() => {})
+  const ensureDecisionWiring = useCallback(() => {
+    const ed = editorRef.current?.editor as any
+    if (!ed || ed.isDestroyed) return null
+    if (decisionWiringRef.current?.editor !== ed) {
+      decisionWiringRef.current?.detach()
+      const wiring = attachDecisionHistory(ed, new DecisionHistory(), (o) => applyHistoryOutcomeRef.current(o))
+      decisionWiringRef.current = { editor: ed, ...wiring }
+    }
+    return decisionWiringRef.current
+  }, [])
+  useEffect(() => () => decisionWiringRef.current?.detach(), [])
+  /** Call right before a decision's editor edit: it gets an undo step of its own. */
+  const beginDecisionEdit = useCallback(() => {
+    const wiring = ensureDecisionWiring()
+    if (wiring) closeUndoStep(wiring.editor)
+  }, [ensureDecisionWiring])
+  /** Call right after a decision's editor edit succeeded. */
+  const recordDecisionEdit = useCallback((changes: DecisionChange[]) => {
+    ensureDecisionWiring()?.record(changes)
+  }, [ensureDecisionWiring])
 
   const viewer = useSessionStore((s) => s.viewer)
   const currentUser = humanAuthor(viewer)
@@ -1118,6 +1165,62 @@ export function LanguageReviewPage() {
   }, [])
   const clearSelection = useCallback(() => setSelectedFindingIds(new Set()), [])
 
+  // Undo / Redo in the editor reached decisions made from the tabs:
+  // put each finding back (revert) or decide it again (reapply), locally
+  // at once and on the server in order behind any decide still in flight.
+  applyHistoryOutcomeRef.current = (o: HistoryOutcome) => {
+    const moves = [
+      ...o.revert.map((c) => ({ c, status: c.from, text: null as string | null | undefined })),
+      ...o.reapply.map((c) => ({ c, status: c.to, text: c.editedText })),
+    ]
+    if (!moves.length) return
+    const bucket = (s: string) =>
+      s === 'accepted' ? 'accepted_count' : s === 'edited' ? 'edited_count' : s === 'rejected' ? 'rejected_count' : null
+    setFindings((prev) =>
+      prev.map((f) => {
+        const m = moves.filter((x) => x.c.id === f.id).pop()
+        return m ? { ...f, status: m.status, edited_text: m.status === 'edited' ? (m.text ?? f.edited_text) : f.edited_text } : f
+      }),
+    )
+    setJob((prev) => {
+      if (!prev) return prev
+      const next: any = { ...prev }
+      for (const m of moves) {
+        const fromStatus = m.status === m.c.from ? m.c.to : m.c.from
+        const out = bucket(fromStatus)
+        const inn = bucket(m.status)
+        if (out) next[out] = Math.max(0, (next[out] || 0) - 1)
+        if (inn) next[inn] = (next[inn] || 0) + 1
+      }
+      return next
+    })
+    for (const m of moves) {
+      const id = m.c.id
+      const current = m.status === m.c.from ? m.c.to : m.c.from
+      chainFindingWrite(id, async () => {
+        try {
+          // back to pending first, then to the wanted status
+          if (current === 'highlighted') await apiClient.post(`/language-edit/findings/${id}/unhighlight`)
+          else if (current !== 'pending') await apiClient.post(`/language-edit/findings/${id}/restore`)
+          if (m.status !== 'pending') {
+            await apiClient.post(`/language-edit/findings/${id}/decide`, {
+              status: m.status,
+              edited_text: m.status === 'edited' ? (m.text ?? undefined) : undefined,
+              reviewer: 'editor',
+            })
+          }
+        } catch (err) {
+          console.warn('Could not save the undone / redone decision', id, err)
+        }
+      })
+    }
+    if (o.revert.length) {
+      toast.info(`Undo: ${o.revert.length} finding${o.revert.length === 1 ? '' : 's'} back in the tab`)
+    } else {
+      toast.info(`Redo: ${o.reapply.length} finding${o.reapply.length === 1 ? '' : 's'} applied again`)
+    }
+  }
+
   // Handle Finding Decision
   //
   // ``Ignore`` is now a single action — the backend defaults scope to
@@ -1173,6 +1276,7 @@ export function LanguageReviewPage() {
     //    take seconds on large documents). The reviewer sees the
     //    document mutate the moment they click.
     let editorMutated = false
+    if (editorRef.current && finding && status !== 'rejected') beginDecisionEdit()
     if (editorRef.current && finding) {
       const occ: Occurrence = {
         para_index: finding.para_index,
@@ -1199,6 +1303,14 @@ export function LanguageReviewPage() {
         // replaceOccurrence throws should not block the decide call —
         // the server still owns the authoritative state. Continue.
         editorMutated = false
+      }
+      if (editorMutated && prevStatus) {
+        recordDecisionEdit([{
+          id: findingId,
+          from: prevStatus,
+          to: status,
+          editedText: status === 'edited' ? editedText : finding.edited_text,
+        }])
       }
     }
 
@@ -1234,11 +1346,12 @@ export function LanguageReviewPage() {
     }
 
     try {
-      const resp = await apiClient.post(`/language-edit/findings/${findingId}/decide`, {
+      const decideCall = chainFindingWrite(findingId, () => apiClient.post(`/language-edit/findings/${findingId}/decide`, {
         status,
         edited_text: status === 'edited' ? editedText : undefined,
         reviewer: 'editor',
-      })
+      }))
+      const resp = (await decideCall) as any
 
       // AB Accept / Edit triggers a server-side re-analysis
       // (``_reanalyze_abbreviations_for_job``). The response carries
@@ -1452,7 +1565,8 @@ export function LanguageReviewPage() {
       // length changes.
       for (const f of [...sorted].reverse()) {
         try {
-          editorRef.current.replaceOccurrence(
+          beginDecisionEdit()
+          const ok = editorRef.current.replaceOccurrence(
             {
               para_index: f.para_index,
               match_start: f.start_offset,
@@ -1463,6 +1577,8 @@ export function LanguageReviewPage() {
             f.suggestion || '',
             replaceOptionsFor('accepted', isTrackChangesEnabled()),
           )
+          // one undo step per finding: Ctrl+Z brings them back one by one
+          if (ok !== false) recordDecisionEdit([{ id: f.id, from: f.status, to: 'accepted' }])
         } catch {
           // Single-replace failures are non-fatal; the backend still
           // owns the authoritative state and will report any issues
@@ -1503,13 +1619,18 @@ export function LanguageReviewPage() {
     )
 
     try {
-      const resp = await apiClient.post(
+      const batchCall = apiClient.post(
         `/language-edit/jobs/${job.job_id}/batch-decide`,
         {
           status,
           decisions: targets.map((f) => ({ finding_id: f.id })),
         },
       )
+      // an undo of one of these waits for the batch to be saved first
+      for (const f of targets) {
+        findingWritesRef.current.set(f.id, batchCall.catch(() => undefined))
+      }
+      const resp = await batchCall
       const data: any = resp?.data || {}
       const processed: number[] = Array.isArray(data.processed) ? data.processed : []
       const failedList: Array<{ finding_id: number; reason: string }> =
@@ -1943,6 +2064,7 @@ export function LanguageReviewPage() {
     // track-changes markup. The case-conversion buttons feed through this
     // same path, so UPPERCASE/lowercase/Title Case replacements are tracked
     // when TC is ON.
+    beginDecisionEdit()
     const ok = editorRef.current?.replaceOccurrence(
       occ,
       newText,
@@ -1953,13 +2075,14 @@ export function LanguageReviewPage() {
       closeInlinePopover()
       return
     }
+    recordDecisionEdit([{ id: target.id, from: target.status, to: 'edited', editedText: newText }])
 
     // Persist decision — non-blocking.
-    apiClient.post(`/language-edit/findings/${target.id}/decide`, {
+    chainFindingWrite(target.id, () => apiClient.post(`/language-edit/findings/${target.id}/decide`, {
       status: 'edited',
       edited_text: newText,
       reviewer: 'editor',
-    }).catch(err => console.warn('Failed to persist edit decision:', err))
+    })).catch(err => console.warn('Failed to persist edit decision:', err))
 
     // Mark this finding `edited` and record the new text. editorOccurrences
     // reads `edited_text` as the new decoration surface so the highlight
@@ -1995,7 +2118,7 @@ export function LanguageReviewPage() {
 
     toast.success('Replaced')
     closeInlinePopover()
-  }, [inlinePopover, findings, closeInlinePopover])
+  }, [inlinePopover, findings, closeInlinePopover, beginDecisionEdit, recordDecisionEdit, chainFindingWrite])
 
   // Bi-directional click: when user clicks an occurrence in WysiwygEditor canvas,
   // (a) select the matching sidebar card, (b) open the inline edit popover.

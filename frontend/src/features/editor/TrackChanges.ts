@@ -1,6 +1,58 @@
 import { Extension, Mark, mergeAttributes } from "@tiptap/core";
 import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { DecorationSet, Decoration } from "@tiptap/pm/view";
+import { isHistoryTransaction } from "@tiptap/pm/history";
+import { authorColorKey } from "./authorColors";
+
+/** One action marking more text than this as inserted is not tracked automatically. */
+export const LARGE_CHANGE_CHARS = 2000;
+/** …or more than this share of the document (when it is also more than 500 characters). */
+export const LARGE_CHANGE_SHARE = 0.2;
+
+export interface LargeChangeInfo {
+  /** characters the action would have marked as inserted */
+  chars: number;
+  /** share of the document's text (0–1) */
+  share: number;
+  /** the inserted ranges in the document right after the action */
+  ranges: { from: number; to: number }[];
+  author: string;
+}
+
+/** Inserted ranges of a transaction, in the positions of its resulting document. */
+export function insertedRanges(tr: any): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  tr.steps.forEach((step: any, si: number) => {
+    const after = tr.mapping.slice(si + 1);
+    step.getMap().forEach((_f: number, _t: number, newFrom: number, newTo: number) => {
+      if (newTo <= newFrom) return;
+      const from = after.map(newFrom, 1);
+      const to = after.map(newTo, -1);
+      if (to > from) out.push({ from, to });
+    });
+  });
+  return out;
+}
+
+export function measureRanges(doc: any, ranges: { from: number; to: number }[]) {
+  const size = doc.content.size;
+  const chars = ranges.reduce(
+    (n, r) => n + doc.textBetween(Math.max(0, r.from), Math.min(size, r.to), "\n", " ").length, 0);
+  return { chars, share: chars / (doc.textContent.length || 1) };
+}
+
+export function isLargeChange(chars: number, share: number): boolean {
+  return chars > LARGE_CHANGE_CHARS || (chars > 500 && share > LARGE_CHANGE_SHARE);
+}
+
+/** Undo / redo, and loads kept out of the undo history, are never new tracked edits. */
+export function isUntrackedTransaction(tr: any): boolean {
+  return Boolean(
+    tr.getMeta("preventTrackChanges") ||
+    tr.getMeta("addToHistory") === false ||
+    isHistoryTransaction(tr),
+  );
+}
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -13,6 +65,8 @@ declare module '@tiptap/core' {
       acceptChangesInSelection: () => ReturnType;
       /** Word "Reject" on a selection: only the selected part of each change; caret = the change under it. */
       rejectChangesInSelection: () => ReturnType;
+      /** Mark the given ranges as inserted by the current author (the large-change guard's "Keep it as tracked"). */
+      trackRangesAsInserted: (ranges: { from: number; to: number }[]) => ReturnType;
     }
   }
 }
@@ -65,7 +119,8 @@ export const Ins = Mark.create({
   renderHTML({ HTMLAttributes }) {
     const author = HTMLAttributes["data-author"];
     const title = author ? `Inserted by ${author}` : undefined;
-    return ["ins", mergeAttributes(HTMLAttributes, { class: "tc-insert", ...(title ? { title } : {}) }), 0];
+    const c = authorColorKey(author);
+    return ["ins", mergeAttributes(HTMLAttributes, { class: "tc-insert", ...(title ? { title } : {}), ...(c ? { "data-tc-c": c } : {}) }), 0];
   },
 });
 
@@ -113,7 +168,8 @@ export const Del = Mark.create({
   renderHTML({ HTMLAttributes }) {
     const author = HTMLAttributes["data-author"];
     const title = author ? `Deleted by ${author}` : undefined;
-    return ["del", mergeAttributes(HTMLAttributes, { class: "tc-delete", ...(title ? { title } : {}) }), 0];
+    const c = authorColorKey(author);
+    return ["del", mergeAttributes(HTMLAttributes, { class: "tc-delete", ...(title ? { title } : {}), ...(c ? { "data-tc-c": c } : {}) }), 0];
   },
 });
 
@@ -351,6 +407,8 @@ export const TrackChanges = Extension.create({
     return {
       enabled: false,
       author: "Unknown",
+      /** Called instead of tracking when one action would mark a very large amount of text as inserted. */
+      onLargeChange: null as null | ((info: LargeChangeInfo) => void),
     };
   },
 
@@ -478,6 +536,22 @@ export const TrackChanges = Extension.create({
         if (dispatch) dispatch(resolveChanges(state, picked, true));
         return true;
       },
+      trackRangesAsInserted: (ranges) => ({ state, dispatch }) => {
+        const valid = ranges.filter((r) => r.from < r.to && r.to <= state.doc.content.size);
+        if (valid.length === 0) return false;
+        if (dispatch) {
+          const tr = state.tr;
+          tr.setMeta("preventTrackChanges", true);
+          const attrs = {
+            author: this.storage.author || "Unknown",
+            date: new Date().toISOString(),
+            changeId: crypto.randomUUID(),
+          };
+          valid.forEach((r) => tr.addMark(r.from, r.to, state.schema.marks.ins.create(attrs)));
+          dispatch(tr);
+        }
+        return true;
+      },
       rejectChangesInSelection: () => ({ state, dispatch, commands }) => {
         const { from, to, empty } = state.selection;
         if (empty) return commands.rejectChange(from);
@@ -500,8 +574,12 @@ export const TrackChanges = Extension.create({
           apply(tr, decorations, _oldState, newState) {
             decorations = decorations.map(tr.mapping, newState.doc);
 
-            if (!extension.storage.enabled || !tr.docChanged) {
+            if (!extension.storage.enabled || !tr.docChanged || isUntrackedTransaction(tr)) {
               return decorations;
+            }
+            const m = measureRanges(newState.doc, insertedRanges(tr));
+            if (isLargeChange(m.chars, m.share) && extension.storage.onLargeChange) {
+              return decorations; // the large-change guard asks first
             }
 
             tr.steps.forEach((step) => {
@@ -637,8 +715,32 @@ export const TrackChanges = Extension.create({
           const tr = newState.tr;
           let modified = false;
 
+          // Large-change guard: one action that would mark a very large amount of text as
+          // inserted (a whole-document swap, an accidental mass replace) is not tracked
+          // automatically; the page asks the user (undo it / keep it as tracked).
+          const tracked = transactions.filter((t) => t.docChanged && !isUntrackedTransaction(t));
+          if (tracked.length === 0) return;
+          const ranges: { from: number; to: number }[] = [];
+          tracked.forEach((t) => {
+            const rest = transactions.slice(transactions.indexOf(t) + 1);
+            ranges.push(...insertedRanges(t).map((r) => {
+              let { from, to } = r;
+              for (const later of rest) { from = later.mapping.map(from, 1); to = later.mapping.map(to, -1); }
+              return { from, to };
+            }).filter((r) => r.to > r.from));
+          });
+          const { chars, share } = measureRanges(newState.doc, ranges);
+          if (isLargeChange(chars, share)) {
+            const cb = extension.storage.onLargeChange;
+            if (cb) {
+              const info: LargeChangeInfo = { chars, share, ranges, author: extension.storage.author || "Unknown" };
+              setTimeout(() => cb(info), 0);
+              return; // not tracked until the user says so
+            }
+          }
+
           transactions.forEach((transaction) => {
-            if (transaction.getMeta("preventTrackChanges") || transaction.getMeta("addToHistory") === false) {
+            if (isUntrackedTransaction(transaction)) {
               return;
             }
 

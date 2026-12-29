@@ -3338,10 +3338,41 @@ def restore_finding(
         raise HTTPException(status_code=404, detail=f"Finding ID {finding_id} not found.")
     wf_access.ensure_can_write_file_id(db, current_user, finding.file_id)
 
+    # Accepted / edited findings come back too: the editor's Ctrl+Z took back the
+    # text a decision from the findings tabs wrote (decisionHistory.ts), so the
+    # finding must return to its tab.
+    if finding.status in ("accepted", "edited"):
+        job = db.query(LanguageEditJob).filter(LanguageEditJob.job_id == finding.job_id).first()
+        if job is not None:
+            if finding.status == "accepted":
+                job.accepted_count = max(0, (job.accepted_count or 0) - 1)
+            else:
+                job.edited_count = max(0, (job.edited_count or 0) - 1)
+        finding.status = "pending"
+        finding.edited_text = None
+        finding.reviewer = None
+        finding.decided_at = None
+        finding.ignore_scope = None
+        db.commit()
+        return {
+            "ok": True,
+            "finding_id": finding.id,
+            "status": finding.status,
+            "restored_ids": [finding.id],
+            "cascade_scope": "once",
+            "job": {
+                "job_id": job.job_id,
+                "total_findings": job.total_findings,
+                "accepted_count": job.accepted_count,
+                "edited_count": job.edited_count,
+                "rejected_count": job.rejected_count,
+            } if job else None,
+        }
+
     if finding.status != "rejected":
         raise HTTPException(
             status_code=400,
-            detail="Only ignored findings can be restored.",
+            detail="Only ignored, accepted or edited findings can be restored.",
         )
 
     job = db.query(LanguageEditJob).filter(LanguageEditJob.job_id == finding.job_id).first()

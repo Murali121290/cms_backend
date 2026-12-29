@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useImperativeHandle, forwardRef } from "react";
 import { Editor } from "@tinymce/tinymce-react";
 import { Save, Loader2, CheckCircle2, MessageSquare, Check, X, CheckCheck, XCircle, FileText, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { TC_AUTHOR_CSS, authorColorKey } from "./authorColors";
 import { Button } from "@/components/ui/Button";
 
 export interface TinyMceEditorProps {
@@ -1501,6 +1502,8 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
         border-radius: 2px !important;
         display: inline !important;
       }
+      /* one colour per author (tools fixed, people from a palette); set by colourTrackedChanges */
+      ${TC_AUTHOR_CSS}
       mark.doc-comment {
         background-color: #fef08a !important;
         color: #854d0e !important;
@@ -2115,6 +2118,19 @@ export const TinyMceEditor = forwardRef<TinyMceEditorHandle, TinyMceEditorProps>
                   editor.on("init", () => {
                     injectCustomCssIntoEditor(editor, customCssRef.current);
                   });
+
+                  // Colour each tracked change by its author (data-tc-c read by TC_AUTHOR_CSS)
+                  const colourTrackedChanges = () => {
+                    try {
+                      (editor.getDoc() as Document | null)?.querySelectorAll("ins[data-author], del[data-author], .tc-insert[data-author], .tc-delete[data-author]")
+                        .forEach((el: Element) => {
+                          const k = authorColorKey(el.getAttribute("data-author"));
+                          if (k && el.getAttribute("data-tc-c") !== k) el.setAttribute("data-tc-c", k);
+                        });
+                    } catch { /* editor not ready */ }
+                  };
+                  editor.on("SetContent", colourTrackedChanges);
+                  editor.on("NodeChange", colourTrackedChanges);
 
                   // Collapse nested bold/italic/sup/sub spans when opening TinyMCE Source Code (<>) view,
                   // and expand them back when applying Source Code edits into the live editor.

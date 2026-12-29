@@ -84,7 +84,9 @@ import { Button } from "@/components/ui/Button";
 import { useSidebarStore } from "@/store/useSidebarStore";
 import Paragraph from "@tiptap/extension-paragraph";
 import Heading from "@tiptap/extension-heading";
-import { TrackChanges, collectChanges } from "./TrackChanges";
+import { TrackChanges, collectChanges, type LargeChangeInfo } from "./TrackChanges";
+import { TC_AUTHOR_CSS } from "./authorColors";
+import { clearUndoHistory } from "./undoHistory";
 import { OccurrenceHighlight, type Occurrence } from "./OccurrenceHighlight";
 import { ReferenceHighlight } from "./ReferenceHighlight";
 import { RunAnchor } from "./RunAnchor";
@@ -108,6 +110,7 @@ import { SdtBlock } from "./SdtBlock";
 import { SdtInline } from "./SdtInline";
 import { ImageNode, readFileAsDataUrl, normalizeWordClipboardHtml } from "./ImageNode";
 import { SpecialSpaceMarks } from "./SpecialSpaceMarks";
+import { NormalTypedSpaces } from "./NormalTypedSpaces";
 import { SpecialCharPicker, insertSpecialChar } from "./SpecialCharPicker";
 import { MerriamWebsterContextMenu } from "./MerriamWebsterContextMenu";
 
@@ -862,6 +865,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         SdtInline,
         ImageNode,
         SpecialSpaceMarks,
+        NormalTypedSpaces,
         CustomListShortcuts,
       ],
       content: "",
@@ -983,11 +987,14 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         const prevEnabled = tcStorage?.enabled;
         try {
           if (tcStorage) tcStorage.enabled = false;
-          if (options) {
-            (editor.commands as any).setContent(html, options);
-          } else {
-            editor.commands.setContent(html);
-          }
+          // A load is not an edit: keep it out of the undo history, so one Ctrl+Z
+          // after a (re)load cannot swap the whole document back in, which the
+          // track-changes plugin used to mark as one huge insertion.
+          (editor.chain() as any)
+            .setMeta("addToHistory", false)
+            .setContent(html, options ?? {})
+            .run();
+          clearUndoHistory(editor);
         } finally {
           if (tcStorage) tcStorage.enabled = prevEnabled;
         }
@@ -1087,6 +1094,18 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         }
       }
     }, [manualAuthor, editor]);
+
+    // Large-change guard: one action that would mark a very large amount of text as
+    // inserted is not tracked automatically; the user decides (undo it / keep it tracked).
+    const [largeChange, setLargeChange] = useState<LargeChangeInfo | null>(null);
+    useEffect(() => {
+      const store = (editor as any)?.storage?.trackChanges;
+      if (!store) return;
+      store.onLargeChange = (info: LargeChangeInfo) => setLargeChange(info);
+      return () => {
+        if (store.onLargeChange) store.onLargeChange = null;
+      };
+    }, [editor]);
 
     // Helpers for routing formatting to a selected math node vs. text ranges.
     // Detects two cases:
@@ -3499,6 +3518,46 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
                     Changes, or caret position — it's pure read. */}
                 <MerriamWebsterContextMenu editor={editor as any} />
 
+                {/* Large-change guard (Track Changes): one action would mark a very
+                    large amount of text as inserted - the user decides */}
+                {largeChange && (
+                  <div className="fixed inset-0 z-[95] bg-black/30 flex items-center justify-center" data-testid="tc-large-change">
+                    <div className="bg-white rounded-lg shadow-2xl w-[440px] p-5 font-sans text-sm text-slate-700">
+                      <div className="font-semibold text-slate-900 mb-2">Very large change</div>
+                      <p className="mb-2">
+                        This action would mark{" "}
+                        <b>{largeChange.chars.toLocaleString()} characters</b> ({Math.round(largeChange.share * 100)}% of
+                        the document) as inserted by <b>{largeChange.author}</b>. It has not been tracked.
+                      </p>
+                      <p className="mb-4 text-slate-500">
+                        If this was an accidental Ctrl+Z, paste or replace, undo it. If you meant it (for example a long passage you pasted), keep it as a tracked insertion.
+                      </p>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          className="px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50"
+                          data-testid="tc-large-change-undo"
+                          onClick={() => {
+                            editor?.chain().focus().undo().run();
+                            setLargeChange(null);
+                          }}
+                        >
+                          Undo it
+                        </button>
+                        <button
+                          className="px-3 py-1.5 rounded bg-sky-600 text-white hover:bg-sky-700"
+                          data-testid="tc-large-change-keep"
+                          onClick={() => {
+                            editor?.chain().focus().trackRangesAsInserted(largeChange.ranges).run();
+                            setLargeChange(null);
+                          }}
+                        >
+                          Keep it as tracked
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Gutter Style Selector Popup */}
                 {activeGutter && (
                   <>
@@ -3925,7 +3984,11 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           outline: none;
           position: relative;
           word-wrap: break-word;
-          white-space: normal;
+          /* pre-wrap, as ProseMirror requires: with "normal" the browser typed
+             a non-breaking space (U+00A0) for every space at the end of a text
+             run, so typed text was full of special spaces Find could not match.
+             The text is parsed with whitespace collapsed, so nothing else shows. */
+          white-space: pre-wrap;
           color: #0f172a !important;
         }
         .ProseMirror p,
@@ -3976,6 +4039,9 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         del:hover, .tc-delete:hover {
           background-color: transparent !important;
         }
+        /* One colour per author (tools fixed, people from a palette): overrides the
+           green / red above only on marks that carry an author */
+        ${TC_AUTHOR_CSS}
         /* Moves (Word moveFrom / moveTo) and formatting changes (rPrChange) */
         del[data-move], ins[data-move] {
           text-decoration-style: double !important;
