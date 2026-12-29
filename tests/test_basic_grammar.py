@@ -1150,6 +1150,53 @@ def test_sva_findings_do_not_auto_apply_corrections():
         assert f.autofixable is False, f"{f.rule_id} must not be autofixable"
 
 
+def test_sentence_advisory_does_not_suppress_actionable_finding_inside():
+    """Regression for QA miss on Jensen ch005 p538: SS-001 (subordinate-
+    clause advisory) overlaps SV-004 (``findings is → findings are``)
+    in the same question. The pre-fix ``resolve_overlaps`` sorted by
+    ``(start, severity, end)`` and silently dropped SV-004 because SS-001
+    started earlier in the paragraph, so the reviewer saw only the
+    generic sentence hint and never the actionable SVA rewrite. The
+    engine now carves advisory findings out of the overlap pass (same
+    pattern the genus_species detector uses) so both findings reach
+    the UI."""
+    from app.processing.language_editing import engine, segmenter
+    from app.processing.language_editing.rules import (
+        load_rules_from_dict, load_house_style_from_dict,
+    )
+
+    text = (
+        "1. Bob’s vital signs are as follows: temperature 36.6 °C, "
+        "temporal; pulse 102 beats/min, irregular, 1+; respirations 16 "
+        "breaths/min, regular, no use of accessory muscles; BP 162/88 "
+        "mm Hg, right arm; pulse oximetry 94%. Which of the findings is "
+        "abnormal? (Select all that apply)"
+    )
+
+    findings = engine.analyze(
+        text,
+        load_rules_from_dict([]),
+        load_house_style_from_dict({}),
+        segmenter.sentences(text),
+        document_variant="en-US",
+    )
+    rule_ids = {f.rule_id for f in findings}
+    assert "SV-004" in rule_ids, (
+        "SV-004 'findings is → findings are' was swallowed by the SS-001 "
+        "sentence advisory that encloses the same clause. Advisories "
+        "must not suppress actionable findings on the same span."
+    )
+    assert "SS-001" in rule_ids, (
+        "SS-001 subordinate-clause advisory should still fire alongside "
+        "SV-004 — the fix carves advisories out of overlap resolution, "
+        "it does not drop them."
+    )
+    sv004 = next(f for f in findings if f.rule_id == "SV-004")
+    assert sv004.advisory is False
+    assert sv004.suggestion == "findings are"
+    assert sv004.original == "findings is"
+
+
 # Deterministic verb-swap outputs. Each pair is a needle substring in
 # the regression paragraph plus the exact suggestion the swap must
 # produce. One row per rule family; the test looks up the finding that
