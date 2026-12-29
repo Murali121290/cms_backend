@@ -62,10 +62,16 @@ function buildCellXml(
 ): string {
   const ref = `${colIndexToLetter(colIdx)}${rowNum}`;
   if (typeof value === "number" && Number.isFinite(value)) {
-    return `<c r="${ref}" s="${styleIndex}" t="n"><v>${value}</v></c>`;
+    const numStyle = styleIndex === 2 ? 5 : styleIndex === 3 ? 6 : 4;
+    return `<c r="${ref}" s="${numStyle}" t="n"><v>${value}</v></c>`;
   }
-  const text = value == null ? "" : String(value);
-  return `<c r="${ref}" s="${styleIndex}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`;
+  let text = value == null ? "" : String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const [y, m, d] = text.split("-");
+    text = `${d}-${m}-${y}`;
+  }
+  const strStyle = text === "—" ? (styleIndex === 2 ? 5 : styleIndex === 3 ? 6 : 4) : styleIndex;
+  return `<c r="${ref}" s="${strStyle}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`;
 }
 
 const STYLE_INDEX: Record<ExcelRowTone, number> = {
@@ -187,7 +193,7 @@ export function buildStyledXlsxBytes(
           .join("")}</cols>`
       : "";
 
-  const headerXml = `<row r="1" ht="22" customHeight="1">${headers
+  const headerXml = `<row r="1" ht="28" customHeight="1">${headers
     .map((h, i) => buildCellXml(i, 1, h, 1))
     .join("")}</row>`;
 
@@ -235,15 +241,18 @@ export function buildStyledXlsxBytes(
     `<fill><patternFill patternType="solid"><fgColor rgb="FFBFDBFE"/></patternFill></fill>` +
     `</fills>` +
     `<borders count="2">` +
-    `<border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom><diagonal/></border>` +
+    `<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>` +
     `<border><left style="thin"><color rgb="FF334155"/></left><right style="thin"><color rgb="FF334155"/></right><top style="thin"><color rgb="FF334155"/></top><bottom style="thin"><color rgb="FF334155"/></bottom><diagonal/></border>` +
     `</borders>` +
     `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
-    `<cellXfs count="4">` +
+    `<cellXfs count="7">` +
     `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1" applyBorder="1"/>` +
-    `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>` +
+    `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>` +
     `<xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>` +
     `<xf numFmtId="0" fontId="3" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>` +
+    `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>` +
+    `<xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>` +
+    `<xf numFmtId="0" fontId="3" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>` +
     `</cellXfs>` +
     `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0" hidden="0"/></cellStyles>` +
     `<tableStyles count="0" defaultTableStyle="TableStyleMedium9" defaultPivotStyle="PivotStyleLight16"/>` +

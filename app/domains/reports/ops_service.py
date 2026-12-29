@@ -512,49 +512,66 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
             "rows": [_chapter_out(c) for c in chunk], "people": _people(w, refs)}
 
 
-EXPORT_HEAD = ["Client", "Project", "Project type", "Project group", "Project status",
-               "Chapter title", "Department", "Priority", "Stage", "Assignee", "Received", "Planned start",
-               "Planned end", "MSS pages", "Chapter status", "Delay days"]
+EXPORT_HEAD = ["Client", "Project", "Chapter title", "Received", "Priority", "Stage", "Assignee", "PM",
+               "Planned start", "Planned end", "MSS pages", "Project type", "Project group",
+               "Project status", "Chapter status"]
 
 
 def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
     w, rows = schedules_rows(db, viewer, f)
+    rows = sorted(
+        (c for c in rows if str(c.status or "").strip().lower() not in ("completed", "complete")),
+        key=lambda c: ((c.client or "").lower(), (c.project or "").lower()),
+    )
     wb = Workbook()
     ws = wb.active
     ws.title = "Current Schedules"
     ws.append(EXPORT_HEAD)
+    ws.row_dimensions[1].height = 28
     header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
     header_font = Font(bold=True, color="FFFFFF")
+    header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     for cell in ws[1]:
         cell.font = header_font
         cell.fill = header_fill
+        cell.alignment = header_align
+    def _dmy(val: str | None) -> str:
+        if not val:
+            return ""
+        parts = str(val).split("T")[0].split("-")
+        return f"{parts[2]}-{parts[1]}-{parts[0]}" if len(parts) == 3 and len(parts[0]) == 4 else str(val)
+
     for c in rows:
         usr = w.users.get(c.assignee) if c.assignee else None
-        ws.append([c.client, c.project, c.ptype, c.pgroup, c.pstatus,
-                   c.title, c.department or "Not allocated", c.priority,
+        pm_usr = w.users.get(c.pm) if c.pm else None
+        raw_status = "Waiting for allocation" if str(c.status or "").strip().lower() == "waiting" else c.status
+        status_val = f"Delay ({c.delay_days}d)" if c.delay_days else raw_status
+        ws.append([c.client, c.project, c.title, _dmy(c.received), c.priority,
                    w.stages[c.si].name if c.si < w.end else COMPLETED, full_name(usr) or (c.assignee or ""),
-                   c.received, c.planned_start, c.planned_end, c.mss, c.status, c.delay_days or None])
-    for col, width in zip("ABCDEFGHIJKLMNOP", (22, 14, 12, 18, 14, 28, 22, 10, 20, 20, 12, 12, 12, 10, 14, 10)):
+                   full_name(pm_usr) or (c.pm or ""),
+                   _dmy(c.planned_start), _dmy(c.planned_end), c.mss, c.ptype, c.pgroup, c.pstatus,
+                   status_val])
+    for col, width in zip("ABCDEFGHIJKLMNO", (22, 14, 28, 12, 10, 20, 20, 20, 12, 12, 10, 12, 18, 14, 22)):
         ws.column_dimensions[col].width = width
-    delay_col = EXPORT_HEAD.index("Delay days") + 1
     status_col = EXPORT_HEAD.index("Chapter status") + 1
     delay_fill = PatternFill(start_color="FECACA", end_color="FECACA", fill_type="solid")
     delay_font = Font(bold=True, color="991B1B")
-    center_cols = {EXPORT_HEAD.index("MSS pages") + 1, delay_col}
-    align_center = Alignment(horizontal="center")
-    align_left = Alignment(horizontal="left")
+    center_cols = {EXPORT_HEAD.index("MSS pages") + 1}
+    align_center = Alignment(horizontal="center", vertical="center")
+    align_left = Alignment(horizontal="left", vertical="center")
+    grid_side = Side(style="thin", color="CBD5E1")
+    grid_border = Border(left=grid_side, right=grid_side, top=grid_side, bottom=grid_side)
     for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=len(EXPORT_HEAD)):
         for cell in row:
-            cell.alignment = align_center if cell.column in center_cols else align_left
-            if cell.row > 1 and (
-                (cell.column == delay_col and cell.value)
-                or (cell.column == status_col and str(cell.value or "").strip().lower() == "delayed")
-            ):
-                cell.fill = delay_fill
-                cell.font = delay_font
+            cell.border = grid_border
+            if cell.row > 1:
+                cell.alignment = align_center if cell.column in center_cols else align_left
+                if cell.column == status_col and str(cell.value or "").strip().lower().startswith(("delay", "delayed")):
+                    cell.fill = delay_fill
+                    cell.font = delay_font
     ws.freeze_panes = "A2"
     buf = io.BytesIO()
     wb.save(buf)

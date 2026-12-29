@@ -866,8 +866,12 @@ const ScheduleReport = () => {
       return true;
     });
 
-    // Sort order: Delay -> Delay YTS -> In-Progress -> Today Planned -> Upcoming Planned
+    // Always sort by Client ascending, then Project ascending, then status priority
     return [...rows].sort((a, b) => {
+      const clientCmp = (a.client || "").localeCompare(b.client || "");
+      if (clientCmp !== 0) return clientCmp;
+      const projCmp = (a.projectCode || "").localeCompare(b.projectCode || "");
+      if (projCmp !== 0) return projCmp;
       if (a.sortPriority !== b.sortPriority) {
         return a.sortPriority - b.sortPriority;
       }
@@ -1022,9 +1026,7 @@ const ScheduleReport = () => {
       "Stage",
       "Assignee",
       "PM",
-      "Actual End Date",
       "Status",
-      "Track",
     ];
 
     const STATUS_COL = headers.indexOf("Status");
@@ -1044,9 +1046,7 @@ const ScheduleReport = () => {
           row.stage,
           row.assignee,
           row.projectManager,
-          formatDateDDMMYYYY(row.actualEndDate),
           row.status,
-          trackCell(row),
         ],
       };
     });
@@ -1681,23 +1681,21 @@ const ScheduleReport = () => {
           ) : (
             <table className="min-w-[1550px] w-full text-left text-xs border-collapse">
               <thead className="sticky top-0 z-10 shadow-sm">
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600 backdrop-blur">
-                  <th className="px-3.5 py-3">Client</th>
-                  <th className="px-3.5 py-3">Project</th>
-                  <th className="px-3.5 py-3">Chapter</th>
-                  <th className="px-3.5 py-3">Received Date</th>
-                  <th className="px-3.5 py-3">Due Date</th>
-                  <th className="px-3.5 py-3 text-center">MSS Count</th>
-                  <th className="px-3.5 py-3">Stage</th>
-                  <th className="px-3.5 py-3">Assignee</th>
-                  <th className="px-3.5 py-3">PM</th>
-                  <th className="px-3.5 py-3">Actual End Date</th>
-                  <th className="px-3.5 py-3 text-center">Status</th>
-                  <th className="px-3.5 py-3">Track</th>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600 backdrop-blur text-center">
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Client</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Project</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Chapter</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Received Date</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Due Date</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">MSS Count</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Stage</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Assignee</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">PM</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Status</th>
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-200 [&_td]:border [&_td]:border-slate-200">
                 {displayedRows.length > 0 ? (
                   displayedRows.map((row) => (
                     <tr
@@ -1773,36 +1771,9 @@ const ScheduleReport = () => {
                         {row.projectManager}
                       </td>
 
-                      {/* 10. Actual End Date */}
-                      <td
-                        className={`px-3.5 py-2.5 font-mono text-[11px] ${row.actualEndDate !== "—" ? "text-emerald-700 font-semibold" : "text-slate-400"
-                          }`}
-                      >
-                        {formatDateDDMMYYYY(row.actualEndDate)}
-                      </td>
-
                       {/* 14. Status */}
                       <td className="px-3.5 py-2.5 text-center">
                         {renderStatusBadge(row)}
-                      </td>
-
-                      {/* 15. Track (Sample in violet, amber Trial badge for trial projects) */}
-                      <td className="px-3.5 py-2.5">
-                        <span className="inline-flex flex-wrap items-center gap-1">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${row.track === "sample"
-                              ? "bg-violet-100 text-violet-700 ring-1 ring-violet-200"
-                              : "bg-slate-100 text-slate-700"
-                              }`}
-                          >
-                            {trackLabel(row.track)}
-                          </span>
-                          {row.trial && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-700 ring-1 ring-amber-200">
-                              Trial
-                            </span>
-                          )}
-                        </span>
                       </td>
                     </tr>
                   ))
