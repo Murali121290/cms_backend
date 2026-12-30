@@ -4329,12 +4329,19 @@ def replace_zero_kb_pdf(
         raise HTTPException(status_code=404, detail="Job not found")
     if not job.pdf_filepath:
         raise HTTPException(status_code=400, detail="Job has no PDF path")
-    if not _is_pdf_empty(job.pdf_filepath):
-        raise HTTPException(status_code=400, detail="The current PDF is not 0 KB; replacement is not needed")
+    # if not _is_pdf_empty(job.pdf_filepath):
+    #     raise HTTPException(status_code=400, detail="The current PDF is not 0 KB; replacement is not needed")
 
     upload_name = os.path.basename(file.filename or "").strip()
     if not upload_name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="File must be a PDF (.pdf)")
+
+    expected_name = os.path.basename(job.pdf_filepath)
+    if upload_name != expected_name:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Filename mismatch: expected '{expected_name}', got '{upload_name}'",
+        )
 
     content = file.file.read()
     if len(content) < 512:
@@ -4342,6 +4349,15 @@ def replace_zero_kb_pdf(
 
     target_dir = os.path.dirname(job.pdf_filepath)
     os.makedirs(target_dir, exist_ok=True)
+    if os.path.exists(job.pdf_filepath):
+        backup_dir = os.path.join(target_dir, "backup")
+        os.makedirs(backup_dir, exist_ok=True)
+        user_identifier = getattr(current_user, "username", None) or str(getattr(current_user, "id", "unknown"))
+        safe_user = re.sub(r"[^a-zA-Z0-9_-]", "_", user_identifier)
+        name_no_ext = os.path.splitext(os.path.basename(job.pdf_filepath))[0]
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        backup_filename = f"{name_no_ext}_{safe_user}_{ts}.pdf"
+        shutil.move(job.pdf_filepath, os.path.join(backup_dir, backup_filename))
     new_path = os.path.join(target_dir, upload_name)
     with open(new_path, "wb") as out:
         out.write(content)

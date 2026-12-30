@@ -1685,11 +1685,38 @@ export function BodInternalJobPage() {
 
           <div className="space-y-4 flex-1 overflow-y-auto pt-4 pr-1">
 
-            <div className="bg-background border border-border rounded-lg p-3 flex items-center justify-between">
+            <div className="bg-background border border-border rounded-lg p-3 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-[10px] font-bold text-muted uppercase tracking-wider mb-0.5">Source PDF</p>
                 <p className="text-sm font-semibold truncate">{job.pdf_filename}</p>
               </div>
+              {job.current_stage_name === 'Job Analysis' && (
+                <label className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold border border-border bg-card hover:bg-accent cursor-pointer transition-colors">
+                  <Upload size={12} />
+                  Replace PDF
+                  <input
+                    type="file"
+                    accept=".pdf"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0]
+                      e.target.value = ''
+                      if (!file) return
+                      const fd = new FormData()
+                      fd.append('file', file)
+                      try {
+                        await api.post(`/bod/jobs/${job.id}/replace-pdf`, fd, {
+                          headers: { 'Content-Type': 'multipart/form-data' },
+                        })
+                        toast.success(`${file.name} uploaded successfully`)
+                        fetchJob()
+                      } catch (err: any) {
+                        toast.error(getApiErrorMessage(err, 'Failed to replace PDF'))
+                      }
+                    }}
+                  />
+                </label>
+              )}
             </div>
 
             {job.cover_filename ? (

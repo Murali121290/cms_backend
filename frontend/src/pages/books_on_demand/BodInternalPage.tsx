@@ -122,7 +122,7 @@ export function BodInternalPage() {
     dueDate: '',
     dispatchedDate: '',
   })
-  const [sortField, setSortField] = useState<string | null>(null)
+  const [sortField, setSortField] = useState<string | null>('created')
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
 
   // Delete Modal states
@@ -1313,6 +1313,10 @@ export function BodInternalPage() {
       } else if (sortField === 'created') {
         valA = a.created_at ? new Date(a.created_at).getTime() : 0
         valB = b.created_at ? new Date(b.created_at).getTime() : 0
+        if (valA === valB) {
+          valA = a.id || 0
+          valB = b.id || 0
+        }
       } else if (sortField === 'dueDate') {
         valA = a.due_date ? new Date(a.due_date).getTime() : 0
         valB = b.due_date ? new Date(b.due_date).getTime() : 0
