@@ -56,6 +56,8 @@ vi.mock('@/api/inputs', () => ({
     preview: vi.fn(),
     createChapters: vi.fn(),
     complete: vi.fn(),
+    maQueries: vi.fn(),
+    sendMaQueries: vi.fn(),
     listAssignable: vi.fn(),
     assign: vi.fn(),
   },
@@ -281,9 +283,14 @@ describe('MA-First workflow pages', () => {
     fireEvent.click(createBtn)
     await waitFor(() => expect(inputsApi.createChapters).toHaveBeenCalled())
 
+    // Step ③ Queries: Complete waits for a query or the "No queries" tick, then asks to confirm.
     const completeBtn = await screen.findByRole('button', { name: /Complete & Notify PM/i })
+    expect(completeBtn).toBeDisabled()
+    fireEvent.click(await screen.findByRole('checkbox', { name: /No queries for this batch/i }))
+    await waitFor(() => expect(completeBtn).not.toBeDisabled())
     fireEvent.click(completeBtn)
-    await waitFor(() => expect(inputsApi.complete).toHaveBeenCalledWith(99, undefined))
+    fireEvent.click(await screen.findByRole('button', { name: /Complete & send mail/i }))
+    await waitFor(() => expect(inputsApi.complete).toHaveBeenCalledWith(99, undefined, true))
   })
 
   it('MaInputsPage maps a client sample: Type Sample gives "Ch 03 - Sample", Part FM gives "FM - Sample"', async () => {

@@ -2046,12 +2046,46 @@ def api_v2_chapter_files(
         pass
 
     files = db.query(models.File).filter(models.File.chapter_id == chapter_id).all()
+    from app.services import art_input as _art_input
     return schemas_v2.ChapterFilesResponse(
         project=_serialize_project_summary(project),
         chapter=_serialize_chapter_detail(chapter, files),
         files=[_serialize_file_record(file_record, viewer=viewer, db=db) for file_record in files],
         viewer=_serialize_viewer(viewer),
+        can_write_art_input=_art_input.can_write(db, viewer, db.get(Project, project_id)),
     )
+
+
+class CopyToArtRequest(BaseModel):
+    file_ids: list[int] | None = None   # None = every Input file
+
+
+@router.post("/projects/{project_id}/chapters/{chapter_id}/art-input/copy-to-art")
+def api_v2_copy_art_input_to_art(
+    project_id: int,
+    chapter_id: int,
+    payload: CopyToArtRequest,
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Copy the art chapter's Input files (art as received) into Art as working files. Input keeps the originals;
+    a name already in Art is skipped. Anyone who may change the chapter's files (the art team included)."""
+    viewer = _require_cookie_user(user)
+    if not viewer:
+        return _error_response(status_code=status.HTTP_401_UNAUTHORIZED, code="AUTH_REQUIRED",
+                               message="Authentication required.")
+    project = db.get(Project, project_id)
+    chapter = db.get(ChapterInfo, chapter_id)
+    if not project or not chapter or chapter.project != project.project_code:
+        return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="CHAPTER_NOT_FOUND",
+                               message="Chapter not found.")
+    from app.services import art_input as _art_input
+    if not _art_input.can_write(db, viewer, project):   # the PM / a Manager / an Admin may always copy
+        _ensure_chapter_writable(db, viewer, chapter_id=chapter_id)
+    res = _art_input.copy_to_art(db, project=project, chapter_id=chapter_id, file_ids=payload.file_ids,
+                                 actor_user_id=viewer.id)
+    db.commit()
+    return res
 
 
 @router.get("/projects/{project_id}/images")
@@ -5083,6 +5117,9 @@ async def api_v2_replace_file(
             code="FILE_NOT_FOUND",
             message="File not found.",
         )
+    from app.services import art_input as _art_input
+    if _art_input.is_input(file_record.category):
+        _art_input.ensure_can_write(db, viewer, file_record.project_id)
     from app.domains.files import lock_service
     lock_service.assert_can_modify(db, file_record, viewer)
 
@@ -5262,7 +5299,11 @@ def api_v2_delete_file(
             code="FILE_NOT_FOUND",
             message="File not found.",
         )
-    _ensure_chapter_writable(db, viewer, file_id=file_id)
+    from app.services import art_input as _art_input
+    if _art_input.is_input(file_record.category):
+        _art_input.ensure_can_write(db, viewer, file_record.project_id)
+    else:
+        _ensure_chapter_writable(db, viewer, file_id=file_id)
     from app.domains.files import lock_service
     lock_service.assert_can_modify(db, file_record, viewer)
     if file_record.is_checked_out and file_record.checked_out_by_id == viewer.id:
@@ -5306,6 +5347,9 @@ def api_v2_rename_file(
     if not file_service.can_rename_file(db, viewer, file_record):
         return _error_response(status_code=status.HTTP_403_FORBIDDEN, code="RENAME_NOT_ALLOWED",
                                message="Only the stage owner, the project's PM or an Admin can rename files.")
+    from app.services import art_input as _art_input
+    if _art_input.is_input(file_record.category):
+        _art_input.ensure_can_write(db, viewer, file_record.project_id)
     chapter = db.get(ChapterInfo, file_record.chapter_id) if file_record.chapter_id else None
     if chapter is not None:
         if (chapter.chapters or "").strip().lower().startswith("inputs") and chapter.stage_name == "Manuscript Analysis":
@@ -5415,7 +5459,12 @@ def api_v2_upload_chapter_files(
             code="AUTH_REQUIRED",
             message="Authentication required.",
         )
-    _ensure_chapter_writable(db, viewer, chapter_id=chapter_id)
+    from app.services import art_input as _art_input
+    if _art_input.is_input(category):
+        # Art as received: the PM / a Manager / an Admin own it, whoever holds the chapter's stage.
+        _art_input.ensure_can_write(db, viewer, project_id)
+    else:
+        _ensure_chapter_writable(db, viewer, chapter_id=chapter_id)
     if folder_id is not None:
         # Sub-folder must belong to this chapter and to the category being uploaded into.
         from app.routers.chapter_folders import validate_upload_folder

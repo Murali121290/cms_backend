@@ -35,7 +35,7 @@ export interface ChapterFile {
 }
 
 export type FolderKey =
-  | 'manuscript' | 'art' | 'converted' | 'indesign' | 'proof' | 'xml' | 'misc' | 'backup'
+  | 'manuscript' | 'art_input' | 'art' | 'converted' | 'indesign' | 'proof' | 'xml' | 'misc' | 'backup'
   | 'common_art' | 'pdf' | 'font' | 'library' | 'template' | 'print_preset'
   | 'stylesheet_template'
   | 'template_indesign' | 'template_common_art' | 'template_font' | 'template_library'
@@ -74,6 +74,8 @@ export interface FolderConfig {
   allowDownload: boolean
   columns: ColumnKey[]
   parent?: string
+  /** Backend category when it differs from the label (Art track "Input" → "Art Input"). */
+  category?: string
 }
 
 export const FOLDER_CONFIG: Record<string, FolderConfig> = {
@@ -108,7 +110,16 @@ export const CE_SUPPORT_FOLDER_CONFIG: Record<string, FolderConfig> = {
   stylesheet_template: { label:'Style sheet template', icon:'FileCode', allowUpload:true, allowDownload:true, columns:['fileName','fileType','size','uploadedBy','uploadedOn'] },
 }
 
+// Art track "Input": the art the PM uploads from Manuscript Analysis. Kept as the
+// originals; the art team copies into Art with "Copy to Art". Only the PM, a
+// Manager or an Admin can change it (the backend enforces this too).
+export const ART_INPUT_FOLDER: FolderConfig = {
+  label: 'Input', icon: 'FolderOpen', allowUpload: true, allowDownload: true, category: 'Art Input',
+  columns: ['fileName','fileType','dimensions','dpi','colorProfile','size','uploadedBy','uploadedOn'],
+}
+
 export const ART_FOLDER_CONFIG: Record<string, FolderConfig> = {
+  art_input:  ART_INPUT_FOLDER,
   art:        FOLDER_CONFIG.art,
   converted:  FOLDER_CONFIG.converted,
   misc:       FOLDER_CONFIG.misc,

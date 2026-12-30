@@ -752,7 +752,8 @@ def create_chapters_from_files(
 
         file_cat = "Manuscript"  # also a Sample's files: the sample chapter's Manuscript folder
         if row_type == "Art":
-            file_cat = "Art"
+            # art as received goes to the art chapter's Input folder; Art is the art team's working folder
+            file_cat = file_service.ART_INPUT
         elif row_type == "XML":
             file_cat = "XML"
         elif row_type in {"InDesign", "Design"}:
@@ -820,7 +821,8 @@ def create_chapters_from_files(
                     category=file_cat,
                     path=dest_path,
                     version=1,
-                    is_original=False,
+                    # received art is an original (else a .png/.jpg would be listed under Converted)
+                    is_original=file_cat == file_service.ART_INPUT,
                     folder_id=None,
                     uploaded_at=now_ist_naive(),
                     uploaded_by_id=viewer_id,
@@ -837,7 +839,7 @@ def create_chapters_from_files(
                     sample_chapters_created.append(ch_num)
             elif file_cat == "Manuscript" and ch_num not in ms_chapters_created:
                 ms_chapters_created.append(ch_num)
-            elif file_cat == "Art" and ch_num not in art_chapters_created:
+            elif file_cat == file_service.ART_INPUT and ch_num not in art_chapters_created:
                 art_chapters_created.append(ch_num)
 
     if renames:

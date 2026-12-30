@@ -1220,10 +1220,15 @@ def send_inputs_to_ma(
     }
 
 
+class CompleteIn(BaseModel):
+    no_queries: bool = False     # Step ③: "No queries for this batch" ticked
+
+
 @router.post("/complete")
 def complete_project_inputs(
     project_id: int,
     batch: Optional[int] = Query(None),
+    body: Optional[CompleteIn] = None,
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
 ):
@@ -1231,6 +1236,8 @@ def complete_project_inputs(
     project, state, _ch_label, _inputs_ci = _load_project_and_access(
         db, project_id, viewer, require_open=True, batch=batch
     )
+    from app.services import ma_queries
+    ma_queries.ensure_checked(db, project, bool(body and body.no_queries))
     batch_no = int(batch) if (batch and int(batch) >= 1) else 1
     if _art_mode(project, batch_no) == "batch":
         ma_intake.ensure_previous_batch_done(project, batch_no)
@@ -1242,3 +1249,32 @@ def complete_project_inputs(
         actor_username=viewer.username,
         send_mail=True,
     )
+
+
+# ── Step ③ Queries (Query Form rows raised from MA's form row) ──────────────────────────────────
+
+@router.get("/ma-queries")
+def get_ma_queries(
+    project_id: int,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_user(user)
+    project, _state, _ch_label, _inputs_ci = _load_project_and_access(db, project_id, viewer, batch=batch)
+    from app.services import ma_queries
+    return ma_queries.payload(db, project)
+
+
+@router.post("/ma-queries/send")
+def send_new_ma_queries(
+    project_id: int,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """After MA is complete: send the MA queries not mailed yet to the PM (short mail)."""
+    viewer = _require_user(user)
+    project, _state, _ch_label, _inputs_ci = _load_project_and_access(db, project_id, viewer, batch=batch)
+    from app.services import ma_queries
+    return ma_queries.send_new_queries_mail(db, project, viewer.username)

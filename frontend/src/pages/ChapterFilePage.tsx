@@ -21,7 +21,7 @@ import * as Tooltip from '@radix-ui/react-tooltip'
 import {
   ArrowDownToLine, ArrowLeft, BookCheck, ChevronRight, ChevronUp, ChevronDown,
   Code2, Download, ExternalLink, Eye, File, FileCode, FileOutput, FilePen, FileText,
-  FolderOpen, History, Image, Languages, Layers, Loader2, Lock, LogIn, LogOut,
+  Copy, FolderOpen, History, Image, Languages, Layers, Loader2, Lock, LogIn, LogOut,
   ScanLine, Search, ShieldCheck, Sparkles, Trash2,
   Upload, Wrench, X, CheckCircle2, Archive, ClipboardCheck, Type, FolderArchive, Layout, Printer, BookOpen, RotateCcw,
   Package,
@@ -47,7 +47,7 @@ import {
   startBiasScan, startWordToXml, startWordToIndesign, getProcessingStatus, startIndesignToXml, startExtractDesignCss, startExtractDesignStyle, startStyleValidation, startStyleMatchDesign, startViewProof, startInddToProof,
   startIndesignToXhtml, startXhtmlToIndesign,
 } from '@/api/processing'
-import { cancelFileLock, deleteFile, downloadFile, downloadIndesignPackage, downloadWithLock, generateFigureAssessment, generateFigurePdf } from '@/api/files'
+import { cancelFileLock, deleteFile, downloadFile, downloadIndesignPackage, downloadWithLock, copyArtInputToArt, generateFigureAssessment, generateFigurePdf } from '@/api/files'
 import { saveBlob } from '@/utils/download'
 import {
   CheckinModal, ChapterTimeReportModal, FileLockHistoryModal, ForceReleaseModal, LockElapsed,
@@ -205,6 +205,8 @@ function categoryToFolderKey(category: string, chapterName: string): FolderKey {
   }
   if (c === 'manuscript') return 'manuscript'
   if (c === 'art') return 'art'
+  // Art track Input folder; other chapters have no Input folder, so show it under Art.
+  if (c === 'art input') return chName.includes('art') && !chName.startsWith('inputs') ? 'art_input' : 'art'
   if (c === 'indesign') return 'indesign'
   if (c === 'proof') return 'proof'
   if (c === 'xml') return 'xml'
@@ -895,11 +897,24 @@ export function ChapterFilePage({
     }
   }
   const activeFolderParam = searchParams.get('folder') as FolderKey | null
+  const canWriteArtInput = filesQuery.data?.can_write_art_input ?? false
+  // Art track with no ?folder=: the PM lands on Input; the art team on Art once it has files.
+  const defaultFolder: FolderKey = useMemo(() => {
+    const first = FOLDER_KEYS[0] || 'manuscript'
+    if (first !== 'art_input' || canWriteArtInput) return first
+    const hasArt = (filesQuery.data?.files ?? []).some(f => fileToFolderKey(f, resolvedChapterName) === 'art')
+    return hasArt ? 'art' : first
+  }, [FOLDER_KEYS, canWriteArtInput, filesQuery.data, resolvedChapterName])
   const activeFolder: FolderKey = useMemo(() => {
     return activeFolderParam && activeFolderParam in activeFolderConfig
       ? activeFolderParam
-      : (FOLDER_KEYS[0] || 'manuscript')
-  }, [activeFolderParam, activeFolderConfig, FOLDER_KEYS])
+      : defaultFolder
+  }, [activeFolderParam, activeFolderConfig, defaultFolder])
+  // Input is read-only for everyone but the PM, a Manager or an Admin.
+  const inputLocked = activeFolder === 'art_input' && !canWriteArtInput
+  // In Input the PM / Manager / Admin may change files even when someone else holds the chapter's stage.
+  const canChangeHere = activeFolder === 'art_input' ? canWriteArtInput : resolvedIsAssigned
+  const canCopyToArt = resolvedIsAssigned || canWriteArtInput
 
   const setActiveFolder = (key: FolderKey) => {
     setSearchParams(prev => { prev.set('folder', key); prev.delete('sub'); return prev }, { replace: true })
@@ -911,7 +926,7 @@ export function ChapterFilePage({
   // What the page sends as `category` on upload ("Manuscript", "template/Common Art", …); folders use the same.
   const uploadCategory = activeFolderConfig[activeFolder]?.parent
     ? `${activeFolderConfig[activeFolder].parent}/${activeFolderConfig[activeFolder].label}`
-    : (activeFolderConfig[activeFolder]?.label || activeFolder)
+    : (activeFolderConfig[activeFolder]?.category || activeFolderConfig[activeFolder]?.label || activeFolder)
   const folderCategory = filesQuery.data
     ? folderCategoryForKey(activeFolder, uploadCategory, activeFolderConfig[activeFolder]?.allowUpload)
     : null
@@ -1548,7 +1563,7 @@ export function ChapterFilePage({
                 <ShieldCheck size={13} />
               </IconTooltipButton>
             )}
-            {fid && r.canRename && !isBackup && (
+            {fid && r.canRename && !isBackup && !inputLocked && (
               <IconTooltipButton
                 title={lockedByOther ? `Locked by ${holder}` : 'Rename (keeps version history)'}
                 disabled={lockedByOther}
@@ -1620,6 +1635,26 @@ export function ChapterFilePage({
 
   const selectedRows = table.getSelectedRowModel().rows.map(r => r.original)
   const selectedCount = selectedRows.length
+
+  const [copyingToArt, setCopyingToArt] = useState(false)
+  async function handleCopyToArt() {
+    if (copyingToArt) return
+    const ids = selectedRows.map(r => r.db_id).filter((x): x is number => typeof x === 'number')
+    setCopyingToArt(true)
+    try {
+      const res = await copyArtInputToArt(pid, cid, ids)
+      const n = res.copied.length
+      const skipped = res.skipped.length ? ` · ${res.skipped.length} skipped (${res.skipped.map(s => `${s.filename}: ${s.reason}`).slice(0, 3).join('; ')}${res.skipped.length > 3 ? '…' : ''})` : ''
+      if (n) toast.success(`Copied ${n} file${n === 1 ? '' : 's'} to Art${skipped}`)
+      else toast.error(`Nothing copied${skipped}`)
+      setRowSelection({})
+      void filesQuery.refetch()
+    } catch (e) {
+      toast.error(getApiErrorMessage(e, 'Failed to copy to Art'))
+    } finally {
+      setCopyingToArt(false)
+    }
+  }
 
   async function handleGenerateFigurePdf() {
     if (generatingFigurePdf) return
@@ -1993,7 +2028,7 @@ export function ChapterFilePage({
         )}
 
         {/* Generate Proof + Generate Assessment — Art track only */}
-        {activeFolder === 'art' && (() => {
+        {(activeFolder === 'art' || activeFolder === 'art_input') && (() => {
           const only = selectedRows.length === 1 ? selectedRows[0] : null
           const scopedSource = only && /\.(docx?|jpe?g|png|gif|webp|tiff?|bmp)$/i.test(only.file_name)
             ? only.file_name
@@ -2034,16 +2069,39 @@ export function ChapterFilePage({
           )
         })()}
 
+        {/* Copy to Art — Art track Input folder (Input keeps the originals) */}
+        {activeFolder === 'art_input' && (
+          <button
+            onClick={() => void handleCopyToArt()}
+            disabled={!canCopyToArt || copyingToArt || rows.length === 0}
+            title={selectedRows.length
+              ? `Copy the ${selectedRows.length} selected file(s) into Art; Input keeps the originals`
+              : 'Copy every Input file into Art; Input keeps the originals (files already in Art are skipped)'}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors shadow-sm
+              ${canCopyToArt && !copyingToArt && rows.length > 0
+                ? 'border-primary text-primary hover:bg-accent'
+                : 'border-border text-muted opacity-50 cursor-not-allowed'}`}
+          >
+            {copyingToArt ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
+            {selectedRows.length ? `Copy to Art (${selectedRows.length})` : 'Copy to Art'}
+          </button>
+        )}
+        {inputLocked && (
+          <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-muted border border-border rounded-lg" title="Only the project's PM, a Manager or an Admin can change Input">
+            <Lock size={11} aria-hidden="true" /> Input is read-only
+          </span>
+        )}
+
         {/* Bulk Upload */}
-        {activeFolderConfig[activeFolder]?.allowUpload && (
+        {activeFolderConfig[activeFolder]?.allowUpload && !inputLocked && (
           <button
             onClick={() => setShowBulkUpload(true)}
-            disabled={!resolvedIsAssigned}
-            title={resolvedIsAssigned ? undefined : readOnlyReason ?? 'View only'}
+            disabled={!canChangeHere}
+            title={canChangeHere ? undefined : readOnlyReason ?? 'View only'}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors shadow-sm
-              ${resolvedIsAssigned ? 'text-white bg-primary hover:bg-primary/90' : 'bg-slate-100 text-slate-500 border border-slate-300 shadow-none cursor-not-allowed dark:bg-slate-800 dark:text-slate-400 dark:border-slate-600'}`}
+              ${canChangeHere ? 'text-white bg-primary hover:bg-primary/90' : 'bg-slate-100 text-slate-500 border border-slate-300 shadow-none cursor-not-allowed dark:bg-slate-800 dark:text-slate-400 dark:border-slate-600'}`}
           >
-            {resolvedIsAssigned ? <Upload size={12} /> : <Lock size={12} aria-hidden="true" />} Bulk Upload
+            {canChangeHere ? <Upload size={12} /> : <Lock size={12} aria-hidden="true" />} Bulk Upload
           </button>
         )}
 
@@ -2158,14 +2216,14 @@ export function ChapterFilePage({
                   {(() => {
                     // User-created sub-folders of this category (any depth).
                     const treeCategory = folderCategoryForKey(
-                      k, cfg.parent ? `${cfg.parent}/${cfg.label}` : cfg.label, cfg.allowUpload)
+                      k, cfg.parent ? `${cfg.parent}/${cfg.label}` : (cfg.category || cfg.label), cfg.allowUpload)
                     if (!treeCategory || !filesQuery.data) return null
                     return (
                       <FolderTree
                         folders={allSubFolders}
                         category={treeCategory}
                         activeFolderId={active ? currentSubFolderId : undefined}
-                        canWrite={canWriteFolders}
+                        canWrite={canWriteFolders && !(k === 'art_input' && !canWriteArtInput)}
                         onOpen={id => { openSubFolder(id, k); setSorting([]); setGlobalFilter('') }}
                         onNewSub={parentId => { openSubFolder(parentId, k); folderActions.openNew(parentId) }}
                         onRename={f => { if (!active) openSubFolder(f.parent_id, k); folderActions.openRename(f) }}
@@ -2199,7 +2257,7 @@ export function ChapterFilePage({
                   categoryLabel={categoryLabel}
                   folderId={currentSubFolderId}
                   onOpen={id => openSubFolder(id)}
-                  canWrite={canWriteFolders}
+                  canWrite={canWriteFolders && !inputLocked}
                   onDropFiles={(ids, folderId) => folderActions.dropFiles(ids, folderId)}
                   icon={<FolderIcon name={activeFolderConfig[activeFolder]?.icon || 'FolderOpen'} size={13} color="var(--color-muted)" />}
                 />
@@ -2277,7 +2335,7 @@ export function ChapterFilePage({
               {folderCategory && !globalFilter.trim() && (
                 <FolderRows
                   folders={currentSubFolders}
-                  canWrite={canWriteFolders}
+                  canWrite={canWriteFolders && !inputLocked}
                   onOpen={id => { openSubFolder(id); setSorting([]) }}
                   onRename={folderActions.openRename}
                   onMove={folderActions.openMove}
@@ -2294,7 +2352,7 @@ export function ChapterFilePage({
                       ? `No files match "${globalFilter}"`
                       : `No files in ${folderCategory ? currentFolderLabel : (activeFolderConfig[activeFolder]?.label || activeFolder)}`}
                   </p>
-                  {!globalFilter && activeFolderConfig[activeFolder]?.allowUpload && resolvedIsAssigned && (
+                  {!globalFilter && activeFolderConfig[activeFolder]?.allowUpload && canChangeHere && (
                     <button
                       onClick={() => setShowBulkUpload(true)}
                       className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary border border-primary/30 rounded-lg hover:bg-accent"
@@ -2383,9 +2441,7 @@ export function ChapterFilePage({
         projectId={pid}
         chapterId={cid}
         chapterName={chapterFolderData?.chapter_name ?? resolvedChapterLabel}
-        subfolder={activeFolderConfig[activeFolder]?.parent
-          ? `${activeFolderConfig[activeFolder].parent}/${activeFolderConfig[activeFolder].label}`
-          : (activeFolderConfig[activeFolder]?.label || activeFolder)}
+        subfolder={uploadCategory}
         stageName={resolvedStageName}
         existingFileNames={folderCategory ? chapterFileNames : rows.map(r => r.file_name)}
         existingFiles={(filesQuery.data?.files ?? []).map(f => ({

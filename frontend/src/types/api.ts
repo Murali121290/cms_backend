@@ -693,6 +693,8 @@ export interface ChapterFilesResponse {
   chapter: ChapterDetail;
   files: FileRecord[];
   viewer: Viewer;
+  /** Art track Input folder: true for the project's PM, a Manager or an Admin. */
+  can_write_art_input?: boolean;
 }
 
 export interface NotificationItem {

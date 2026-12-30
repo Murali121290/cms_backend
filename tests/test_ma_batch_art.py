@@ -42,7 +42,7 @@ def test_batch_art_same_other_and_art_only(client, db_session, monkeypatch):
     _start_batch(client, users, pid, 1, ["ch01_Intro.docx"])
     q1 = "?batch=1"
     assert client.post(f"/api/v2/projects/{pid}/inputs/create-chapters").status_code == 200
-    assert client.post(f"/api/v2/projects/{pid}/inputs/complete").status_code == 200
+    assert client.post(f"/api/v2/projects/{pid}/inputs/complete", json={"no_queries": True}).status_code == 200
     _login_as(client, users["pm_u"])
     assert client.post(f"/api/v2/projects/{pid}/apply-workflows", json={
         "tracks": {"manuscript": "Non-XML Workflow", "art": "Art-01"},
@@ -76,7 +76,7 @@ def test_batch_art_same_other_and_art_only(client, db_session, monkeypatch):
     assert "Ch 61 - Art" not in _art(db_session, "BATCH_ART")       # nothing made before Complete
 
     sent.clear()
-    assert client.post(f"/api/v2/projects/{pid}/inputs/complete{q}").status_code == 200, "complete batch 2"
+    assert client.post(f"/api/v2/projects/{pid}/inputs/complete{q}", json={"no_queries": True}).status_code == 200, "complete batch 2"
     art = _art(db_session, "BATCH_ART")
     assert {"Ch 61 - Art", "Ch 70 - Art"} <= set(art)
     c61 = art["Ch 61 - Art"]
@@ -98,11 +98,11 @@ def test_batch_art_same_other_and_art_only(client, db_session, monkeypatch):
     # ── Case C: Batch 3 is art only (Ch 72 art by path) — completes without manuscript chapters.
     q = _start_batch(client, users, pid, 3, [])
     url3 = f"/api/v2/projects/{pid}/inputs/art-plan{q}"
-    assert client.post(f"/api/v2/projects/{pid}/inputs/complete{q}").status_code == 409   # nothing yet
+    assert client.post(f"/api/v2/projects/{pid}/inputs/complete{q}", json={"no_queries": True}).status_code == 409   # nothing yet
     assert client.put(url3, json={"rows": [{"part": "CH", "no": "70", "art": 1}]}).status_code == 422  # made in batch 2
     assert client.put(url3, json={"rows": [{"part": "CH", "no": "72", "art": 9, "path": r"\\nas\B3\Ch72"},
                                            {"part": "App", "no": "a", "art": 4}]}).status_code == 200
-    res = client.post(f"/api/v2/projects/{pid}/inputs/complete{q}")
+    res = client.post(f"/api/v2/projects/{pid}/inputs/complete{q}", json={"no_queries": True})
     assert res.status_code == 200, res.text
     art = _art(db_session, "BATCH_ART")
     assert art["Ch 72 - Art"].input_path == r"\\nas\B3\Ch72" and art["App A - Art"].chapter_title == "Appendix A Art"
@@ -111,7 +111,7 @@ def test_batch_art_same_other_and_art_only(client, db_session, monkeypatch):
     before = set(_art(db_session, "BATCH_ART"))
     q = _start_batch(client, users, pid, 4, ["ch63_Kidney.docx"])
     assert client.post(f"/api/v2/projects/{pid}/inputs/create-chapters{q}").status_code == 200
-    assert client.post(f"/api/v2/projects/{pid}/inputs/complete{q}").status_code == 200
+    assert client.post(f"/api/v2/projects/{pid}/inputs/complete{q}", json={"no_queries": True}).status_code == 200
     assert set(_art(db_session, "BATCH_ART")) == before
 
 
