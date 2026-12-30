@@ -3146,7 +3146,8 @@ def update_job_analysis(
             job.due_date = new_due_local
 
     if changes:
-        if not payload.due_date_reason or not payload.due_date_reason.strip():
+        only_complexity = all(c.get("field") == "Complexity" or c.get("field") == "complexity" for c in changes)
+        if not only_complexity and (not payload.due_date_reason or not payload.due_date_reason.strip()):
             raise HTTPException(status_code=400, detail="Update reason is mandatory")
 
         fn = (getattr(current_user, "first_name", None) or "").strip()
@@ -3482,8 +3483,6 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
             missing_fields.append("PDF Type")
         if not (job.pdf_language or "").strip() or str(job.pdf_language).strip().lower() == "none":
             missing_fields.append("Language")
-        if not (job.complexity or "").strip():
-            missing_fields.append("Complexity")
         if not job.due_date:
             missing_fields.append("Due Date")
         if missing_fields:

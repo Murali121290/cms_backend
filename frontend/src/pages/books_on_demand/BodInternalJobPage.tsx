@@ -449,7 +449,8 @@ export function BodInternalJobPage() {
 
   const saveAnalysis = async () => {
     if (!job) return
-    if (!analysisReason.trim()) {
+    const complexityChanged = (analysisComplexity || '') !== (job.complexity || '')
+    if (!complexityChanged && !analysisReason.trim()) {
       toast.error("Update reason is mandatory")
       return
     }
@@ -1162,13 +1163,12 @@ export function BodInternalJobPage() {
                   !job.pdf_type?.trim() ||
                   !job.pdf_language?.trim() ||
                   job.pdf_language === 'None' ||
-                  !job.complexity?.trim() ||
                   !job.due_date
                 }
                 title={
                   job.status === 'Suspended'
                     ? 'Job is Suspended and cannot proceed further'
-                    : (!job.eisbn?.trim() || !job.title?.trim() || !job.pdf_page_count || !job.pdf_type?.trim() || !job.pdf_language?.trim() || job.pdf_language === 'None' || !job.complexity?.trim() || !job.due_date)
+                    : (!job.eisbn?.trim() || !job.title?.trim() || !job.pdf_page_count || !job.pdf_type?.trim() || !job.pdf_language?.trim() || job.pdf_language === 'None' || !job.due_date)
                       ? 'All Job Analysis fields (eISBN, Title, Pages, PDF Type, Language, Complexity, Due Date) are mandatory before proceeding'
                       : openAutoQueryCount > 0
                         ? `Resolve ${openAutoQueryCount} open query(ies) in Hold & Support first`
@@ -1523,7 +1523,6 @@ export function BodInternalJobPage() {
                 if (!job.pdf_page_count) missing.push('Pages')
                 if (!job.pdf_type?.trim()) missing.push('PDF Type')
                 if (!job.pdf_language?.trim() || job.pdf_language === 'None') missing.push('Language')
-                if (!job.complexity?.trim()) missing.push('Complexity')
                 if (!job.due_date) missing.push('Due Date')
                 if (missing.length === 0) return null
                 return (
