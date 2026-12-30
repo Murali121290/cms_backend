@@ -28,6 +28,7 @@ export function normalizeCategory(category: string | null | undefined): string {
   if (c === 'indesign' || c === 'design') return 'InDesign'
   if (c === 'manuscript') return 'Manuscript'
   if (c === 'art') return 'Art'
+  if (c === 'art input' || c === 'art_input' || c === 'artinput') return 'Art Input'
   return category || ''
 }
 

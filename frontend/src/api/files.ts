@@ -274,6 +274,15 @@ export async function generateFigurePdf(projectId: number, chapterId: number, fi
   return response.data;
 }
 
+/** Copy Art track Input files into Art (Input keeps the originals). No ids = every Input file. */
+export async function copyArtInputToArt(projectId: number, chapterId: number, fileIds?: number[]) {
+  const response = await apiClient.post<{ copied: string[]; skipped: { filename: string; reason: string }[] }>(
+    `/projects/${projectId}/chapters/${chapterId}/art-input/copy-to-art`,
+    { file_ids: fileIds && fileIds.length ? fileIds : null },
+  );
+  return response.data;
+}
+
 export async function generateFigureAssessment(projectId: number, chapterId: number, fileId?: number) {
   const response = await apiClient.post<GenerateFigureAssessmentResponse>(
     `/projects/${projectId}/chapters/${chapterId}/generate-figure-assessment`,

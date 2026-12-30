@@ -98,7 +98,7 @@ def test_ma_saves_art_plan_pm_applies_it(client, db_session, monkeypatch):
 
     # Completing MA: the PM's mail carries the art-plan line.
     assert client.post(f"/api/v2/projects/{pid}/inputs/create-chapters").status_code == 200
-    assert client.post(f"/api/v2/projects/{pid}/inputs/complete").status_code == 200
+    assert client.post(f"/api/v2/projects/{pid}/inputs/complete", json={"no_queries": True}).status_code == 200
     done = next(m for m in sent if "Completed" in m["subject"])
     assert "Art plan: 8 art chapters, 303 art (Book Art – 120)." in done["text_body"]
 

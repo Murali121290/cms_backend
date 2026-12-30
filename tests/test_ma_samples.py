@@ -81,7 +81,7 @@ def test_samples_only_batch_maps_and_completes(client, db_session, monkeypatch):
     assert not inp["errors"], inp["errors"]                          # Sync / Re-check: own samples are fine
 
     sent.clear()
-    done = client.post(f"/api/v2/projects/{pid}/inputs/complete")
+    done = client.post(f"/api/v2/projects/{pid}/inputs/complete", json={"no_queries": True})
     assert done.status_code == 200, done.text
     db_session.expire_all()
     project = db_session.get(Project, pid)
@@ -96,7 +96,7 @@ def test_complete_without_chapters_or_samples_still_blocked(client, db_session, 
     _login_as(client, users["pm_u"])
     pid = _create(client, lww, "SAMPLE_NONE", inputs_later="true").json()["project"]["id"]
     _start_batch(client, users, pid, 1, ["notes.txt"])
-    res = client.post(f"/api/v2/projects/{pid}/inputs/complete")
+    res = client.post(f"/api/v2/projects/{pid}/inputs/complete", json={"no_queries": True})
     assert res.status_code == 409 and "Create chapters first" in res.json()["detail"]
 
 

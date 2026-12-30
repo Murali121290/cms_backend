@@ -26,6 +26,8 @@ import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { useFirstName } from '@/stores/usersStore'
 import { MaArtPlanCard } from '@/components/intake/MaArtPlanCard'
+import { MaQueriesCard } from '@/components/intake/MaQueriesCard'
+import { Modal } from '@/components/ui/Modal'
 import { sampleLabel } from '@/utils/chapterTrack'
 
 const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Sample', 'Other']
@@ -109,6 +111,12 @@ export function MaInputsPage() {
 
   const step = payload?.step ?? 'analysis'
   const isDone = step === 'done'
+  // Step ③ Queries: "No queries" ticked, or at least one query not mailed yet, before Complete & notify PM.
+  const [noQueries, setNoQueries] = useState(false)
+  const [unmailedQ, setUnmailedQ] = useState(0)
+  const [qReload, setQReload] = useState(0)
+  const [confirmComplete, setConfirmComplete] = useState(false)
+  const queriesChecked = noQueries || unmailedQ > 0
   const blockedByBatch = payload?.blocked_by_batch ?? null
   const isLockedByPrev = Boolean(blockedByBatch)
   const batchFolder = payload?.batch_folder ?? `batch${batch ?? 1}`
@@ -309,9 +317,11 @@ export function MaInputsPage() {
   }
 
   async function handleComplete() {
+    setConfirmComplete(false)
     setBusy(true)
     try {
-      const res = await inputsApi.complete(id, batch)
+      const res = await inputsApi.complete(id, batch, noQueries)
+      setQReload(k => k + 1)
       await loadData()
       const recips = res?.notified_to?.length ? ` (${res.notified_to.join(', ')})` : ''
       toast.success(`Manuscript Analysis completed — PM notified${recips} to plan workflows & schedule`)
@@ -494,20 +504,23 @@ export function MaInputsPage() {
         </div>
       )}
 
-      {/* 3-Step Indicator */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      {/* Step Indicator */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
         {[
           { key: 'analysis', label: '① Analyse & update files', desc: `${updatedCount}/${activeRows.length} updated` },
           { key: 'prepare', label: '② Prepare & create chapters', desc: createdChapters.length ? `${createdChapters.length} chapters ready` : 'Suggest & validate names' },
-          { key: 'done', label: '③ Complete & notify PM', desc: isDone ? '✓ Sent to PM for planning' : 'Unlock PM workflow selection' },
+          { key: 'queries', label: '③ Queries', desc: unmailedQ > 0 ? `${unmailedQ} quer${unmailedQ === 1 ? 'y' : 'ies'} to send` : isDone ? '✓ Sent with the MA mail' : noQueries ? 'No queries ✓' : 'Add queries or tick “No queries”' },
+          { key: 'done', label: '④ Complete & notify PM', desc: isDone ? '✓ Sent to PM for planning' : 'Queries go with the mail' },
         ].map((item, idx) => {
           const active =
             (item.key === 'analysis' && step === 'analysis') ||
-            (item.key === 'prepare' && step === 'prepare') ||
+            (item.key === 'prepare' && step === 'prepare' && createdChapters.length === 0) ||
+            (item.key === 'queries' && step === 'prepare' && createdChapters.length > 0) ||
             (item.key === 'done' && step === 'done')
           const completed =
             (item.key === 'analysis' && (step === 'prepare' || step === 'done')) ||
-            (item.key === 'prepare' && step === 'done') ||
+            (item.key === 'prepare' && (step === 'done' || createdChapters.length > 0)) ||
+            (item.key === 'queries' && (step === 'done' || (step === 'prepare' && queriesChecked))) ||
             (item.key === 'done' && step === 'done')
           return (
             <div
@@ -711,15 +724,17 @@ export function MaInputsPage() {
               </Button>
               <Button
                 size="sm"
-                disabled={busy || isLockedByPrev || (createdChapters.length === 0 && !hasBatchArt)}
+                disabled={busy || isLockedByPrev || (createdChapters.length === 0 && !hasBatchArt) || !queriesChecked}
                 title={
                   isLockedByPrev
                     ? `Complete ${prevBatchName} first`
                     : createdChapters.length === 0 && !hasBatchArt
                       ? 'Create chapters (or save the art for this batch) before completing MA'
-                      : undefined
+                      : !queriesChecked
+                        ? 'Step ③ Queries: add at least one query, or tick “No queries for this batch”'
+                        : undefined
                 }
-                onClick={handleComplete}
+                onClick={() => setConfirmComplete(true)}
               >
                 <Send size={13} className="mr-1.5" />
                 Complete &amp; Notify PM
@@ -935,6 +950,32 @@ export function MaInputsPage() {
           existingArt={payload.existing_art_chapters ?? []}
         />
       )}
+
+      {/* Step ③ Queries: Query Form rows raised from MA (PM inbox / later team's popup) */}
+      {step !== 'analysis' && (createdChapters.length > 0 || isDone) && (
+        <MaQueriesCard
+          projectId={id}
+          batch={batch}
+          isDone={isDone}
+          locked={isLockedByPrev}
+          noQueries={noQueries}
+          onNoQueriesChange={setNoQueries}
+          onUnmailedChange={setUnmailedQ}
+          reloadKey={qReload}
+        />
+      )}
+
+      <Modal
+        isOpen={confirmComplete}
+        onClose={() => setConfirmComplete(false)}
+        onConfirm={() => void handleComplete()}
+        title="Complete & notify PM"
+        description={unmailedQ > 0
+          ? `The MA mail goes to the PM with ${unmailedQ} quer${unmailedQ === 1 ? 'y' : 'ies'} (customer queries and notes to later teams).`
+          : 'The MA mail goes to the PM and says “MA found no queries”.'}
+        confirmLabel="Complete & send mail"
+        loading={busy}
+      />
 
       {/* Created Chapters Summary */}
       {createdChapters.length > 0 && (

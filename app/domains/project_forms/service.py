@@ -31,7 +31,8 @@ from app.domains.project_forms.models import (
 SOURCES = ("Client", "PM", "PO")
 PRIORITIES = ("Normal", "High")
 QUERY_STATUSES = ("Open", "Answered", "WithPM", "Sent", "Resolved")
-CATEGORIES = ("Missing reference", "Figure permission", "Style", "Content clarification", "Other")
+CATEGORIES = ("Missing reference", "Figure permission", "Style", "Content clarification", "Other",
+              "Missing file", "Missing figure", "Numbering")
 
 
 def _now() -> datetime:

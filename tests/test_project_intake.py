@@ -164,7 +164,7 @@ def test_send_by_path_ma_uploads_completes_and_pm_plans_tracks(client, db_sessio
     assert client.post(f"/api/v2/projects/{pid}/inputs/step", json={"step": "prepare"}).status_code == 200
     mk = client.post(f"/api/v2/projects/{pid}/inputs/create-chapters")
     assert mk.status_code == 200, mk.text
-    comp = client.post(f"/api/v2/projects/{pid}/inputs/complete")
+    comp = client.post(f"/api/v2/projects/{pid}/inputs/complete", json={"no_queries": True})
     assert comp.status_code == 200, comp.text
 
     db_session.expire_all()

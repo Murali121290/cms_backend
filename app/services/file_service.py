@@ -364,7 +364,12 @@ def get_project_and_chapter(db: Session, *, project_id: int, chapter_id: int):
     return project, chapter
 
 
+# An art chapter's Input folder: the art as received (from MA's Project Input or uploaded by the PM). Read-only for
+# the art team (app/services/art_input.py); the Art folder stays their working folder.
+ART_INPUT = "Art Input"
+
 CATEGORY_TO_LABEL = {
+    ART_INPUT: "Input",
     "Misc": "Final Delivery",
     "Manuscript": "Manuscript",
     "XML": "XML",
@@ -388,6 +393,8 @@ def normalize_category(category: str) -> str:
         return "Manuscript"
     elif cat_lower in ("art",):
         return "Art"
+    elif cat_lower in ("art input", "art_input", "artinput"):
+        return ART_INPUT
     return category
 
 
