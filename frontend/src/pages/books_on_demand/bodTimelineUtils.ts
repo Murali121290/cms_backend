@@ -126,7 +126,10 @@ export function getChronologicalStageTimeline(
       currEvent.assignee = user
     }
 
-    if (action.includes('Dispatched to FTP by') && currEvent) {
+    if (
+      (action.includes('Dispatched to FTP by') || action.includes('Manual dispatch (ZIP downloaded) by')) &&
+      currEvent
+    ) {
       const dispUser = user || entry.assigned_by
       currEvent.dispatchedBy = dispUser
       currEvent.endTime = t
