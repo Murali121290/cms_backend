@@ -283,7 +283,9 @@ class ChapterInfo(Base):
 
     @property
     def art_count(self) -> int:
-        return sum(1 for f in self.files if f.category == "Art")
+        # The Art folder; while it is still empty, the art received in the Input folder ("Art Input")
+        art = sum(1 for f in self.files if f.category == "Art")
+        return art or sum(1 for f in self.files if f.category == "Art Input")
 
     @property
     def xml_status(self) -> Optional[str]:

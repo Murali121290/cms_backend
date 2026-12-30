@@ -304,6 +304,8 @@ class ChapterFilesResponse(BaseModel):
     chapter: ChapterDetail
     files: list[FileRecord]
     viewer: Viewer
+    # Art chapters: may the viewer upload / replace / rename / delete in the Input folder (PM, Manager, Admin)
+    can_write_art_input: bool = False
 
 
 class FinalDeliveryFileItem(BaseModel):

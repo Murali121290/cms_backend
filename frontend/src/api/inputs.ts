@@ -251,8 +251,20 @@ export const inputsApi = {
     return data
   },
 
-  complete: async (projectId: number, batch?: number): Promise<{ status: string; step: MaStep; batch_no?: number; chapter: string; email_sent?: boolean; notified_to?: string[] }> => {
-    const { data } = await api.post(`/projects/${projectId}/inputs/complete${q(batch)}`, {})
+  complete: async (projectId: number, batch?: number, noQueries = false): Promise<{ status: string; step: MaStep; batch_no?: number; chapter: string; email_sent?: boolean; notified_to?: string[] }> => {
+    const { data } = await api.post(`/projects/${projectId}/inputs/complete${q(batch)}`, { no_queries: noQueries })
+    return data
+  },
+
+  /** Step ③ Queries: MA's form row, chapters with the To rows allowed, categories, MA's queries. */
+  maQueries: async (projectId: number, batch?: number): Promise<MaQueriesPayload> => {
+    const { data } = await api.get<MaQueriesPayload>(`/projects/${projectId}/inputs/ma-queries${q(batch)}`)
+    return data
+  },
+
+  /** After MA is complete: mail the PM the MA queries not mailed yet. */
+  sendMaQueries: async (projectId: number, batch?: number): Promise<{ sent: number; to: string[] }> => {
+    const { data } = await api.post(`/projects/${projectId}/inputs/ma-queries/send${q(batch)}`, {})
     return data
   },
 
@@ -285,4 +297,29 @@ export const inputsApi = {
     const { data } = await api.post(`/projects/${projectId}/inputs/assign${q(batch)}`, body)
     return data
   },
+}
+
+
+export interface MaQueryRow {
+  id: number
+  chapter: string
+  label: string
+  q_label: string
+  to_stage: string
+  to_label: string | null
+  category: string | null
+  location: string | null
+  text: string
+  status: string
+  raised_by: string | null
+  mailed: boolean
+}
+
+export interface MaQueriesPayload {
+  project_code: string
+  from_stage: string
+  from_label: string
+  categories: string[]
+  chapters: { chapter: string; label: string; track: string; to: { key: string; label: string }[] }[]
+  queries: MaQueryRow[]
 }

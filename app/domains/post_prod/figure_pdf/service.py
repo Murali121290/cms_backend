@@ -28,6 +28,7 @@ except ImportError:
     import fitz  # PyMuPDF
 from lxml import etree as ET
 from PIL import ExifTags, Image
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -915,12 +916,22 @@ def _collect_images_from_file(source: models.File) -> list[_ImageSource]:
     return []
 
 
+def art_source_categories(files) -> set[str]:
+    """Lower-cased categories the art tools read: the Art folder, or, while Art holds no uploaded file yet, the
+    art chapter's Input folder too ("Art Input": art as received from MA / the PM). Generated outputs
+    (is_original False) don't count, so a first assessment written to Art doesn't hide Input."""
+    if any((f.category or "").strip().lower() == "art" and f.is_original is not False for f in files):
+        return {"art"}
+    return {"art", "art input"}
+
+
 def _collect_images_from_chapter(db: Session, chapter_id: int) -> list[_ImageSource]:
     all_files = (
         db.query(models.File)
         .filter(models.File.chapter_id == chapter_id)
         .all()
     )
+    art_cats = art_source_categories(all_files)
 
     sources: list[_ImageSource] = []
 
@@ -940,7 +951,7 @@ def _collect_images_from_chapter(db: Session, chapter_id: int) -> list[_ImageSou
     #    DOCX-extracted figures.
     art_images = [
         f for f in all_files
-        if f.category == "Art"
+        if (f.category or "").strip().lower() in art_cats
         and f.path
         and os.path.exists(f.path)
         and Path(f.filename or f.path).suffix.lower() in IMAGE_EXTS
@@ -956,7 +967,7 @@ def _collect_images_from_chapter(db: Session, chapter_id: int) -> list[_ImageSou
             filename=f.filename or os.path.basename(f.path),
             data=None,
             path=f.path,
-            source_label="Art folder",
+            source_label="Input folder" if (f.category or "").strip().lower() == "art input" else "Art folder",
             source_ts=ts,
         ))
 
@@ -1206,7 +1217,7 @@ class AssessmentGenerationResult:
 # ---------------------------------------------------------------------------
 
 
-def _is_excel_assessment_source(f: "models.File") -> bool:
+def _is_excel_assessment_source(f: "models.File", cats: Optional[set] = None) -> bool:
     """A chapter file qualifies as an uploaded client Art Assessment when it:
 
     * sits under the Art folder (``category == "Art"``),
@@ -1214,7 +1225,7 @@ def _is_excel_assessment_source(f: "models.File") -> bool:
     * is flagged ``is_original=True`` (uploads; generator writes False),
     * and its filename does not match this module's own output suffix.
     """
-    if (f.category or "").strip().lower() != "art":
+    if (f.category or "").strip().lower() not in (cats or {"art"}):
         return False
     filename = (f.filename or "").lower()
     if not filename.endswith(".xlsx"):
@@ -1235,7 +1246,8 @@ def _find_assessment_excel_candidates(db: Session, chapter_id: int) -> list[mode
         .order_by(models.File.uploaded_at.desc())
         .all()
     )
-    return [r for r in rows if _is_excel_assessment_source(r)]
+    cats = art_source_categories(rows)
+    return [r for r in rows if _is_excel_assessment_source(r, cats)]
 
 
 # ---------------------------------------------------------------------------
@@ -1300,10 +1312,12 @@ def _build_chapter_image_index(db: Session, chapter_id: int) -> dict[str, dict]:
         db.query(models.File)
         .filter(
             models.File.chapter_id == chapter_id,
-            models.File.category == "Art",
+            func.lower(models.File.category).in_(("art", "art input")),
         )
         .all()
     )
+    cats = art_source_categories(files)
+    files = [f for f in files if (f.category or "").strip().lower() in cats]
     index: dict[str, dict] = {}
     for f in files:
         filename = f.filename or ""
@@ -1836,7 +1850,7 @@ def generate_figure_assessment(
                 error="Source file not found in this chapter.",
             )
 
-    if selected_file is not None and _is_excel_assessment_source(selected_file):
+    if selected_file is not None and _is_excel_assessment_source(selected_file, {"art", "art input"}):
         # (1) Explicit pick — honour it.
         source_xlsx = selected_file
     else:

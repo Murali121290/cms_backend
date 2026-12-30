@@ -402,7 +402,12 @@ def _can_remove_query(db: Session, user: User, q: ProjectQuery) -> bool:
     """PM / Hybrid PM / Admin: any query. Whoever raised it: their own, while still Open (nobody acted on it)."""
     if is_pm(db, user, _project_by_code(db, q.project_code)):
         return True
-    return q.status == "Open" and q.raised_by == user.username
+    if q.raised_by != user.username:
+        return False
+    # Raised straight to the PM (e.g. from the MA page): theirs to remove until the PM sends it on.
+    if q.status == "WithPM" and not q.escalated_from and not q.sent_at:
+        return True
+    return q.status == "Open"
 
 
 def _drop_query(db: Session, q: ProjectQuery) -> None:
@@ -419,7 +424,7 @@ def delete_query(qid: int, db: Session = Depends(database.get_db), user: User = 
     q = _query(db, qid)
     if not _can_remove_query(db, user, q):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Only the PM / Admin can remove this query (the person who raised it can, while it is still Open).")
+                            detail="Only the PM / Admin can remove this query (the person who raised it can, until someone acts on it).")
     _drop_query(db, q)
     db.commit()
     return {"ok": True}

@@ -335,7 +335,7 @@ def test_ma_steps_create_chapters_complete_apply_workflows_and_batches(client, d
     assert design_file.category == "Design"
 
     # Step ③ Complete: transitions Inputs MA row, adds skip, emails PM
-    comp = client.post(f"/api/v2/projects/{proj_id}/inputs/complete")
+    comp = client.post(f"/api/v2/projects/{proj_id}/inputs/complete", json={"no_queries": True})
     assert comp.status_code == 200, comp.text
     assert any(m["to_email"] == "pm_u@example.com" and "Manuscript Analysis Completed" in m["subject"] for m in sent_mails)
     done = next(m for m in sent_mails if "Manuscript Analysis Completed" in m["subject"])
@@ -436,7 +436,7 @@ def test_ma_steps_create_chapters_complete_apply_workflows_and_batches(client, d
         json={"rows": [{"file_id": b2_fid, "type": "Manuscript", "part": "CH", "nn": "05", "new_name": "Hashemi9781284338119-ch005.docx"}]},
     )
     assert ok_b2.status_code == 200, ok_b2.text
-    comp2 = client.post(f"/api/v2/projects/{proj_id}/inputs/complete?batch=2")
+    comp2 = client.post(f"/api/v2/projects/{proj_id}/inputs/complete?batch=2", json={"no_queries": True})
     assert comp2.status_code == 200
     assert any("Batch 1 ready for planning" in m["subject"] for m in sent_mails)
 
@@ -513,7 +513,7 @@ def test_ma_sequential_batch_gate_assign_and_transition_templates(client, db_ses
     _login_as(client, users["ashok"])
     assert client.post(f"/api/v2/projects/{proj_id}/inputs/step?batch=1", json={"step": "prepare"}).status_code == 200
     assert client.post(f"/api/v2/projects/{proj_id}/inputs/create-chapters?batch=1").status_code == 200
-    assert client.post(f"/api/v2/projects/{proj_id}/inputs/complete?batch=1").status_code == 200
+    assert client.post(f"/api/v2/projects/{proj_id}/inputs/complete?batch=1", json={"no_queries": True}).status_code == 200
 
     _login_as(client, priya)
     unlocked = client.post(f"/api/v2/projects/{proj_id}/inputs/step?batch=2", json={"step": "prepare"})

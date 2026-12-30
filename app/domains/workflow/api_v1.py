@@ -1500,6 +1500,23 @@ def send_ma_completed_email(
             "{ma_details_table}": _details_table(detail_rows),
         }
     )
+    # Step ③ Queries: the MA queries not mailed yet (customer queries, then notes to later teams).
+    _mailed_q: list[int] = []
+    try:
+        from app.services import ma_queries as _maq
+        from app.domains.project_forms import groups as _G
+        _pg = _G.project_groups(db, code)
+        _qs = _maq.unmailed(db, project, _pg)
+        _q_html, _q_text = _maq.mail_block(_qs, _pg, any_query_ever=bool(_maq.ma_queries(db, project, _pg)))
+        if _q_html:
+            body_html = f"{body_html}{_q_html}"
+            body_text = f"{body_text}\n\n{_q_text}"
+        _n_pm = sum(1 for q in _qs if q.to_stage == "PM")
+        if _n_pm:
+            subj = f"{subj} · {_n_pm} quer{'y' if _n_pm == 1 else 'ies'} for the customer"
+        _mailed_q = [q.id for q in _qs]
+    except Exception as exc:  # noqa: BLE001 — never break the MA mail
+        logger.warning("[send_ma_completed_email] queries block failed for %s: %s", code, exc)
     html_body = _wrap_event_html(
         subj,  # the heading repeats the subject line
         code,
@@ -1521,6 +1538,12 @@ def send_ma_completed_email(
         html_body=html_body,
         cc_emails=final_cc or None,
     )
+    if _mailed_q:
+        try:
+            _maq.mark_mailed(project, _mailed_q)
+            db.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[send_ma_completed_email] marking queries mailed failed for %s: %s", code, exc)
     return {"to": final_to, "cc": final_cc, "subject": subj}
 
 
@@ -2124,7 +2147,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             for c in sorted(chapter_set, key=stage_service.chapter_sort_key):
                 ci = by_label.get(c)
                 files = db.query(_models.File).filter(_models.File.chapter_id == ci.id,
-                                                      _models.File.category == "Art").all() if ci is not None else []
+                                                      _models.File.category.in_(("Art", "Art Input"))).all() if ci is not None else []
                 figures_total_batch += len(files)
                 exts: dict = defaultdict(int)
                 for f in files:
@@ -2151,7 +2174,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             art_parts = (("Project launch + " if stage_service.launch_offset(project, "art") else "")
                          + f"{n_b} Art batch{'es' if n_b != 1 else ''}")
             fig_total = db.query(_models.File).filter(_models.File.project_id == project.id,
-                                                      _models.File.category == "Art").count()
+                                                      _models.File.category.in_(("Art", "Art Input"))).count()
             blocks["{batch_totals}"] = (
                 f'<p style="margin-top:12px">Art chapters now <b>{art_total}</b> (<b>{html.escape(art_parts)}</b>) · '
                 f'{fig_total} figures in total.</p>',
