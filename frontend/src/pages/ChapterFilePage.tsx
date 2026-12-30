@@ -200,6 +200,12 @@ function categoryToFolderKey(category: string, chapterName: string): FolderKey {
     if (c === 'template') return 'template'
     if (c === 'print preset') return 'print_preset'
   }
+  if (chName === 'cover') {   // Cover track folders (config COVER_FOLDER_CONFIG)
+    if (c === 'input') return 'cover_input'
+    if (c === 'images') return 'images'
+    if (c === 'font') return 'font'
+    if (c === 'pdf') return 'pdf'
+  }
   if (chName === 'ce support') {
     if (c === 'style sheet template') return 'stylesheet_template'
   }

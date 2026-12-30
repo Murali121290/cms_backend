@@ -378,7 +378,7 @@ def delete_chapter_primary(db: Session, *, project_id: int, chapter_id: int, upl
         models.ChapterInfo.project == (project.project_code or project.code or ""),
         models.ChapterInfo.id != chapter.id
     ).all()
-    non_virtual = [c for c in remaining_chapters if c.chapters not in ("Design", "CE support")]
+    non_virtual = [c for c in remaining_chapters if c.chapters not in ("Design", "Cover", "CE support")]
     if len(non_virtual) == 0:
         proj_dir = f"{upload_dir}/{project.client_name or 'unknown'}/{project.code}"
         mapping_zip = os.path.join(proj_dir, f"{project.code}_mapping.zip")

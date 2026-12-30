@@ -12,6 +12,7 @@ export const PLAN_EMAIL_KIND_LABELS: Record<PlanEmailKind, string> = {
   chapter_batch: 'New chapter batch',
   art_batch: 'New Art batch',
   plan_updated: 'Plan updated',
+  track_planned: 'Track planned',
   chapter_hold: 'Chapter on hold',
   chapter_resumed: 'Chapter resumed',
   project_hold: 'Project on hold',
@@ -98,6 +99,7 @@ export function PlanEmailApprovalModal({ drafts, onFinished }: PlanEmailApproval
         chapters: draft.chapters ?? [],
         reason: draft.reason ?? null,
         ...(draft.stage_edit ? { stage_edit: true } : {}),
+        ...(draft.track ? { track: draft.track } : {}),
         ...(canPickLayout ? { layout } : {}),
       })
       toast.success('Email sent')

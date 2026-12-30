@@ -644,6 +644,41 @@ def planning_email_preview(
     return result
 
 
+class PlanUpdatedPreviewItem(BaseModel):
+    chapters: str
+    stage_name: str
+    planned_start_date: Optional[str] = None
+    planned_end_date: Optional[str] = None
+
+
+class PlanUpdatedPreviewIn(BaseModel):
+    project: str
+    workflow: Optional[str] = None
+    reason: Optional[str] = None
+    track: Optional[str] = None
+    items: list[PlanUpdatedPreviewItem] = []
+
+
+@router.post("/stage-details/planning-email-preview")
+def planning_email_preview_pending(body: PlanUpdatedPreviewIn, viewer=Depends(get_current_user_from_cookie)):
+    """Preview of the "Plan updated" mail the re-approval will send, before saving: the same recipients (one
+    track's owners when track is given), subject and wording, with the PM's unsaved dates as the changed dates."""
+    if viewer is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    pending = {f"{i.chapters}||{i.stage_name}": {"start": i.planned_start_date, "end": i.planned_end_date}
+               for i in body.items if i.planned_end_date}
+    result = send_plan_email(body.project, "plan_updated", reason=body.reason, workflow_name=body.workflow,
+                             dry_run=True, track=body.track, pending_dues=pending)
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No planning email would be sent (not configured or disabled in Transition Notifications, or no recipients).",
+        )
+    if "error" in result:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result["error"])
+    return result
+
+
 @router.get("/stage-details/{detail_id}", response_model=StageDetailResponse)
 def get_stage_detail(detail_id: int, db: Session = Depends(get_db)):
     detail = crud.get_stage_detail(db, detail_id)
@@ -1549,16 +1584,18 @@ def send_ma_completed_email(
 
 # ── plan emails: Project launch · New chapter batch · New Art batch · Plan updated ─────────────────────────
 
-PLAN_EMAIL_KINDS = ("launch", "chapter_batch", "art_batch", "plan_updated")
+PLAN_EMAIL_KINDS = ("launch", "chapter_batch", "art_batch", "plan_updated", "track_planned")
 
 _PLAN_KIND_TEMPLATE = {
     "launch": "Project Launch",
     "chapter_batch": "Chapter Batch Planned",
     "art_batch": "Art Batch Planned",
     "plan_updated": "Plan Updated",
+    "track_planned": "Track Planned",
 }
-_PLAN_KIND_COLOR = {"launch": "#2f6f7e", "chapter_batch": "#1d4ed8", "art_batch": "#c2410c", "plan_updated": "#b45309"}
-_TRACK_LABEL = {"manuscript": "Manuscript", "design": "Design", "art": "Art", "sample": "Sample"}
+_PLAN_KIND_COLOR = {"launch": "#2f6f7e", "chapter_batch": "#1d4ed8", "art_batch": "#c2410c", "plan_updated": "#b45309",
+                    "track_planned": "#7e22ce"}
+_TRACK_LABEL = {"manuscript": "Manuscript", "design": "Design", "cover": "Cover", "art": "Art", "sample": "Sample"}
 
 _TH = "padding:6px 8px;border:1px solid #e5e7eb;background:#f3f4f6;text-align:left;font-size:12.5px;color:#374151;"
 _TD = "padding:6px 8px;border:1px solid #e5e7eb;font-size:12.5px;color:#111827;"
@@ -1618,7 +1655,7 @@ def plan_track_workflow(db: Session, project, track: str, main_wf: Optional[str]
     return None
 
 
-PLAN_TRACKS = ("manuscript", "art", "design", "sample")
+PLAN_TRACKS = ("manuscript", "art", "design", "cover", "sample")
 
 
 def _all_track_owner_emails(db: Session, project, main_wf: Optional[str], project_code: str) -> list[str]:
@@ -1633,6 +1670,29 @@ def _all_track_owner_emails(db: Session, project, main_wf: Optional[str], projec
             continue
         done_wfs.add(wf)
         for em in _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, wf), project_code):
+            if em.lower() not in seen:
+                seen.add(em.lower())
+                out.append(em)
+    return out
+
+
+def track_owner_emails(db: Session, project, track: str, main_wf: Optional[str] = None) -> list[str]:
+    """Owners + group emails of one track's workflow: the track's workflow and every workflow its chapters run on
+    (e.g. the project copy made by Edit stages), each address once."""
+    from app.domains.workflow.models import ChapterInfo
+    code = project.project_code
+    wfs: list[str] = []
+    wf = plan_track_workflow(db, project, track, main_wf)
+    if wf:
+        wfs.append(wf)
+    for ci in db.query(ChapterInfo).filter(ChapterInfo.project == code).all():
+        cand = (ci.workflow or "").strip()
+        if cand and cand not in wfs and stage_service.chapter_track(ci.chapters) == track:
+            wfs.append(cand)
+    out: list[str] = []
+    seen: set[str] = set()
+    for w in wfs:
+        for em in _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, w), code):
             if em.lower() not in seen:
                 seen.add(em.lower())
                 out.append(em)
@@ -1778,8 +1838,12 @@ def _group_blocks(entries: list) -> list[dict]:
 
 def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Optional[str] = None,
                     operator: Optional[str] = None, workflow_name: Optional[str] = None, dry_run: bool = False,
-                    stage_edit: bool = False, layout: str = "grouped"):
-    """Planning email of one kind: "launch" | "chapter_batch" | "art_batch" | "plan_updated".
+                    stage_edit: bool = False, layout: str = "grouped", track: Optional[str] = None,
+                    pending_dues: Optional[dict] = None):
+    """Planning email of one kind: "launch" | "chapter_batch" | "art_batch" | "plan_updated" | "track_planned".
+
+    track (manuscript | art | design | sample): a plan_updated / track_planned mail about one track only — TO that
+    track's workflow stage owners, and only that track's rows. The launch always goes to every track's owners.
 
     layout: "grouped" (stage group rows with their stages under them) or "groups_only" (group rows only). Stages
     with no group keep a row of their own; a plan with no groups at all looks as before. The result carries
@@ -1792,6 +1856,8 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
     Opens its own session (background-task safe). Read-only: batch numbers are recorded by the callers
     (stage_service.record_batch); a preview of an unrecorded batch shows the number it would get.
     dry_run returns the rendered email instead of sending it (None / {"error": ...} when nothing would be sent).
+    pending_dues ({"chapter||stage": {"start": iso, "end": iso}}, plan_updated preview only): the PM's unsaved dates;
+    the preview shows them as the changed dates and in the schedule. Applied in memory only, never saved.
     """
     import html
     import logging
@@ -1817,6 +1883,11 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
         chapters = [c for c in chapters.split(",")]
     chapters = [c.strip() for c in (chapters or []) if c and c.strip()]
     template_key = _PLAN_KIND_TEMPLATE[kind]
+    track = track if track in PLAN_TRACKS else None
+    if kind == "track_planned" and not track:
+        raise ValueError("track_planned needs a track")
+    if kind in ("launch", "chapter_batch", "art_batch"):
+        track = None    # launch: everyone; batches are already one track
 
     db = _app_db.SessionLocal()
     try:
@@ -1849,6 +1920,9 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             rcpt_wf = None
         if kind in ("chapter_batch", "art_batch"):
             owner_emails = _workflow_stage_owner_emails(db, _ordered_workflow_rows(db, rcpt_wf), code)
+        elif track:  # one track's change / first plan: that track's workflow owners only
+            rcpt_wf = plan_track_workflow(db, project, track, main_wf)
+            owner_emails = track_owner_emails(db, project, track, main_wf)
         else:  # launch / plan_updated: every track's workflow (Manuscript, Art, Design)
             owner_emails = _all_track_owner_emails(db, project, main_wf, code)
         # Stage added / removed after approval ("Edit stages"): the change lives on the project copy the moved
@@ -1879,8 +1953,31 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
         # ── plan rows ──
         all_sds = [s for s in db.query(StageDetail).filter(StageDetail.project == code)
                    .order_by(StageDetail.planned_start_date.asc(), StageDetail.id.asc()).all()
-                   if stage_service.chapter_track(s.chapters) != "support"]
+                   if stage_service.chapter_track(s.chapters) != "support"
+                   and (not track or stage_service.chapter_track(s.chapters) == track)]
         track_of = lambda s: stage_service.chapter_track(s.chapters)  # noqa: E731
+        pending_changes = None
+        if pending_dues and kind == "plan_updated" and dry_run:
+            db.autoflush = False      # in-memory only: the session is closed without a commit
+            pending_changes = {}
+            for s in all_sds:
+                p = pending_dues.get(f"{s.chapters}||{s.stage_name}")
+                if not isinstance(p, dict) or not p.get("end"):
+                    continue
+                new_end, new_start = _iso_to_dt(p.get("end")), _iso_to_dt(p.get("start")) if p.get("start") else None
+                if new_end is None:
+                    continue
+                old_end = s.planned_end_date
+                if old_end is None or old_end.date() != new_end.date():
+                    key = (track_of(s), s.stage_name)
+                    prev = pending_changes.get(key)
+                    olds = [d for d in ((prev[0] if prev else None), old_end) if d is not None]
+                    news = [d for d in ((prev[1] if prev else None), new_end) if d is not None]
+                    pending_changes[key] = (max(olds, key=lambda d: d.date()) if olds else None,
+                                            max(news, key=lambda d: d.date()))
+                s.planned_end_date = new_end
+                if new_start is not None:
+                    s.planned_start_date = new_start
 
         batch_kind = {"chapter_batch": "chapter", "art_batch": "art"}.get(kind)
         batch_no, batches, this_batch = 0, [], None
@@ -2006,7 +2103,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
 
         def _full_schedule(rows: list, changed_by_track: Optional[dict] = None) -> tuple[str, str]:
             h_parts, t_parts = [], []
-            for track in ("manuscript", "design", "art", "sample"):
+            for track in ("manuscript", "design", "cover", "art", "sample"):
                 trs = [s for s in rows if track_of(s) == track]
                 if not trs:
                     continue
@@ -2072,6 +2169,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             ms = sorted({s.chapters for s in sds if track_of(s) == "manuscript"}, key=stage_service.chapter_sort_key)
             art = sorted({s.chapters for s in sds if track_of(s) == "art"}, key=stage_service.chapter_sort_key)
             design = {s.chapters for s in sds if track_of(s) == "design"}
+            cover = {s.chapters for s in sds if track_of(s) == "cover"}
             sample_chs = sorted({s.chapters for s in sds if track_of(s) == "sample"}, key=stage_service.chapter_sort_key)
             chips_h, chips_t = [], []
 
@@ -2093,6 +2191,8 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                 _chip(_batch_chip("chapter", ms, "Manuscript"), "#e7f2f3", "#2f6f7e")
             if design:
                 _chip(f"Design · {len(design)}", "#f3e8ff", "#7e22ce")
+            if cover:
+                _chip("Cover", "#ecfeff", "#0e7490")
             if art:
                 _chip(_batch_chip("art", art, "Art"), "#fff7ed", "#c2410c")
             if sample_chs:
@@ -2135,6 +2235,15 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             batch_summary = f"{n} new chapter{'s' if n != 1 else ''}"
             header_kicker = f"New chapter batch · {stage_service.batch_name(project, 'chapter', batch_no)}" + (f" ({batch_label})" if batch_label else "")
             header_title = f"{code} · {stage_service.batch_name(project, 'chapter', batch_no)}: {batch_summary} planned"
+
+        elif kind == "track_planned":
+            sds = [s for s in all_sds if not chapter_set or s.chapters in chapter_set]
+            h, t, _ = _schedule(sds, track)
+            blocks["{batch_schedule_table}"] = (h, t)
+            n = len({s.chapters for s in sds})
+            batch_summary = f"{n} {_TRACK_LABEL[track].lower()} item{'s' if n != 1 else ''}"
+            header_kicker = f"{_TRACK_LABEL[track]} planned"
+            header_title = f"{code} · {_TRACK_LABEL[track]} plan created"
 
         elif kind == "art_batch":
             sds = [s for s in all_sds if s.chapters in chapter_set and track_of(s) == "art"]
@@ -2187,23 +2296,23 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
 
         else:  # plan_updated
             sds = [s for s in all_sds if not chapter_set or s.chapters in chapter_set]
-            changes = plan_due_changes(sds)
+            changes = pending_changes if pending_changes is not None else plan_due_changes(sds)
             changed_by_track: dict = defaultdict(set)
             h_rows, t_rows = [], []
-            for (track, st), (old, new) in changes.items():
-                changed_by_track[track].add(st)
+            for (trk_, st), (old, new) in changes.items():
+                changed_by_track[trk_].add(st)
                 old_s, new_s = _fmt_email_date(old, "—"), _fmt_email_date(new, "—")
-                h_rows.append([_TRACK_LABEL.get(track, track), f"<b>{html.escape(st)}</b>",
+                h_rows.append([_TRACK_LABEL.get(trk_, trk_), f"<b>{html.escape(st)}</b>",
                                f'<span style="color:#9ca3af;text-decoration:line-through">{html.escape(old_s)}</span>'
                                f" → <b>{html.escape(new_s)}</b>"])
-                t_rows.append([_TRACK_LABEL.get(track, track), st, f"{old_s} -> {new_s}"])
+                t_rows.append([_TRACK_LABEL.get(trk_, trk_), st, f"{old_s} -> {new_s}"])
             if h_rows:
                 blocks["{plan_changes_table}"] = (_html_table(["Track", "Stage", "Due"], h_rows, [_ROW_CHANGED] * len(h_rows)),
                                                   _text_table(["Track", "Stage", "Due"], t_rows))
             else:
                 blocks["{plan_changes_table}"] = ('<p style="color:#6b7280">No due dates changed.</p>', "No due dates changed.")
             blocks["{planning_schedule_table}"] = _full_schedule(sds, changed_by_track)
-            header_kicker = "Plan updated"
+            header_kicker = f"Plan updated · {_TRACK_LABEL[track]}" if track else "Plan updated"
             header_title = f"{code} : planning re-approved"
             if last_edit:
                 added = last_edit.get("action") == "add"
@@ -2254,6 +2363,7 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
             "{batch_label}": batch_label,
             "{batch_summary}": batch_summary,
             "{chapter_count}": str(len(chapter_set)),
+            "{track_label}": _TRACK_LABEL.get(track or "", ""),
         }
         defaults = PLAN_EVENT_DEFAULT_ENTRIES[template_key]
         raw_subject = (tpl.get("subject") or "").strip() or defaults["subject"]
@@ -2274,10 +2384,17 @@ def send_plan_email(project_code: str, kind: str, *, chapters=None, reason: Opti
                     + ("added" if last_edit.get("action") == "add" else "removed") + ". The change is shown below.")
             body_text = body_text.replace("The plan was re-approved. Changed dates are highlighted.", line)
             body_html = body_html.replace("The plan was re-approved. Changed dates are highlighted.", line)
+        if track and kind == "plan_updated":  # say which track changed
+            label = _TRACK_LABEL[track]
+            if label.lower() not in subj.lower():
+                subj = f"{subj} - {label}"
+            line = f"The {label} plan was re-approved. Only {label} dates changed; they are highlighted."
+            body_text = body_text.replace("The plan was re-approved. Changed dates are highlighted.", line)
+            body_html = body_html.replace("The plan was re-approved. Changed dates are highlighted.", line)
         html_body = _wrap_event_html(subj, code, client_name or "", body_html,  # heading = subject line
                                      color=_PLAN_KIND_COLOR[kind], kicker=header_kicker, template_name=template_key)
 
-        result = {"kind": kind, "template_key": template_key, "batch_no": batch_no or None,
+        result = {"kind": kind, "template_key": template_key, "batch_no": batch_no or None, "track": track,
                   "to": list(final_to), "cc": list(final_cc), "subject": subj,
                   "body_text": body_text, "html_body": html_body,
                   "layout": layout, "has_groups": has_groups[0]}
@@ -2342,13 +2459,15 @@ def plan_due_changes(sds: list) -> dict:
 
 def plan_email_draft(project_code: str, kind: str, *, chapters=None, reason: Optional[str] = None,
                      operator: Optional[str] = None, workflow_name: Optional[str] = None,
-                     stage_edit: bool = False) -> Optional[dict]:
+                     stage_edit: bool = False, track: Optional[str] = None) -> Optional[dict]:
     """Draft of a plan email for the "approve & send" popup (nothing is sent): {kind, project_code, chapters,
     reason, subject, to, cc, html}; None when the template is disabled / missing or there are no recipients.
     Looks send_plan_email up at call time so tests can patch it."""
     import app.domains.workflow.api_v1 as _self
     chs = [c.strip() for c in (chapters or []) if c and c.strip()]
     extra = {"stage_edit": True} if stage_edit else {}
+    if track:
+        extra["track"] = track
     res = _self.send_plan_email(project_code, kind, chapters=chs or None, reason=reason, operator=operator,
                                 workflow_name=workflow_name, dry_run=True, **extra)
     if not res or "error" in res:
@@ -2365,14 +2484,18 @@ def plan_email_draft(project_code: str, kind: str, *, chapters=None, reason: Opt
 
 
 def plan_email_drafts(project_code: str, kinds: list, *, reason: Optional[str] = None, operator: Optional[str] = None,
-                      workflow_name: Optional[str] = None, stage_edit: bool = False) -> list[dict]:
-    """Drafts for [(kind, chapters), ...]; never raises."""
+                      workflow_name: Optional[str] = None, stage_edit: bool = False,
+                      track: Optional[str] = None) -> list[dict]:
+    """Drafts for [(kind, chapters) or (kind, chapters, track), ...]; never raises. `track` is the default track."""
     import logging
     out: list[dict] = []
-    for kind, chs in kinds:
+    for k in kinds:
+        kind, chs = k[0], k[1]
+        trk = k[2] if len(k) > 2 else track
         try:
             d = plan_email_draft(project_code, kind, chapters=chs, reason=reason, operator=operator,
-                                 workflow_name=workflow_name, **({"stage_edit": True} if stage_edit else {}))
+                                 workflow_name=workflow_name, **({"stage_edit": True} if stage_edit else {}),
+                                 **({"track": trk} if trk else {}))
         except Exception as e:  # pragma: no cover
             logging.getLogger(__name__).warning("Plan email draft failed (%s, %s): %s", project_code, kind, e)
             d = None
@@ -2412,6 +2535,7 @@ class PlanEmailSendPayload(BaseModel):
     cc: Optional[List[str]] = None
     stage_edit: bool = False          # the "Schedule revised" mail of a stage added / removed (Edit stages)
     layout: str = "grouped"           # schedule table: "grouped" (groups -> stages) | "groups_only"
+    track: Optional[str] = None       # a one-track mail (plan_updated / track_planned): that track's owners only
 
 
 @router.post("/stage-details/plan-email/send")
@@ -2433,7 +2557,8 @@ def send_plan_email_approved(payload: PlanEmailSendPayload, viewer=Depends(get_c
                             detail=f"layout must be one of {', '.join(PLAN_EMAIL_LAYOUTS)}")
     res = send_plan_email(payload.project_code, payload.kind, chapters=chs or None, reason=payload.reason,
                           operator=operator, dry_run=True, layout=payload.layout,
-                          **({"stage_edit": True} if payload.stage_edit else {}))
+                          **({"stage_edit": True} if payload.stage_edit else {}),
+                          **({"track": payload.track} if payload.track else {}))
     if not res:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="No email to send (disabled in Transition Notifications, or no recipients).")
@@ -2541,6 +2666,7 @@ def create_planning_rows(
         if r[0] and stage_service.chapter_track(r[0]) not in ("support", "intake")
     }
     any_existing_changed = False
+    changed_tracks: set[str] = set()
 
     details = []
     for item in payload.items:
@@ -2578,6 +2704,7 @@ def create_planning_rows(
 
             if dates_changed:
                 any_existing_changed = True
+                changed_tracks.add(stage_service.chapter_track(item.chapters))
                 history_list = list(existing.history or [])
                 history_entry = {
                     "reason": payload.reason or "Planning adjustment",
@@ -2638,13 +2765,19 @@ def create_planning_rows(
     new_chapters = [c for c in saved_chapters if c not in before_chapters]
     new_ms = [c for c in new_chapters if stage_service.chapter_track(c) == "manuscript"]
     new_art = [c for c in new_chapters if stage_service.chapter_track(c) == "art"]
-    kinds: list[tuple[str, list]] = []
+    kinds: list[tuple] = []
+    # One track per save on the Planning page: its mails go to that track's owners only.
+    item_tracks = {stage_service.chapter_track(c) for c in saved_chapters} - {"support", "intake"}
+    one_track = payload.track if payload.track in PLAN_TRACKS else (
+        next(iter(changed_tracks or item_tracks)) if len(changed_tracks or item_tracks) == 1 else None)
     if project is not None:
         try:
             # Samples planned first don't make a launch: the first manuscript / art / design plan still does.
             before_prod = {c for c in before_chapters if stage_service.chapter_track(c) != "sample"}
-            new_prod = [c for c in new_chapters if stage_service.chapter_track(c) in ("manuscript", "art", "design")]
-            if not before_chapters or (not before_prod and new_prod):
+            new_prod = [c for c in new_chapters if stage_service.chapter_track(c) in ("manuscript", "art", "design", "cover")]
+            # The first production plan (Manuscript, Art or Design) is the Project launch, to every track's owners;
+            # samples planned first are the Sample track's first plan, not the launch.
+            if new_prod and not before_prod:
                 stage_service.record_launch_batches(db, project, created_by=operator)
                 kinds.append(("launch", []))
             else:
@@ -2654,8 +2787,14 @@ def create_planning_rows(
                 if new_art:
                     stage_service.record_batch(db, project, "art", new_art, created_by=operator)
                     kinds.append(("art_batch", new_art))
+                # a track planned for the first time after the launch: its own "planned" mail to its owners
+                for trk in ("design", "cover", "sample"):
+                    new_t = [c for c in new_chapters if stage_service.chapter_track(c) == trk]
+                    had_t = any(stage_service.chapter_track(c) == trk for c in before_chapters)
+                    if new_t and not had_t:
+                        kinds.append(("track_planned", new_t, trk))
                 if any_existing_changed or payload.reason or not kinds:
-                    kinds.append(("plan_updated", []))
+                    kinds.append(("plan_updated", [], one_track))
             db.commit()
         except Exception as e:  # never fail the plan save on batch bookkeeping
             import logging

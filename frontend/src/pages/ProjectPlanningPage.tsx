@@ -29,8 +29,11 @@ import { mainWorkflow, mergeStageOrders } from '@/utils/stageOrder'
 import { groupStages, stageGroupOf, blockTitle, type StageGroupBlock } from '@/utils/stageGroups'
 import { PROJECT_TYPE_LABEL_MAP } from '@/utils/projectTypes'
 import { downloadPlanWorkbook, type PlanExportTrack } from '@/utils/planExport'
-import { projectTracksApi, type SampleWorkflow } from '@/api/projectTracks'
+import { projectTracksApi, type SampleWorkflow, type PlanTrack, type PlanRecipients } from '@/api/projectTracks'
 import { SampleWorkflowBar } from '@/features/projects/tracks/SampleWorkflowBar'
+import { EditStagesDialog } from '@/features/projects/tracks/EditStagesDialog'
+import { clientStageNamesFor } from '@/utils/clientStages'
+import { useElementHeight } from '@/hooks/useElementHeight'
 import { uiPaths } from '@/utils/appPaths'
 import { ART_PART_OPTIONS, artLabel, artPartInput, cleanArtNo, compareArtRows, parseArtLabel } from '@/utils/artLabels'
 import { ART_PLANNED_KEY, WEEK_DAYS, dailyPageNorm, effectiveRule, levelIndex, stageDays, tatSummary, weekCount, weekTolerance, type TatChapter, type TatKind, type TatRule } from '@/utils/tat'
@@ -628,7 +631,7 @@ function PlanningTableHeader({
   onToggleAll,
 }: {
   stages: StageSchedule[]
-  activeTab?: 'manuscript' | 'art' | 'design' | 'sample'
+  activeTab?: 'manuscript' | 'art' | 'design' | 'cover' | 'sample'
   allSelected?: boolean
   someSelected?: boolean
   onToggleAll?: () => void
@@ -788,6 +791,19 @@ export function ProjectPlanningPage() {
   const [isAdjusting, setIsAdjusting] = useState(false)
   const [previewComposition, setPreviewComposition] = useState<string | null>(null)
   const [planningStartDate, setPlanningStartDate] = useState<string | null>(null)
+  // ── Planning by track: own start date, Adjust / Edit stages / Approve per track ──
+  const [trackStarts, setTrackStarts] = useState<Partial<Record<PlanTrack, string | null>>>({})
+  const [sameStart, setSameStart] = useState(false)
+  /** The one track being adjusted (null with isAdjusting = every track, e.g. resume from hold). */
+  const [adjustingTrack, setAdjustingTrack] = useState<PlanTrack | null>(null)
+  /** What the reason popup re-approves: these chapters, mailed to this track's owners. */
+  const [pendingApprove, setPendingApprove] = useState<{ targets?: Chapter[]; track?: PlanTrack | null } | null>(null)
+  const [trackView, setTrackView] = useState<'schedule' | 'stages'>('schedule')
+  const [recipients, setRecipients] = useState<PlanRecipients | null>(null)
+  /** Edit stages — <track> (add / remove a stage for this track, this project only) */
+  const [editStagesOpen, setEditStagesOpen] = useState(false)
+  // Header stays on screen; the track cards + toolbar stick right under it
+  const [headerRef, headerH] = useElementHeight<HTMLDivElement>()
   const [calendarData, setCalendarData] = useState<CalendarData>({ holidays: [], overrides: [] })
   const [cellSlas, setCellSlas] = useState<Record<number, Record<string, number | null>>>({})
   const [cellStarts, setCellStarts] = useState<Record<number, Record<string, string>>>({})
@@ -803,9 +819,9 @@ export function ProjectPlanningPage() {
   const [viewingHistory, setViewingHistory] = useState<{ chapter: string; stageName: string; history: StageHistoryEntry[] } | null>(null)
   const [selectedChapterIds, setSelectedChapterIds] = useState<Set<number>>(new Set())
   // ?track=art|design opens that track (after adding Art / Design chapters from the project page)
-  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design' | 'sample'>(() => {
+  const [activeTab, setActiveTab] = useState<'manuscript' | 'art' | 'design' | 'cover' | 'sample'>(() => {
     const t = new URLSearchParams(location.search).get('track')
-    return t === 'art' || t === 'design' ? t : 'manuscript'
+    return t === 'art' || t === 'design' || t === 'cover' ? t : 'manuscript'
   })
   const [isCustomizeStagesOpen, setIsCustomizeStagesOpen] = useState(false)
   const [localSkippedStages, setLocalSkippedStages] = useState<Record<string, string[]>>({})
@@ -819,12 +835,16 @@ export function ProjectPlanningPage() {
   const [maInputsData, setMaInputsData] = useState<MaInputsPayload | null>(null)
   const [stepADesignEnabled, setStepADesignEnabled] = useState(false)
   const [stepADesignWf, setStepADesignWf] = useState('')
+  // Cover track (like Design): this client's Track = Cover workflows
+  const [stepACoverEnabled, setStepACoverEnabled] = useState(false)
+  const [stepACoverWf, setStepACoverWf] = useState('')
   const [stepAMsEnabled, setStepAMsEnabled] = useState(true)
   const [stepAMsWf, setStepAMsWf] = useState('')
   const [stepAArtEnabled, setStepAArtEnabled] = useState(false)
   const [stepAArtWf, setStepAArtWf] = useState('')
-  const [stepASkipped, setStepASkipped] = useState<Record<TrackKey | 'sample', string[]>>({
+  const [stepASkipped, setStepASkipped] = useState<Record<TrackKey | 'sample' | 'cover', string[]>>({
     design: ['Manuscript Analysis'],
+    cover: ['Manuscript Analysis'],
     manuscript: ['Manuscript Analysis'],
     art: ['Manuscript Analysis'],
     sample: ['Manuscript Analysis'],
@@ -854,6 +874,16 @@ export function ProjectPlanningPage() {
       setPreviewComposition(proj.composition ?? 'Medium')
       const initialSkipped = ((proj.file_details as Record<string, unknown> | null)?.skipped_stages as Record<string, string[]> | undefined) || {}
       setLocalSkippedStages(initialSkipped)
+      // Each track's own start date (tracks arrive at different times), or one date for all tracks
+      const fdStarts = (proj.file_details as Record<string, unknown> | null)?.track_start_dates
+      const storedStarts = fdStarts && typeof fdStarts === 'object' ? fdStarts as Partial<Record<PlanTrack, string | null>> : {}
+      const storedSame = !!(proj.file_details as Record<string, unknown> | null)?.track_start_same
+      setTrackStarts(storedStarts)
+      setSameStart(storedSame)
+      if (storedSame) {
+        const one = Object.values(storedStarts).find(Boolean)
+        if (one) setPlanningStartDate(one)
+      }
       const projectCode = proj.code || proj.project_code || ''
 
       // Ensure WMS chapter_details are in sync with CMS chapters
@@ -892,6 +922,9 @@ export function ProjectPlanningPage() {
 
         setStepADesignEnabled(Boolean(tw.design || hasDesignFiles))
         setStepADesignWf(tw.design || autoPick('design'))
+        const hasCoverFiles = Boolean(inp?.files?.some(f => !f.not_needed && f.type === 'Cover')) || chsRaw.some(c => c.chapters === 'Cover')
+        setStepACoverEnabled(Boolean(tw.cover || hasCoverFiles))
+        setStepACoverWf(tw.cover || autoPick('cover'))
         setStepAMsEnabled(Boolean(tw.manuscript || hasMsChs || (!tw.design && !tw.art)))
         setStepAMsWf(tw.manuscript || proj.workflow_name || autoPick('manuscript'))
         const maPlan = maFirstMeta?.art_plan && typeof maFirstMeta.art_plan === 'object' ? maFirstMeta.art_plan : null
@@ -934,6 +967,7 @@ export function ProjectPlanningPage() {
         const ensureMaSkipped = (arr?: string[]) => Array.from(new Set([...(arr || []), 'Manuscript Analysis']))
         setStepASkipped({
           design: ensureMaSkipped(initialSkipped.design),
+          cover: ensureMaSkipped((initialSkipped as Record<string, string[] | undefined>).cover),
           manuscript: ensureMaSkipped(initialSkipped.manuscript),
           art: ensureMaSkipped(initialSkipped.art),
           sample: ensureMaSkipped((initialSkipped as Record<string, string[] | undefined>).sample),
@@ -1117,6 +1151,11 @@ export function ProjectPlanningPage() {
     setCellSlas({})
   }, [previewComposition])
 
+  // Edit stages › Add: the stages this client can use
+  const clientStageNames = useMemo(
+    () => clientStageNamesFor(allWorkflowStages, stageMasters, project?.division_code),
+    [allWorkflowStages, stageMasters, project?.division_code])
+
   const masterMap = useMemo(() => {
     const m = new Map<string, Stage>()
     stageMasters.forEach(s => m.set(s.stage_name, s))
@@ -1125,7 +1164,8 @@ export function ProjectPlanningPage() {
 
   // Partition chapters into Design, Manuscripts, and Art tracks
   const designChapters = useMemo(() => chapters.filter(c => c.chapters === 'Design'), [chapters])
-  const manuscriptChapters = useMemo(() => chapters.filter(c => c.chapters !== 'Design' && !isSampleChapter(c.chapters) && !c.chapters.toLowerCase().includes('art')), [chapters])
+  const coverChapters = useMemo(() => chapters.filter(c => c.chapters === 'Cover'), [chapters])
+  const manuscriptChapters = useMemo(() => chapters.filter(c => c.chapters !== 'Design' && c.chapters !== 'Cover' && !isSampleChapter(c.chapters) && !c.chapters.toLowerCase().includes('art')), [chapters])
   const artChapters = useMemo(() => chapters.filter(c => !isSampleChapter(c.chapters) && c.chapters.toLowerCase().includes('art')), [chapters])
   // Samples (Type = Sample at chapter mapping): each runs its own Sample workflow; one table per workflow
   const sampleChapters = useMemo(() => chapters.filter(c => isSampleChapter(c.chapters)), [chapters])
@@ -1138,18 +1178,20 @@ export function ProjectPlanningPage() {
   // Select active track chapters
   const activeChapters = useMemo(() => {
     if (activeTab === 'design') return designChapters
+    if (activeTab === 'cover') return coverChapters
     if (activeTab === 'art') return artChapters
     if (activeTab === 'sample') return sampleChapters.filter(c => (c.workflow || '').trim() === activeSampleWf)
     return manuscriptChapters
-  }, [activeTab, designChapters, artChapters, manuscriptChapters, sampleChapters, activeSampleWf])
+  }, [activeTab, designChapters, coverChapters, artChapters, manuscriptChapters, sampleChapters, activeSampleWf])
 
   // Get active workflow and stages based on the selected tab
   const activeWorkflowName = useMemo(() => {
     if (activeTab === 'design') return mainWorkflow(designChapters.map(c => c.workflow)) || project?.workflow_name || ''
+    if (activeTab === 'cover') return mainWorkflow(coverChapters.map(c => c.workflow)) || ''
     if (activeTab === 'art') return mainWorkflow(artChapters.map(c => c.workflow)) || project?.workflow_name || ''
     if (activeTab === 'sample') return activeSampleWf
     return mainWorkflow(manuscriptChapters.map(c => c.workflow)) || project?.workflow_name || ''
-  }, [activeTab, designChapters, artChapters, manuscriptChapters, project, activeSampleWf])
+  }, [activeTab, designChapters, coverChapters, artChapters, manuscriptChapters, project, activeSampleWf])
 
   // Chapters of this tab on another workflow (a project copy made by Edit stages) → "Chapter 19: … · v1"
   const otherWorkflowChapters = useMemo(() => {
@@ -1180,10 +1222,21 @@ export function ProjectPlanningPage() {
     return (fd?.sample_chapter as string) || (fd?.sample_chapter_name as string) || null
   }, [project])
 
+  /** A track's schedule starts on its own date ("Same start date for all tracks" = the one date), else the project start. */
+  const trackAnchor = useCallback((t: PlanTrack): string => {
+    const own = sameStart ? null : trackStarts[t]
+    return own || planningStartDate || project?.created_at || new Date().toISOString()
+  }, [sameStart, trackStarts, planningStartDate, project?.created_at])
+  /** Only the track being adjusted has editable dates; with no track named (resume from hold) every track does. */
+  const adjustingOf = useCallback(
+    (t: PlanTrack) => isAdjusting && (adjustingTrack == null || adjustingTrack === t),
+    [isAdjusting, adjustingTrack],
+  )
+
   const baseSchedule = useMemo((): StageSchedule[] => {
     if (!project || currentOrderedStages.length === 0) return []
-    return buildBaseSchedule(currentOrderedStages, masterMap, previewComposition, planningStartDate || project.created_at || '', calendarData, project.division_code)
-  }, [project, currentOrderedStages, masterMap, previewComposition, planningStartDate, calendarData])
+    return buildBaseSchedule(currentOrderedStages, masterMap, previewComposition, trackAnchor(activeTab), calendarData, project.division_code)
+  }, [project, currentOrderedStages, masterMap, previewComposition, trackAnchor, activeTab, calendarData])
 
   const baseSlaMap = useMemo(() => {
     const m = new Map<string, number | null>()
@@ -1226,7 +1279,7 @@ export function ProjectPlanningPage() {
   }, [baseSchedule])
 
   const alreadyApproved = project?.status === 'Active' || project?.status === 'Completed' || project?.status === 'On Hold'
-  const isEditable = !alreadyApproved || isAdjusting
+  const isEditable = !alreadyApproved || adjustingOf(activeTab)
 
   // Project deadline ceiling (cannot be exceeded)
   const projectDueDateStr = project?.due_date ? String(project.due_date).split('T')[0] : null
@@ -1247,7 +1300,7 @@ export function ProjectPlanningPage() {
   // Step A stays open until manuscript / art / design work is planned. Samples planned first (the client's
   // sample before the live chapters) make the project Active, but the live chapters still need their workflows.
   const productionPlanned = useMemo(
-    () => [...plannedChapterNumbers].some(c => ['manuscript', 'art', 'design'].includes(chapterTrack(c))),
+    () => [...plannedChapterNumbers].some(c => ['manuscript', 'art', 'design', 'cover'].includes(chapterTrack(c))),
     [plannedChapterNumbers],
   )
   const stepALocked = alreadyApproved && productionPlanned
@@ -1277,6 +1330,7 @@ export function ProjectPlanningPage() {
   const resumeTargetKey = resumeTargets.map(c => `${c.id}:${c.stage_name ?? ''}`).join(',')
   useEffect(() => {
     if (!resumeMode || resumeTargets.length === 0) return
+    setAdjustingTrack(null)   // resume re-plans every held chapter, whatever its track
     setIsAdjusting(true)
     setCellStarts(prev => {
       const next = { ...prev }
@@ -1326,7 +1380,6 @@ export function ProjectPlanningPage() {
   const allTrackSchedules = useMemo(() => {
     if (!project || chapters.length === 0) return new Map<number, StageSchedule[]>()
     const resultMap = new Map<number, StageSchedule[]>()
-    const anchor = planningStartDate || project.created_at || new Date().toISOString()
     const planTat = (stages: WorkflowStage[]): PlanTat => ({
       level: levelIndex(previewComposition),
       rules: new Map(stages.map(ws => {
@@ -1338,13 +1391,16 @@ export function ProjectPlanningPage() {
     // Manuscript / Art / Design: chapters are planned on their OWN workflow. After "Edit stages" only some
     // chapters move to a project copy (e.g. Art Corrections for Chapter 19), so each workflow group gets its own
     // stage list — a chapter never shows a stage its workflow doesn't have.
-    const trackGroups: { key: 'manuscript' | 'art' | 'design'; chs: Chapter[]; fallback: string }[] = [
+    const trackGroups: { key: 'manuscript' | 'art' | 'design' | 'cover'; chs: Chapter[]; fallback: string }[] = [
       { key: 'manuscript', chs: manuscriptChapters, fallback: project.workflow_name || '' },
       { key: 'art', chs: artChapters, fallback: '' },
       { key: 'design', chs: designChapters, fallback: '' },
+      { key: 'cover', chs: coverChapters, fallback: '' },
     ]
     for (const { key, chs, fallback } of trackGroups) {
       if (chs.length === 0) continue
+      const anchor = trackAnchor(key)
+      const adjusting = adjustingOf(key)
       const trackDefault = mainWorkflow(chs.map(c => c.workflow)) || fallback
       const skipped = new Set(localSkippedStages[key] || [])
       const byWf = new Map<string, Chapter[]>()
@@ -1369,11 +1425,11 @@ export function ProjectPlanningPage() {
           cellSlas,
           anchor,
           pageNorm,
-          planningStartDate || project.created_at,
+          anchor,
           dbDates,
           isStageCompleted,
           alreadyApproved,
-          isAdjusting,
+          adjusting,
           plannedChapterNumbers,
           cellStarts,
           calendarData,
@@ -1386,6 +1442,7 @@ export function ProjectPlanningPage() {
 
     // Sample track: one schedule per Sample workflow (a sample without a workflow has none until the PM chooses)
     const sampleSkipped = new Set(localSkippedStages['sample'] || [])
+    const anchor = trackAnchor('sample')
     for (const wf of new Set(sampleChapters.map(c => (c.workflow || '').trim()))) {
       if (!wf) continue
       const smpStages = (wfStagesMap[wf] ?? []).filter(s => !sampleSkipped.has(s.stage_name))
@@ -1404,11 +1461,11 @@ export function ProjectPlanningPage() {
         cellSlas,
         anchor,
         smpPageNorm,
-        planningStartDate || project.created_at,
+        anchor,
         dbDates,
         isStageCompleted,
         alreadyApproved,
-        isAdjusting,
+        adjustingOf('sample'),
         plannedChapterNumbers,
         cellStarts,
         calendarData,
@@ -1419,7 +1476,7 @@ export function ProjectPlanningPage() {
     }
 
     return resultMap
-  }, [project, chapters, manuscriptChapters, artChapters, designChapters, sampleChapters, localSkippedStages, wfStagesMap, masterMap, previewComposition, planningStartDate, cellSlas, cellStarts, dbDates, actualStarts, isStageCompleted, alreadyApproved, isAdjusting, plannedChapterNumbers, calendarData])
+  }, [project, chapters, manuscriptChapters, artChapters, designChapters, coverChapters, sampleChapters, localSkippedStages, wfStagesMap, masterMap, previewComposition, trackAnchor, adjustingOf, cellSlas, cellStarts, dbDates, actualStarts, isStageCompleted, alreadyApproved, plannedChapterNumbers, calendarData])
 
   const chapterSchedules = allTrackSchedules
 
@@ -1484,6 +1541,24 @@ export function ProjectPlanningPage() {
     if (!project) return
     setPreviewLoading(true)
     try {
+      // Re-approval: preview the real "Plan updated" mail with the unsaved dates (one track's owners when adjusting a track)
+      if (alreadyApproved && pendingApprove) {
+        const chs = (pendingApprove.targets ?? chapters).filter(c => !sampleWithoutWorkflow(c))
+        const items = chs.flatMap(ch => getScheduleForChapter(ch).map(s => ({
+          chapters: ch.chapters,
+          stage_name: s.stageName,
+          planned_start_date: toLocalISOString(s.start),
+          planned_end_date: toLocalISOString(s.due),
+        })))
+        setEmailPreview(await stageDetailsApi.planUpdatedPreview({
+          project: project.code || project.project_code || '',
+          workflow: project.workflow_name || undefined,
+          reason: adjustmentReason.trim() || undefined,
+          track: pendingApprove.track ?? null,
+          items,
+        }))
+        return
+      }
       const preview = await stageDetailsApi.planningEmailPreview({
         project: project.code || project.project_code || '',
         workflow: project.workflow_name || undefined,
@@ -1572,6 +1647,16 @@ export function ProjectPlanningPage() {
     return max
   }, [designChapters, allTrackSchedules])
 
+  const coverFinalDue = useMemo(() => {
+    let max: Date | null = null
+    for (const ch of coverChapters) {
+      const sched = allTrackSchedules.get(ch.id)
+      const last = sched && sched.length > 0 ? sched[sched.length - 1].due : null
+      if (last && (!max || last > max)) max = last
+    }
+    return max
+  }, [coverChapters, allTrackSchedules])
+
   // Samples: their own last due (never the book's final due)
   const sampleFinalDue = useMemo(() => {
     let max: Date | null = null
@@ -1585,9 +1670,9 @@ export function ProjectPlanningPage() {
 
   // Combined final due used for Approve (latest across all tracks)
   const bookFinalDue = useMemo(() => {
-    const candidates = [manuscriptFinalDue, artFinalDue, designFinalDue].filter(Boolean) as Date[]
+    const candidates = [manuscriptFinalDue, artFinalDue, designFinalDue, coverFinalDue].filter(Boolean) as Date[]
     return candidates.length > 0 ? candidates.reduce((a, b) => (b > a ? b : a)) : null
-  }, [manuscriptFinalDue, artFinalDue, designFinalDue])
+  }, [manuscriptFinalDue, artFinalDue, designFinalDue, coverFinalDue])
   // A batch with samples only (live chapters come later) is approved on the samples' last due
   const finalDue = bookFinalDue ?? sampleFinalDue
 
@@ -1602,15 +1687,66 @@ export function ProjectPlanningPage() {
   const activeTabFinalDue = useMemo(() => {
     if (activeTab === 'art') return artFinalDue
     if (activeTab === 'design') return designFinalDue
+    if (activeTab === 'cover') return coverFinalDue
     if (activeTab === 'sample') return sampleFinalDue
     return manuscriptFinalDue
-  }, [activeTab, manuscriptFinalDue, artFinalDue, designFinalDue, sampleFinalDue])
+  }, [activeTab, manuscriptFinalDue, artFinalDue, designFinalDue, coverFinalDue, sampleFinalDue])
+
+  // ── Planning by track: each track card / toolbar reads these (one source per track) ──
+  const trackInfo = useMemo(() => {
+    const defs: { key: PlanTrack; icon: string; label: string; chs: Chapter[]; finish: Date | null }[] = [
+      { key: 'manuscript', icon: '📚', label: 'Manuscripts', chs: manuscriptChapters, finish: manuscriptFinalDue },
+      { key: 'art', icon: '📐', label: 'Art Tracks', chs: artChapters, finish: artFinalDue },
+      { key: 'design', icon: '🎨', label: 'Design', chs: designChapters, finish: designFinalDue },
+      { key: 'cover', icon: '📕', label: 'Cover', chs: coverChapters, finish: coverFinalDue },
+      { key: 'sample', icon: '🧪', label: 'Samples', chs: sampleChapters, finish: sampleFinalDue },
+    ]
+    return defs.map(d => {
+      const planned = d.chs.filter(c => plannedChapterNumbers.has(c.chapters))
+      const unplanned = alreadyApproved ? d.chs.filter(c => !plannedChapterNumbers.has(c.chapters) && !sampleWithoutWorkflow(c)) : []
+      const workflow = d.key === 'sample'
+        ? Array.from(new Set(d.chs.map(c => (c.workflow || '').trim()).filter(Boolean))).join(', ')
+        : (mainWorkflow(d.chs.map(c => c.workflow)) || (d.key === 'manuscript' ? project?.workflow_name || '' : ''))
+      return { ...d, planned, unplanned, approved: planned.length > 0, workflow }
+    })
+  }, [manuscriptChapters, artChapters, designChapters, coverChapters, sampleChapters, manuscriptFinalDue, artFinalDue, designFinalDue,
+    coverFinalDue, sampleFinalDue, plannedChapterNumbers, alreadyApproved, project?.workflow_name])
+  const activeTrack = trackInfo.find(t => t.key === activeTab) ?? trackInfo[0]
+  const activeUnplanned = activeTrack.unplanned
+
+  /** Save a track's start date (or the one date of every track). The schedule moves at once; the server keeps it. */
+  async function saveTrackStart(track: PlanTrack | null, value: string | null, same: boolean) {
+    if (!project) return
+    if (same) setPlanningStartDate(value)
+    else if (track) setTrackStarts(prev => ({ ...prev, [track]: value }))
+    setSameStart(same)
+    try {
+      const r = await projectTracksApi.setTrackStart(project.id, { track, start_date: value, same_for_all: same })
+      setTrackStarts(r.track_start_dates)
+      setSameStart(r.same_for_all)
+    } catch (err) {
+      toast.error(apiError(err, 'The start date was not saved'))
+    }
+  }
+
+  function startAdjusting(track: PlanTrack) {
+    setAdjustingTrack(track)
+    setIsAdjusting(true)
+  }
+
+  function cancelAdjusting() {
+    // Discard unsaved adjustments: loadPlanningData resets due/SLA, but the start-date overrides live outside it.
+    setCellStarts({})
+    setIsAdjusting(false)
+    setAdjustingTrack(null)
+    loadPlanningData({ silent: true })
+  }
 
   function toLocalDateStr(d: Date): string {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
   }
 
-  async function handleApprove(targetChaptersParam?: Chapter[]) {
+  async function handleApprove(targetChaptersParam?: Chapter[], track?: PlanTrack | null) {
     if (!project || !finalDue) return
 
     // Guard: Final due cannot exceed project due date
@@ -1623,15 +1759,22 @@ export function ProjectPlanningPage() {
     setSendPlanningEmail(true)
     if (alreadyApproved) {
       setAdjustmentReason('')
+      setPendingApprove({ targets: targetChaptersParam, track: track ?? null })
+      setRecipients(null)
+      if (track) {
+        // "Mail to" box: only this track's workflow stage owners (PM in CC)
+        projectTracksApi.planRecipients(project.id, track).then(setRecipients).catch(() => setRecipients(null))
+      }
       setIsReasonModalOpen(true)
       return
     }
 
-    await executeApprove(undefined, targetChaptersParam)
+    await executeApprove(undefined, targetChaptersParam, { track })
   }
 
-  /** Returns true when the plan was saved. `opts.notify` overrides the planning-email toggle (resume from hold: no email). */
-  async function executeApprove(reason?: string, targetChaptersParam?: Chapter[], opts?: { notify?: boolean }): Promise<boolean> {
+  /** Returns true when the plan was saved. `opts.notify` overrides the planning-email toggle (resume from hold: no email).
+   *  `opts.track`: only this track was changed, so only its owners get the "Plan updated" mail. */
+  async function executeApprove(reason?: string, targetChaptersParam?: Chapter[], opts?: { notify?: boolean; track?: PlanTrack | null }): Promise<boolean> {
     if (!project || !finalDue) return false
 
     // Target chapters to approve: if specified use them, else if selection exists use selection, else all
@@ -1701,6 +1844,7 @@ export function ProjectPlanningPage() {
             changed_by: currentUserFullName || project.project_manager || null,
             items,
             notify: opts?.notify ?? sendPlanningEmail,
+            ...(opts?.track ? { track: opts.track } : {}),
           })
           showPlanEmailDrafts(planRes?.email_drafts)
         } catch (err: unknown) {
@@ -1727,6 +1871,8 @@ export function ProjectPlanningPage() {
         : `Planning approved for ${targetChs.length} chapter(s)`
     )
     setIsAdjusting(false)
+    setAdjustingTrack(null)
+    setPendingApprove(null)
     setIsReasonModalOpen(false)
     setAdjustmentReason('')
     setSelectedChapterIds(new Set())
@@ -1735,7 +1881,12 @@ export function ProjectPlanningPage() {
     return saved
   }
 
-  async function handleApproveNewChapters() {
+  /** Approve the new (unplanned) chapters of one track only: other tracks plan their own new chapters. */
+  async function handleApproveNewChapters(targets?: Chapter[]) {
+    return approveNewChapters(targets ?? unplannedChapters)
+  }
+
+  async function approveNewChapters(unplannedChapters: Chapter[]) {
     if (!project || unplannedChapters.length === 0) return
     setApprovingNew(true)
     const prjCode = project.code || project.project_code
@@ -2334,14 +2485,19 @@ export function ProjectPlanningPage() {
     }
   }
 
+  const stepACoverNames = useMemo(
+    () => stepAWorkflowNames.filter(n => (stepAWorkflowMap.get(n) ?? []).some(s => s.track === 'cover')),
+    [stepAWorkflowNames, stepAWorkflowMap])
+
   async function handleApplyWorkflows() {
     if (!project) return
-    const tracks: { design?: string | null; manuscript?: string | null; art?: string | null; sample?: string | null } = {}
+    const tracks: { design?: string | null; cover?: string | null; manuscript?: string | null; art?: string | null; sample?: string | null } = {}
     if (stepADesignEnabled && stepADesignWf) tracks.design = stepADesignWf
+    if (stepACoverEnabled && stepACoverWf) tracks.cover = stepACoverWf
     if (stepAMsEnabled && stepAMsWf) tracks.manuscript = stepAMsWf
     if (stepAArtEnabled && stepAArtWf) tracks.art = stepAArtWf
     if (sampleChapters.length > 0 && stepASampleWf) tracks.sample = stepASampleWf  // optional
-    if (!tracks.design && !tracks.manuscript && !tracks.art && !tracks.sample) {
+    if (!tracks.design && !tracks.cover && !tracks.manuscript && !tracks.art && !tracks.sample) {
       toast.error('Choose at least one track workflow before applying.')
       return
     }
@@ -2383,7 +2539,7 @@ export function ProjectPlanningPage() {
     <div className="flex flex-col min-h-full">
 
       {/* Header */}
-      <div className="px-6 py-3.5 border-b border-border bg-card/50 backdrop-blur-sm flex items-center justify-between gap-4 flex-shrink-0">
+      <div ref={headerRef} className="sticky top-0 z-40 px-6 py-3.5 border-b border-border bg-card flex items-center justify-between gap-4 flex-shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={handleBack}
@@ -2407,16 +2563,30 @@ export function ProjectPlanningPage() {
         </div>
 
         <div className="flex items-center gap-2.5 flex-shrink-0">
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <label className="text-xs text-muted font-medium whitespace-nowrap">Start Date:</label>
-            <input
-              type="date"
-              value={planningStartDate || (project.created_at ? toLocalDateStr(new Date(project.created_at)) : toLocalDateStr(new Date()))}
-              disabled={alreadyApproved && !isAdjusting && unplannedChapters.length === 0}
-              onChange={e => setPlanningStartDate(e.target.value || null)}
-              className="text-xs bg-surface border border-border rounded-lg px-2.5 h-8 text-text focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-              title={alreadyApproved && !isAdjusting && unplannedChapters.length > 0 ? "Change start date for pending chapters" : undefined}
-            />
+          <div className="flex items-center gap-2 flex-shrink-0" data-testid="same-start">
+            <label className="flex items-center gap-1.5 text-xs text-muted font-medium whitespace-nowrap cursor-pointer select-none"
+              title="Tick when every track starts on the same day. Untick to give each track its own start date in its toolbar.">
+              <input
+                type="checkbox"
+                checked={sameStart}
+                onChange={e => {
+                  const one = planningStartDate || trackAnchor(activeTab).split('T')[0]
+                  void saveTrackStart(e.target.checked ? null : activeTab, one, e.target.checked)
+                }}
+                className="rounded border-border text-primary focus:ring-primary/30 h-3.5 w-3.5"
+              />
+              Same start date for all tracks
+            </label>
+            {sameStart && (
+              <input
+                type="date"
+                aria-label="Start date for all tracks"
+                value={(planningStartDate || (project.created_at ? toLocalDateStr(new Date(project.created_at)) : toLocalDateStr(new Date()))).split('T')[0]}
+                disabled={alreadyApproved && !isAdjusting && unplannedChapters.length === 0}
+                onChange={e => { void saveTrackStart(null, e.target.value || null, true) }}
+                className="text-xs bg-surface border border-border rounded-lg px-2.5 h-8 text-text focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              />
+            )}
           </div>
 
           <div className="flex items-center gap-2 flex-shrink-0">
@@ -2478,120 +2648,23 @@ export function ProjectPlanningPage() {
             </div>
           )}
 
-          {resumeMode ? null : alreadyApproved && !isAdjusting ? (
-            <div className="flex items-center gap-2 flex-shrink-0">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 h-8 px-2.5 rounded-lg whitespace-nowrap flex-shrink-0">
-                <CheckCircle2 size={13} className="text-emerald-600 flex-shrink-0" /> Planning Approved
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setIsAdjusting(true)}
-                leftIcon={<Edit3 size={13} />}
-                className="text-xs whitespace-nowrap flex-shrink-0 h-8 px-3 font-medium"
-              >
-                Adjust Planning
-              </Button>
-              {project && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => navigate(`${uiPaths.clientProject(project.client_id, project.id)}?editStages=${activeTab}`)}
-                  leftIcon={<Layers size={13} />}
-                  title="Add or remove a stage after the plan is approved (project copy of the workflow, with a preview)"
-                  className="text-xs whitespace-nowrap flex-shrink-0 h-8 px-3 font-medium"
-                >
-                  Edit stages
-                </Button>
-              )}
-            </div>
-          ) : alreadyApproved && isAdjusting ? (
-            <div className="flex items-center gap-2 flex-shrink-0">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  // Discard unsaved adjustments: loadPlanningData resets due/SLA, but the
-                  // start-date overrides and the header start date live outside it.
-                  setCellStarts({})
-                  setPlanningStartDate(null)
-                  setIsAdjusting(false)
-                  loadPlanningData({ silent: true })
-                }}
-                leftIcon={<X size={13} />}
-                className="text-xs whitespace-nowrap flex-shrink-0 h-8 px-3 text-muted hover:text-text font-medium"
-              >
-                Cancel
-              </Button>
-              {selectedChapterIds.size > 0 && selectedChapterIds.size < chapters.length ? (
-                <Button
-                  onClick={() => handleApprove(chapters.filter(c => selectedChapterIds.has(c.id)))}
-                  disabled={isExceedingDueDate || approving || !finalDue}
-                  isLoading={approving}
-                  size="sm"
-                  variant="primary"
-                  leftIcon={<CheckCircle2 size={14} />}
-                  className="text-xs whitespace-nowrap flex-shrink-0 h-8 px-3 font-medium"
-                  title="Re-approve planning only for selected chapter(s)"
-                >
-                  {approving ? "Re-approving…" : `Re-approve Selected (${selectedChapterIds.size})`}
-                </Button>
-              ) : (
-                <Button
-                  onClick={() => handleApprove(chapters)}
-                  disabled={isExceedingDueDate || approving || !finalDue}
-                  isLoading={approving}
-                  size="sm"
-                  leftIcon={<CheckCircle2 size={14} />}
-                  variant={isExceedingDueDate ? "outline" : "primary"}
-                  className="text-xs whitespace-nowrap flex-shrink-0 h-8 px-3 font-medium"
-                  title={isExceedingDueDate ? `Cannot exceed Project Due Date (${projectDueDateStr})` : undefined}
-                >
-                  {approving ? "Re-approving…" : "Re-approve Planning"}
-                </Button>
-              )}
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              {selectedChapterIds.size > 0 && selectedChapterIds.size < chapters.length ? (
-                <Button
-                  onClick={() => handleApprove(chapters.filter(c => selectedChapterIds.has(c.id)))}
-                  disabled={isExceedingDueDate || approving || !finalDue}
-                  isLoading={approving}
-                  size="sm"
-                  variant="primary"
-                  leftIcon={<CheckCircle2 size={14} />}
-                  className="text-xs whitespace-nowrap flex-shrink-0 h-8 px-3 font-medium"
-                  title="Approve planning only for the selected chapter(s)"
-                >
-                  {approving ? "Approving…" : `Approve Selected (${selectedChapterIds.size})`}
-                </Button>
-              ) : (
-                <Button
-                  onClick={() => handleApprove(chapters)}
-                  disabled={maRootLocked || isExceedingDueDate || approving || !finalDue || chapters.length === 0}
-                  isLoading={approving}
-                  size="sm"
-                  leftIcon={<CheckCircle2 size={14} />}
-                  className="text-xs whitespace-nowrap flex-shrink-0 h-8 px-3 font-medium"
-                  title={isExceedingDueDate ? `Cannot exceed Project Due Date (${projectDueDateStr})` : undefined}
-                >
-                  {approving ? "Approving…" : "Approve Planning"}
-                </Button>
-              )}
-            </div>
+          {/* Adjust plan / Edit stages / Approve live in each track's toolbar (below), so a change never touches another track */}
+          {!resumeMode && alreadyApproved && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 h-8 px-2.5 rounded-lg whitespace-nowrap flex-shrink-0">
+              <CheckCircle2 size={13} className="text-emerald-600 flex-shrink-0" /> Planning Approved
+            </span>
           )}
         </div>
       </div>
 
       {holds?.project_hold && resumeMode?.kind !== 'project' && (
-        <div className="mx-6 mt-4">
+        <div className="mt-4">
           <ProjectHoldBanner hold={holds.project_hold}
             onResume={() => navigate(`/projects/${id}/planning?resume=project`, { replace: true })} />
         </div>
       )}
       {resumeMode && (
-        <div className="mx-6 mt-4 rounded-xl border border-teal-300 border-l-4 border-l-teal-600 bg-teal-50/60 px-4 py-3 text-sm text-text space-y-2" data-testid="resume-panel">
+        <div className="mt-4 rounded-xl border border-teal-300 border-l-4 border-l-teal-600 bg-teal-50/60 px-4 py-3 text-sm text-text space-y-2" data-testid="resume-panel">
           <div className="font-semibold">
             {resumeMode.kind === 'project'
               ? <>Resuming project {project.code || project.project_code}</>
@@ -2649,7 +2722,7 @@ export function ProjectPlanningPage() {
       ) : (
         <>
           {maOpenBatch && (
-            <div className="mx-6 mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
               <span className="text-amber-900">
                 <strong>{batchLabel(maOpenBatch.batch_no)}</strong> inputs are currently in Manuscript Analysis
                 {maOpenBatch.due ? ` (due ${maOpenBatch.due})` : ''}. Its new chapters will appear here once MA completes.
@@ -2666,7 +2739,7 @@ export function ProjectPlanningPage() {
 
           {/* Step A · Choose workflows & stages (after MA completes on MA-first projects) */}
           {maEnabled && maMeta?.step === 'done' && (
-            <div className="mx-6 mt-4 bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+            <div className="mt-4 bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
               <div
                 onClick={() => setStepAExpanded(v => !v)}
                 className="px-5 py-3.5 bg-surface/60 border-b border-border flex flex-wrap items-center justify-between gap-3 cursor-pointer"
@@ -2979,6 +3052,60 @@ export function ProjectPlanningPage() {
                     }}
                   />
 
+                  {/* Cover track (like Design): its own workflow, chapter "Cover" with Input / InDesign / Images / Font / Pdf folders */}
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3 space-y-2" data-testid="stepa-cover-row">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex items-center gap-2 text-sm font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={stepACoverEnabled}
+                          disabled={stepALocked}
+                          onChange={e => setStepACoverEnabled(e.target.checked)}
+                          data-testid="stepa-cover-enabled"
+                        />
+                        📕 Cover
+                      </label>
+                      <select
+                        className="h-8 rounded-lg border border-border bg-card px-2 text-sm min-w-[220px]"
+                        value={stepACoverWf}
+                        disabled={stepALocked || !stepACoverEnabled}
+                        onChange={e => setStepACoverWf(e.target.value)}
+                        data-testid="stepa-cover-wf"
+                      >
+                        <option value="">Choose the Cover workflow…</option>
+                        {stepACoverWf && !stepACoverNames.includes(stepACoverWf) && <option value={stepACoverWf}>{stepACoverWf}</option>}
+                        {stepACoverNames.map(n => <option key={n} value={n}>{n}</option>)}
+                      </select>
+                      {stepACoverNames.length === 0 && (
+                        <span className="text-[11px] text-muted">No Cover workflow for this client — create one in Workflow Management with Track = Cover.</span>
+                      )}
+                    </div>
+                    {stepACoverEnabled && stepACoverWf && (
+                      <div className="flex flex-wrap gap-1.5" data-testid="stepa-cover-stages">
+                        {orderStages(stepAWorkflowMap.get(stepACoverWf) ?? []).map(st => {
+                          const isMa = st.stage_name.trim().toLowerCase() === 'manuscript analysis'
+                          const skipped = (stepASkipped.cover || []).includes(st.stage_name)
+                          return (
+                            <button
+                              key={st.stage_name}
+                              type="button"
+                              disabled={stepALocked || isMa}
+                              title={skipped ? 'Skipped — click to include' : 'Click to skip this stage'}
+                              onClick={() => setStepASkipped(prev => {
+                                const cur = new Set(prev.cover || [])
+                                if (cur.has(st.stage_name)) cur.delete(st.stage_name); else cur.add(st.stage_name)
+                                return { ...prev, cover: Array.from(cur) }
+                              })}
+                              className={`px-2 py-0.5 rounded-lg border text-[11px] ${skipped ? 'border-border text-muted line-through bg-surface' : 'border-rose-200 bg-card'}`}
+                            >
+                              {st.stage_name}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   {!stepALocked && (
                     <div className="flex justify-end pt-2">
                       <Button
@@ -2996,47 +3123,156 @@ export function ProjectPlanningPage() {
             </div>
           )}
 
-      {/* Track Selection Tabs */}
-      <div className="flex border-b border-border bg-card px-6 py-2 gap-4 flex-shrink-0">
-        <button
-          onClick={() => setActiveTab('manuscript')}
-          className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all ${activeTab === 'manuscript'
-            ? 'text-primary bg-accent border-primary/20 shadow-sm font-bold'
-            : 'text-muted border-transparent hover:bg-accent/40'
-            }`}
-        >
-          📚 Manuscripts ({manuscriptChapters.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('art')}
-          className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all ${activeTab === 'art'
-            ? 'text-primary bg-accent border-primary/20 shadow-sm font-bold'
-            : 'text-muted border-transparent hover:bg-accent/40'
-            }`}
-        >
-          📐 Art Tracks ({artChapters.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('design')}
-          className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all ${activeTab === 'design'
-            ? 'text-primary bg-accent border-primary/20 shadow-sm font-bold'
-            : 'text-muted border-transparent hover:bg-accent/40'
-            }`}
-        >
-          🎨 Design ({designChapters.length})
-        </button>
-        {sampleChapters.length > 0 && (
-          <button
-            onClick={() => setActiveTab('sample')}
-            title="Samples run their own Sample workflow"
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all ${activeTab === 'sample'
-              ? 'text-violet-700 bg-violet-50 border-violet-200 shadow-sm font-bold'
-              : 'text-muted border-transparent hover:bg-accent/40'
-              }`}
-          >
-            🧪 Samples ({sampleChapters.length})
-          </button>
+      <div className="sticky z-30 bg-background" style={{ top: headerH }} data-testid="track-sticky">
+      {/* Track cards = the tabs. Each track has its own start date, schedule, workflow stages, Adjust plan,
+          Edit stages and Approve, so a change in one track never touches (or mails) another. */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-4 pb-2 flex-shrink-0" data-testid="track-cards">
+        {trackInfo.filter(t => (t.key !== 'sample' && t.key !== 'cover') || t.chs.length > 0).map(t => {
+          const on = t.key === activeTab
+          const status = t.chs.length === 0
+            ? { text: t.key === 'design' ? 'Not enabled' : 'Nothing yet', cls: 'bg-stone-100 text-stone-500 border-stone-300' }
+            : t.approved && t.unplanned.length === 0
+              ? { text: 'Plan approved', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+              : t.approved
+                ? { text: `${t.unplanned.length} new to plan`, cls: 'bg-amber-50 text-amber-800 border-amber-300' }
+                : { text: 'Awaiting approval', cls: 'bg-amber-50 text-amber-800 border-amber-300' }
+          const start = trackAnchor(t.key)
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setActiveTab(t.key)}
+              aria-pressed={on}
+              data-testid={`track-card-${t.key}`}
+              className={`text-left rounded-xl border px-3 py-2 transition-all ${on
+                ? 'border-2 border-primary bg-primary/5 shadow-sm'
+                : 'border-border bg-card hover:border-primary/40'}`}
+            >
+              <div className="flex items-center gap-1.5 text-sm font-bold text-text">
+                <span>{t.icon}</span> {t.label}
+                <span className="px-1.5 rounded-full bg-surface text-[11px] font-semibold text-muted">{t.chs.length}</span>
+              </div>
+              <div className="text-[11px] text-muted mt-0.5 truncate" title={t.workflow}>
+                Workflow: <span className="font-semibold text-text">{t.workflow ? workflowDisplayName(t.workflow) : '—'}</span>
+              </div>
+              <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                <span className={`inline-block rounded-full border px-2 text-[10.5px] ${status.cls}`}>{status.text}</span>
+                {t.chs.length > 0 && (
+                  <span className="text-[11px] text-muted">
+                    Start <span className="font-semibold text-text">{fmt(new Date(start.length <= 10 ? start + 'T00:00:00' : start))}</span>
+                    {t.finish && <> → <span className="font-semibold text-text">{fmt(t.finish)}</span></>}
+                  </span>
+                )}
+              </div>
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Toolbar of the open track: every action says which track it changes */}
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2 border border-border border-t-[3px] border-t-primary rounded-t-xl bg-primary/5 text-xs flex-shrink-0"
+        data-testid="track-toolbar">
+        <span className="text-sm font-bold text-text">{activeTrack.icon} {activeTrack.label}</span>
+        {!sameStart && activeTrack.chs.length > 0 && (
+          <label className="flex items-center gap-1.5 text-muted">
+            Start date
+            <input
+              type="date"
+              aria-label={`Start date — ${activeTrack.label}`}
+              value={trackAnchor(activeTab).split('T')[0]}
+              disabled={alreadyApproved && activeUnplanned.length === 0 && !adjustingOf(activeTab)}
+              title={alreadyApproved && activeUnplanned.length === 0 && !adjustingOf(activeTab)
+                ? `Press Adjust plan — ${activeTrack.label} to move this track's dates` : `This track's schedule starts on this date (working days)`}
+              onChange={e => { void saveTrackStart(activeTab, e.target.value || null, false) }}
+              className="text-xs bg-card border border-border rounded-lg px-2 h-7 text-text disabled:opacity-50 disabled:cursor-not-allowed"
+            />
+          </label>
         )}
+        <span className="flex-1" />
+        {!resumeMode && (() => {
+          const t = activeTrack
+          const selectedInTrack = t.chs.filter(c => selectedChapterIds.has(c.id))
+          const adjustingThis = isAdjusting && adjustingTrack === t.key
+          const otherAdjusting = isAdjusting && adjustingTrack != null && adjustingTrack !== t.key
+          const btn = 'text-xs whitespace-nowrap h-7 px-3 font-medium'
+          if (!alreadyApproved) {
+            return (
+              <Button
+                size="sm"
+                className={btn}
+                leftIcon={<CheckCircle2 size={13} />}
+                onClick={() => handleApprove(selectedInTrack.length > 0 ? selectedInTrack : t.chs, t.key)}
+                disabled={maRootLocked || isExceedingDueDate || approving || !finalDue || t.chs.length === 0}
+                isLoading={approving}
+                title={isExceedingDueDate ? `Cannot exceed Project Due Date (${projectDueDateStr})`
+                  : t.key === 'sample' ? 'Samples first: the project launch mail goes when the first production track is approved'
+                  : 'The first production track approved sends the Project launch mail to every track\'s owners'}
+                data-testid="approve-track"
+              >
+                {approving ? 'Approving…' : selectedInTrack.length > 0
+                  ? `Approve selected (${selectedInTrack.length}) — ${t.label}`
+                  : `Approve plan — ${t.label}`}
+              </Button>
+            )
+          }
+          return (
+            <>
+              {t.approved && !adjustingThis && (
+                <Button variant="outline" size="sm" className={btn} leftIcon={<Edit3 size={13} />}
+                  onClick={() => startAdjusting(t.key)} disabled={otherAdjusting}
+                  title={otherAdjusting ? 'Finish or cancel the other track\'s adjustment first' : `Change only ${t.label} dates; only its owners are mailed`}
+                  data-testid="adjust-track">
+                  Adjust plan — {t.label}
+                </Button>
+              )}
+              {adjustingThis && (
+                <>
+                  <Button variant="ghost" size="sm" className={`${btn} text-muted`} leftIcon={<X size={13} />} onClick={cancelAdjusting}>
+                    Cancel
+                  </Button>
+                  <Button size="sm" className={btn} leftIcon={<CheckCircle2 size={13} />}
+                    variant={isExceedingDueDate ? 'outline' : 'primary'}
+                    onClick={() => handleApprove(selectedInTrack.length > 0 ? selectedInTrack : t.planned, t.key)}
+                    disabled={isExceedingDueDate || approving || !finalDue}
+                    isLoading={approving}
+                    title={isExceedingDueDate ? `Cannot exceed Project Due Date (${projectDueDateStr})` : undefined}
+                    data-testid="reapprove-track">
+                    {approving ? 'Re-approving…' : selectedInTrack.length > 0
+                      ? `Re-approve selected (${selectedInTrack.length}) — ${t.label}`
+                      : `Re-approve — ${t.label}`}
+                  </Button>
+                </>
+              )}
+              {t.approved && project && (
+                <Button variant="outline" size="sm" className={btn} leftIcon={<Layers size={13} />}
+                  onClick={() => setEditStagesOpen(true)}
+                  disabled={isAdjusting}
+                  title={`Add or remove a stage for ${t.label} in this project only (other tracks and projects are not changed)`}
+                  data-testid="edit-stages-track">
+                  Edit stages — {t.label}
+                </Button>
+              )}
+              {t.unplanned.length > 0 && (
+                <Button size="sm" className={btn} leftIcon={<CheckCircle2 size={13} />}
+                  onClick={() => handleApproveNewChapters(t.unplanned)} disabled={approvingNew || isAdjusting} isLoading={approvingNew}
+                  data-testid="approve-new-track">
+                  {approvingNew ? 'Approving…' : t.approved
+                    ? `Approve ${t.unplanned.length} new — ${t.label}`
+                    : `Approve plan — ${t.label}`}
+                </Button>
+              )}
+            </>
+          )
+        })()}
+      </div>
+      <div className="flex gap-1 px-3 border-x border-b border-border bg-card rounded-b-xl text-xs flex-shrink-0 mb-2" role="tablist">
+        {([['schedule', '📅 Schedule'], ['stages', '🔗 Workflow stages']] as const).map(([v, label]) => (
+          <button key={v} type="button" role="tab" aria-selected={trackView === v} onClick={() => setTrackView(v)}
+            className={`px-3 py-2 border-b-2 ${trackView === v ? 'border-primary text-text font-semibold' : 'border-transparent text-muted hover:text-text'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
       </div>
 
       {activeTab === 'sample' && (
@@ -3142,7 +3378,54 @@ export function ProjectPlanningPage() {
 
       {/* Planning Table */}
       <div className="flex-1 overflow-auto">
-        {activeTab === 'design' && designChapters.length === 0 ? (
+        {trackView === 'stages' ? (
+          <div className="px-6 py-4 text-xs" data-testid="track-stages">
+            {planBlocks.length === 0 ? (
+              <p className="text-muted">Choose this track's workflow first (Step A).</p>
+            ) : (
+              <>
+                <p className="text-muted mb-2">
+                  Stages of <strong className="text-text">{activeWorkflowName ? workflowDisplayName(activeWorkflowName) : '—'}</strong> for this project, in order.
+                  {' '}Skipped: {(localSkippedStages[activeTab] || []).length ? (localSkippedStages[activeTab] || []).join(', ') : 'none'}.
+                </p>
+                <table className="w-full border-collapse">
+                  <thead>
+                    <tr className="text-left text-[10.5px] uppercase tracking-wide text-muted bg-surface">
+                      <th className="px-2 py-1.5 w-10">#</th><th className="px-2 py-1.5 w-56">Stage group</th><th className="px-2 py-1.5">Stages</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {planBlocks.map((b, i) => (
+                      <tr key={i} className="border-b border-border align-top">
+                        <td className="px-2 py-2 text-muted">{i + 1}</td>
+                        <td className="px-2 py-2">
+                          {b.group
+                            ? <span className="inline-block rounded-md border border-blue-200 bg-blue-50 text-blue-700 px-2 py-0.5">{blockTitle(b)}</span>
+                            : <span className="text-muted">—</span>}
+                        </td>
+                        <td className="px-2 py-2">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {b.stages.map((st, j) => (
+                              <Fragment key={st}>
+                                <span className="rounded-md border border-border bg-card px-2 py-0.5">{st}</span>
+                                {j < b.stages.length - 1 && <span className="text-muted">›</span>}
+                              </Fragment>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {otherWorkflowChapters.length > 0 && (
+                  <p className="mt-2 text-amber-800">
+                    {otherWorkflowChapters.map(o => `${o.chapters.join(', ')}: ${workflowDisplayName(o.wf)}`).join(' · ')}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        ) : activeTab === 'design' && designChapters.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 text-muted">
             <Layers size={40} className="mb-3 opacity-30" />
             <p className="text-sm">Design track is not enabled for this project.</p>
@@ -3154,7 +3437,7 @@ export function ProjectPlanningPage() {
           </div>
         ) : (
           <>
-            {alreadyApproved && unplannedChapters.length > 0 && (
+            {alreadyApproved && activeUnplanned.length > 0 && (
               <div className="sticky left-0 z-30 w-fit min-w-full px-4 pt-4 pb-2 flex items-center justify-between gap-3 bg-amber-50 border-b border-amber-200">
                 <p className="text-xs text-amber-800 flex items-center gap-1.5">
                   <Calendar size={13} />
@@ -3164,17 +3447,9 @@ export function ProjectPlanningPage() {
                     {newBatchSummary.art.length > 0 && <> · 🎨 Art: {newBatchSummary.art.join(', ')}</>}
                     {newBatchSummary.other.length > 0 && <> · {newBatchSummary.other.join(', ')}</>}
                     {newBatchSummary.sample.length > 0 && <> · 🧪 Sample: {newBatchSummary.sample.join(', ')}</>}
-                    {' '}— approve below to launch and send the Batch email draft.
+                    {' '}— press <strong>Approve</strong> in the {activeTrack.label} toolbar above to plan it and draft the Batch email.
                   </span>
                 </p>
-                <Button
-                  onClick={handleApproveNewChapters}
-                  disabled={approvingNew}
-                  isLoading={approvingNew}
-                  leftIcon={<CheckCircle2 size={14} />}
-                >
-                  {approvingNew ? "Approving…" : `Approve ${unplannedChapters.length} New Chapter${unplannedChapters.length !== 1 ? 's' : ''}`}
-                </Button>
               </div>
             )}
             {isExceedingDueDate && (
@@ -3219,7 +3494,8 @@ export function ProjectPlanningPage() {
                 )}
               </div>
             )}
-            {showGrouped ? renderGroupedTable(
+            {/* A track with only new chapters (first Art batch) shows just the "Pending Planning" table below */}
+            {alreadyApproved && activeTrack.planned.length === 0 && activeUnplanned.length > 0 ? null : showGrouped ? renderGroupedTable(
               [...activeChapters].filter(ch => !alreadyApproved || plannedChapterNumbers.has(ch.chapters)).sort(sortChapters),
               isEditable, true,
             ) : (
@@ -3398,6 +3674,21 @@ export function ProjectPlanningPage() {
         </div>
       )}
 
+      {editStagesOpen && project && (
+        <EditStagesDialog
+          open
+          onClose={() => setEditStagesOpen(false)}
+          projectId={project.id}
+          track={activeTab}
+          stages={currentOrderedStages.map(s => s.stage_name)}
+          allStageNames={clientStageNames.length > 0 ? clientStageNames : stageMasters.filter(s => s.active_status !== false).map(s => s.stage_name)}
+          stageScopeLabel={clientStageNames.length > 0 ? `${project.client_name || project.division_code || 'This client'}'s workflows and new stages` : undefined}
+          chapters={activeChapters.filter(c => plannedChapterNumbers.has(c.chapters)).map(c => c.chapters)}
+          initialChapters={activeTab === 'sample' ? activeChapters.map(c => c.chapters) : undefined}
+          onDone={() => { void loadPlanningData({ silent: true }) }}
+        />
+      )}
+
       {/* Adjustment Reason Modal */}
       {isReasonModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in duration-200">
@@ -3416,6 +3707,7 @@ export function ProjectPlanningPage() {
                 onClick={() => {
                   setIsReasonModalOpen(false)
                   setAdjustmentReason('')
+                  setPendingApprove(null)
                 }}
                 className="text-muted hover:text-text p-1 rounded-lg hover:bg-surface transition-colors"
               >
@@ -3460,6 +3752,34 @@ export function ProjectPlanningPage() {
                   ? 'After you confirm, the email draft opens so you can check it and choose to send it or not.'
                   : 'No email will be sent for this re-approval.'}
               </p>
+              {sendPlanningEmail && pendingApprove?.track && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11.5px] space-y-1" data-testid="mail-to-box">
+                  <div>
+                    ✉ <strong>Mail to</strong> — stage owners of the <strong>{trackInfo.find(t => t.key === pendingApprove.track)?.label}</strong> track only:
+                  </div>
+                  {!recipients ? (
+                    <div className="text-muted">Loading…</div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap gap-1">
+                        {recipients.to.length === 0
+                          ? <span className="text-muted">No stage owners set for this track</span>
+                          : recipients.to.map(p => (
+                            <span key={p.email} title={p.email} className="rounded-full border border-sky-200 bg-card px-2">{p.name}</span>
+                          ))}
+                      </div>
+                      {recipients.cc.length > 0 && (
+                        <div><strong>CC</strong> {recipients.cc.map(p => p.name).join(', ')}</div>
+                      )}
+                      {recipients.not_mailed.length > 0 && (
+                        <div className="text-muted">
+                          Not mailed (other tracks): <span className="line-through">{recipients.not_mailed.map(p => p.name).join(', ')}</span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
@@ -3469,6 +3789,7 @@ export function ProjectPlanningPage() {
                 onClick={() => {
                   setIsReasonModalOpen(false)
                   setAdjustmentReason('')
+                  setPendingApprove(null)
                 }}
                 disabled={approving}
               >
@@ -3482,7 +3803,7 @@ export function ProjectPlanningPage() {
                     toast.error('Please enter a reason for the adjustment')
                     return
                   }
-                  executeApprove(adjustmentReason.trim())
+                  executeApprove(adjustmentReason.trim(), pendingApprove?.targets, { track: pendingApprove?.track ?? null })
                 }}
                 isLoading={approving}
                 disabled={!adjustmentReason.trim() || approving}

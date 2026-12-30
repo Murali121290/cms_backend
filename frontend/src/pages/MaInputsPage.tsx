@@ -30,7 +30,7 @@ import { MaQueriesCard } from '@/components/intake/MaQueriesCard'
 import { Modal } from '@/components/ui/Modal'
 import { sampleLabel } from '@/utils/chapterTrack'
 
-const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Sample', 'Other']
+const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Cover', 'Sample', 'Other']
 const PART_OPTIONS = ['CH', 'FM', 'BM', 'Index', 'Reference', 'Appendix', 'TOC', 'Complete Book', 'PT', 'Spread sheet']
 // A client sample is a chapter (CH nn), front / back matter or the whole book: "Ch 03 - Sample", "FM - Sample", …
 const SAMPLE_PART_OPTIONS = ['CH', 'FM', 'BM', 'Book']
@@ -400,7 +400,7 @@ export function MaInputsPage() {
               )}
             </div>
             <p className="text-xs text-muted mt-1">
-              Step 1: Download &amp; analyse inputs, upload updated versions · Step 2: Rename to client format &amp; create chapters (copies kept in <code>Project Input/{batchFolder}/</code>) · Step 3: Complete &amp; send to PM
+              Step 1: Download &amp; analyse inputs, upload updated versions · Step 2: Rename to client format &amp; create chapters (copies kept in <code>Project Input/{batchFolder}/</code>) · Step 3: Queries for the PM / later teams · Step 4: Complete &amp; send to PM
             </p>
           </div>
         </div>
@@ -952,7 +952,7 @@ export function MaInputsPage() {
       )}
 
       {/* Step ③ Queries: Query Form rows raised from MA (PM inbox / later team's popup) */}
-      {step !== 'analysis' && (createdChapters.length > 0 || isDone) && (
+      {step !== 'analysis' && (
         <MaQueriesCard
           projectId={id}
           batch={batch}

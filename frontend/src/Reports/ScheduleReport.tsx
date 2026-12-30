@@ -158,7 +158,7 @@ const PLANNED_END_COL = 10;
 /** A filter value made safe for a file name: "Springer Publishing Company" -> "Springer-Publishing-Company". */
 const fileNamePart = (v: string) => v.replace(/[\\/:*?"<>|]+/g, " ").trim().replace(/\s+/g, "-").slice(0, 40);
 /** Track filter choices; none picked = production view (every track except Sample). */
-const TRACK_CHOICES: [ChapterTrack, string][] = [["manuscript", "Manuscript"], ["art", "Art"], ["design", "Design"], ["sample", "Sample"]];
+const TRACK_CHOICES: [ChapterTrack, string][] = [["manuscript", "Manuscript"], ["art", "Art"], ["design", "Design"], ["cover", "Cover"], ["sample", "Sample"]];
 const trackLabel = (t: ChapterTrack) => t.charAt(0).toUpperCase() + t.slice(1);
 
 const ScheduleReport = () => {

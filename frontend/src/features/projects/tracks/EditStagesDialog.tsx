@@ -8,8 +8,8 @@ import { formatDmy } from './format'
 import { showPlanEmailDrafts } from '@/features/projects/usePlanEmailApproval'
 import { nextRound, parseRound, roundBase } from '@/utils/stageRounds'
 
-type Track = 'manuscript' | 'art' | 'design' | 'sample'
-const TRACK_LABEL: Record<Track, string> = { manuscript: 'Manuscripts', art: 'Art Tracks', design: 'Design', sample: 'Samples' }
+type Track = 'manuscript' | 'art' | 'design' | 'cover' | 'sample'
+const TRACK_LABEL: Record<Track, string> = { manuscript: 'Manuscripts', art: 'Art Tracks', design: 'Design', cover: 'Cover', sample: 'Samples' }
 
 /**
  * Add or remove a stage after the plan is approved. The project gets its own copy of the workflow; only the

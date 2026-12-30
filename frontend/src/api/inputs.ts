@@ -22,7 +22,7 @@ export interface MaInputFileRow {
   updated_by?: string | null
   updated_at?: string | null
   not_needed: boolean
-  type: 'Manuscript' | 'Art' | 'Design' | 'Sample' | 'Other'
+  type: 'Manuscript' | 'Art' | 'Design' | 'Cover' | 'Sample' | 'Other'
   part: string
   nn: string
   letter?: string

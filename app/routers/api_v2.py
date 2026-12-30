@@ -2311,6 +2311,8 @@ def resolve_track_workflow(
         track = "sample"
     elif chapter_number == "Design":
         track = "design"
+    elif chapter_number == "Cover":
+        track = "cover"
     elif "Art" in chapter_number or chapter_number.endswith(" - Art"):
         track = "art"
 
@@ -2348,6 +2350,8 @@ def resolve_track_workflow(
                     ci_track = "sample"
                 elif ci.chapters == "Design":
                     ci_track = "design"
+                elif ci.chapters == "Cover":
+                    ci_track = "cover"
                 elif "Art" in ci.chapters or ci.chapters.endswith(" - Art"):
                     ci_track = "art"
                 if ci_track == track and ci.workflow:
@@ -2355,8 +2359,8 @@ def resolve_track_workflow(
                     break
         if track == "art":
             target_wf = matching_wf or track_wfs.get("art") or ""
-        elif track == "design":
-            target_wf = matching_wf or track_wfs.get("design") or ""
+        elif track in ("design", "cover"):
+            target_wf = matching_wf or track_wfs.get(track) or ""
         else:
             target_wf = matching_wf or track_wfs.get("manuscript") or project.workflow_name or ""
 
@@ -3161,7 +3165,7 @@ def api_v2_apply_workflows(
         )
 
     clean_tracks: dict[str, str] = {}
-    for k in ("design", "manuscript", "art", "sample"):
+    for k in ("design", "cover", "manuscript", "art", "sample"):
         v = (payload.tracks.get(k) or "").strip()
         if v:
             clean_tracks[k] = v
@@ -3206,7 +3210,7 @@ def api_v2_apply_workflows(
             )
 
     clean_skipped: dict[str, list[str]] = {}
-    for k in ("design", "manuscript", "art", "sample"):
+    for k in ("design", "cover", "manuscript", "art", "sample"):
         items = [str(s).strip() for s in (payload.skipped_stages.get(k) or []) if s and str(s).strip()]
         if k in ("manuscript", "art", "sample") and "Manuscript Analysis" not in items:
             items.append("Manuscript Analysis")
@@ -3319,6 +3323,16 @@ def api_v2_apply_workflows(
         if not has_files:
             db.delete(design_ci)
 
+    # Cover chapter: like Design — created when a Cover workflow is chosen; cover files waiting in Project Input
+    # (MA Type = Cover) are copied into Cover/Input (the original stays in Project Input).
+    if clean_tracks.get("cover"):
+        from app.services import cover_track as _cover
+        _cover.ensure_cover_chapter(db, project, viewer_id=viewer.id)
+    else:
+        cover_ci = db.query(ChapterInfo).filter(ChapterInfo.project == project_code, ChapterInfo.chapters == "Cover").first()
+        if cover_ci and db.query(models.File.id).filter(models.File.chapter_id == cover_ci.id).first() is None:
+            db.delete(cover_ci)
+
     # Art track: update existing Art chapters and ensure Ch NN - Art exist if art workflow chosen
     art_wf = clean_tracks.get("art")
     all_chapters = db.query(ChapterInfo).filter(ChapterInfo.project == project_code).all()
@@ -3403,6 +3417,8 @@ def api_v2_apply_workflows(
             continue
         if trk == "design" and not design_wf:
             continue
+        if trk == "cover" and not clean_tracks.get("cover"):
+            continue
         wf_name, start_stage = resolve_track_workflow(db, project, ch.chapters)
         ch.workflow = wf_name
         ch.stage_name = start_stage
@@ -3420,7 +3436,7 @@ class PathArtRow(BaseModel):
 
 
 class ChaptersFromPathRequest(BaseModel):
-    track: str                           # "art" | "design"
+    track: str                           # "art" | "design" | "cover"
     workflow_name: str | None = None     # used when the track has no workflow yet
     rows: list[PathArtRow] = []          # art
     title: str | None = None             # design item
@@ -3656,8 +3672,8 @@ def api_v2_chapters_from_path(
     if not _access.can_send_inputs(db, viewer, project):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project's PM can add chapters.")
     track = (payload.track or "").strip().lower()
-    if track not in ("art", "design"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Track must be art or design.")
+    if track not in ("art", "design", "cover"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Track must be art, design or cover.")
     code = project.project_code or project.code
     note = (payload.note or "").strip()[:2000] or None
 
@@ -3684,7 +3700,7 @@ def api_v2_chapters_from_path(
             _err("Add at least one Art chapter.")
     else:
         if not (payload.path or "").strip():
-            _err("Give the path to the design files.")
+            _err(f"Give the path to the {track} files.")
 
     wf_in = (payload.workflow_name or "").strip()
     if wf_in:
@@ -3718,10 +3734,11 @@ def api_v2_chapters_from_path(
             created.append(label)
     else:
         title = (payload.title or "").strip()[:200] or None
-        ci = db.query(ChapterInfo).filter(ChapterInfo.project == code, ChapterInfo.chapters == "Design").first()
+        label = "Cover" if track == "cover" else "Design"
+        ci = db.query(ChapterInfo).filter(ChapterInfo.project == code, ChapterInfo.chapters == label).first()
         if ci is None:
-            ci = _new("Design", title or "Design")
-            created.append("Design")
+            ci = _new(label, title or label)
+            created.append(label)
         elif title:
             ci.chapter_title = title
         ci.input_path = payload.path.strip()[:1000]
@@ -10597,8 +10614,8 @@ def api_v2_get_chapter_by_id(chapter_id: int, db: Session = Depends(database.get
     c_name = (chapter.chapters or "").strip()
     c_name_lower = c_name.lower()
 
-    # Allow Design chapter view/download for project participants
-    if c_name == "Design" or c_name_lower == "design":
+    # Allow Design / Cover chapter view/download for project participants
+    if c_name_lower in ("design", "cover"):
         return chapter
 
     # Allow Art Track chapter view/download if matching viewer's assigned chapters or if user is in graphics team
@@ -10690,7 +10707,7 @@ def api_v2_get_chapters_by_project(project: str, db: Session = Depends(database.
         c_name = (c.chapters or "").strip()
         c_name_lower = c_name.lower()
 
-        if c_name == "Design" or c_name_lower == "design":
+        if c_name_lower in ("design", "cover"):
             if can_view_design:
                 result.append(c)
                 assigned_ids.add(c.id)
@@ -12111,7 +12128,7 @@ def api_v2_send_plan_approval_email(
             )
     else:
         for ch in db.query(ChapterInfo).filter(ChapterInfo.project == project.project_code).all():
-            if (ch.chapters or "").strip().lower() in ("design", "ce support"):
+            if (ch.chapters or "").strip().lower() in ("design", "cover", "ce support"):
                 continue
             _, _, wf_used = _ensure_workflow_stage_details_for_chapter(
                 db, project, ch, workflow_name=ch.workflow or wf_used, actor_username=viewer.username
@@ -12690,8 +12707,8 @@ def api_v2_update_track_workflow(
         return _error_response(status_code=status.HTTP_404_NOT_FOUND, code="PROJECT_NOT_FOUND", message="Project not found.")
 
     track = req.track.lower().strip()
-    if track not in ("design", "manuscript", "art"):
-        return _error_response(status_code=status.HTTP_400_BAD_REQUEST, code="INVALID_TRACK", message="Track must be 'design', 'manuscript', or 'art'.")
+    if track not in ("design", "cover", "manuscript", "art"):
+        return _error_response(status_code=status.HTTP_400_BAD_REQUEST, code="INVALID_TRACK", message="Track must be 'design', 'cover', 'manuscript', or 'art'.")
 
     file_details = getattr(project, "file_details", None) or {}
     if not isinstance(file_details, dict):
@@ -12723,6 +12740,8 @@ def api_v2_update_track_workflow(
             ci_track = "sample"  # samples keep their own workflow
         elif ci.chapters == "Design":
             ci_track = "design"
+        elif ci.chapters == "Cover":
+            ci_track = "cover"
         elif "Art" in ci.chapters or ci.chapters.endswith(" - Art"):
             ci_track = "art"
 
@@ -12740,6 +12759,8 @@ def api_v2_update_track_workflow(
             ch_track = "sample"
         elif ch.chapters == "Design":
             ch_track = "design"
+        elif ch.chapters == "Cover":
+            ch_track = "cover"
         elif "Art" in ch.chapters or ch.chapters.endswith(" - Art"):
             ch_track = "art"
 

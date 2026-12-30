@@ -81,6 +81,8 @@ def _category_disk_folder(file_type: str) -> str:
         return "Art"
     if file_type == "Design":
         return "Design"
+    if file_type == "Cover":
+        return "Cover"
     return "Misc"
 
 
@@ -689,6 +691,10 @@ def create_chapters_from_files(
         db.query(ChapterInfo).filter(ChapterInfo.project == project_code, ChapterInfo.chapters == "Design").first()
     )
 
+    has_cover_wf = bool(track_wfs.get("cover")) or bool(
+        db.query(ChapterInfo).filter(ChapterInfo.project == project_code, ChapterInfo.chapters == "Cover").first()
+    )
+
     ms_chapters_created: list[str] = []
     sample_chapters_created: list[str] = []
     art_chapters_created: list[str] = []
@@ -704,6 +710,18 @@ def create_chapters_from_files(
             continue
 
         file_rec: Optional[models.File] = row.get("file_record")
+
+        if row_type == "Cover":
+            # Cover files: wait in Project Input until the project has a Cover workflow (Step A), then they are
+            # copied into the Cover chapter's Input folder (app/services/cover_track.py).
+            if file_rec is not None:
+                from app.services import cover_track as _cover
+                file_rec.category = _cover.COVER_FILE
+                if has_cover_wf:
+                    cover_ci = _cover.get_or_create_cover_chapter(db, project)
+                    _cover.copy_into_cover_input(db, project, cover_ci, file_rec, name=row.get("new_name"),
+                                                 viewer_id=viewer_id, root=root_upload)
+            continue
 
         if row_type == "Design":
             if file_rec is not None:

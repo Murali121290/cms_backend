@@ -339,6 +339,9 @@ class BulkPlannedCreate(BaseModel):
     items: List[BulkPlannedItem]
     # False for silent date saves made while adjusting planning (no approval email).
     notify: bool = True
+    # The Planning page track this save is for (manuscript | art | design | sample): its "Plan updated" mail goes
+    # to that track's workflow owners only. None = inferred from the changed chapters (one track) or everyone.
+    track: Optional[str] = None
 
 
 class StageDetailResponse(StageDetailBase):
@@ -370,7 +373,7 @@ class StageEntry(BaseModel):
         return s or None
 
 
-WORKFLOW_TRACKS = ("manuscript", "art", "design", "sample")
+WORKFLOW_TRACKS = ("manuscript", "art", "design", "cover", "sample")
 
 
 def _clean_types(v: Any) -> Any:

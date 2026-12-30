@@ -14,7 +14,7 @@ export interface StageEditRequest {
   /** add: the stage the new stage comes after */
   after?: string | null
   /** the whole track … */
-  track?: 'manuscript' | 'art' | 'design' | 'sample' | null
+  track?: 'manuscript' | 'art' | 'design' | 'cover' | 'sample' | null
   /** … or these chapters */
   chapters?: string[] | null
   keep_dates?: boolean
@@ -98,4 +98,31 @@ export const projectTracksApi = {
 
   stageEditHistory: (projectId: number | string) =>
     api.get<{ history: StageEditHistoryEntry[] }>(`/projects/${projectId}/stage-edits`).then(r => r.data),
+
+  /** Each track's own planning start date (or one date for every track when same_for_all). */
+  trackStart: (projectId: number | string) =>
+    api.get<TrackStarts>(`/projects/${projectId}/track-start`).then(r => r.data),
+
+  setTrackStart: (projectId: number | string, data: { track?: PlanTrack | null; start_date: string | null; same_for_all: boolean }) =>
+    api.put<TrackStarts>(`/projects/${projectId}/track-start`, data).then(r => r.data),
+
+  /** Who a track's "Plan updated" / "Schedule revised" mail goes to (that track's stage owners, PM in CC). */
+  planRecipients: (projectId: number | string, track: PlanTrack) =>
+    api.get<PlanRecipients>(`/projects/${projectId}/plan-recipients`, { params: { track } }).then(r => r.data),
+}
+
+export type PlanTrack = 'manuscript' | 'art' | 'design' | 'cover' | 'sample'
+
+export interface TrackStarts {
+  track_start_dates: Partial<Record<PlanTrack, string | null>>
+  same_for_all: boolean
+}
+
+export interface PlanPerson { email: string; name: string }
+
+export interface PlanRecipients {
+  track: PlanTrack
+  to: PlanPerson[]
+  cc: PlanPerson[]
+  not_mailed: PlanPerson[]
 }

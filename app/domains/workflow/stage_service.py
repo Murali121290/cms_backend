@@ -872,7 +872,7 @@ def linked_chapter(label: Optional[str]) -> Optional[str]:
 
 
 def chapter_track(label: Optional[str]) -> str:
-    """Track of a chapter label: "intake" (Inputs / Inputs B2) | "sample" | "design" | "art" | "support" (CE support)
+    """Track of a chapter label: "intake" (Inputs / Inputs B2) | "sample" | "design" | "cover" | "art" | "support" (CE support)
     | "manuscript"."""
     import re
     low = (label or "").strip().lower()
@@ -882,6 +882,8 @@ def chapter_track(label: Optional[str]) -> str:
         return "sample"
     if low == "design":
         return "design"
+    if low == "cover":      # the book's cover: its own track and workflow, like Design
+        return "cover"
     if low == "ce support":
         return "support"
     if re.search(r"\bart\b", low):

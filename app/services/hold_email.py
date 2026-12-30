@@ -26,7 +26,7 @@ CHAPTER_HOLD, CHAPTER_RESUMED, PROJECT_HOLD, PROJECT_RESUMED = (
     "chapter_hold", "chapter_resumed", "project_hold", "project_resumed")
 HOLD_EMAIL_KINDS = (CHAPTER_HOLD, CHAPTER_RESUMED, PROJECT_HOLD, PROJECT_RESUMED)
 _COLOR = {CHAPTER_HOLD: "#475569", PROJECT_HOLD: "#475569", CHAPTER_RESUMED: "#0f766e", PROJECT_RESUMED: "#0f766e"}
-_TRACKS = ("manuscript", "art", "design")
+_TRACKS = ("manuscript", "art", "design", "cover")
 
 
 def _template_key(kind: str) -> str:

@@ -240,14 +240,14 @@ export const chaptersApi = {
   createFromPath: (
     projectId: number,
     payload: {
-      track: 'art' | 'design'
+      track: 'art' | 'design' | 'cover'
       workflow_name?: string
       rows?: { part?: string; no: string; art: number; path: string }[]
       title?: string
       path?: string
       note?: string
     },
-  ) => api.post<{ track: 'art' | 'design'; created: string[]; redirect: string }>(
+  ) => api.post<{ track: 'art' | 'design' | 'cover'; created: string[]; redirect: string }>(
     `/projects/${projectId}/chapters/from-path`, payload,
   ).then(r => r.data),
 
