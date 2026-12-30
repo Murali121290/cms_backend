@@ -1537,9 +1537,19 @@ export function BodInternalPage() {
 
       toast.success(`Manual dispatch completed for ${jobIds.length} job(s)!`)
       setSelectedJobIds([])
-      fetchJobs(true)
+      fetchJobs()
     } catch (err: any) {
-      toast.error(getApiErrorMessage(err, 'Failed to complete bulk manual dispatch'))
+      let msg = getApiErrorMessage(err, 'Failed to complete bulk manual dispatch')
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text()
+          const parsed = JSON.parse(text)
+          if (parsed?.detail) msg = String(parsed.detail)
+        } catch {
+          // ignore
+        }
+      }
+      toast.error(msg)
     } finally {
       setIsBulkManualDispatching(false)
     }
@@ -1756,7 +1766,7 @@ export function BodInternalPage() {
               </div>
               <div className="flex items-baseline justify-between mt-1">
                 <span className="text-lg font-bold text-primary leading-none">{totalIntakeJobs}</span>
-                <span className="text-[8px] text-primary/80 truncate">
+                <span className="text-[9px] font-bold text-primary truncate">
                   {datePreset === 'month'
                     ? `1–${getMonthEndDay(selectedMonth, selectedYear, new Date())} ${MONTH_NAMES[selectedMonth]}`
                     : 'Intake count'}
@@ -2021,7 +2031,9 @@ export function BodInternalPage() {
               </div>
               <div className="flex items-baseline justify-between mt-1">
                 <span className="text-lg font-bold text-text leading-none">{totalJobs}</span>
-                <span className="text-[8px] text-primary/80 truncate">All jobs</span>
+                <span className="text-[9px] font-bold text-primary truncate">
+                  {baseJobs.reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
+                </span>
               </div>
             </div>
           </div>
