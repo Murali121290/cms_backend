@@ -616,6 +616,16 @@ def _send_bod_receipt_table_email(
           <td colspan="{len(cols)}" style="padding: 20px; text-align: center; color: #6b7280; font-size: 13px;">{empty_message}</td>
         </tr>
         """
+    else:
+        total_pages = sum(int(r.get("pages") or 0) for r in summary_rows if str(r.get("pages") or "").isdigit())
+        pages_idx = next((i for i, (k, _, _, _) in enumerate(cols) if k == "pages"), 0)
+        rem_cols = len(cols) - pages_idx - 1
+        total_cells = (
+            (f'<td colspan="{pages_idx}" style="padding: 8px 10px; border: 1px solid #cbd5e1; border-top: 2px solid #94a3b8; background-color: #f8fafc; font-weight: 700; font-size: 12px; text-align: right; color: #1e293b;">Total Pages</td>' if pages_idx > 0 else "")
+            + f'<td style="padding: 8px 10px; border: 1px solid #cbd5e1; border-top: 2px solid #94a3b8; background-color: #f8fafc; font-weight: 700; font-size: 12px; text-align: center; color: #1e293b;">{total_pages:,}</td>'
+            + (f'<td colspan="{rem_cols}" style="padding: 8px 10px; border: 1px solid #cbd5e1; border-top: 2px solid #94a3b8; background-color: #f8fafc;"></td>' if rem_cols > 0 else "")
+        )
+        html_table_rows += f"<tr>{total_cells}</tr>"
 
     text_body = "\n".join(text_rows) + "\n\nBest regards,\nS4Carlisle Automated System"
 
@@ -771,6 +781,28 @@ def _send_bod_receipt_table_email(
                     right=med_black if col_num == num_cols else thin_black,
                     top=thin_black,
                     bottom=med_black if current_row == last_data_row else thin_black,
+                )
+
+        if summary_rows:
+            total_pages = sum(int(r.get("pages") or 0) for r in summary_rows if str(r.get("pages") or "").isdigit())
+            pages_idx = next((i for i, (k, _, _, _) in enumerate(cols) if k == "pages"), 0)
+            total_row = [
+                total_pages if key == "pages" else ("Total Pages" if idx == 0 else "")
+                for idx, (key, _, _, _) in enumerate(cols)
+            ]
+            ws.append(total_row)
+            total_row_idx = ws.max_row
+            if pages_idx > 1:
+                ws.merge_cells(start_row=total_row_idx, start_column=1, end_row=total_row_idx, end_column=pages_idx)
+            for col_num in range(1, num_cols + 1):
+                c = ws.cell(row=total_row_idx, column=col_num)
+                c.font = Font(bold=True)
+                c.alignment = Alignment(horizontal="right" if col_num == 1 else "center", vertical="center")
+                c.border = Border(
+                    left=med_black if col_num == 1 else thin_black,
+                    right=med_black if col_num == num_cols else thin_black,
+                    top=thin_black,
+                    bottom=med_black,
                 )
 
         # Auto-fit column widths based on header + data rows (excluding merged banner row 1)
