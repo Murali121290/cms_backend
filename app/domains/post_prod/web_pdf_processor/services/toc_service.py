@@ -387,6 +387,13 @@ def get_toc_page_indices(doc) -> list[int]:
                 toc_pages.append(p_idx)
         else:
             # We are inside the Table of Contents. Continue across contiguous pages.
+            # Stop when a new list starts (e.g. 'Figures', 'List of Tables'): it is not more Contents.
+            starts_other_list = any(
+                re.match(r'^(?:[ivxlcdm\d]+\s+)?(?:list\s+of\s+)?(?:figures|tables|illustrations|plates|maps|abbreviations)(?:\s+(?:and\s+)?(?:tables|figures))?(?:\s+[ivxlcdm\d]+)?$', l, re.IGNORECASE)
+                for l in first_few_lines
+            )
+            if starts_other_list:
+                break
             if is_toc_pattern or has_contents_header or (toc_end_numbers >= 4):
                 toc_pages.append(p_idx)
             else:
@@ -722,6 +729,8 @@ def find_toc_entries(doc):
                 or (re.match(r'^[ivxlcdm\d]+$', cln_lt) and len(cln_lt) < 5)
                 or re.search(r'A\s*Technical\s*Guide\s*to', lt, re.IGNORECASE)
                 or is_top_running_header
+                # Running head of a list page with folio, e.g. 'figures vii', 'vii List of Tables'
+                or (rect.y0 <= 55 and re.match(r'^(?:[ivxlcdm\d]+\s+)?(?:list of\s+)?(?:figures|tables|illustrations|plates|maps|abbreviations|contents)(?:\s+[ivxlcdm\d]+)?$', cln_lt))
             ):
                 i += 1
                 continue
@@ -2381,7 +2390,7 @@ def _detect_front_and_back_matter(doc, contents_page_1based: int) -> tuple[list,
     return fm_items, back_cover
 
 
-def generate_bookmarks_for_pdf(pdf_path: str, output_path: str = None, include_subheadings: bool = True) -> dict:
+def generate_bookmarks_for_pdf(pdf_path: str, output_path: str = None, include_subheadings: bool = True, heading_depth: int = 0) -> dict:
     """
     Parses TOC, links it, and generates hierarchical bookmarks.
     """
@@ -2645,6 +2654,13 @@ def generate_bookmarks_for_pdf(pdf_path: str, output_path: str = None, include_s
     if back_cover:
         final_bookmarks.append(back_cover)
 
+    chapter_headings_added = 0
+    if heading_depth >= 2 and final_bookmarks:
+        try:
+            final_bookmarks, chapter_headings_added = _add_chapter_headings(doc, final_bookmarks, max_depth=min(3, heading_depth))
+        except Exception as _ch_err:
+            print(f"Warning: chapter heading bookmarks skipped: {_ch_err}")
+
     # Sanitize hierarchy to ensure standard PDF outline compliance (no missing parent levels)
     sanitized_bookmarks = []
     prev_level = 0
@@ -2680,8 +2696,192 @@ def generate_bookmarks_for_pdf(pdf_path: str, output_path: str = None, include_s
         "toc_entries_detected": len(toc_entries),
         "linked_count": linked_count,
         "bookmarks_generated": len(sanitized_bookmarks),
+        "chapter_headings_added": chapter_headings_added,
+        "heading_depth": heading_depth,
         "output_path": output_path
     }
+
+
+# ── Headings inside chapters (bookmark option 'TOC + Level 2 / Level 2 & 3') ──────────────
+_NON_CHAPTER_BM = re.compile(
+    r'^(?:cover|front cover|back cover|half title|title page|title|copyright(?: page)?|dedication|contents|'
+    r'table of contents|brief contents|detailed contents|list of .*|figures|tables|illustrations|abbreviations|'
+    r'references|bibliography|works cited|notes|endnotes|index|.*\bindex|glossary|credits|permissions|'
+    r'about the authors?|contributors|acknowledg(?:e)?ments)$', re.IGNORECASE)
+_CAPTION_START = re.compile(r'^(?:figure|fig\.|table|plate|map|source|note|box|exhibit|chart)\s*[\dA-Z]', re.IGNORECASE)
+
+
+def _line_style(spans):
+    sp = [s for s in spans if s.get('text', '').strip()]
+    if not sp:
+        return None
+    first = sp[0]
+    size = round(first['size'], 1)
+    font = first.get('font', '').lower()
+    bold = bool(first.get('flags', 0) & 16) or any(k in font for k in ('bold', 'semibold', 'black', 'heavy', 'demi'))
+    italic = bool(first.get('flags', 0) & 2) or 'italic' in font or 'oblique' in font
+    # Whole line must be one style (a bold run-in word at a paragraph start is not a heading)
+    for s in sp[1:]:
+        f2 = s.get('font', '').lower()
+        b2 = bool(s.get('flags', 0) & 16) or any(k in f2 for k in ('bold', 'semibold', 'black', 'heavy', 'demi'))
+        if abs(s['size'] - first['size']) > 0.6 or b2 != bold:
+            return None
+    return (size, bold, italic)
+
+
+def _add_chapter_headings(doc, final_bookmarks: list, max_depth: int = 2):
+    """Find headings printed inside each chapter (bigger or bolder than body text, smaller than the
+    chapter title) and insert them under their chapter as level 2 (and 3). Chapters whose TOC already
+    lists sub-entries are left as they are. Returns (new_bookmarks, added_count)."""
+    n_pages = len(doc)
+    # chapter ranges: a bookmark whose next bookmark is not deeper (no TOC children)
+    chapters = []
+    for k, (lvl, title, page) in enumerate(final_bookmarks):
+        if _NON_CHAPTER_BM.match(title.strip()):
+            continue
+        nxt = final_bookmarks[k + 1] if k + 1 < len(final_bookmarks) else None
+        if nxt and nxt[0] > lvl:
+            continue  # TOC already has sub-entries for this chapter
+        end = n_pages + 1
+        for later in final_bookmarks[k + 1:]:
+            if later[2] > page:
+                end = later[2]
+                break
+        if end - page >= 2:
+            chapters.append((k, lvl, title, page - 1, min(end - 1, n_pages)))
+    if not chapters:
+        return final_bookmarks, 0
+
+    # body text size = most common size (by characters) in chapter pages
+    from collections import Counter
+    size_count = Counter()
+    page_lines = {}
+    for _, _, _, p0, p1 in chapters:
+        for pi in range(p0, p1):
+            if pi in page_lines:
+                continue
+            pg = doc[pi]
+            h = pg.rect.height
+            lines = []
+            for b in pg.get_text('dict').get('blocks', []):
+                if b.get('type') != 0:
+                    continue
+                for ln in b.get('lines', []):
+                    if abs(ln.get('dir', (1, 0))[1]) > 0.05:
+                        continue
+                    txt = ''.join(s['text'] for s in ln['spans']).strip()
+                    if not txt:
+                        continue
+                    for s in ln['spans']:
+                        size_count[round(s['size'], 1)] += len(s['text'].strip())
+                    r = fitz.Rect(ln['bbox'])
+                    lines.append({'text': txt, 'rect': r, 'style': _line_style(ln['spans']), 'in_band': r.y0 < h * 0.07 or r.y1 > h * 0.93})
+            page_lines[pi] = lines
+    if not size_count:
+        return final_bookmarks, 0
+    body = size_count.most_common(1)[0][0]
+
+    # candidates per chapter
+    found = {}  # chapter idx -> list of (page_idx, y, text, style)
+    style_count = Counter()
+    for ci, (k, lvl, title, p0, p1) in enumerate(chapters):
+        cands = []
+        title_key = re.sub(r'\W+', '', title.lower())
+        for pi in range(p0, p1):
+            lines = page_lines.get(pi, [])
+            # on the chapter's first page, skip everything above the first body-text line (chapter label/title)
+            first_body_y = None
+            if pi == p0:
+                for ln in lines:
+                    st = ln['style']
+                    if st and abs(st[0] - body) <= 0.3 and not st[1] and len(ln['text']) > 40:
+                        first_body_y = ln['rect'].y0
+                        break
+            prev = None
+            for ln in lines:
+                st, txt, r = ln['style'], ln['text'], ln['rect']
+                if ln['in_band'] or st is None:
+                    prev = None
+                    continue
+                if first_body_y is not None and r.y0 < first_body_y:
+                    continue
+                size, bold, italic = st
+                is_head_style = (size >= body + 0.8 and size <= body * 1.6) or (bold and size >= body - 0.3 and size <= body * 1.6)
+                if not is_head_style:
+                    prev = None
+                    continue
+                # two-line heading: join with the previous line of the same style just above
+                # (top-to-top distance: tightly-leaded books have overlapping line boxes)
+                if prev and prev['style'] == st and prev['page'] == pi and 0 < r.y0 - prev['last'].y0 <= size * 1.9:
+                    prev['text'] = prev['text'] + ' ' + txt
+                    prev['rect'] = prev['rect'] | r
+                    prev['last'] = fitz.Rect(r)
+                    continue
+                cand = {'page': pi, 'rect': fitz.Rect(r), 'last': fitz.Rect(r), 'text': txt, 'style': st}
+                cands.append(cand)
+                prev = cand
+        good = []
+        seen_txt = Counter(re.sub(r'\W+', '', c['text'].lower()) for c in cands)
+        used_txt = set()
+        for c in cands:
+            key_t = re.sub(r'\W+', '', c['text'].lower())
+            if seen_txt[key_t] > 2 or key_t in used_txt:
+                continue  # running head repeated on pages, or the same heading twice
+            used_txt.add(key_t)
+            t = re.sub(r'\s+', ' ', c['text']).strip()
+            words = t.split()
+            if not (2 <= len(t) <= 160) or len(words) > 18:
+                continue
+            if t.endswith(('.', ',', ';')) and not t.endswith('...'):
+                continue
+            if re.fullmatch(r'[\d\s\.\-–—ivxlcdmIVXLCDM]+', t) or _CAPTION_START.match(t):
+                continue
+            if re.sub(r'\W+', '', t.lower()) == title_key:
+                continue
+            c['text'] = t
+            good.append(c)
+            style_count[c['style']] += 1
+        found[ci] = good
+
+    # heading styles: used at least twice in the book; rank biggest/boldest first
+    styles = [st for st, n in style_count.items() if n >= 2]
+    if not styles:
+        return final_bookmarks, 0
+    # a style used on most chapter pages is not a heading (e.g. bold body font)
+    total_pages = sum(p1 - p0 for _, _, _, p0, p1 in chapters) or 1
+    styles = [st for st in styles if style_count[st] <= total_pages * 1.5]
+    styles.sort(key=lambda st: (-st[0], -int(st[1]), int(st[2])))
+    # styles of the same size+weight (e.g. Semibold vs Semibold Italic) share a level
+    level_of = {}
+    lvl_keys = []
+    for st in styles:
+        key = (st[0], st[1])
+        if key not in lvl_keys:
+            lvl_keys.append(key)
+        level_of[st] = lvl_keys.index(key) + 2
+    level_of = {st: l for st, l in level_of.items() if l <= max_depth}
+
+    out = []
+    added = 0
+    by_k = {c[0]: ci for ci, c in enumerate(chapters)}
+    # never repeat a title already in the bookmarks (TOC sub-entries) or added for another chapter
+    have = {re.sub(r'\W+', '', re.sub(r'^[\d\.\s]+', '', b[1]).lower()) for b in final_bookmarks}
+    for k, bm in enumerate(final_bookmarks):
+        out.append(bm)
+        if k not in by_k:
+            continue
+        ch_lvl = bm[0]
+        for c in found.get(by_k[k], []):
+            hl = level_of.get(c['style'])
+            if hl is None:
+                continue
+            key_h = re.sub(r'\W+', '', re.sub(r'^[\d\.\s]+', '', c['text']).lower())
+            if not key_h or key_h in have:
+                continue
+            have.add(key_h)
+            out.append([ch_lvl + hl - 1, c['text'], c['page'] + 1])
+            added += 1
+    return out, added
 
 def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only: bool = False, preserve_existing: bool = True,
                         source_pages: set | None = None, target_pages: set | None = None) -> dict:
@@ -2896,6 +3096,17 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
                             ):
                                 title_rect = cand_r
                                 break
+
+                # Never place a back-link on a running header/footer (e.g. book title 'DETECTORISTS' at page top).
+                # If the only match is in the header/footer band, try a body match; else add no back-link.
+                def _in_running_band(r, _ph=target_page.rect.height):
+                    return (r.y0 < 45 and r.y1 < 60) or r.y0 > _ph - 35
+                if title_rect is not None and _in_running_band(title_rect):
+                    title_rect = None
+                    for cand_r in _group_multiline_search_rects(target_page.search_for(entry['title'])):
+                        if not _in_running_band(cand_r):
+                            title_rect = cand_r
+                            break
 
                 # Height cap: a single sub-heading backlink rect shouldn't cover whole page column
                 if not is_major_heading and title_rect is not None and title_rect.height > 140.0:
@@ -3185,13 +3396,17 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
             if p_idx in toc_page_set or p_idx in list_pages:
                 continue
             top_txt = doc[p_idx].get_text('text')[:1000].lower()
-            if re.search(r'\blist\s+of\s+(?:clinical\s+)?(?:skills|procedures|figures|tables|boxes|illustrations)\b', top_txt):
+            _top_lines = [ln.strip() for ln in doc[p_idx].get_text('text').splitlines() if ln.strip()][:4]
+            if re.search(r'\blist\s+of\s+(?:clinical\s+)?(?:skills|procedures|figures|tables|boxes|illustrations)\b', top_txt) or any(
+                re.match(r'^(?:figures|tables|illustrations|plates|maps|figures\s+and\s+tables)$', ln, re.IGNORECASE) for ln in _top_lines
+            ):
                 list_pages.add(p_idx)
             elif (p_idx - 1) in list_pages:
                 pg_num_lines = sum(1 for ln in doc[p_idx].get_text('text').splitlines() if re.search(r'\d+\s*$', ln.strip()))
                 if pg_num_lines >= 5:
                     list_pages.add(p_idx)
 
+        _fig_back_done = set()  # (page, rect) of caption back-links already placed in this run
         for lp_idx in sorted(list_pages):
             if lp_idx in toc_page_set or not (0 <= lp_idx < len(doc)):
                 continue
@@ -3222,6 +3437,22 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
                         row_rect = row_rect | nxt_vl['rect']
                         consumed = 2
                         m_pg = re.search(r'^(.*?)(?:\s*\.{2,}|\s{2,}|\s+)(\d+)\s*$', comb_lt)
+                # Long captions (e.g. '0.1 The comic gap ... Lola Entertainment Ltd   8') wrap over 3+ lines
+                if not m_pg and re.match(r'^\d+[\.\-\u2013]\d+[a-z]?\b', lt):
+                    j = k + consumed
+                    while j < len(vlines) and j - k < 8:
+                        nxt_vl = vlines[j]
+                        nxt_lt = nxt_vl['text'].strip()
+                        if re.match(r'^\d+[\.\-\u2013]\d+[a-z]?\b', nxt_lt) or (nxt_vl['rect'].y0 - row_rect.y1) > 20:
+                            break
+                        comb_lt = comb_lt + ' ' + nxt_lt
+                        row_rect = row_rect | nxt_vl['rect']
+                        j += 1
+                        m_pg = re.search(r'^(.*?)(?:\s*\.{2,}|\s{2,}|\s+)(\d+)\s*$', comb_lt)
+                        if m_pg:
+                            break
+                    if m_pg:
+                        consumed = j - k
                 k += consumed
                 if not m_pg:
                     continue
@@ -3249,6 +3480,53 @@ def create_links_in_pdf(pdf_path: str, link_type: str = "one_way", analyze_only:
                     existing_lp_links.append(new_l)
                 one_way_count += 1
                 clean_lp_title = clean_toc_title(m_pg.group(1).strip())
+                m_num = re.match(r'^(\d+[\.\-\u2013]\d+[a-z]?)\b', lt)
+                if link_type == "two_way" and m_num:
+                    t_pg = doc[lp_target_idx]
+                    t_h = t_pg.rect.height
+                    num = m_num.group(1)
+                    cap_rect = None
+                    # The caption starts with its label ('Figure 0.1', 'Fig. 0.1', 'Table 0.1'); body mentions like
+                    # '(see Figure 0.1)' are not at a line start and are skipped. Running head/footer bands skipped.
+                    for vl2 in get_page_visual_lines(t_pg):
+                        if vl2['rect'].y0 < 45 or vl2['rect'].y0 > t_h - 35:
+                            continue
+                        m_lab = re.match(r'^((?:figures?|figs?\.?|tables?|plates?|maps?|illustrations?)\s*(?:\d+[\.\-\u2013]\d+[a-z]?\s*(?:,|&|and)\s*)*' + re.escape(num) + r'(?:\s*(?:,|&|and)\s*\d+[\.\-\u2013]\d+[a-z]?)*)(?![\d\.])', vl2['text'].strip(), re.IGNORECASE)
+                        if m_lab:
+                            hits = [r for r in t_pg.search_for(m_lab.group(1), clip=vl2['rect'])]
+                            if not hits:
+                                lab_word = m_lab.group(1).split()[0] if ' ' in m_lab.group(1) else m_lab.group(1)
+                                hits = t_pg.search_for(lab_word, clip=vl2['rect'])[:1]
+                                for n_tok in re.findall(r'\d+[\.\-\u2013]\d+[a-z]?', m_lab.group(1)):
+                                    hits += t_pg.search_for(n_tok, clip=vl2['rect'])[:1]
+                            if hits:
+                                cap_rect = fitz.Rect(hits[0])
+                                for h in hits[1:]:
+                                    cap_rect |= h
+                            break
+                    _fb_key = (lp_target_idx, tuple(round(v) for v in cap_rect))
+                    if cap_rect is not None and _fb_key in _fig_back_done:
+                        cap_rect = None  # e.g. 'Figures 1.3 and 1.4': one caption, one back-link
+                    if cap_rect is not None:
+                        _fig_back_done.add(_fb_key)
+                        has_back = any(
+                            l.get('kind') == fitz.LINK_GOTO and l.get('page') == lp_idx
+                            and _rects_overlap(l.get('from'), cap_rect, threshold=0.3)
+                            for l in t_pg.get_links()
+                        )
+                        if not analyze_only and not has_back:
+                            for l in list(t_pg.get_links()):
+                                if l.get('kind') == fitz.LINK_GOTO and _rects_overlap(l.get('from'), cap_rect, threshold=0.3):
+                                    t_pg.delete_link(l)
+                            _insert_link_replacing(t_pg, {"kind": fitz.LINK_GOTO, "from": cap_rect, "page": lp_idx})
+                        two_way_count += 1
+                        link_details.append({
+                            "type": "two_way",
+                            "title": t_pg.get_text('text', clip=cap_rect).strip() or clean_lp_title,
+                            "source_page": lp_target_idx + 1,
+                            "target_page": lp_idx + 1,
+                            "is_linked": has_back or not analyze_only,
+                        })
                 link_details.append({
                     "type": "one_way",
                     "title": clean_lp_title or lt,

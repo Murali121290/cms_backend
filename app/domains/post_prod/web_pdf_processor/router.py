@@ -32,6 +32,8 @@ from .services import crossref_service
 from .services import index_service
 from .services import glossary_service
 from .services import validation_diff_service
+from .services import quick_toc_link as quick_toc_link_service
+from .services import link_suggest as link_suggest_service
 from app.domains.post_prod.web_pdf_processor.services.link_guard import insert_link_replacing as _insert_link_replacing
 
 
@@ -1002,7 +1004,7 @@ def update_page_link(
                 new_link["page"] = tp - 1
                 new_link.pop("uri", None)
             p.delete_link(target)
-            _insert_link_replacing(p, new_link)
+            _insert_link_replacing(p, new_link, tighten=False)
         elif payload.action == "create":
             if not payload.rect or len(payload.rect) != 4:
                 doc.close()
@@ -1024,7 +1026,7 @@ def update_page_link(
                     raise HTTPException(status_code=400, detail=f"Target page {tp} out of range")
                 new_link["kind"] = fitz.LINK_GOTO
                 new_link["page"] = tp - 1
-            _insert_link_replacing(p, new_link)
+            _insert_link_replacing(p, new_link, tighten=False)
         else:
             doc.close()
             raise HTTPException(status_code=400, detail=f"Unsupported action: {payload.action}")
@@ -1615,6 +1617,7 @@ def accept_existing_bookmarks(
 def generate_bookmarks(
     project_id: int,
     include_subheadings: bool = Query(True),
+    heading_depth: int = Query(0, ge=0, le=3, description="0 = TOC only, 2 = + headings inside chapters as level 2, 3 = level 2 & 3"),
     db: Session = Depends(get_db),
     user=Depends(check_post_prod_access),
 ):
@@ -1631,7 +1634,7 @@ def generate_bookmarks(
         raise HTTPException(status_code=404, detail="Output PDF not found. Please merge files first.")
 
     try:
-        result = toc_service.generate_bookmarks_for_pdf(output_pdf, output_pdf, include_subheadings=include_subheadings)
+        result = toc_service.generate_bookmarks_for_pdf(output_pdf, output_pdf, include_subheadings=include_subheadings, heading_depth=heading_depth)
         if not result.get("success"):
             raise HTTPException(status_code=500, detail=result.get("error", "Unknown error generating bookmarks"))
 
@@ -1746,6 +1749,156 @@ def validate_project_toc_links(
         raise HTTPException(status_code=404, detail="Processed PDF not found")
 
     return toc_service.validate_toc_links(output_pdf)
+
+
+class QuickTocLinkRequest(BaseModel):
+    page: int                                   # 1-based page of the TOC line
+    rects: List[List[float]]                    # selection rects as page fractions [x0,y0,x1,y1]
+    two_way: bool = False
+    target_page: Optional[int] = None           # 1-based; set in 2-step mode
+    target_rects: Optional[List[List[float]]] = None
+
+
+class QuickTocBatchRequest(BaseModel):
+    items: List[QuickTocLinkRequest]
+
+
+def _quick_toc_pdf(db: Session, project_id: int) -> tuple[dict, str]:
+    project = web_pdf_projects_db.get_project_by_id(db, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    pdf_path = os.path.join(project["folder_name"], "output.pdf")
+    if not os.path.exists(pdf_path):
+        raise HTTPException(status_code=404, detail="PDF not found. Please merge files first.")
+    return project, pdf_path
+
+
+def _quick_toc_save(doc: fitz.Document, pdf_path: str) -> None:
+    if doc.can_save_incrementally():
+        doc.saveIncr()
+        doc.close()
+    else:
+        temp_path = pdf_path.replace(".pdf", "_temp_qtl.pdf")
+        doc.save(temp_path, incremental=False, deflate=True)
+        doc.close()
+        os.replace(temp_path, pdf_path)
+
+
+@router.post("/projects/{project_id}/quick-toc-link")
+def quick_toc_link(
+    project_id: int,
+    payload: QuickTocLinkRequest,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Alt+L: link a selected TOC line to the page printed at its end (optionally two-way)."""
+    project, pdf_path = _quick_toc_pdf(db, project_id)
+    doc = fitz.open(pdf_path)
+    try:
+        res = quick_toc_link_service.quick_link(doc, payload.page, payload.rects, payload.two_way,
+                                                payload.target_page, payload.target_rects)
+        if res.get("status") in ("linked", "fixed") or res.get("back_link") == "added":
+            _push_undo_snapshot(project["folder_name"])
+            _quick_toc_save(doc, pdf_path)
+            doc = None
+        return res
+    finally:
+        if doc is not None:
+            doc.close()
+
+
+@router.post("/projects/{project_id}/quick-toc-unlink")
+def quick_toc_unlink(
+    project_id: int,
+    payload: QuickTocLinkRequest,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Remove the link (and its back-link) on a selected TOC line."""
+    project, pdf_path = _quick_toc_pdf(db, project_id)
+    doc = fitz.open(pdf_path)
+    try:
+        res = quick_toc_link_service.unlink(doc, payload.page, payload.rects)
+        if res.get("removed") or res.get("back_removed"):
+            _push_undo_snapshot(project["folder_name"])
+            _quick_toc_save(doc, pdf_path)
+            doc = None
+        return res
+    finally:
+        if doc is not None:
+            doc.close()
+
+
+@router.post("/projects/{project_id}/quick-toc-batch")
+def quick_toc_batch(
+    project_id: int,
+    payload: QuickTocBatchRequest,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """'Fix all missing': link many TOC lines in one save (one undo step)."""
+    project, pdf_path = _quick_toc_pdf(db, project_id)
+    doc = fitz.open(pdf_path)
+    results = []
+    try:
+        for it in payload.items[:500]:
+            try:
+                results.append(quick_toc_link_service.quick_link(doc, it.page, it.rects, it.two_way,
+                                                                 it.target_page, it.target_rects))
+            except Exception as e:  # one bad line must not stop the rest
+                results.append({"status": "error", "message": str(e)})
+        changed = any(r.get("status") in ("linked", "fixed") or r.get("back_link") == "added" for r in results)
+        if changed:
+            _push_undo_snapshot(project["folder_name"])
+            _quick_toc_save(doc, pdf_path)
+            doc = None
+        counts: dict[str, int] = {}
+        for r in results:
+            counts[r.get("status", "error")] = counts.get(r.get("status", "error"), 0) + 1
+        return {"counts": counts, "results": results}
+    finally:
+        if doc is not None:
+            doc.close()
+
+
+class SuggestLinkRequest(BaseModel):
+    page: int                 # 1-based
+    rect: List[float]         # [x0, y0, x1, y1] PDF points (same as page-links)
+
+
+@router.post("/projects/{project_id}/suggest-link")
+def suggest_link(
+    project_id: int,
+    payload: SuggestLinkRequest,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """Read the text under a drawn link box and suggest the target (URL / DOI / e-mail / page). Read-only."""
+    _project, pdf_path = _quick_toc_pdf(db, project_id)
+    if not payload.rect or len(payload.rect) != 4:
+        raise HTTPException(status_code=400, detail="rect [x0, y0, x1, y1] is required")
+    doc = fitz.open(pdf_path)
+    try:
+        if payload.page < 1 or payload.page > len(doc):
+            raise HTTPException(status_code=400, detail="Page out of range")
+        return link_suggest_service.suggest(doc, payload.page, payload.rect)
+    finally:
+        doc.close()
+
+
+@router.get("/projects/{project_id}/quick-toc-check")
+def quick_toc_check(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(check_post_prod_access),
+):
+    """List TOC lines with status: ok / missing / wrong / unknown (printed page numbers)."""
+    _project, pdf_path = _quick_toc_pdf(db, project_id)
+    doc = fitz.open(pdf_path)
+    try:
+        return quick_toc_link_service.check(doc)
+    finally:
+        doc.close()
 
 
 @router.get("/projects/{project_id}/all-links")

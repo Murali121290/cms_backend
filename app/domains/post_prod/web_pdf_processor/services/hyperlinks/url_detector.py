@@ -123,7 +123,12 @@ def is_valid_url_continuation(
     max_vertical_gap = max(18.0, prev_height * 2.5)
 
     is_same_line = abs(next_word[1] - prev_word[1]) <= 5.0 and (-4.0 <= next_word[0] - prev_word[2] <= 24.0)
-    is_next_line = (next_word[1] > prev_word[1] + 3.0) and (-4.0 <= vertical_gap <= max_vertical_gap)
+    # Tightly-leaded books: the next line's box can start above the previous box bottom (gap ~ -5pt),
+    # so measure line-to-line by top edges as well.
+    is_next_line = (next_word[1] > prev_word[1] + 3.0) and (
+        (-4.0 <= vertical_gap <= max_vertical_gap)
+        or (0.5 * prev_height <= next_word[1] - prev_word[1] <= prev_height * 1.6)
+    )
 
     if not (is_same_line or is_next_line):
         return False, ""
@@ -378,4 +383,103 @@ def extract_page_urls(page: pymupdf.Page) -> List[DetectedUrl]:
         else:
             i += 1
 
+    detected_urls.extend(_extract_doi_numbers(page, words, used_word_indices, block_right_margins))
     return detected_urls
+
+
+_DOI_LABEL = re.compile(r'^[\(\[]?doi:?$', re.IGNORECASE)
+# 'doi:10.x/..', 'doi:10.1136' (number wraps before '/'), 'doi:doi.org/10.x/..', 'doi:https://doi.org/..'
+_DOI_INLINE = re.compile(r'^[\(\[]?doi:\s*(?:https?://)?(?:dx\.)?(?:doi\.org/)?(10\.\d{4,9}(?:/.*)?)$', re.IGNORECASE)
+_LIST_NUM = re.compile(r'^[\[\(]?\d{1,4}[\.\)\]]$')
+_DOI_NUM = re.compile(r'^10\.\d{4,9}(?:/\S*)?$')
+
+
+def _extract_doi_numbers(page, words, used_word_indices, block_right_margins) -> List[DetectedUrl]:
+    """'DOI: 10.1177/1469605318759713' / 'doi:10.1080/...' -> link only the number to https://doi.org/<number>.
+    The number may wrap onto the next line. Words already used by a URL are skipped."""
+    found: List[DetectedUrl] = []
+    page_num = page.number + 1
+    n = len(words)
+    for i in range(n):
+        if i in used_word_indices:
+            continue
+        tok = clean_invisible_chars(words[i][4]).strip()
+        start = None
+        first_num = None
+        m_in = _DOI_INLINE.match(tok)
+        if m_in:
+            start, first_num = i, m_in.group(1)
+        elif _DOI_LABEL.match(tok) and i + 1 < n and (i + 1) not in used_word_indices:
+            nxt = clean_invisible_chars(words[i + 1][4]).strip()
+            if _DOI_NUM.match(nxt):
+                start, first_num = i + 1, nxt
+        if start is None:
+            continue
+        matched = [words[start]]
+        idx = [start]
+        accum = 'https://doi.org/' + first_num
+        j = start + 1
+        while j < n and j not in used_word_indices:
+            w_prev, w_curr = words[j - 1], words[j]
+            nxt_c0 = clean_invisible_chars(w_curr[4]).strip()
+            # Reference list number ('20.', '[21]') starting the next entry: it sits at a line start with
+            # more words after it on that line, or left of the text column -> never part of the DOI.
+            if _LIST_NUM.match(nxt_c0) and w_curr[1] > w_prev[1] + 3.0:
+                more_on_line = j + 1 < n and abs(words[j + 1][1] - w_curr[1]) <= 3.0
+                if more_on_line:
+                    break
+            # Number broke right before its '/': 'doi:10.1136' + '/bmjopen-2022-067268'
+            if '/' not in accum[len('https://doi.org/'):] and nxt_c0.startswith('/') and len(nxt_c0) > 1 \
+                    and w_curr[1] >= w_prev[1] - 3.0 and re.match(r'^/[A-Za-z0-9_\-\.\/;\(\)<>:]+$', nxt_c0):
+                accum += nxt_c0
+                matched.append(w_curr)
+                idx.append(j)
+                j += 1
+                continue
+            ok, nxt_clean = is_valid_url_continuation(
+                accumulated_url=accum, next_token=w_curr[4], prev_word=w_prev, next_word=w_curr,
+                block_margin_x1=block_right_margins.get(w_prev[5], page.rect.width - 40.0),
+            )
+            # DOIs also wrap without a delimiter when the line is full (e.g. '.../14655187' + '13Z.000...')
+            if not ok:
+                prev_full = (block_right_margins.get(w_prev[5], page.rect.width) - w_prev[2]) <= 12.0
+                nxt_c = clean_invisible_chars(w_curr[4]).strip()
+                is_next = w_curr[1] > w_prev[1] + 3.0 and (w_curr[1] - w_prev[1]) <= (w_prev[3] - w_prev[1]) * 1.6
+                if prev_full and is_next and re.match(r'^[A-Za-z0-9][A-Za-z0-9_\-\.\/;\(\)<>:]*[A-Za-z0-9]?[\.,;]?$', nxt_c) \
+                        and re.search(r'\d', nxt_c) and not re.match(r'^[A-Z][a-z]+,?$', nxt_c):
+                    ok, nxt_clean = True, nxt_c
+            if not ok:
+                break
+            accum += nxt_clean
+            matched.append(w_curr)
+            idx.append(j)
+            j += 1
+        url = normalize_reconstructed_url(accum)
+        if not re.match(r'^https://doi\.org/10\.\d{4,9}/.+', url):
+            continue
+        # Link only the number: on the first word of an inline 'doi:10...' token, start after 'doi:'
+        rects = []
+        lines: dict = {}
+        for w in matched:
+            lines.setdefault((w[5], w[6]), []).append(w)
+        for k, lw in lines.items():
+            x0 = min(w[0] for w in lw)
+            if lw[0] is words[start] and m_in:
+                lab = re.match(r'^[\(\[]?doi:', clean_invisible_chars(lw[0][4]), re.IGNORECASE)
+                hits = page.search_for(first_num.split('/')[0], clip=pymupdf.Rect(lw[0][:4]))
+                if hits:
+                    x0 = hits[0].x0
+            rects.append([x0, min(w[1] for w in lw), max(w[2] for w in lw), max(w[3] for w in lw)])
+        found.append(DetectedUrl(
+            raw_text=' '.join(w[4] for w in matched).strip(),
+            reconstructed_url=url,
+            page=page_num,
+            page_idx=page.number,
+            is_multiline=len(rects) > 1,
+            line_count=len(rects),
+            segments=[''.join(w[4] for w in lw) for lw in lines.values()],
+            rects=rects,
+            primary_rect=[min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)],
+        ))
+        used_word_indices.update(idx)
+    return found
