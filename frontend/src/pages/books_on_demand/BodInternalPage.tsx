@@ -48,6 +48,9 @@ export function BodInternalPage() {
 
   // Selection states for bulk dispatch
   const [selectedJobIds, setSelectedJobIds] = useState<number[]>([])
+  const [isDownloadingPdfs, setIsDownloadingPdfs] = useState(false)
+  const [showDownloadPdfsModal, setShowDownloadPdfsModal] = useState(false)
+  const [modalPdfJobIds, setModalPdfJobIds] = useState<number[]>([])
   const [isBulkDispatching, setIsBulkDispatching] = useState(false)
   const [isBulkManualDispatching, setIsBulkManualDispatching] = useState(false)
   const [dispatchingJobId, setDispatchingJobId] = useState<number | null>(null)
@@ -1641,6 +1644,33 @@ export function BodInternalPage() {
               <List size={15} />
             </button>
           </div>
+
+          {(() => {
+            const jobAnalysisList = jobs.filter(
+              j =>
+                j.current_stage_name === 'Job Analysis' &&
+                !isJobCompleted(j) &&
+                j.status !== 'Suspended' &&
+                j.status !== 'Hold' &&
+                Boolean(j.current_assignee) &&
+                Boolean(viewer) &&
+                (String(j.current_assignee) === String(viewer?.username || '') ||
+                  String(j.current_assignee) === String(viewer?.id || ''))
+            )
+            return (
+              <Button
+                variant="outline"
+                disabled={jobAnalysisList.length === 0}
+                onClick={() => {
+                  setModalPdfJobIds(jobAnalysisList.map(j => j.id))
+                  setShowDownloadPdfsModal(true)
+                }}
+                leftIcon={<Download size={15} />}
+              >
+                Download PDFs ({jobAnalysisList.length})
+              </Button>
+            )
+          })()}
 
           <Button
             variant="outline"
@@ -5104,6 +5134,111 @@ export function BodInternalPage() {
           </div>
         </div>
       )}
+      {showDownloadPdfsModal && (() => {
+        const jobAnalysisList = jobs.filter(
+          j =>
+            j.current_stage_name === 'Job Analysis' &&
+            !isJobCompleted(j) &&
+            j.status !== 'Suspended' &&
+            j.status !== 'Hold' &&
+            Boolean(j.current_assignee) &&
+            Boolean(viewer) &&
+            (String(j.current_assignee) === String(viewer?.username || '') ||
+              String(j.current_assignee) === String(viewer?.id || ''))
+        )
+        const allSelected = jobAnalysisList.length > 0 && jobAnalysisList.every(j => modalPdfJobIds.includes(j.id))
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-2xl max-h-[80vh] flex flex-col">
+              <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-text">Download Job Analysis PDFs</h3>
+                  <p className="text-xs text-muted">Select jobs to package their source PDFs into a ZIP archive</p>
+                </div>
+                <button
+                  onClick={() => setShowDownloadPdfsModal(false)}
+                  className="text-muted hover:text-text p-1 rounded-md"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="px-4 py-2 border-b border-border/60 flex items-center justify-between bg-muted/20">
+                <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    onChange={() => {
+                      if (allSelected) setModalPdfJobIds([])
+                      else setModalPdfJobIds(jobAnalysisList.map(j => j.id))
+                    }}
+                    className="w-3.5 h-3.5 rounded border-border"
+                  />
+                  Select All ({jobAnalysisList.length})
+                </label>
+                <span className="text-xs text-muted">{modalPdfJobIds.length} selected</span>
+              </div>
+              <div className="flex-1 overflow-y-auto divide-y divide-border/60">
+                {jobAnalysisList.map(j => (
+                  <label key={j.id} className="px-4 py-2.5 flex items-center gap-3 hover:bg-accent/30 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={modalPdfJobIds.includes(j.id)}
+                      onChange={() =>
+                        setModalPdfJobIds(prev =>
+                          prev.includes(j.id) ? prev.filter(id => id !== j.id) : [...prev, j.id]
+                        )
+                      }
+                      className="w-3.5 h-3.5 rounded border-border shrink-0"
+                    />
+                    <span className="font-mono font-semibold text-text w-28 shrink-0">{j.isbn || j.project_name}</span>
+                    <span className="truncate flex-1 text-text/90">{j.title || '-'}</span>
+                    <span className="text-muted w-28 truncate shrink-0">
+                      {j.current_assignee ? getUserDisplayName(j.current_assignee) : 'Unassigned'}
+                    </span>
+                    <span className="text-muted shrink-0">{j.pdf_page_count ? `${j.pdf_page_count} pp` : '-'}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="px-4 py-3 border-t border-border flex items-center justify-end gap-2">
+                <Button variant="outline" size="sm" onClick={() => setShowDownloadPdfsModal(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={modalPdfJobIds.length === 0 || isDownloadingPdfs}
+                  onClick={async () => {
+                    setIsDownloadingPdfs(true)
+                    try {
+                      const res = await api.post(
+                        '/bod/jobs/bulk-download-pdfs',
+                        { job_ids: modalPdfJobIds },
+                        { responseType: 'blob' }
+                      )
+                      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/zip' }))
+                      const link = document.createElement('a')
+                      link.href = url
+                      link.setAttribute('download', 'bod_selected_pdfs.zip')
+                      document.body.appendChild(link)
+                      link.click()
+                      link.remove()
+                      setTimeout(() => window.URL.revokeObjectURL(url), 1000)
+                      toast.success(`Downloaded PDFs for ${modalPdfJobIds.length} job(s)`)
+                      setShowDownloadPdfsModal(false)
+                    } catch (err: any) {
+                      toast.error(getApiErrorMessage(err, 'Failed to download PDFs'))
+                    } finally {
+                      setIsDownloadingPdfs(false)
+                    }
+                  }}
+                  leftIcon={isDownloadingPdfs ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                >
+                  {isDownloadingPdfs ? 'Downloading...' : `Download PDFs (${modalPdfJobIds.length})`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div >
   )
 }

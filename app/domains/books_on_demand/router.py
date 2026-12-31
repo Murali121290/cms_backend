@@ -4977,3 +4977,39 @@ def trigger_daily_summary(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+
+@router.post("/jobs/bulk-download-pdfs")
+def bulk_download_bod_pdfs(
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Download source PDFs for selected BOD jobs as a single ZIP archive."""
+    job_ids = payload.get("job_ids") or []
+    if not job_ids:
+        raise HTTPException(status_code=400, detail="No job IDs provided")
+
+    jobs = db.query(BodJob).filter(BodJob.id.in_(job_ids)).all()
+    if not jobs:
+        raise HTTPException(status_code=404, detail="No matching jobs found")
+
+    import io
+    buf = io.BytesIO()
+    added = 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for j in jobs:
+            if j.pdf_filepath and os.path.exists(j.pdf_filepath):
+                zf.write(j.pdf_filepath, arcname=os.path.basename(j.pdf_filepath))
+                added += 1
+
+    from fastapi import Response
+
+    if added == 0:
+        raise HTTPException(status_code=404, detail="No PDF files found on disk for selected jobs")
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="bod_selected_pdfs.zip"'},
+    )
