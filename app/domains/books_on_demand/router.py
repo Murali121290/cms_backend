@@ -3999,6 +3999,24 @@ def bulk_manual_dispatch_jobs(
         history = dict(job.stage_history) if job.stage_history else {}
         current_stage = job.current_stage_name
         stage_data = history.get(current_stage, {})
+        if current_stage == "Ready to Dispatch":
+            rtd_runs = list(stage_data.get("runs", []))
+            if not rtd_runs and stage_data.get("end_time"):
+                rtd_runs.append({
+                    "version": "R0",
+                    "start_time": stage_data.get("start_time"),
+                    "end_time": stage_data.get("end_time"),
+                    "dispatched_by": stage_data.get("dispatched_by"),
+                    "assignee": stage_data.get("assignee"),
+                })
+            rtd_runs.append({
+                "version": f"R{len(rtd_runs)}",
+                "start_time": stage_data.get("start_time") or now_iso,
+                "end_time": now_iso,
+                "dispatched_by": user_identifier,
+                "assignee": stage_data.get("assignee") or user_identifier,
+            })
+            stage_data["runs"] = rtd_runs
         stage_data["end_time"] = now_iso
         stage_data["dispatched_by"] = user_identifier
         if not stage_data.get("assignee"):
@@ -4014,6 +4032,23 @@ def bulk_manual_dispatch_jobs(
         job.bod_review_status = "WIP"
 
         new_stage_data = history.get("Archive", {})
+        archive_runs = list(new_stage_data.get("runs", []))
+        if not archive_runs and new_stage_data.get("end_time"):
+            archive_runs.append({
+                "version": "R0",
+                "start_time": new_stage_data.get("start_time"),
+                "end_time": new_stage_data.get("end_time"),
+                "dispatched_by": new_stage_data.get("dispatched_by"),
+                "assignee": new_stage_data.get("assignee"),
+            })
+        archive_runs.append({
+            "version": f"R{len(archive_runs)}",
+            "start_time": now_iso,
+            "end_time": now_iso,
+            "dispatched_by": user_identifier,
+            "assignee": user_identifier,
+        })
+        new_stage_data["runs"] = archive_runs
         new_stage_data["start_time"] = now_iso
         new_stage_data["end_time"] = now_iso
         new_stage_data["dispatched_by"] = user_identifier

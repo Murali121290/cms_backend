@@ -9,7 +9,7 @@ import { usersApi } from '@/api/users'
 import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
 import { toast } from '@/store/useToastStore'
-import api from '@/api/client'
+import api, { getApiErrorMessage } from '@/api/client'
 import { getUserDisplayName as formatUserDisplayName } from '@/utils/userUtils'
 import { formatDateTime, formatDate, formatLocalYmd, parseUtcDate } from '@/utils/dateUtils'
 import {
