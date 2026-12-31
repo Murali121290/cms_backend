@@ -6,7 +6,7 @@ import { batchLabel } from '@/utils/batchLabel'
 import { ART_PART_OPTIONS, artLabel, artPartInput, cleanArtNo } from '@/utils/artLabels'
 import { toast } from '@/store/useToastStore'
 
-export type PathTrack = 'manuscript' | 'art' | 'design'
+export type PathTrack = 'manuscript' | 'art' | 'design' | 'cover'
 
 interface ArtRow { part: string; no: string; art: string; path: string }
 
@@ -69,7 +69,8 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
           ? { track, workflow_name: workflowName, note: note.trim() || undefined,
               rows: rows.map(r => ({ part: r.part, no: r.no.trim(), art: Number(r.art) || 0, path: r.path.trim() })) }
           : { track, workflow_name: workflowName, title: title.trim() || undefined, path: path.trim(), note: note.trim() || undefined })
-        toast.success(track === 'art' ? `${res.created.length} Art chapter(s) added — plan them now` : 'Design item added — plan it now')
+        toast.success(track === 'art' ? `${res.created.length} Art chapter(s) added — plan them now`
+          : `${track === 'cover' ? 'Cover' : 'Design'} item added — plan it now`)
         onDone({ track, redirect: res.redirect })
       }
     } catch (err) {
@@ -85,9 +86,9 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
         </div>
       )}
 
-      {track === 'design' && (
-        <label className="block text-xs font-medium text-muted">Design item
-          <input className={`${INPUT} mt-1`} value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Revised cover" aria-label="Design item" />
+      {(track === 'design' || track === 'cover') && (
+        <label className="block text-xs font-medium text-muted">{track === 'cover' ? 'Cover item' : 'Design item'}
+          <input className={`${INPUT} mt-1`} value={title} onChange={e => setTitle(e.target.value)} placeholder={track === 'cover' ? 'e.g. Front cover' : 'e.g. Revised cover'} aria-label={track === 'cover' ? 'Cover item' : 'Design item'} />
         </label>
       )}
 
@@ -125,7 +126,7 @@ export function NewChaptersByPath({ projectId, track, workflowName, nextBatchNo,
           <p className="text-[11px] text-muted mt-1">The art count drives the Art Processing days. The Book Map uploaded count goes up as the art team uploads.</p>
         </div>
       ) : (
-        <label className="block text-xs font-medium text-muted">{track === 'manuscript' ? 'Path to the new chapters' : 'Path to the design files'}
+        <label className="block text-xs font-medium text-muted">{track === 'manuscript' ? 'Path to the new chapters' : track === 'cover' ? 'Path to the cover files' : 'Path to the design files'}
           <input className={`${INPUT} mt-1 font-mono`} value={path} onChange={e => setPath(e.target.value)} placeholder="\\server\share\project\incoming" aria-label="Path" />
           <span className="block text-[11px] font-normal mt-0.5">Shown to the team with a Copy button. The system never reads the share.</span>
         </label>

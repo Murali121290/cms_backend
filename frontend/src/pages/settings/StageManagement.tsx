@@ -165,6 +165,7 @@ interface StageForm {
   processing_actions: string[]
   handback_checklist: ChecklistItem[]
   direct_move: boolean
+  parallel_with_ma: boolean
   /** TAT rule (replaces the SLA days / pages grids; the server keeps those columns in step). */
   tat_rule: TatRule
   client_tat: Record<string, TatRule>
@@ -173,7 +174,7 @@ interface StageForm {
 const EMPTY_FORM: StageForm = {
   stage_name: '', stage_group: '', owner_designation: '', owner_username: '', client_owners: {}, clients: [], group_email: '', sla_level1: '', sla_level2: '', sla_level3: '',
   pages_level1: '', pages_level2: '', pages_level3: '',
-  description: '', active_status: true, role_names: [], processing_actions: [], handback_checklist: [], direct_move: false,
+  description: '', active_status: true, role_names: [], processing_actions: [], handback_checklist: [], direct_move: false, parallel_with_ma: false,
   tat_rule: emptyTatRule(), client_tat: {},
 }
 
@@ -327,6 +328,7 @@ function StageModal({
         processing_actions: initial.processing_actions ?? [],
         handback_checklist: initial.handback_checklist ?? [],
         direct_move: Boolean(initial.direct_move),
+        parallel_with_ma: Boolean(initial.parallel_with_ma),
         tat_rule: initial.tat_rule ?? legacyRule(initial) ?? emptyTatRule(),
         client_tat: { ...(initial.client_tat ?? {}) },
       })
@@ -396,6 +398,7 @@ function StageModal({
           .map(it => ({ ...it, label: it.label.trim() }))
           .filter(it => it.label),
         direct_move: form.direct_move,
+        parallel_with_ma: form.parallel_with_ma,
         client_tat: form.client_tat,
       }
       if (tatRuleIsSet(form.tat_rule)) {
@@ -1041,6 +1044,18 @@ function StageModal({
                 </p>
               </div>
               <Toggle checked={form.direct_move} onChange={checked => setForm(f => ({ ...f, direct_move: checked }))} />
+            </div>
+
+            <div className="pt-2 border-t border-border/50 flex items-start justify-between gap-3" data-testid="parallel-with-ma">
+              <div>
+                <label className="block text-xs font-semibold text-text uppercase tracking-wider">Runs before the workflow, in parallel with MA</label>
+                <p className="text-[11px] text-muted mt-0.5">
+                  On: when the PM sends inputs to MA, this stage also gets a task on the same files (2 working days), owned by
+                  this stage&apos;s owner for the client, who is added to the MA mail. For the clients above (none = every client).
+                  Stage names with &quot;Art&quot; read the art files; others read the text files. The workflow&apos;s own copy is skipped.
+                </p>
+              </div>
+              <Toggle checked={form.parallel_with_ma} onChange={checked => setForm(f => ({ ...f, parallel_with_ma: checked }))} />
             </div>
 
             {/* ── Hand-back checklist (not used in direct-move stages) ── */}

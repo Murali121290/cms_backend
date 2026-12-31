@@ -221,7 +221,7 @@ export const projectsApi = {
   applyWorkflows: (
     id: number,
     data: {
-      tracks: { design?: string | null; manuscript?: string | null; art?: string | null }
+      tracks: { design?: string | null; cover?: string | null; manuscript?: string | null; art?: string | null; sample?: string | null }
       skipped_stages?: Record<string, string[]>
       /** Art chapters the PM planned: chapter no → "Ch NN - Art" (00 → "Book 00 - Art") + art count + where the
        *  files are. Omit for one per manuscript chapter. */

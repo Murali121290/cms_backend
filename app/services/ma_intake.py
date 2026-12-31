@@ -81,6 +81,8 @@ def _category_disk_folder(file_type: str) -> str:
         return "Art"
     if file_type == "Design":
         return "Design"
+    if file_type == "Cover":
+        return "Cover"
     return "Misc"
 
 
@@ -188,6 +190,7 @@ def ingest_inputs_for_ma(
     uploaded_by_id: Optional[int] = None,
     actor_username: str = "system",
     commit: bool = True,
+    parallel_stages: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Unpack inputs into `<client>/<code>/Inputs/batch{N}/...`, reusing the single Inputs ChapterInfo + per-batch MA StageDetail."""
     effective_batch = int(batch_no) if (batch_no and int(batch_no) >= 1) else 1
@@ -270,6 +273,12 @@ def ingest_inputs_for_ma(
         )
         db.add(sd)
         db.flush()
+
+    # Stages in parallel with MA on the same files (CE assessment, Art Analysis: clients set up in Stage
+    # Management; the PM can untick per batch). None = all of the client's.
+    from app.services import parallel_stages as _par
+    par_states = _par.start_tasks(db, project, batch_no=effective_batch, actor_username=actor_username,
+                                  only=parallel_stages)
 
     client_folder = project.client_name or "unknown"
     project_code = project.project_code or project.code
@@ -401,6 +410,7 @@ def ingest_inputs_for_ma(
         "batch_no": effective_batch,
         "batch_folder": batch_folder,
         "sd_chapter_label": sd_chapter_label,
+        "parallel_stages": par_states,
     }
 
 
@@ -689,6 +699,10 @@ def create_chapters_from_files(
         db.query(ChapterInfo).filter(ChapterInfo.project == project_code, ChapterInfo.chapters == "Design").first()
     )
 
+    has_cover_wf = bool(track_wfs.get("cover")) or bool(
+        db.query(ChapterInfo).filter(ChapterInfo.project == project_code, ChapterInfo.chapters == "Cover").first()
+    )
+
     ms_chapters_created: list[str] = []
     sample_chapters_created: list[str] = []
     art_chapters_created: list[str] = []
@@ -704,6 +718,18 @@ def create_chapters_from_files(
             continue
 
         file_rec: Optional[models.File] = row.get("file_record")
+
+        if row_type == "Cover":
+            # Cover files: wait in Project Input until the project has a Cover workflow (Step A), then they are
+            # copied into the Cover chapter's Input folder (app/services/cover_track.py).
+            if file_rec is not None:
+                from app.services import cover_track as _cover
+                file_rec.category = _cover.COVER_FILE
+                if has_cover_wf:
+                    cover_ci = _cover.get_or_create_cover_chapter(db, project)
+                    _cover.copy_into_cover_input(db, project, cover_ci, file_rec, name=row.get("new_name"),
+                                                 viewer_id=viewer_id, root=root_upload)
+            continue
 
         if row_type == "Design":
             if file_rec is not None:
@@ -1103,6 +1129,7 @@ def ingest_ma_batch(
     ma_due_str: Optional[str] = None,
     uploaded_by_id: Optional[int] = None,
     actor_username: str = "system",
+    parallel_stages: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Unpack batch N into single ChapterInfo('Inputs') under `batch{N}/` + one MA StageDetail."""
     batch_no = next_ma_batch_number(db, project)
@@ -1117,6 +1144,7 @@ def ingest_ma_batch(
         uploaded_by_id=uploaded_by_id,
         actor_username=actor_username,
         commit=True,
+        parallel_stages=parallel_stages,
     )
     res["batch_no"] = batch_no
     res["chapter_label"] = "Inputs"

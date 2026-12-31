@@ -3,7 +3,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
 vi.mock('@/store/useToastStore', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
-vi.mock('@/api/inputs', () => ({ inputsApi: { sendToMa: vi.fn() } }))
+vi.mock('@/api/inputs', () => ({
+  inputsApi: { sendToMa: vi.fn(), parallelStages: vi.fn(() => Promise.resolve({ batch_no: 1, stages: [], available: [] })) },
+}))
 
 import { inputsApi } from '@/api/inputs'
 import { IntakeChip } from '../IntakeChip'
@@ -44,6 +46,29 @@ describe('IntakePanel', () => {
     await waitFor(() => expect(onSent).toHaveBeenCalled())
     expect(inputsApi.sendToMa).toHaveBeenCalledWith(5, { files: undefined, path: '\\\\nas\\in', note: 'Ch 7 later' })
     expect(screen.getByTestId('ma-due-fixed').textContent).toContain('2 working days')
+  })
+
+  it('sends the client\'s parallel stages (CE assessment, Art Analysis) with MA; the PM can untick one', async () => {
+    vi.mocked(inputsApi.parallelStages).mockResolvedValueOnce({
+      batch_no: 1, stages: [],
+      available: [
+        { stage: 'CE assessment', kind: 'ce', owner: 'madhu' },
+        { stage: 'Art Analysis', kind: 'art', owner: 'samson' },
+      ],
+    })
+    vi.mocked(inputsApi.sendToMa).mockResolvedValue({
+      batch_no: 1, folder: 'batch1', file_count: 0, path: 'p', note: null, due: null,
+      intake: { manuscript: { state: 'with_team' } }, parallel_stages: [],
+    })
+    render(<MemoryRouter><IntakePanel projectId={5} fileDetails={awaiting} canSend /></MemoryRouter>)
+    const ticks = await screen.findByTestId('parallel-ticks')
+    expect(ticks.textContent).toContain('CE assessment')
+    expect(ticks.textContent).toContain('Art Analysis')
+    fireEvent.click(screen.getByTestId('parallel-tick-art').querySelector('input')!)
+    fireEvent.change(screen.getByPlaceholderText(/server/), { target: { value: 'p' } })
+    fireEvent.click(screen.getByRole('button', { name: /send to ma team \+ 1 more/i }))
+    await waitFor(() => expect(inputsApi.sendToMa).toHaveBeenCalled())
+    expect(vi.mocked(inputsApi.sendToMa).mock.calls[0][1].parallel_stages).toEqual(['CE assessment'])
   })
 
   it('the Estimation Team only sees the state', () => {

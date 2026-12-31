@@ -150,7 +150,12 @@ export function MaQueriesCard({ projectId, batch, isDone, locked, noQueries, onN
       </div>
 
       <div className="px-5 py-3 space-y-2">
-        {!locked && (
+        {data && chapters.length === 0 && (
+          <div className="text-[11px] rounded-lg border border-amber-200 bg-amber-50 text-amber-800 px-3 py-2" data-testid="ma-queries-no-chapters">
+            Create the chapters first (Step ②): a query belongs to a chapter. You can still tick “No queries for this batch”.
+          </div>
+        )}
+        {!locked && chapters.length > 0 && (
           <div>
             <div className="text-[11px] font-semibold text-text mb-1">Quick add <span className="font-normal text-muted">(common MA findings, click to fill a row)</span></div>
             <div className="flex flex-wrap gap-1.5">
@@ -243,7 +248,7 @@ export function MaQueriesCard({ projectId, batch, isDone, locked, noQueries, onN
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {!locked && (draft ? (
+          {!locked && chapters.length > 0 && (draft ? (
             <Button size="sm" onClick={() => void save()} disabled={busy}>Save query</Button>
           ) : (
             <Button variant="outline" size="sm" onClick={() => startDraft()} disabled={busy}>

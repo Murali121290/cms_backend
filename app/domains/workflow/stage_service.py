@@ -287,6 +287,10 @@ def is_live(sd: StageDetail, current: dict[tuple[str, str], Optional[str]]) -> b
     Chapters without a chapter_details row / stage (legacy data) are treated as live, not hidden."""
     if sd.stage_status == "Completed":
         return True
+    # Inputs rows: Manuscript Analysis and the stages run in parallel with it on the same files (CE assessment,
+    # Art Analysis) are all open at once, so each is live while open
+    if chapter_track(sd.chapters) == "intake":
+        return True
     key = (sd.project, sd.chapters)
     if key not in current or not current[key]:
         return True
@@ -872,7 +876,7 @@ def linked_chapter(label: Optional[str]) -> Optional[str]:
 
 
 def chapter_track(label: Optional[str]) -> str:
-    """Track of a chapter label: "intake" (Inputs / Inputs B2) | "sample" | "design" | "art" | "support" (CE support)
+    """Track of a chapter label: "intake" (Inputs / Inputs B2) | "sample" | "design" | "cover" | "art" | "support" (CE support)
     | "manuscript"."""
     import re
     low = (label or "").strip().lower()
@@ -882,6 +886,8 @@ def chapter_track(label: Optional[str]) -> str:
         return "sample"
     if low == "design":
         return "design"
+    if low == "cover":      # the book's cover: its own track and workflow, like Design
+        return "cover"
     if low == "ce support":
         return "support"
     if re.search(r"\bart\b", low):

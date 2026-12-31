@@ -421,8 +421,10 @@ PROJECT_LAUNCH_KEY = "Project Launch"
 CHAPTER_BATCH_KEY = "Chapter Batch Planned"
 ART_BATCH_KEY = "Art Batch Planned"
 PLAN_UPDATED_KEY = "Plan Updated"
-# The three planning emails (+ re-approval) that replace the single "Planning Approved" template.
-PLAN_EVENT_KEYS = (PROJECT_LAUNCH_KEY, CHAPTER_BATCH_KEY, ART_BATCH_KEY, PLAN_UPDATED_KEY)
+# First plan of a track planned after the launch (Design, Samples): to that track's workflow owners only.
+TRACK_PLANNED_KEY = "Track Planned"
+# The planning emails (+ re-approval) that replace the single "Planning Approved" template.
+PLAN_EVENT_KEYS = (PROJECT_LAUNCH_KEY, CHAPTER_BATCH_KEY, ART_BATCH_KEY, PLAN_UPDATED_KEY, TRACK_PLANNED_KEY)
 # Hold / resume emails to the stage owners (app/services/hold_email.py). Drafts: sent only after the PM approves.
 CHAPTER_ON_HOLD_KEY = "Chapter On Hold"
 CHAPTER_RESUMED_KEY = "Chapter Resumed"
@@ -499,6 +501,20 @@ PLAN_EVENT_DEFAULT_ENTRIES: Dict[str, Dict[str, Any]] = {
             "## Reason\n{adjustment_reason}\n"
             "## Changed dates\n{plan_changes_table}\n"
             "## Full schedule\n{planning_schedule_table}\n\n"
+            + _MAIL_FOOTER
+        ),
+    },
+    TRACK_PLANNED_KEY: {
+        "enabled": False,
+        "custom_message": "",
+        "to": ["{workflow_stage_owners}"],
+        "cc": ["{project_manager_email}"],
+        "subject": "{client_name} - {project_code} : {track_label} plan created",
+        "body": (
+            "Hi Team,\n\n"
+            "The {track_label} plan for this project is approved. Your stages and dates are below.\n\n"
+            "{project_line}\n"
+            "## {track_label} schedule\n{batch_schedule_table}\n\n"
             + _MAIL_FOOTER
         ),
     },
@@ -611,6 +627,9 @@ def plan_event_entry(cfg: Optional[Dict[str, Any]], key: str) -> Optional[Dict[s
     entry = cfg.get(key)
     if isinstance(entry, dict):
         return entry
+    # "Track Planned" came later: until it is saved it follows "Chapter Batch Planned" (enabled / To / CC).
+    if key == TRACK_PLANNED_KEY and isinstance(cfg.get(CHAPTER_BATCH_KEY), dict):
+        return _derived_plan_entry(key, cfg[CHAPTER_BATCH_KEY])
     legacy = cfg.get(PLANNING_APPROVED_KEY)
     if key in PLAN_EVENT_DEFAULT_ENTRIES and isinstance(legacy, dict):
         return _derived_plan_entry(key, legacy)

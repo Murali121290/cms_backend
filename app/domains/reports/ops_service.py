@@ -495,7 +495,7 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
                "priorities": uniq(c.priority for c in w.chapters),
                "departments": uniq([*(c.department for c in w.chapters), *(s.team for s in w.stages)]),
                "workflows": uniq(c.workflow for c in w.chapters),
-               "tracks": [t for t in ("manuscript", "art", "design", "sample") if any(c.track == t for c in w.chapters)],
+               "tracks": [t for t in ("manuscript", "art", "design", "cover", "sample") if any(c.track == t for c in w.chapters)],
                "has_trial": any(c.trial for c in w.chapters),
                **_cascade(w)}
     page = max(1, page)

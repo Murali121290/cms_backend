@@ -814,7 +814,7 @@ def suggest_name(
             return f"{sample_chapter_label(row)}{ext}"
         except ValueError:
             return ""
-    if row_type in {"Design", "Other"}:
+    if row_type in {"Design", "Cover", "Other"}:
         return os.path.basename(orig_name)
     if not rule:
         return os.path.basename(orig_name)
@@ -944,8 +944,13 @@ def classify_input(filename: str, rel_path: str = "", rule: Optional[dict[str, A
         ftype = "Art" if ("fig" in fname.lower() or "art" in rel.lower()) else "Other"
     else:
         ftype = "Other"
+    # The cover's files: anything inside a folder named "Cover" / "Covers" (not a file name — "Cover_design.indd"
+    # stays Design and a web cover in "Art Files" stays Art; the MA team can still set Type = Cover by hand)
+    folders = [seg.strip().lower() for seg in rel.replace("\\", "/").split("/")[:-1]]
+    if ftype != "Manuscript" and any(seg in ("cover", "covers") for seg in folders):
+        ftype = "Cover"
 
-    if ftype in {"Design", "Other"}:
+    if ftype in {"Design", "Cover", "Other"}:
         return {"type": ftype, "part": "", "nn": "", "letter": "", "fig": ""}
 
     rules = _load_classification_heuristics()

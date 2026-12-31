@@ -117,6 +117,8 @@ class StageMaster(Base):
     # Instruction Sheet / Query Form stage this stage counts as ("First Proof"); NULL = from its stage group (alembic 0104)
     form_stage       = Column(String(50),        nullable=True)
     round_no         = Column(Integer,           nullable=True)
+    # Runs before the workflow, in parallel with MA on the same input files (CE assessment; alembic 0111)
+    parallel_with_ma = Column(Boolean,           nullable=False, default=False, server_default=false())
     active_status    = Column(Boolean,           nullable=False, default=True)
     created_at       = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
