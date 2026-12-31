@@ -1276,6 +1276,13 @@ def send_ma_triggered_email(
             hybrid_pm_email,
             ma_owner_emails=ma_emails,
         )
+        # Owners of the stages run in parallel with MA (CE assessment, Art Analysis) get the same mail
+        from app.services import parallel_stages as _par
+        _par_batch = max(1, int(batch_no or 1))
+        for _e in _par.owner_emails(db, project, _par_batch):
+            if _e.lower() not in {x.lower() for x in final_to}:
+                final_to.append(_e)
+        final_cc = [c for c in final_cc if c.lower() not in {x.lower() for x in final_to}]
         if not final_to:
             logger.warning("[send_ma_triggered_email] No MA recipient emails resolved for %s.", code)
             return None
@@ -1334,6 +1341,7 @@ def send_ma_triggered_email(
             detail_rows.insert(1, ("Input path", source_path))
         if pm_note:
             detail_rows.append(("Note from PM", pm_note))
+        detail_rows += _par.trigger_rows(db, project, effective_batch)
         body_text, body_html = _render_event_body(
             raw_body, inline, {"{ma_details_table}": _details_table(detail_rows)}
         )
@@ -1481,6 +1489,13 @@ def send_ma_completed_email(
         _art_line = ""
     if _art_line:
         summary_line = f"{summary_line} {_art_line}"
+    # Stages run in parallel with MA (CE assessment, Art Analysis; app/services/parallel_stages.py)
+    try:
+        from app.services import parallel_stages as _par
+        for _line in _par.mail_lines(db, project, effective_batch):
+            summary_line = f"{summary_line} {_line}"
+    except Exception as exc:  # noqa: BLE001 — never break the MA mail
+        logger.warning("[send_ma_completed_email] parallel stages line failed for %s: %s", code, exc)
 
     all_chs = [
         c for c in db.query(ChapterInfo).filter(ChapterInfo.project == code).all()
@@ -2667,6 +2682,14 @@ def create_planning_rows(
     }
     any_existing_changed = False
     changed_tracks: set[str] = set()
+
+    # Stages run in parallel with MA (CE assessment, Art Analysis): new chapters of their track wait for them,
+    # unless the PM gives a reason (kept on the batch; the task stays open).
+    if project is not None:
+        from app.services import parallel_stages as _par
+        _new_chs = {(i.chapters or "").strip() for i in payload.items} - before_chapters
+        _par.check_planning(db, project, _new_chs, override_reason=payload.parallel_override_reason,
+                            actor=getattr(current_user, "username", None) or operator)
 
     details = []
     for item in payload.items:

@@ -129,6 +129,8 @@ export interface PlanningPayload {
   notify?: boolean
   /** Re-approval of one track (Adjust plan — Art): only that track's owners get the "Plan updated" mail. */
   track?: string | null
+  /** Approve new chapters while a stage run in parallel with MA (CE assessment, Art Analysis) is open */
+  parallel_override_reason?: string | null
 }
 
 export const stageDetailsApi = {

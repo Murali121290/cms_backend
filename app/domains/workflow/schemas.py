@@ -144,6 +144,8 @@ class StageMasterBase(BaseModel):
     stage_group: Optional[str] = None
     # Client codes this stage is for; [] = every client
     clients: List[str] = []
+    # Runs before the workflow, in parallel with MA on the same input files (e.g. CE assessment)
+    parallel_with_ma: bool = False
     active_status: bool = True
 
     @field_validator("clients", mode="before")
@@ -207,6 +209,7 @@ class StageMasterUpdate(BaseModel):
     # Omitted keeps the current group; "" or null clears it
     stage_group: Optional[str] = None
     clients: Optional[List[str]] = None
+    parallel_with_ma: Optional[bool] = None
     active_status: Optional[bool] = None
 
     @field_validator("clients", mode="before")
@@ -342,6 +345,9 @@ class BulkPlannedCreate(BaseModel):
     # The Planning page track this save is for (manuscript | art | design | sample): its "Plan updated" mail goes
     # to that track's workflow owners only. None = inferred from the changed chapters (one track) or everyone.
     track: Optional[str] = None
+    # Approve new chapters while a stage run in parallel with MA (CE assessment, Art Analysis) is still open:
+    # the PM's reason (else 409)
+    parallel_override_reason: Optional[str] = None
 
 
 class StageDetailResponse(StageDetailBase):

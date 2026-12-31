@@ -195,7 +195,8 @@ def assign_task(db: Session, actor: User, task_id: int, *, assignee: Optional[st
         info = stage_service.chapter_info(db, sd.project, "Inputs")
     if info and info.stage_name == sd.stage_name:
         info.current_assignee_name = assignee
-    if stage_service.chapter_track(sd.chapters) == "intake":
+    # The MA batch's assignee (not a stage run in parallel with MA on the same Inputs row, e.g. CE assessment)
+    if stage_service.chapter_track(sd.chapters) == "intake" and sd.stage_name == "Manuscript Analysis":
         import re as _re
         from app.domains.projects.models import Project
         from sqlalchemy.orm.attributes import flag_modified
@@ -707,6 +708,12 @@ def move_next(db: Session, actor: User, task_id: int, *, notify: bool = True, ex
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
         m = re.match(r"^inputs\s+b(\d+)$", (sd.chapters or "").strip(), re.IGNORECASE)
         b_no = int(m.group(1)) if m else None
+        if sd.stage_name != "Manuscript Analysis":
+            # A stage run in parallel with MA (CE assessment, Art Analysis): its own completion (form filled in)
+            from app.services import parallel_stages
+            parallel_stages.complete(db, project, b_no or 1, sd.stage_name, actor=actor.username, send_mail=notify)
+            db.refresh(sd)
+            return sd
         ma_intake.complete_inputs_task(db, project, batch_no=b_no, actor_username=actor.username, send_mail=notify)
         db.refresh(sd)
         return sd

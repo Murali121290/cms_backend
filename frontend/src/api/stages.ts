@@ -42,6 +42,8 @@ export interface Stage {
   processing_actions: string[]
   handback_checklist?: ChecklistItem[]
   direct_move?: boolean
+  /** Runs before the workflow, in parallel with MA on the same input files (CE assessment, Art Analysis) */
+  parallel_with_ma?: boolean
   active_status: boolean
   created_at: string
 }
@@ -72,6 +74,8 @@ export interface StagePayload {
   processing_actions?: string[]
   handback_checklist?: ChecklistItem[]
   direct_move?: boolean
+  /** Runs before the workflow, in parallel with MA on the same input files (CE assessment, Art Analysis) */
+  parallel_with_ma?: boolean
   active_status?: boolean
 }
 

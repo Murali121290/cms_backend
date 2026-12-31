@@ -1190,8 +1190,14 @@ function ProjectInputCard({
   folderHref,
   onAssignBatch,
   hasRenames,
+  parallel,
+  onAssignParallel,
 }: {
   batches: MaBatchSummary[]
+  /** file_details.parallel_stages: stages run at the same time as MA on the same files (CE assessment, Art Analysis) */
+  parallel?: Record<string, Record<string, { owner?: string | null; assignee?: string | null; due?: string | null; status?: string; kind?: string }>>
+  /** Assign a parallel stage (CE assessment, Art Analysis) to a person of its team, like the MA batch */
+  onAssignParallel?: (batchNo: number, stage: string, assignee: string) => Promise<void>
   users: AppUser[]
   stageRolesMap: Map<string, string[]>
   baseInputsHref: string
@@ -1200,6 +1206,7 @@ function ProjectInputCard({
   hasRenames: boolean
 }) {
   const [assigningBatch, setAssigningBatch] = useState<number | null>(null)
+  const [assigningParallel, setAssigningParallel] = useState<string | null>(null)
   const navigate = useNavigate()
   const activeCount = batches.filter(b => b.step !== 'done').length
   const allDone = batches.length > 0 && activeCount === 0
@@ -1247,14 +1254,14 @@ function ProjectInputCard({
           return (
             <div key={b.batch_no}>
             <div
-              className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface/60 px-2.5 py-1.5 text-xs"
+              className="grid grid-cols-[minmax(0,1fr)_7rem_7rem] items-center gap-2 rounded-lg border border-border bg-surface/60 px-2.5 py-1.5 text-xs"
             >
               <Link to={href} className="inline-flex items-center gap-1.5 font-semibold text-text hover:text-primary min-w-0">
                 <FolderOpen size={13} className="text-amber-500 flex-shrink-0" />
                 <span className="truncate" title={`Project Input/${b.folder}/`}>{batchLabel(b.batch_no)}</span>
               </Link>
               <span
-                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${
+                className={`justify-self-center text-[10px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${
                   isDone
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                     : b.blocked_by_batch
@@ -1297,6 +1304,49 @@ function ProjectInputCard({
               </div>
             </div>
             <PathLine path={b.source_path} note={b.note} className="mt-1 ml-1" />
+            {Object.entries(parallel?.[String(b.batch_no)] ?? {}).map(([stage, st]) => {
+              const pDone = st.status === 'done'
+              const key = `${b.batch_no}:${stage}`
+              return (
+                <div
+                  key={stage}
+                  className="mt-1.5 grid grid-cols-[minmax(0,1fr)_7rem_7rem] items-center gap-2 rounded-lg border border-border bg-surface/60 px-2.5 py-1.5 text-xs"
+                  data-testid="input-parallel-row"
+                >
+                  <Link to={href} className="inline-flex items-center gap-1.5 font-semibold text-text hover:text-primary min-w-0">
+                    <span className="flex-shrink-0 w-[13px] text-center text-[12px] leading-none">{st.kind === 'art' ? '🖼' : '✍'}</span>
+                    <span className="truncate">{stage}</span>
+                  </Link>
+                  <span
+                    className={`justify-self-center text-[10px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${
+                      pDone ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'
+                    }`}
+                  >
+                    {pDone ? '✓ Done' : st.due ? `Due ${st.due}` : 'Open'}
+                  </span>
+                  <div className="w-28 flex-shrink-0" onClick={e => e.stopPropagation()} title={st.owner ? `Owner: ${getUserDisplayName(st.owner, users)}` : undefined}>
+                    <AssigneeSelect
+                      widthCls="w-full"
+                      value={(st.assignee !== undefined ? st.assignee : st.owner) ?? null}
+                      users={users}
+                      disabled={pDone || !onAssignParallel || assigningParallel === key}
+                      updating={assigningParallel === key}
+                      stageName={stage}
+                      stageRolesMap={stageRolesMap}
+                      onChange={async val => {
+                        if (!onAssignParallel) return
+                        setAssigningParallel(key)
+                        try {
+                          await onAssignParallel(b.batch_no, stage, val)
+                        } finally {
+                          setAssigningParallel(null)
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              )
+            })}
             </div>
           )
         })}
@@ -1900,6 +1950,17 @@ export function ProjectWorkflow() {
       toast.error(getApiErrorMessage(err, 'Failed to assign Manuscript Analysis batch'))
     }
   }, [id, reloadProjectSnapshot])
+
+  const handleAssignParallel = useCallback(async (batchNo: number, stage: string, assignee: string) => {
+    if (!id) return
+    try {
+      await inputsApi.assignParallelStage(id, stage, assignee || null, batchNo)
+      toast.success(assignee ? `${stage} assigned to ${getUserDisplayName(assignee, users)}` : `Unassigned ${stage}`)
+      await reloadProjectSnapshot()
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, `Failed to assign ${stage}`))
+    }
+  }, [id, reloadProjectSnapshot, users])
 
   const filtered = useMemo(() => activeChapters
     .filter(ch => {
@@ -3270,6 +3331,8 @@ export function ProjectWorkflow() {
                     folderHref={primaryInputsFolderHref}
                     onAssignBatch={handleAssignInputBatch}
                     hasRenames={maRenamesList.length > 0}
+                    parallel={(project?.file_details as Record<string, any> | null)?.parallel_stages}
+                    onAssignParallel={handleAssignParallel}
                   />
                 )}
                 {filtered.map(ch => (

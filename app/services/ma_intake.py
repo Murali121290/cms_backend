@@ -190,6 +190,7 @@ def ingest_inputs_for_ma(
     uploaded_by_id: Optional[int] = None,
     actor_username: str = "system",
     commit: bool = True,
+    parallel_stages: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Unpack inputs into `<client>/<code>/Inputs/batch{N}/...`, reusing the single Inputs ChapterInfo + per-batch MA StageDetail."""
     effective_batch = int(batch_no) if (batch_no and int(batch_no) >= 1) else 1
@@ -272,6 +273,12 @@ def ingest_inputs_for_ma(
         )
         db.add(sd)
         db.flush()
+
+    # Stages in parallel with MA on the same files (CE assessment, Art Analysis: clients set up in Stage
+    # Management; the PM can untick per batch). None = all of the client's.
+    from app.services import parallel_stages as _par
+    par_states = _par.start_tasks(db, project, batch_no=effective_batch, actor_username=actor_username,
+                                  only=parallel_stages)
 
     client_folder = project.client_name or "unknown"
     project_code = project.project_code or project.code
@@ -403,6 +410,7 @@ def ingest_inputs_for_ma(
         "batch_no": effective_batch,
         "batch_folder": batch_folder,
         "sd_chapter_label": sd_chapter_label,
+        "parallel_stages": par_states,
     }
 
 
@@ -1121,6 +1129,7 @@ def ingest_ma_batch(
     ma_due_str: Optional[str] = None,
     uploaded_by_id: Optional[int] = None,
     actor_username: str = "system",
+    parallel_stages: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Unpack batch N into single ChapterInfo('Inputs') under `batch{N}/` + one MA StageDetail."""
     batch_no = next_ma_batch_number(db, project)
@@ -1135,6 +1144,7 @@ def ingest_ma_batch(
         uploaded_by_id=uploaded_by_id,
         actor_username=actor_username,
         commit=True,
+        parallel_stages=parallel_stages,
     )
     res["batch_no"] = batch_no
     res["chapter_label"] = "Inputs"

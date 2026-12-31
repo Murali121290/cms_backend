@@ -3216,6 +3216,9 @@ def api_v2_apply_workflows(
             items.append("Manuscript Analysis")
         if items:
             clean_skipped[k] = items
+    # Stages run before the workflow (CE assessment, Art Analysis): their workflow copies are skipped, like MA
+    from app.services import parallel_stages as _par
+    clean_skipped = _par.add_skipped(db, project, clean_skipped)
 
     if ms_wf:
         project.workflow_name = ms_wf

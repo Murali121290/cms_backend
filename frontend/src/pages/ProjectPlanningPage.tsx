@@ -855,6 +855,13 @@ export function ProjectPlanningPage() {
   const [selectedSampleWf, setSelectedSampleWf] = useState('')
   const [savingSampleWf, setSavingSampleWf] = useState(false)
   const [stepAExpanded, setStepAExpanded] = useState(true)
+  // Approve while a stage run in parallel with MA is open: the PM's reason popup
+  const [parallelGate, setParallelGate] = useState<{
+    mode?: 'approve' | 'new'
+    reason?: string; targets: Chapter[]; opts?: { notify?: boolean; track?: PlanTrack | null }
+    held: { batch: number; stage: string; owner: string | null; due: string | null; chapters: string[] }[]
+  } | null>(null)
+  const [parallelReason, setParallelReason] = useState('')
   const [applyingWorkflows, setApplyingWorkflows] = useState(false)
   // Art track rows the PM plans (chapter no + art count → "Ch NN - Art", days from the art count) and the Design title
   // part: CH | Book | FM | BM | App | PT (utils/artLabels); src: 'saved' = an art chapter already planned,
@@ -1774,7 +1781,16 @@ export function ProjectPlanningPage() {
 
   /** Returns true when the plan was saved. `opts.notify` overrides the planning-email toggle (resume from hold: no email).
    *  `opts.track`: only this track was changed, so only its owners get the "Plan updated" mail. */
-  async function executeApprove(reason?: string, targetChaptersParam?: Chapter[], opts?: { notify?: boolean; track?: PlanTrack | null }): Promise<boolean> {
+  /** The server held the chapters for an open parallel stage (409 PARALLEL_STAGE_OPEN): ask for the reason. */
+  function openGateFromServer(err: unknown, gate: { mode: 'approve' | 'new'; reason?: string; targets: Chapter[]; opts?: { notify?: boolean; track?: PlanTrack | null } }): boolean {
+    const d = (err as any)?.response?.data?.detail
+    if ((err as any)?.response?.status !== 409 || d?.code !== 'PARALLEL_STAGE_OPEN') return false
+    setParallelGate({ ...gate, held: (d.stages || []).map((x: any) => ({ batch: x.batch_no, stage: x.stage, owner: x.owner ?? null, due: x.due ?? null, chapters: x.chapters || [] })) })
+    setParallelReason('')
+    return true
+  }
+
+  async function executeApprove(reason?: string, targetChaptersParam?: Chapter[], opts?: { notify?: boolean; track?: PlanTrack | null; parallelReason?: string }): Promise<boolean> {
     if (!project || !finalDue) return false
 
     // Target chapters to approve: if specified use them, else if selection exists use selection, else all
@@ -1787,6 +1803,15 @@ export function ProjectPlanningPage() {
 
     if (targetChs.length === 0) {
       toast.error('No chapters selected to approve.')
+      return false
+    }
+
+    // A stage run in parallel with MA is still open for some of these chapters: ask for a reason first
+    // (nothing is saved until then)
+    const held = parallelBlocking(targetChs)
+    if (held.length > 0 && !opts?.parallelReason?.trim()) {
+      setParallelGate({ mode: 'approve', reason, targets: targetChs, opts, held })
+      setParallelReason('')
       return false
     }
 
@@ -1845,9 +1870,14 @@ export function ProjectPlanningPage() {
             items,
             notify: opts?.notify ?? sendPlanningEmail,
             ...(opts?.track ? { track: opts.track } : {}),
+            ...(opts?.parallelReason ? { parallel_override_reason: opts.parallelReason } : {}),
           })
           showPlanEmailDrafts(planRes?.email_drafts)
         } catch (err: unknown) {
+          if (openGateFromServer(err, { mode: 'approve', reason, targets: targetChs, opts })) {
+            setApproving(false)
+            return false
+          }
           const msg = err instanceof Error ? err.message : String(err)
           console.error('[Planning step 4] stage_detail insert failed:', msg)
           toast.error(`Stage details not saved: ${msg}`)
@@ -1886,8 +1916,15 @@ export function ProjectPlanningPage() {
     return approveNewChapters(targets ?? unplannedChapters)
   }
 
-  async function approveNewChapters(unplannedChapters: Chapter[]) {
+  async function approveNewChapters(unplannedChapters: Chapter[], parallelReasonText?: string) {
     if (!project || unplannedChapters.length === 0) return
+    // A stage run in parallel with MA is still open for some of these chapters: ask for a reason first
+    const held = parallelBlocking(unplannedChapters)
+    if (held.length > 0 && !parallelReasonText?.trim()) {
+      setParallelGate({ mode: 'new', targets: unplannedChapters, held })
+      setParallelReason('')
+      return
+    }
     setApprovingNew(true)
     const prjCode = project.code || project.project_code
     const wfName = project.workflow_name
@@ -1918,6 +1955,7 @@ export function ProjectPlanningPage() {
           project_manager_name: project.project_manager ?? null,
           changed_by: currentUserFullName || project.project_manager || null,
           items,
+          ...(parallelReasonText?.trim() ? { parallel_override_reason: parallelReasonText.trim() } : {}),
         })
         showPlanEmailDrafts(newPlanRes?.email_drafts)
 
@@ -1933,6 +1971,7 @@ export function ProjectPlanningPage() {
       toast.success(`Planning approved for ${unplannedChapters.length} new chapter${unplannedChapters.length !== 1 ? 's' : ''}`)
       await loadPlanningData({ silent: true })
     } catch (err: unknown) {
+      if (openGateFromServer(err, { mode: 'new', targets: unplannedChapters })) return
       const msg = err instanceof Error ? err.message : String(err)
       toast.error(`Failed to approve new chapter planning: ${msg}`)
     } finally {
@@ -2441,6 +2480,33 @@ export function ProjectPlanningPage() {
       : null
   }, [project])
   const maRootLocked = Boolean(maEnabled && (maMeta?.step === 'analysis' || maMeta?.step === 'prepare'))
+  // Stages run at the same time as MA on the same files (CE assessment, Art Analysis): open ones per batch.
+  // New chapters of their track wait for them, or the PM approves with a reason (server: parallel_stages.py).
+  const openParallel = useMemo(() => {
+    const fd = (project?.file_details as Record<string, any> | null) || {}
+    const all = fd.parallel_stages && typeof fd.parallel_stages === 'object' ? fd.parallel_stages : {}
+    const batches = fd.ma_first?.batches && typeof fd.ma_first.batches === 'object' ? fd.ma_first.batches : {}
+    const out: { batch: number; stage: string; kind: string; owner: string | null; due: string | null; override: any; created: string[] }[] = []
+    for (const [b, stages] of Object.entries(all as Record<string, Record<string, any>>)) {
+      for (const [stage, st] of Object.entries(stages || {})) {
+        if (!st || st.status === 'done') continue
+        out.push({ batch: Number(b), stage, kind: st.kind || 'ce', owner: st.owner ?? null, due: st.due ?? null,
+          override: st.override ?? null, created: (batches[b]?.created_chapters ?? []) as string[] })
+      }
+    }
+    return out
+  }, [project?.file_details])
+
+  /** The open parallel stages (no override) that hold any of these new chapters (same rule as the server). */
+  function parallelBlocking(chs: Chapter[]) {
+    const fresh = chs.filter(c => !plannedChapterNumbers.has(c.chapters)).map(c => c.chapters)
+    return openParallel.filter(p => !p.override).map(p => {
+      const created = p.created.length > 0 || p.batch !== 1 ? new Set(p.created) : new Set(fresh)
+      const tracks = p.kind === 'art' ? ['art'] : ['manuscript', 'sample']
+      return { ...p, chapters: fresh.filter(c => created.has(c) && tracks.includes(chapterTrack(c))) }
+    }).filter(p => p.chapters.length > 0)
+  }
+
   const maOpenBatch = useMemo(() => {
     const batches = (maMeta?.batches || {}) as Record<string, any>
     return Object.values(batches).find(b => b?.step === 'analysis' || b?.step === 'prepare') || null
@@ -2733,6 +2799,24 @@ export function ProjectPlanningPage() {
                 onClick={() => navigate(`/projects/${project.id}/inputs?batch=${maOpenBatch.batch_no}`)}
               >
                 View {batchLabel(maOpenBatch.batch_no)} Inputs
+              </Button>
+            </div>
+          )}
+
+          {openParallel.length > 0 && (
+            <div className="mt-4 rounded-xl border border-pink-200 bg-pink-50/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs" data-testid="parallel-open-banner">
+              <span className="text-pink-900">
+                {openParallel.map((p, i) => (
+                  <span key={`${p.batch}-${p.stage}`}>
+                    {i > 0 && ' · '}
+                    <strong>{p.stage}</strong> ({batchLabel(p.batch)}) still open — {p.owner ? firstNameOf(p.owner) : 'no owner'}{p.due ? `, due ${p.due}` : ''}
+                    {p.override ? ' · approved without it' : ''}
+                  </span>
+                ))}
+                . Approving their chapters waits for them (CE assessment → manuscripts, Art Analysis → art), or give a reason.
+              </span>
+              <Button variant="outline" size="sm" onClick={() => navigate(`/projects/${project.id}/inputs${openParallel[0].batch > 1 ? `?batch=${openParallel[0].batch}` : ''}`)}>
+                View Inputs
               </Button>
             </div>
           )}
@@ -3690,6 +3774,46 @@ export function ProjectPlanningPage() {
       )}
 
       {/* Adjustment Reason Modal */}
+      {parallelGate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" data-testid="parallel-gate">
+          <div className="bg-card border border-border rounded-xl shadow-2xl max-w-md w-full p-6 space-y-4 text-sm">
+            <div>
+              <h3 className="text-base font-semibold text-text">Still open at the same time as MA</h3>
+              <p className="text-xs text-muted">These chapters normally wait for the assessment. Approve now only with a reason; the assessment stays open and can still be completed.</p>
+            </div>
+            <ul className="text-xs space-y-1.5">
+              {parallelGate.held.map(p => (
+                <li key={`${p.batch}-${p.stage}`} className="rounded-lg border border-pink-200 bg-pink-50/60 px-3 py-1.5">
+                  <strong>{p.stage}</strong> · {batchLabel(p.batch)} · {p.owner ? firstNameOf(p.owner) : 'no owner'}{p.due ? ` · due ${p.due}` : ''}
+                  <div className="text-muted">Chapters: {p.chapters.join(', ')}</div>
+                </li>
+              ))}
+            </ul>
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-text">Reason to approve without it</span>
+              <textarea rows={3} value={parallelReason} onChange={e => setParallelReason(e.target.value)}
+                placeholder="e.g. Client needs the schedule today; CE level to follow"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-surface" />
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => setParallelGate(null)}>Wait for it</Button>
+              <Button
+                size="sm"
+                disabled={!parallelReason.trim() || approving}
+                onClick={() => {
+                  const g = parallelGate
+                  setParallelGate(null)
+                  if (g.mode === 'new') void approveNewChapters(g.targets, parallelReason.trim())
+                  else void executeApprove(g.reason, g.targets, { ...(g.opts || {}), parallelReason: parallelReason.trim() })
+                }}
+              >
+                Approve with reason
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {isReasonModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in duration-200">
           <div className="bg-card border border-border rounded-xl shadow-2xl max-w-md w-full p-6 space-y-4">
