@@ -64,7 +64,7 @@ export function BodInternalPage() {
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('')
-  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'suspended' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'prod_in_progress_inform' | 'prod_in_progress_accessibility' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'qc_revise' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
+  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'suspended' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'prod_in_progress_inform' | 'prod_in_progress_inform_qc' | 'prod_in_progress_accessibility' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'qc_revise' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
   const [assigneeFilter, setAssigneeFilter] = useState('all')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list')
@@ -728,7 +728,8 @@ export function BodInternalPage() {
   const prodTotal = prodJobs.length
   const prodInProgressJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)).length
   const prodInProgressInformJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && !j.epub_filepath).length
-  const prodInProgressAccessibilityJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath)).length
+  const prodInProgressInformQcJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath) && !j.stage_history?.Production?.inform_qc_completed).length
+  const prodInProgressAccessibilityJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath) && Boolean(j.stage_history?.Production?.inform_qc_completed)).length
   const prodYtsJobs = prodJobs.filter(j => !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded).length
 
   // QC: sub divided into YTS (not started in validator) and In Progress (started in validator)
@@ -1000,10 +1001,15 @@ export function BodInternalPage() {
       const isDownloaded = Boolean(job.pdf_downloaded || job.stage_history?.Production?.pdf_downloaded)
       if (isDownloaded) {
         const hasEpub = Boolean(job.epub_filename)
+        const isInformQcDone = Boolean(job.stage_history?.Production?.inform_qc_completed)
         return {
-          label: hasEpub ? 'In-Progress (Accessibility)' : 'In-Progress (In-Form)',
+          label: hasEpub
+            ? (isInformQcDone ? 'In-Progress (Accessibility)' : 'In-Progress (In-Form QC)')
+            : 'In-Progress (In-Form)',
           badgeClass: hasEpub
-            ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600'
+            ? (isInformQcDone
+              ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600'
+              : 'bg-fuchsia-500/10 border-fuchsia-500/20 text-fuchsia-600')
             : 'bg-purple-500/10 border-purple-500/20 text-purple-600',
           isOverdue: isOverdueJob,
           isTomorrow: isTomorrowJob,
@@ -1109,8 +1115,10 @@ export function BodInternalPage() {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)
     } else if (cardFilter === 'prod_in_progress_inform') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && !j.epub_filepath
+    } else if (cardFilter === 'prod_in_progress_inform_qc') {
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath) && !j.stage_history?.Production?.inform_qc_completed
     } else if (cardFilter === 'prod_in_progress_accessibility') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath) && Boolean(j.stage_history?.Production?.inform_qc_completed)
     } else if (cardFilter === 'qc_all') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold'
     } else if (cardFilter === 'qc_yts') {
@@ -1222,8 +1230,10 @@ export function BodInternalPage() {
         if (!isInProgress) return false
       } else if (colFilters.status === 'in_progress_inform') {
         if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || j.epub_filename) return false
+      } else if (colFilters.status === 'in_progress_inform_qc') {
+        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || !j.epub_filename || Boolean(j.stage_history?.Production?.inform_qc_completed)) return false
       } else if (colFilters.status === 'in_progress_accessibility') {
-        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || !j.epub_filename) return false
+        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || !j.epub_filename || !j.stage_history?.Production?.inform_qc_completed) return false
       } else if (colFilters.status === 'suspended') {
         if (jobCompleted || j.status !== 'Suspended') return false
       } else if (colFilters.status === 'ready_to_dispatch') {
@@ -1657,6 +1667,9 @@ export function BodInternalPage() {
                 (String(j.current_assignee) === String(viewer?.username || '') ||
                   String(j.current_assignee) === String(viewer?.id || ''))
             )
+            if (!isAdmin && !isManager && !hasRole('Accessibility Specialist Manager') && jobAnalysisList.length === 0) {
+              return null
+            }
             return (
               <Button
                 variant="outline"
@@ -2201,7 +2214,7 @@ export function BodInternalPage() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1 pt-1 min-w-0">
+                <div className="grid grid-cols-4 gap-1 pt-1 min-w-0">
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'prod_yts' ? 'all' : 'prod_yts')}
@@ -2209,7 +2222,7 @@ export function BodInternalPage() {
                     title="Assigned, pending PDF download"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 flex items-center gap-0.5 truncate">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-amber-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
                         YTS
                       </span>
@@ -2224,11 +2237,26 @@ export function BodInternalPage() {
                     title="In-Progress (In-Form)"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-purple-600 flex items-center gap-0.5 truncate">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-purple-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse shrink-0"></span>
                         IN-FORM
                       </span>
                       <span className="text-xs font-bold text-text shrink-0">{prodInProgressInformJobs}</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'prod_in_progress_inform_qc' ? 'all' : 'prod_in_progress_inform_qc')}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'prod_in_progress_inform_qc' ? 'bg-fuchsia-500/10 border-fuchsia-500/40 ring-1 ring-fuchsia-500/30' : 'bg-background/60 border-border/60 hover:border-fuchsia-500/30 hover:bg-accent/40'}`}
+                    title="In-Progress (In-Form QC)"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-fuchsia-600 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-fuchsia-500 animate-pulse shrink-0"></span>
+                        INF.QC
+                      </span>
+                      <span className="text-xs font-bold text-text shrink-0">{prodInProgressInformQcJobs}</span>
                     </div>
                   </button>
 
@@ -2239,7 +2267,7 @@ export function BodInternalPage() {
                     title="In-Progress (Accessibility)"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-indigo-600 flex items-center gap-0.5 truncate">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-indigo-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse shrink-0"></span>
                         ACCESS.
                       </span>
@@ -2906,6 +2934,7 @@ export function BodInternalPage() {
                           { value: 'yts', label: 'YTS' },
                           { value: 'in_progress', label: 'In-Progress' },
                           { value: 'in_progress_inform', label: 'In-Progress (In-Form)' },
+                          { value: 'in_progress_inform_qc', label: 'In-Progress (In-Form QC)' },
                           { value: 'in_progress_accessibility', label: 'In-Progress (Accessibility)' },
                           { value: 'suspended', label: 'Suspended' },
                           { value: 'ready_to_dispatch', label: 'Ready to Dispatch' },
@@ -4391,6 +4420,36 @@ export function BodInternalPage() {
                             Assignee: <span className="font-medium text-text">{getUserDisplayName(event.assignee)}</span>
                           </div>
                         ) : null}
+
+                        {event.stageName === 'Production' && historyJob?.stage_history?.Production?.pdf_downloaded_at && (() => {
+                          const prod = historyJob.stage_history.Production
+                          return (
+                            <div className="mt-2 pl-2.5 border-l-2 border-border/70 space-y-1 text-[11px] text-muted">
+                              <div>
+                                <span className="font-semibold text-purple-600">In-Form:</span>{' '}
+                                {formatDateTime(prod.pdf_downloaded_at)}
+                                {prod.inform_completed_at ? ` → ${formatDateTime(prod.inform_completed_at)}` : ' → In Progress'}
+                                {prod.inform_by && <span className="text-text/80"> ({getUserDisplayName(prod.inform_by)})</span>}
+                              </div>
+                              {prod.inform_completed_at && (
+                                <div>
+                                  <span className="font-semibold text-fuchsia-600">In-Form QC:</span>{' '}
+                                  {formatDateTime(prod.inform_completed_at)}
+                                  {prod.inform_qc_completed_at ? ` → ${formatDateTime(prod.inform_qc_completed_at)}` : ' → In Progress'}
+                                  {prod.inform_qc_by && <span className="text-text/80"> ({getUserDisplayName(prod.inform_qc_by)})</span>}
+                                </div>
+                              )}
+                              {prod.inform_qc_completed_at && (
+                                <div>
+                                  <span className="font-semibold text-indigo-600">Accessibility:</span>{' '}
+                                  {formatDateTime(prod.inform_qc_completed_at)}
+                                  {event.endTime ? ` → ${formatDateTime(event.endTime)}` : ' → In Progress'}
+                                  {event.assignee && <span className="text-text/80"> ({getUserDisplayName(event.assignee)})</span>}
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })()}
                       </div>
                     )
                   })}

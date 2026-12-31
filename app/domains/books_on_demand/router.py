@@ -4298,12 +4298,18 @@ def upload_epub(
     current_stage = job.current_stage_name or "Production"
     stage_data = history.get(current_stage, {})
     stage_data["epub_uploaded_at"] = now_iso
+    stage_data["inform_completed_at"] = now_iso
+    stage_data["inform_by"] = getattr(current_user, "username", None) or str(getattr(current_user, "id", ""))
     stage_data["epub_filename"] = file.filename
     history[current_stage] = stage_data
 
     # Do NOT auto-advance to QC on upload. The user remains in Production to open the EPUB Validator,
     # inspect and fix issues, and explicitly click 'Complete Production' when finished.
+    from sqlalchemy.orm.attributes import flag_modified
+
     job.stage_history = history
+    job.current_assignee = None
+    flag_modified(job, "stage_history")
     db.commit()
     db.refresh(job)
     
@@ -4858,6 +4864,12 @@ def sync_qc_reports_and_complete(
 
     job.epub_filename = target_epub_filename
     job.epub_filepath = target_epub_path
+    history = dict(job.stage_history or {})
+    prod_data = dict(history.get("Production") or {})
+    prod_data["inform_completed_at"] = datetime.now(timezone.utc).isoformat()
+    history["Production"] = prod_data
+    job.stage_history = history
+    flag_modified(job, "stage_history")
 
     # 3. Locate or generate ACE Report ZIP
     try:
@@ -5013,3 +5025,33 @@ def bulk_download_bod_pdfs(
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="bod_selected_pdfs.zip"'},
     )
+
+
+@router.post("/jobs/{job_id}/complete-inform-qc")
+def complete_inform_qc(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Mark In-Form QC as completed in Production so the job moves to Accessibility."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.current_stage_name != "Production":
+        raise HTTPException(status_code=400, detail="Job must be in Production stage")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    history = dict(job.stage_history or {})
+    prod_data = dict(history.get("Production") or {})
+    prod_data["inform_qc_completed"] = True
+    prod_data["inform_qc_completed_at"] = now_iso
+    prod_data["inform_qc_by"] = getattr(current_user, "username", None) or str(getattr(current_user, "id", ""))
+    history["Production"] = prod_data
+    job.stage_history = history
+    job.current_assignee = None
+    flag_modified(job, "stage_history")
+    db.commit()
+    db.refresh(job)
+    return {"status": "ok", "inform_qc_completed_at": now_iso}

@@ -531,7 +531,8 @@ export function BodInternalJobPage() {
       await api.post(`/bod/jobs/${jobId}/upload-epub`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
-      toast.success("EPUB uploaded successfully! You can now open EPUB Validator to inspect and complete production.")
+      toast.success("EPUB uploaded successfully!")
+      navigate('/bod/internal')
       fetchJob()
     } catch (err: any) {
       toast.error(getApiErrorMessage(err, "Failed to upload EPUB"))
@@ -1196,16 +1197,36 @@ export function BodInternalJobPage() {
           )}
 
           {!isCompleted && job.epub_filename && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={openInEpubValidator}
-              disabled={isOpeningValidator}
-              className="text-primary hover:text-primary-hover border-primary/30 hover:border-primary h-9 px-3.5 font-semibold"
-              leftIcon={isOpeningValidator ? <Loader2 size={14} className="animate-spin" /> : <ExternalLink size={14} />}
-            >
-              {isOpeningValidator ? 'Opening Validator...' : 'Open in EPUB Validator'}
-            </Button>
+            job.current_stage_name === 'Production' && !job.stage_history?.Production?.inform_qc_completed ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={async () => {
+                  try {
+                    await api.post(`/bod/jobs/${job.id}/complete-inform-qc`)
+                    toast.success('In-Form QC completed — moved to Accessibility')
+                    navigate('/bod/internal')
+                  } catch (err: any) {
+                    toast.error(getApiErrorMessage(err, 'Failed to complete In-Form QC'))
+                  }
+                }}
+                className="h-9 px-3.5 font-semibold"
+                leftIcon={<CheckCircle2 size={14} />}
+              >
+                Accessibility
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={openInEpubValidator}
+                disabled={isOpeningValidator}
+                className="text-primary hover:text-primary-hover border-primary/30 hover:border-primary h-9 px-3.5 font-semibold"
+                leftIcon={isOpeningValidator ? <Loader2 size={14} className="animate-spin" /> : <ExternalLink size={14} />}
+              >
+                {isOpeningValidator ? 'Opening Validator...' : 'Open in EPUB Validator'}
+              </Button>
+            )
           )}
 
           {!isCompleted && job.current_stage_name === 'Ready to Dispatch' && (
@@ -1996,6 +2017,36 @@ export function BodInternalJobPage() {
                               <CheckCircle2 size={12} /> Completed: {formatDateTime(event.endTime)}
                             </div>
                           )}
+
+                          {event.stageName === 'Production' && job.stage_history?.Production?.pdf_downloaded_at && (() => {
+                            const prod = job.stage_history.Production
+                            return (
+                              <div className="mt-2 pl-2.5 border-l-2 border-border/70 space-y-1 text-[11px] text-muted">
+                                <div>
+                                  <span className="font-semibold text-purple-600">In-Form:</span>{' '}
+                                  {formatDateTime(prod.pdf_downloaded_at)}
+                                  {prod.inform_completed_at ? ` → ${formatDateTime(prod.inform_completed_at)}` : ' → In Progress'}
+                                  {prod.inform_by && <span className="text-text/80"> ({getUserDisplayName(prod.inform_by)})</span>}
+                                </div>
+                                {prod.inform_completed_at && (
+                                  <div>
+                                    <span className="font-semibold text-fuchsia-600">In-Form QC:</span>{' '}
+                                    {formatDateTime(prod.inform_completed_at)}
+                                    {prod.inform_qc_completed_at ? ` → ${formatDateTime(prod.inform_qc_completed_at)}` : ' → In Progress'}
+                                    {prod.inform_qc_by && <span className="text-text/80"> ({getUserDisplayName(prod.inform_qc_by)})</span>}
+                                  </div>
+                                )}
+                                {prod.inform_qc_completed_at && (
+                                  <div>
+                                    <span className="font-semibold text-indigo-600">Accessibility:</span>{' '}
+                                    {formatDateTime(prod.inform_qc_completed_at)}
+                                    {event.endTime ? ` → ${formatDateTime(event.endTime)}` : ' → In Progress'}
+                                    {event.assignee && <span className="text-text/80"> ({getUserDisplayName(event.assignee)})</span>}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })()}
 
                           {Array.isArray(job.stage_history?.[event.stageName]?.suspensions) &&
                             job.stage_history[event.stageName].suspensions.map((s: any, sIdx: number) => (
