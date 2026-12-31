@@ -207,7 +207,7 @@ def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) 
     p, e, co = project, est, company
     cur = e["currency"]
     no = e["estimation_no"]
-    logo = _logo_src(co.get("logo") or "", app_url)
+    logo = _logo_src(co.get("logo_url") or co.get("logo") or "", app_url)
     bill = "<br>".join(_e(x) for x in (p.get("bill_to") or [p.get("client") or ""]))
     groups: dict[str, list] = {}
     for r in e["items"]:
@@ -250,7 +250,7 @@ def estimate_html_modern(project: dict, est: dict, company: dict, app_url: str) 
     <div>
       {f'<img src="{_e(logo)}" alt="{_e(co["name"])}" style="height:44px;margin-bottom:4px"><br>' if logo else f'<div style="font-size:18px;font-weight:700;color:#1e5aa8">{_e(co["name"])}</div>'}
       <div style="font-size:10px;font-weight:700;color:#334155">{_e(co["name"])}</div>
-      <div style="font-size:9.5px;color:#64748b">3791 Jalan Bukit Merah #06-01, E-Centre @ Redhill<br>Singapore 159471</div>
+      <div style="font-size:9.5px;color:#64748b">{"<br>".join(_e(a) for a in co.get("address") or [])}</div>
     </div>
     <div style="text-align:right">
       <div style="font-size:24px;font-weight:700;color:#1e5aa8;letter-spacing:1px">ESTIMATION</div>
@@ -440,7 +440,7 @@ def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> 
     if not v:
         raise ValueError("Invoice not found")
     cur = billing["currency"]
-    logo = _logo_src(co.get("logo") or "", app_url)
+    logo = _logo_src(co.get("logo_url") or co.get("logo") or "", app_url)
     bill = "<br>".join(_e(x) for x in (p.get("bill_to") or [p.get("client") or ""]))
     prior = [x for x in billing["invoices"] if x["id"] < invoice_id]
     prev_total = sum(x["total"] for x in prior)
@@ -486,14 +486,25 @@ def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> 
             )
 
     sig = _logo_src(co.get("signature_url") or "", app_url) if co.get("signature_url") else ""
+    sign_for_txt = re.sub(r"^\s*for\s+", "", co.get("sign_for") or co.get("name") or "", flags=re.I)   # settings may already start with "for"
     sign_html = (
         f'<div style="text-align:center">'
-        f'<div style="font-size:10px;font-weight:700;color:#0f172a;margin-bottom:6px">for {_e((co.get("sign_for") or "S4CARLISLE PUBLISHING SERVICES").upper())}</div>'
+        f'<div style="font-size:10px;font-weight:700;color:#0f172a;margin-bottom:6px">for {_e(sign_for_txt.upper())}</div>'
         f'{f"<img src={chr(34)}{_e(sig)}{chr(34)} style={chr(34)}height:42px;margin:2px auto{chr(34)}>" if sig else "<div style=height:42px></div>"}'
         f'<div style="font-size:11px;font-weight:700;color:#0f172a">{_e(co.get("signatory") or "Nandakumar Ramachandran")}</div>'
         f'<div style="font-size:10px;color:#475569">{_e(co.get("signatory_title") or "Chief Operating Officer")}</div>'
         f'</div>'
     )
+
+    # Bank / payment box: only what the Billing Location's settings hold (nothing hard-coded)
+    pay = [r for r in (co.get("pay_by") or []) if isinstance(r, (list, tuple)) and len(r) >= 2 and str(r[1]).strip()]
+    bank_html = (
+        '<div style="background:#f1f5f9;border-left:3px solid #e67e22;padding:10px 12px;font-size:9.5px">'
+        f'<div style="font-size:9px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:4px">{_e(co.get("pay_by_title") or "Payment information")}</div>'
+        '<table style="font-size:9.5px">'
+        + "".join(f'<tr><td style="color:#64748b;width:95px;padding:1px 0;vertical-align:top">{_e(k)}</td><td style="font-weight:600">{_e(val)}</td></tr>' for k, val in pay)
+        + '</table></div>'
+    ) if pay else '<div></div>'
 
     doc = f"""<!doctype html><html><head><meta charset="utf-8"><title>Invoice {_e(v['invoice_no'])}</title>
 <style>
@@ -502,12 +513,15 @@ def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> 
   body {{ font-family: Arial, Helvetica, sans-serif; color: #1e293b; font-size: 10.5px; line-height: 1.35; margin: 0; }}
   .r {{ text-align: right; font-variant-numeric: tabular-nums; }}
   table {{ width: 100%; border-collapse: collapse; }}
-</style></head><body>
+  /* one page tall, so the wire info + signature block sits at the bottom of the page (above the footer line) */
+  .sheet {{ min-height: 262mm; display: flex; flex-direction: column; }}
+  .sheet-bottom {{ margin-top: auto; break-inside: avoid; page-break-inside: avoid; }}
+</style></head><body><div class="sheet">
   <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #e2e8f0;padding-bottom:10px;margin-bottom:12px">
     <div>
       {f'<img src="{_e(logo)}" alt="{_e(co["name"])}" style="height:44px;margin-bottom:4px"><br>' if logo else f'<div style="font-size:18px;font-weight:700;color:#1e5aa8">{_e(co["name"])}</div>'}
       <div style="font-size:10px;font-weight:700;color:#334155">{_e(co["name"])}</div>
-      <div style="font-size:9.5px;color:#64748b">3791 Jalan Bukit Merah #06-01, E-Centre @ Redhill<br>Singapore 159471</div>
+      <div style="font-size:9.5px;color:#64748b">{"<br>".join(_e(a) for a in co.get("address") or [])}</div>
     </div>
     <div style="text-align:right">
       <div style="font-size:24px;font-weight:700;color:#1e5aa8;letter-spacing:1px">INVOICE</div>
@@ -522,7 +536,7 @@ def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> 
       <div style="font-size:10px;color:#334155;margin-top:4px">Attention: {_e(p.get('attention') or '—')}</div>
     </div>
     <table style="font-size:10px">
-      <tr><td style="color:#64748b;padding:2px 6px">Date of Invoice</td><td style="font-weight:600;padding:2px 0">{_e(_dmy(v.get("display_date") or v.get("created_at") or ""))}</td></tr>
+      <tr><td style="color:#64748b;padding:2px 6px">Date of Invoice</td><td style="font-weight:600;padding:2px 0">{_e(_dmy(v.get("invoice_date") or v.get("display_date") or v.get("created_at") or ""))}</td></tr>
       <tr><td style="color:#64748b;padding:2px 6px">Customer #</td><td style="font-weight:600;padding:2px 0">{_e(p.get("customer_no") or "—")}</td></tr>
       <tr><td style="color:#64748b;padding:2px 6px">Vendor #</td><td style="font-weight:600;padding:2px 0">{_e(p.get("vendor_no") or "—")}</td></tr>
       <tr><td style="color:#64748b;padding:2px 6px">Customer P.O.</td><td style="font-weight:600;padding:2px 0">{_e(p.get("po") or "—")}</td></tr>
@@ -586,20 +600,11 @@ def invoice_pdf(billing: dict, invoice_id: int, company: dict, app_url: str) -> 
     </tbody>
   </table>
 
-  <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:18px;margin-top:16px;align-items:center">
-    <div style="background:#f1f5f9;border-left:3px solid #e67e22;padding:10px 12px;font-size:9.5px">
-      <div style="font-size:9px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:4px">WIRE TRANSACTION INFORMATION</div>
-      <div style="color:#334155;margin-bottom:6px">Kindly credit to OCBC Bank (SWIFT ID: OCBCSGSG) for full and credit to:</div>
-      <table style="font-size:9.5px">
-        <tr><td style="color:#64748b;width:85px;padding:1px 0">A/C Number</td><td style="font-weight:700">503-270068-301</td></tr>
-        <tr><td style="color:#64748b;padding:1px 0">Account name</td><td>S4Carlisle Publishing Services Pte. Ltd.</td></tr>
-        <tr><td style="color:#64748b;padding:1px 0">Bank</td><td>OCBC Bank</td></tr>
-        <tr><td style="color:#64748b;padding:1px 0">Bank address</td><td>65, Chulia Street, No 01-00, Singapore 049513</td></tr>
-      </table>
-    </div>
+  <div class="sheet-bottom" style="display:grid;grid-template-columns:1.2fr 1fr;gap:18px;padding-top:16px;align-items:end">
+    {bank_html}
     {sign_html}
   </div>
-</body></html>"""
+</div></body></html>"""
     return _stamp_pages(html_to_pdf(doc), _footer_left(co), f"Invoice {v['invoice_no']}")
 
 

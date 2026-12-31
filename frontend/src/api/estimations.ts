@@ -129,6 +129,7 @@ export interface BillingResponse {
   currency: string
   est_total: number
   actual_pages?: number
+  ms_pages?: number
   invoiced_total: number
   remaining: number
   invoice_status: string

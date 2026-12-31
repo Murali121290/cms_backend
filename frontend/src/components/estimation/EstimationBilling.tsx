@@ -208,11 +208,21 @@ export function InvoiceTab({ projectId }: { projectId: number }) {
   const [rows, setRows] = useState<(InvoiceLine & { on: boolean })[]>([])
   const [viewId, setViewId] = useState<number | 'new'>('new')
 
+  /** Invoice quantity by the line's unit: print pages -> actual pages; MS pages -> manuscript pages;
+   *  per image / cover / each … -> the estimated quantity. A quantity typed in Actuals always wins. */
+  const invoiceQty = (l: BillingResponse['lines'][number], d: BillingResponse) => {
+    if (l.actual_quantity != null) return l.actual_quantity
+    const u = (l.unit || '').toLowerCase()
+    if (/\b(ms|mss|manuscript)\b/.test(u)) return d.ms_pages || l.quantity
+    if (u.includes('page')) return d.actual_pages || l.quantity
+    if (!u) return l.per_page ? (d.actual_pages || 0) : l.quantity
+    return l.quantity
+  }
   const build = (d: BillingResponse) => {
     setCurrency(d.currency)
     setRows(d.lines.map(l => ({
       category: l.category, item: l.item, type: l.type, price: l.price, unit: l.unit, note: l.note,
-      quantity: l.actual_quantity ?? (l.per_page ? (d.actual_pages || 0) : l.quantity), est_total: l.price * l.quantity, on: true,
+      quantity: invoiceQty(l, d), est_total: l.price * l.quantity, on: true,
     })))
   }
   useEffect(() => { if (data) build(data) }, [data])
@@ -230,12 +240,64 @@ export function InvoiceTab({ projectId }: { projectId: number }) {
   return (
     <div className="p-5 space-y-5 text-sm">
       {confirmUi}
-      <div>Project Name: <b className="font-mono border border-slate-300 rounded px-2 py-0.5">{data.project.code}</b></div>
-      <dl className="grid grid-cols-[90px_1fr] gap-y-1 text-[13px]">
-        <dt className="text-muted font-semibold">Title:</dt><dd>{data.project.title}</dd>
-        <dt className="text-muted font-semibold">Author:</dt><dd>{data.project.author || '—'}</dd>
-        <dt className="text-muted font-semibold">Customer:</dt><dd>{data.project.client || '—'}</dd>
-      </dl>
+      {(() => {
+        // Same header as the Estimation tab, with the invoice's numbers (actual pages, invoice total)
+        const p = data.project as typeof data.project & Record<string, any>
+        const cur = viewing ? viewing.currency : currency
+        const invTotal = viewing ? viewing.total : total
+        const actual = data.actual_pages || 0
+        const chip = (cls: string, txt: any) => <span className={`text-[11px] border rounded-full px-2.5 py-0.5 font-medium ${cls}`}>{txt}</span>
+        const invStep = data.invoice_status === 'Fully Invoiced' ? 'Fully Invoiced' : data.invoice_status === 'Partially Invoiced' ? 'Partially Invoiced' : null
+        return (
+          <div className="-mx-5 -mt-5 bg-slate-50 border-b border-border text-slate-900 px-5 py-4 flex flex-wrap items-center justify-between gap-4 rounded-t-xl">
+            <div className="space-y-2 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs bg-white border border-slate-300 rounded-md px-2.5 py-1 text-slate-800 font-medium">{p.code}</span>
+                <span className="font-mono text-sm font-bold bg-teal-50 border border-teal-200 text-teal-800 rounded-md px-2.5 py-1">#{data.estimation_no}</span>
+                {viewing && <span className="font-mono text-sm font-bold bg-violet-50 border border-violet-200 text-violet-800 rounded-md px-2.5 py-1">{viewing.invoice_no}</span>}
+                {p.project_type && chip('bg-emerald-50 text-emerald-700 border-emerald-200', p.project_type)}
+                {p.category && chip('bg-slate-100 text-slate-700 border-slate-300', p.category)}
+                {p.priority && chip('bg-amber-50 text-amber-700 border-amber-200', p.priority)}
+                {p.copyediting_level && chip('bg-sky-50 text-sky-700 border-sky-200', p.copyediting_level)}
+                {p.composition && chip('bg-indigo-50 text-indigo-700 border-indigo-200', `Comp: ${p.composition}`)}
+                {p.color && chip('bg-purple-50 text-purple-700 border-purple-200', p.color)}
+                {String(p.alt_text || '').toLowerCase() === 'yes' && chip('bg-teal-50 text-teal-700 border-teal-200', 'Alt-Text')}
+                {String(p.accessibility || '').toLowerCase() === 'yes' && chip('bg-teal-50 text-teal-700 border-teal-200', 'Accessible')}
+              </div>
+              <div className="text-base font-semibold text-slate-900 truncate">{p.title}</div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+                <span><b className="text-slate-700 font-medium">Author:</b> {p.author || '—'}</span>
+                <span><b className="text-slate-700 font-medium">ISBN:</b> {p.isbn || '—'}</span>
+                <span><b className="text-slate-700 font-medium">Customer:</b> {p.client || '—'}</span>
+                <span><b className="text-slate-700 font-medium">PM:</b> {p.pm_name || '—'}</span>
+                <span><b className="text-slate-700 font-medium">Due:</b> {p.due_date || '—'}</span>
+              </div>
+            </div>
+            <div className="flex flex-col items-end justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="bg-white border border-border rounded-xl px-4 py-2.5 text-right shadow-sm">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Actual Count</div>
+                  <div className="text-lg font-bold tabular-nums text-slate-900">{actual || '—'} <span className="text-xs font-normal text-slate-500">Pages</span></div>
+                  <div className="text-[10px] text-slate-500 tabular-nums">est. {p.pages || '—'}{data.ms_pages ? ` · MS ${data.ms_pages}` : ''}</div>
+                </div>
+                <div className="bg-violet-50 border border-violet-200 rounded-xl px-4 py-2.5 text-right shadow-sm">
+                  <div className="text-[10px] uppercase tracking-wider text-violet-700 font-semibold">{viewing ? 'Invoice Total' : 'Invoice Total (preview)'}</div>
+                  <div className="text-lg font-bold tabular-nums text-violet-900">{cur} {money(invTotal)}</div>
+                  <div className="text-[10px] text-violet-700 tabular-nums">of {data.currency} {money(data.est_total)} estimated</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-1.5 text-[11px]">
+                {['Draft', 'Sent to PM', invStep ?? 'Invoiced'].map((s, i) => (
+                  <span key={s} className="inline-flex items-center gap-1">
+                    {i > 0 && <span className="text-slate-400">→</span>}
+                    <span className={`px-2.5 py-0.5 rounded-full font-medium ${(i === 2 && invStep) || (i === 1 && !invStep) ? 'bg-teal-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-600'}`}>{s}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       <label className="flex items-center gap-2">Currency :
         <select value={viewing ? viewing.currency : currency} disabled={!!viewing} onChange={e => setCurrency(e.target.value)} className={inputCls + ' h-9 text-sm w-40'}>

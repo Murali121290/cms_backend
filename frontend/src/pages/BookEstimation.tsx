@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useSearchParams } from 'react-router-dom'
+import { useSearchParams, useNavigate } from 'react-router-dom'
 import { AlertTriangle, ArrowLeft, Calculator, CheckCircle2, ClipboardCopy, Copy, History, Plus, RotateCcw, Save, Search, Send, Sparkles, Trash2, X } from 'lucide-react'
 import api, { getApiErrorMessage } from '@/api/client'
 import { estimationsApi, lastSendMail, openEstimatePdf, type EstimationItem, type EstimationResponse } from '@/api/estimations'
@@ -48,6 +48,7 @@ const when = (iso?: string | null) => iso ? new Date(iso).toLocaleString('en-GB'
 const inputCls = 'border border-slate-300 rounded px-2 h-8 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:bg-slate-50 disabled:text-slate-500'
 
 export function BookEstimation() {
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const projectParam = params.get('project')
   const qc = useQueryClient()
@@ -141,6 +142,7 @@ export function BookEstimation() {
             ))}
           </div>
           <span className="flex-1" />
+          {meta?.team && <button type="button" onClick={() => navigate('/estimation/new-project')} className="text-sm rounded-md px-3 h-9 bg-primary text-white hover:opacity-90 font-semibold">+ Create Project</button>}
           {meta?.manager && <button type="button" onClick={() => setShowSettings(true)} className="text-sm border border-slate-300 rounded-md px-3 h-9 bg-white hover:bg-slate-50">⚙ Settings</button>}
         </div>
         <EstimationSettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
@@ -227,7 +229,14 @@ export function BookEstimation() {
   )
 }
 
-function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () => void }) {
+export interface EstimateDraft { rows: EstimationItem[]; currency: string; displayDate: string; issues?: string[] }
+
+/** draft: estimate a project that is not saved yet (Create Project step 2) – no server calls, rows go back via onDraftChange. */
+export function EstimateEditor({ projectId, onBack, backLabel, draft, onDraftChange }: {
+  projectId: number; onBack: () => void; backLabel?: string
+  draft?: { project: Record<string, any>; value?: EstimateDraft | null }
+  onDraftChange?: (d: EstimateDraft) => void
+}) {
   const [data, setData] = useState<EstimationResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [rows, setRows] = useState<EstimationItem[]>([])
@@ -257,30 +266,60 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
   const [catFilter, setCatFilter] = useState<string>('ALL')
   const [showBillingInline, setShowBillingInline] = useState(true)
 
+  /** Smart package by Project Type. Billing rules:
+   *  - quantity follows the line's UNIT: print page -> estimated pages, MS page -> manuscript pages,
+   *    per cover / each -> 1, per image / per hour -> 0 (unknown: the user must enter it, the row is flagged)
+   *  - an item is used only if it exists by name (never a "first item" guess) */
   const buildSmartPackage = (proj: any): EstimationItem[] => {
-    const pages = proj?.pages || 0
-    const msPages = proj?.manuscript_pages || pages
-    const lvl = String(proj?.copyediting_level || '').toLowerCase()
-    const comp = String(proj?.composition || '').toLowerCase()
-    const clr = String(proj?.color || '').toLowerCase()
-    const alt = String(proj?.alt_text || '').toLowerCase()
-    const acc = String(proj?.accessibility || '').toLowerCase()
-    const ptype = String(proj?.project_type || '').toLowerCase()
-    const isFullService = !ptype || ptype.includes('full')
-    const isCopyMod = lvl.includes('2') || lvl.includes('3') || lvl.includes('mod') || lvl.includes('heavy')
-    const isCompMed = comp.includes('med') || comp.includes('comp') || comp.includes('high') || comp.includes('spec') || clr.includes('4') || clr.includes('full') || isCopyMod
-    const pick = (cat: string, itemName: string, qty?: number): EstimationItem | null => {
-      const it = rateCardMap.get(cat)?.find(x => x.item === itemName) ?? rateCardMap.get(cat)?.[0]
-      return it ? { category: cat, item: it.item, type: 'Off Shore', price: it.price, unit: it.unit, quantity: qty ?? (it.per_page ? pages : 1), note: '' } : null
+    const pages = Number(proj?.pages) || 0
+    const msPages = Number(proj?.manuscript_pages) || pages
+    const low = (v: unknown) => String(v ?? '').trim().toLowerCase()
+    const lvl = low(proj?.copyediting_level), comp = low(proj?.composition), clr = low(proj?.color)
+    const alt = low(proj?.alt_text), acc = low(proj?.accessibility)
+    const t = String(proj?.project_type ?? '').trim().toUpperCase()
+    const kind =
+      !t || ['FULL_SERVICE', 'FB', 'FULL BOOK-FB', 'RE_EDITION'].includes(t) ? 'full'
+      : t === 'TYPESETTING' ? 'typeset'
+      : t === 'COPYEDITING' ? 'copyedit'
+      : ['ART_PROCESS', 'ART'].includes(t) ? 'art'
+      : t === 'DESIGN_ONLY' ? 'design'
+      : t === 'REPRINT' ? 'reprint'
+      : 'default'                                                   // TX, ANC, PPT, others
+    const ceModerate = /\b(2|3)\b|mod|heavy/.test(lvl)                // Level 2 / 3
+    const compMedium = /med|high|comp|spec/.test(comp) || /\b4\b|full/.test(clr)
+    const artGrade = /high|comp|spec/.test(comp) ? 'Complex' : /med/.test(comp) ? 'Moderate' : 'Simple'
+    const qtyFor = (unit: string) => {
+      const u = low(unit)
+      if (/\b(ms|mss|manuscript)\b/.test(u)) return msPages
+      if (u.includes('page')) return pages
+      if (u.includes('cover') || u === 'each') return 1
+      return 0                                                      // per image / per hour: must be entered
     }
-    const items = [
-      ...(isFullService ? [pick('Cover Services', 'Cover Mechanical Process')] : []),
-      pick('Composition Services', isCompMed ? 'Composition - Medium' : 'Composition - Simple', pages),
-      pick('Editorial Services', 'Project Management', pages),
-      pick('Editorial Services', isCopyMod ? 'Copy Editing - Moderate' : 'Copy Editing - Simple', msPages),
-      ...(alt === 'yes' || alt === 'other' ? [pick('Editorial Services', 'Short Alt Text Writing', pages)] : []),
-      ...(isFullService || acc === 'yes' ? [pick('Data Services', 'Creating PDF eBook', pages), pick('Data Services', 'ePub 3.0', pages)] : []),
-    ]
+    const pick = (cat: string, itemName: string): EstimationItem | null => {
+      const rc = rateCardMap.get(cat)?.find(x => x.item === itemName)
+      const st = !rc ? cfg?.categories.find(c => c.name === cat && c.item === itemName) : undefined
+      const it = rc ?? st
+      if (!it) return null
+      const q = qtyFor(it.unit)
+      return { category: cat, item: it.item, type: 'Off Shore', price: it.price, unit: it.unit, quantity: q,
+        note: q === 0 ? (low(it.unit).includes('hour') ? 'Enter the number of hours' : 'Enter the number of images') : '' }
+    }
+    const composition = pick('Composition Services', compMedium ? 'Composition - Medium' : 'Composition - Simple')
+    const pm = pick('Editorial Services', 'Project Management')
+    const ce = pick('Editorial Services', ceModerate ? 'Copy Editing - Moderate' : 'Copy Editing - Simple')
+    const altRow = alt === 'yes' ? pick('Editorial Services', 'Short Alt Text Writing')
+      : alt === 'other' ? pick('Editorial Services', 'Long Alt Text Writing - Simple') : null
+    const ebook = [pick('Data Services', 'Creating PDF eBook'), pick('Data Services', 'ePub 3.0')]
+    const cover = pick('Cover Services', 'Cover Mechanical Process')
+    const design = pick('Design', 'Cover Design') ?? cover
+    const items: (EstimationItem | null)[] =
+      kind === 'full' ? [cover, composition, pm, ce, altRow, ...ebook]
+      : kind === 'typeset' ? [composition, pm, altRow, ...(acc === 'yes' ? ebook : [])]
+      : kind === 'copyedit' ? [ce, pm, altRow]
+      : kind === 'art' ? [pick('Illustration Services', `Illustration - Redrawn (${artGrade})`), altRow]
+      : kind === 'design' ? [design]
+      : kind === 'reprint' ? [pick('Composition Services', 'Alterations')]
+      : [composition, pm, ce, altRow, ...(acc === 'yes' ? ebook : [])]
     return items.filter((x): x is EstimationItem => Boolean(x))
   }
 
@@ -297,8 +336,24 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
   }
 
   useEffect(() => {
+    if (draft) {
+      const can = { team: true, manager: false, pm: false, edit: true, submit: false, send: false, approve: false, return_to_operator: false, reopen: false, revise: false }
+      setData({ project: draft.project as EstimationResponse['project'], estimation: null, suggested_no: 'new', can })
+      if (draft.value) {
+        setRows(draft.value.rows.map(r => ({ ...r }))); setCurrency(draft.value.currency); setDisplayDate(draft.value.displayDate)
+      } else {
+        setRows(buildSmartPackage(draft.project))
+      }
+      return
+    }
     estimationsApi.forProject(projectId).then(apply).catch(e => setError(getApiErrorMessage(e)))
   }, [projectId])
+  // Draft mode: hand every change back to the Create Project page
+  useEffect(() => {
+    if (!draft || !data) return
+    const issues = rows.filter(r => !(Number(r.quantity) > 0) || (r.type !== 'Domestic' && !(Number(r.price) > 0))).map(r => r.item || r.category)
+    onDraftChange?.({ rows, currency, displayDate, issues })
+  }, [rows, currency, displayDate, data])
 
   if (error) return <div className="p-8 text-center"><p className="text-muted">{error}</p><button type="button" onClick={onBack} className="mt-3 text-primary text-sm">← Back to books</button></div>
   if (!data) return <FullPageSpinner />
@@ -311,6 +366,8 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
     const seen = new Set<string>()
     rows.forEach((r, idx) => {
       if (r.type === 'Domestic' && (!r.price || Number(r.price) === 0)) w.push(`Row ${idx + 1} (${r.item || r.category}): Domestic price is 0`)
+      if (!(Number(r.quantity) > 0)) w.push(`Row ${idx + 1} (${r.item || r.category}): quantity is 0 – enter it${r.note ? ` (${r.note.toLowerCase()})` : ''} or delete the row`)
+      if (r.type !== 'Domestic' && !(Number(r.price) > 0)) w.push(`Row ${idx + 1} (${r.item || r.category}): price is 0`)
       if (r.unit?.toLowerCase().includes('cover') && Number(r.quantity) > 5) w.push(`Row ${idx + 1} (${r.item}): Quantity ${r.quantity} looks high for Per Cover`)
       const key = `${r.category}::${r.item}`
       if (r.item && seen.has(key)) w.push(`Duplicate item: ${r.category} → ${r.item}`)
@@ -401,9 +458,9 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
         }>
         {sendPreview && <iframe title="Estimate PDF preview" src={sendPreview} className="w-full h-[70vh] rounded border border-border bg-slate-100" />}
       </Modal>
-      <div className="text-xs text-muted"><button type="button" onClick={onBack} className="text-primary hover:underline">Book Estimation</button> / {p.title} / <b>{{ est: 'Create Project Estimation', bill: 'Billing Notes', inv: 'Create Project Invoice' }[tab]}</b></div>
+      {!draft && <div className="text-xs text-muted"><button type="button" onClick={onBack} className="text-primary hover:underline">Book Estimation</button> / {p.title} / <b>{{ est: 'Create Project Estimation', bill: 'Billing Notes', inv: 'Create Project Invoice' }[tab]}</b></div>}
 
-      <div className="flex border-b border-border">
+      {!draft && <div className="flex border-b border-border">
         {([['est', 'Estimation'], ['inv', 'Invoice']] as const).map(([k, l]) => {
           const locked = k === 'inv' && status !== 'sent_to_pm' && status !== 'accepted'
           return (
@@ -414,7 +471,7 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
             </button>
           )
         })}
-      </div>
+      </div>}
 
       {tab === 'bill' && <div className="bg-white border border-border rounded-xl">{e ? <BillingNotesTab projectId={projectId} /> : (
         <div className="p-8 text-center space-y-3">
@@ -477,6 +534,12 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
           </div>
 
           <div className="p-5 space-y-4 text-slate-900">
+            {warnings.length > 0 && editable && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                <div className="font-semibold mb-1">⚠ Check before saving ({warnings.length})</div>
+                <ul className="list-disc pl-5 space-y-0.5">{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+              </div>
+            )}
             {(status === 'sent_to_pm' || status === 'accepted') && (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 px-3.5 py-2.5 text-sm">
                 Sent to <b>{e?.pm_name}</b>{e?.sent_at ? ` on ${when(e.sent_at)}` : ''}{({ none: ' – no mail was sent (sent without mail).', sending: ' – the estimate PDF is being mailed to them.', sent: ' – the estimate PDF was mailed to them.', failed: ' – the mail could not be sent.' } as Record<string, string>)[lastSendMail(e?.history) || 'sent']} It is locked; use <b>Revise</b> to make changes and send a new revision.
@@ -498,27 +561,13 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
               {editable && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button type="button" onClick={() => {
-                    const pages = p.pages || 0
-                    const lvl = String((p as any).copyediting_level || '').toLowerCase()
-                    const isMod = lvl.includes('2') || lvl.includes('3') || lvl.includes('mod') || lvl.includes('med') || lvl.includes('comp')
-                    const pick = (cat: string, itemName: string) => {
-                      const it = rateCardMap.get(cat)?.find(x => x.item === itemName) ?? rateCardMap.get(cat)?.[0]
-                      return it ? { category: cat, item: it.item, type: 'Off Shore', price: it.price, unit: it.unit, quantity: it.per_page ? pages : 1, note: '' } : null
-                    }
-                    const pkg = [
-                      pick('Cover Services', 'Cover Mechanical Process'),
-                      pick('Composition Services', isMod ? 'Composition - Medium' : 'Composition - Simple'),
-                      pick('Editorial Services', 'Project Management'),
-                      pick('Editorial Services', isMod ? 'Copy Editing - Moderate' : 'Copy Editing - Simple'),
-                      pick('Data Services', 'Creating PDF eBook'),
-                      pick('Data Services', 'ePub 3.0'),
-                    ].filter((x): x is NonNullable<typeof x> => Boolean(x))
+                    const pkg = buildSmartPackage(p)
                     setRows(pkg)
                     setCatFilter('ALL')
                     setDirty(true)
-                    toast.success(`Built 6-item ${isMod ? 'Moderate/Medium' : 'Simple'} package for ${pages} pages`)
+                    toast.success(`Built the ${pkg.length}-line package for ${(p as any).project_type || 'Full service'}`)
                   }} className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md bg-teal-700 text-white hover:bg-teal-800 transition-colors">
-                    <Sparkles size={12} /> Smart Full Package
+                    <Sparkles size={12} /> Smart Package
                   </button>
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mx-1">Quick Add:</span>
                   {rateCard.categories.map(rc => (
@@ -539,7 +588,7 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
                   setDirty(true)
                   toast.success(`Built ${pkg.length}-item package for ${p.pages || 0} pages`)
                 }} className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md bg-teal-700 text-white hover:bg-teal-800 transition-colors">
-                  <Sparkles size={12} /> Smart Full Package
+                  <Sparkles size={12} /> Smart Package
                 </button>
                 {Array.from(rows.reduce((m, r) => m.set(r.category, (m.get(r.category) || 0) + (Number(r.price) || 0) * (Number(r.quantity) || 0)), new Map<string, number>()).entries()).map(([cat, sub]) => (
                   <button key={cat} type="button" onClick={() => setCatFilter(f => f === cat ? 'ALL' : cat)}
@@ -605,8 +654,8 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
               <input value={comment} onChange={ev => setComment(ev.target.value)} placeholder="Comment for the operator (optional)" className={inputCls + ' w-full h-9 text-sm'} />
             )}
             <div className="flex flex-wrap justify-between gap-2">
-              <button type="button" onClick={onBack} className="inline-flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-2 bg-white hover:bg-slate-50"><ArrowLeft size={14} /> Back to books</button>
-              <div className="flex flex-wrap gap-2 items-center">
+              <button type="button" onClick={onBack} className="inline-flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-2 bg-white hover:bg-slate-50">{backLabel ?? <><ArrowLeft size={14} /> Back to books</>}</button>
+              {!draft && <div className="flex flex-wrap gap-2 items-center">
                 {busy && <Spinner />}
                 {!p.pages && <span className="text-xs font-semibold text-red-600 self-center">Estimated pages is 0 – update the estimated page count first.</span>}
                 {rows.length > 0 && <button type="button" onClick={copySummary} className="inline-flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-2 bg-white hover:bg-slate-50"><ClipboardCopy size={14} /> Copy Summary</button>}
@@ -623,7 +672,8 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
                   message: <>It goes back to Draft so you can change it. When you send it again it becomes revision <b>R{(e?.revision ?? 0) + 1}</b> and {p.pm_name} gets a new PDF by mail.</>,
                 })} className="inline-flex items-center gap-1 text-sm border border-amber-400 text-amber-700 rounded-md px-3 py-2 bg-white hover:bg-amber-50 disabled:opacity-50"><RotateCcw size={14} /> Revise</button>}
                 {(status === 'sent_to_pm' || status === 'accepted') && !can.revise && <span className="text-xs text-emerald-700 font-semibold">✔ Sent to {e?.pm_name}. Locked.</span>}
-              </div>
+              </div>}
+              {draft && <span className="text-xs text-muted self-center">Saved and sent to the PM together with the project (an Operator's estimate goes for approval first).</span>}
             </div>
           </div>
         </div>
@@ -652,7 +702,7 @@ function EstimateEditor({ projectId, onBack }: { projectId: number; onBack: () =
             )}
           </div>
         )}
-        {!e && <p className="text-xs text-muted flex items-center gap-1"><Calculator size={12} /> Not saved yet – Save draft creates estimate {data.suggested_no}.</p>}
+        {!e && !draft && <p className="text-xs text-muted flex items-center gap-1"><Calculator size={12} /> Not saved yet – Save draft creates estimate {data.suggested_no}.</p>}
       </>}
     </div>
   )

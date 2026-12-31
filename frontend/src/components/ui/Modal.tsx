@@ -26,6 +26,8 @@ interface ModalProps {
   loading?: boolean;
   /** Optional extra classes for the title (default look unchanged). */
   titleClassName?: string;
+  /** Stacking layer of the whole popup (default z-[30]); e.g. 'z-50' to sit above a sticky page header. */
+  zClass?: string;
 }
 
 const sizeClasses: Record<ModalSize, string> = {
@@ -50,6 +52,7 @@ export function Modal({
   children,
   footer,
   size = "md",
+  zClass = "z-[30]",
   confirmLabel = "Confirm",
   titleClassName,
 }: ModalProps) {
@@ -129,7 +132,7 @@ export function Modal({
 
   return ReactDOM.createPortal(
     <div
-      className="fixed inset-0 z-[30] flex items-center justify-center p-4"
+      className={`fixed inset-0 ${zClass} flex items-center justify-center p-4`}
       aria-hidden={!isModalOpen}
     >
       {/* Overlay */}

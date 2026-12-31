@@ -427,7 +427,7 @@ def _billing_out(db: Session, p: Project, e: Estimation, user) -> dict:
         "project": _project_out(db, p), "estimation_no": _display_no(e), "currency": e.currency,
         "est_total": est_total, "invoiced_total": invoiced, "remaining": max(0.0, est_total - invoiced),
         "invoice_status": "Not invoiced" if not e.invoices else ("Fully Invoiced" if invoiced >= est_total - 0.005 else "Partially Invoiced"),
-        "can_invoice": is_manager(user), "actual_pages": p.actual_pages or 0,
+        "can_invoice": is_manager(user), "actual_pages": p.actual_pages or 0, "ms_pages": p.manuscript_pages or 0,
         "notes": [{"id": n.id, "user": names.get(n.username, n.username), "username": n.username,
                    "date": n.created_at.date().isoformat() if n.created_at else None, "note": n.note,
                    "chargeable": n.chargeable} for n in e.notes],
@@ -683,13 +683,29 @@ def estimate_pdf_file(project_id: int, preview_send: bool = False, db: Session =
 
 
 def _company(cfg: dict, kind: str, location: Optional[str]) -> dict:
-    """Company block for a PDF: the default (company_estimation / company_invoice) with the
-    project's Billing Location block on top. Only filled-in fields of the location override."""
-    base = dict(cfg.get(f"company_{kind}") or {})
+    """The company printed on a project's PDFs – the SAME for the estimate, the invoice and the billing notes
+    (`kind` is kept for callers but no longer changes the company).
+    Defaults: name / address / logo from company_estimation, signatory + signature from company_invoice.
+    The project's Billing Location block overrides every field it fills in (name, address, logo, bank …).
+    Bank details (pay_by) come only from the Billing Location, so an invoice never shows another company's bank."""
+    est = dict(cfg.get("company_estimation") or {})
+    inv = dict(cfg.get("company_invoice") or {})
+    base = {
+        "name": est.get("name") or inv.get("name") or "",
+        "address": est.get("address") or [],
+        "logo_url": est.get("logo_url") or inv.get("logo_url") or "",
+        "signatory": inv.get("signatory") or "", "signatory_title": inv.get("signatory_title") or "",
+        "signature_url": inv.get("signature_url") or "",
+        "pay_by_title": "", "pay_by": [], "sign_for": "",
+    }
     loc = ((cfg.get("billing_locations") or {}).get((location or "").strip()) or {})
+    if (loc.get("name") or "").strip():
+        base["address"] = []        # a location with its own company never borrows the default company's address
     for k, v in loc.items():
         if v not in (None, "", [], {}):
             base[k] = v
+    if not base.get("sign_for"):
+        base["sign_for"] = base["name"]
     return base
 
 

@@ -1,6 +1,6 @@
 import { pmCandidates } from '@/utils/pmRoles'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useLocation } from 'react-router-dom'
 import { Upload, X, FileArchive, FileText, CheckCircle2, AlertTriangle, ExternalLink, Layers, BookOpen, ChevronRight, ChevronDown, ArrowLeft, Sparkles } from 'lucide-react'
 import { clientsApi, type Client } from '@/api/clients'
 import { projectsApi, type ProjectCreate, type POExtractionResponse } from '@/api/projects'
@@ -18,6 +18,12 @@ import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { useRBAC } from '@/hooks/useRBAC'
 import { PROJECT_TYPE_OPTIONS } from '@/utils/projectTypes'
+import { EstimateEditor, type EstimateDraft } from '@/pages/BookEstimation'
+import { useEstimationSettings } from '@/components/estimation/useEstimationSettings'
+import { estimationsApi } from '@/api/estimations'
+import { getApiErrorMessage } from '@/api/client'
+import { Modal } from '@/components/ui/Modal'
+import { Send } from 'lucide-react'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -429,6 +435,8 @@ function ZipUpload({ onFileReady }: ZipUploadProps) {
 
 export function CreateProjectPage() {
   const navigate = useNavigate()
+  // Opened from Book Estimation: PM-adds-later only + the Estimation step. From Book Production: the normal form.
+  const fromEstimation = useLocation().pathname.startsWith('/estimation')
   const { clientId } = useParams<{ clientId: string }>()
   const parsedClientId = clientId ? Number(clientId) : undefined
 
@@ -441,6 +449,16 @@ export function CreateProjectPage() {
   }
 
   const [form, setForm] = useState<Partial<ProjectCreate>>(INIT)
+  // Step 2 = Estimation (Estimation Team / Admin): nothing is saved until "Save Project" on step 2
+  const canEstimate = !!useEstimationSettings().data?.team
+  const [step, setStep] = useState<1 | 2>(1)
+  const [estDraft, setEstDraft] = useState<EstimateDraft | null>(null)
+  const estBasisRef = useRef('')   // the project fields the step-2 estimate was built from
+  // After Save Project: the same "Send to PM?" PDF preview as the Estimation page; resolves with the user's choice
+  type SendChoice = 'send' | 'nomail' | 'cancel'
+  const [sendAsk, setSendAsk] = useState<{ projectId: number; pm: string; total: string; resolve: (c: SendChoice) => void } | null>(null)
+  const askSend = (projectId: number, pm: string, total: string) => new Promise<SendChoice>(resolve => setSendAsk({ projectId, pm, total, resolve }))
+  const answerSend = (c: SendChoice) => { sendAsk?.resolve(c); setSendAsk(null) }
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [zipFile, setZipFile] = useState<File | null>(null)
@@ -765,14 +783,16 @@ export function CreateProjectPage() {
     , [clients])
 
   const handleCancel = () => {
-    if (parsedClientId) {
+    if (window.location.pathname.startsWith('/estimation')) {
+      navigate('/estimation')
+    } else if (parsedClientId) {
       navigate(`/clients/${parsedClientId}/projects`)
     } else {
       navigate('/clients')
     }
   }
 
-  const effectiveInputsLater = !isWeeklyMode && (isEstimation || inputsLaterChoice)
+  const effectiveInputsLater = !isWeeklyMode && (isEstimation || inputsLaterChoice || fromEstimation)
   const effectiveMaFirst = !isWeeklyMode && !effectiveInputsLater && maFirst && Boolean(maStage)
 
   const matchedNamingFormat = useMemo(() => {
@@ -808,7 +828,7 @@ export function CreateProjectPage() {
     )
   }, [matchedNamingFormat, authorName, form.isbn_no, form.project_code])
 
-  async function handleSubmit() {
+  async function handleSubmit(mode: 'next' | 'save' = 'save', withEstimate = true) {
     const primaryWf = effectiveMaFirst ? '' : (msWfName || designWfName || artWfName || '')
     const formWithWf = { ...form, workflow_name: primaryWf }
     const errs = validate(formWithWf, isWeeklyMode, effectiveMaFirst || effectiveInputsLater)
@@ -829,6 +849,17 @@ export function CreateProjectPage() {
         }
       }, 50)
       return
+    }
+    if (mode === 'next') {
+      // Every field the estimate's rows / quantities depend on: if one changed, the old rows are wrong -> rebuild
+      const basis = JSON.stringify([form.project_type, form.estimated_pages, form.manuscript_pages, form.copyediting_level,
+        form.composition, form.color, form.alt_text, form.accessibility])
+      if (estDraft && estBasisRef.current && estBasisRef.current !== basis) {
+        setEstDraft(null)
+        toast.info('Project details changed – the estimate was rebuilt from the new details')
+      }
+      estBasisRef.current = basis
+      setStep(2); window.scrollTo({ top: 0 }); return
     }
     setSaving(true)
     try {
@@ -901,6 +932,33 @@ export function CreateProjectPage() {
       if (poFile) formData.append('po_file', poFile)
 
       const response = await projectsApi.create(formData)
+      // Save the step-2 estimate (as a Draft) for the new project
+      if (step === 2 && withEstimate && estDraft && estDraft.rows.length && response.project.id) {
+        try {
+          const saved = await estimationsApi.save(response.project.id, { currency: estDraft.currency, display_date: estDraft.displayDate, items: estDraft.rows })
+          // One click: Manager/Admin -> sent to the PM; Operator -> submitted for the Manager's approval
+          const act = saved.can.send ? 'send' : saved.can.submit ? 'submit' : null
+          const pmName = saved.project.pm_name || 'the PM'
+          const choice: SendChoice = act === 'send'
+            ? await askSend(response.project.id, pmName, `${saved.estimation?.currency ?? estDraft.currency} ${Number(saved.estimation?.total ?? 0).toFixed(2)}`)
+            : 'send'
+          if (act === 'send' && choice === 'cancel') {
+            toast.info('Estimate saved as Draft – send it to the PM from the Estimation page when ready')
+          } else if (act) {
+            try {
+              await estimationsApi.action(response.project.id, { action: act, no_mail: choice === 'nomail' || undefined })
+              toast.success(act === 'submit' ? 'Estimate submitted for the Estimation Manager’s approval'
+                : choice === 'nomail' ? `Estimate marked as sent to ${pmName} – no mail sent` : `Estimate sent to ${pmName} – the PDF is being mailed`)
+            } catch (actErr) {
+              toast.error(`Estimate saved as Draft but NOT ${act === 'send' ? 'sent to the PM' : 'submitted'}: ${getApiErrorMessage(actErr)}. Open it on the Estimation page.`)
+            }
+          } else {
+            toast.success('Estimate saved as Draft')
+          }
+        } catch (estErr) {
+          toast.error(`Project saved, but the ESTIMATE WAS NOT SAVED: ${getApiErrorMessage(estErr)}. Open the book on the Estimation page and save it there.`)
+        }
+      }
       if (poResult && poResult.template_detected !== 'unknown') {
         toast.info('Instruction sheet drafted from PO — review & publish (project ▸ 📋 Instructions)')
       }
@@ -966,8 +1024,80 @@ export function CreateProjectPage() {
     }
   }
 
+  const showEstStep = canEstimate && !isWeeklyMode && fromEstimation
+  const stepBar = showEstStep ? (
+    <div className="flex items-center gap-2 text-sm">
+      {(['Project details', 'Estimation'] as const).map((label, i) => {
+        const active = step === i + 1
+        const done = step === 2 && i === 0
+        return (
+          <div key={label} className="flex items-center gap-2">
+            {i > 0 && <ChevronRight size={14} className="text-muted" />}
+            <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1 border ${active ? 'bg-primary text-white border-primary' : done ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-white text-muted border-border'}`}>
+              <span className="font-bold">{done ? '✓' : i + 1}</span> {label}
+            </span>
+          </div>
+        )
+      })}
+    </div>
+  ) : null
+
+  if (step === 2 && showEstStep) {
+    const clientName = form.client_name || clients.find(c => c.id === form.client_id)?.company || ''
+    const draftProject = {
+      id: 0, code: (form.project_code ?? '').trim(), title: (form.project_title ?? '').trim() || (form.project_code ?? ''),
+      author: authorName.trim() || null, isbn: form.isbn_no || null, client: clientName,
+      pm: form.project_manager || null, pm_name: form.project_manager || null, due_date: form.due_date || null,
+      pages: Number(form.estimated_pages || form.manuscript_pages || 0), manuscript_pages: Number(form.manuscript_pages || 0),
+      chapters: Number((form as any).chapter_count || 0),
+      copyediting_level: form.copyediting_level, composition: form.composition, color: form.color,
+      alt_text: form.alt_text, accessibility: form.accessibility, project_type: form.project_type,
+      category: form.category, priority: form.priority,
+    }
+    return (
+      <div className="flex flex-col gap-4 p-6 min-h-full max-w-7xl mx-auto">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-3">
+            <button onClick={() => setStep(1)} disabled={saving} className="p-2 rounded-lg hover:bg-surface text-muted hover:text-text transition-colors"><ArrowLeft size={18} /></button>
+            <div>
+              <h1 className="text-2xl font-bold text-text">Create New Project – Estimation</h1>
+              <p className="text-sm text-muted">Nothing is saved yet. Save Project saves the project and sends this estimate to the PM (an Operator's estimate goes to the Manager for approval first).</p>
+            </div>
+          </div>
+          {stepBar}
+        </div>
+        <Modal isOpen={!!sendAsk} onClose={() => answerSend('cancel')} size="2xl" zClass="z-50"
+          title={`Send to ${sendAsk?.pm}? – this is the PDF they will get`}
+          footer={
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-muted">Project saved. Total <b className="text-slate-800">{sendAsk?.total}</b> · mailed to {sendAsk?.pm} with this PDF attached. After sending it is locked; use Revise to change it. Cancel keeps it as a Draft.</span>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => answerSend('cancel')} className="px-4 py-2 rounded-md border border-slate-300 bg-white text-sm hover:bg-slate-50">Cancel</button>
+                <button type="button" onClick={() => answerSend('nomail')} title="Mark as Sent to PM in Inkflow only – no email goes out"
+                  className="px-4 py-2 rounded-md border border-primary text-primary bg-white text-sm font-semibold hover:bg-primary/5">Send without mail</button>
+                <button type="button" onClick={() => answerSend('send')} className="inline-flex items-center gap-1 px-4 py-2 rounded-md bg-primary text-white text-sm font-semibold"><Send size={14} /> Yes, send</button>
+              </div>
+            </div>
+          }>
+          {sendAsk && <iframe title="Estimate PDF preview" src={`/api/v2/estimations/project/${sendAsk.projectId}/pdf?preview_send=1&t=${Date.now()}`} className="w-full h-[70vh] rounded border border-border bg-slate-100" />}
+        </Modal>
+        <EstimateEditor projectId={0} onBack={() => setStep(1)} backLabel="← Back to details"
+          draft={{ project: draftProject, value: estDraft }} onDraftChange={setEstDraft} />
+        <div className="flex justify-end gap-3 pt-2">
+          <Button variant="outline" onClick={() => setStep(1)} disabled={saving}>← Back</Button>
+          <Button variant="outline" onClick={() => handleSubmit('save', false)} disabled={saving}>Skip estimate & Save Project</Button>
+          {!!estDraft?.issues?.length && <span className="self-center text-xs font-semibold text-red-600">Fix {estDraft.issues.length} row(s) with quantity or price 0 (see the yellow box) – or use Skip estimate</span>}
+          <Button onClick={() => handleSubmit('save', true)} disabled={saving || !!estDraft?.issues?.length}>
+            {saving ? <><Spinner size="sm" /> Saving…</> : 'Save Project'}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex flex-col gap-6 p-6 min-h-full max-w-6xl mx-auto">
+      {stepBar}
       {/* Header */}
       <div className="flex items-center gap-3">
         <button
@@ -1092,7 +1222,7 @@ export function CreateProjectPage() {
               placeholder="Auto-filled from client"
               className="bg-surface cursor-default text-muted"
             />
-            {isCgrnClient && (
+            {isCgrnClient && !fromEstimation && (
               <div className="col-span-2 flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-surface border border-border">
                 <div>
                   <p className="text-xs font-semibold text-text">Project Mode (CGRN)</p>
@@ -1368,8 +1498,16 @@ export function CreateProjectPage() {
               </>
             )}
 
-            {/* ── Inputs: upload now or the PM adds them later ─────────── */}
-            {!isWeeklyMode && (
+            {/* ── Inputs: upload now or the PM adds them later (from Book Estimation: always PM adds later) ── */}
+            {!isWeeklyMode && fromEstimation && (
+              <>
+                <Section title="Inputs" icon={Upload} />
+                <p className="col-span-2 text-xs text-muted -mt-1">
+                  <b>PM adds later</b> – no inputs or workflows now. The PM sends the manuscript to the MA team (files or a path) and plans after MA.
+                </p>
+              </>
+            )}
+            {!isWeeklyMode && !fromEstimation && (
               <>
                 <Section title="Inputs" icon={Upload} />
                 <div className="col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="inputs-choice">
@@ -1496,8 +1634,8 @@ export function CreateProjectPage() {
           {/* Form Actions */}
           <div className="flex justify-end gap-3 pt-4 border-t border-border">
             <Button variant="outline" onClick={handleCancel} disabled={saving}>Cancel</Button>
-            <Button onClick={handleSubmit} disabled={saving}>
-              {saving ? <><Spinner size="sm" /> Saving…</> : effectiveInputsLater ? 'Create project & send to PM' : 'Save Project'}
+            <Button onClick={() => handleSubmit(showEstStep ? 'next' : 'save')} disabled={saving}>
+              {saving ? <><Spinner size="sm" /> Saving…</> : showEstStep ? 'Next: Estimation →' : effectiveInputsLater ? 'Create project & send to PM' : 'Save Project'}
             </Button>
           </div>
         </div>

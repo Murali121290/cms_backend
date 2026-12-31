@@ -183,6 +183,7 @@ export const router = createBrowserRouter([
       { path: 'clients', element: <Clients /> },
       { path: 'journal-production', element: <JournalClientsPage /> },
       { path: 'estimation', element: <BookEstimation /> },
+      { path: 'estimation/new-project', element: <CreateProjectPage /> },
       { path: 'ec-tool', element: <EcToolGuard><EcProjects /></EcToolGuard> },
       { path: 'ec-tool/run', element: <EcToolGuard><EcTool /></EcToolGuard> },
       { path: 'ec-tool/dashboard', element: <EcToolGuard><EcDashboard /></EcToolGuard> },

@@ -75,7 +75,7 @@ export function EstimateDialog({ projectId, isOpen, onClose }: Props) {
   const lastMail = e?.history.find(h => h.action === 'mail_sent' || h.action === 'mail_failed')
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="2xl" title="Book Estimate">
+    <Modal isOpen={isOpen} onClose={onClose} size="2xl" title="Book Estimate" zClass="z-50">
       {loading && <div className="py-10 flex justify-center"><Spinner /></div>}
 
       {!loading && error && (
