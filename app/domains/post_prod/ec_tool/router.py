@@ -34,7 +34,20 @@ logger = logging.getLogger("app.post_prod.ec_tool")
 
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
 MAX_FILES = 600  # Gomella: 247 topic files in one book
-TEMPLATE_PATH = Path(__file__).parent / "templates" / "WK_MS_Art_Perm_Log.xlsx"
+# the bundled WK template; *.xlsx is git-ignored, so a server built from git may not have it — EC_TOOL_TEMPLATE points
+# to a copy kept on the server (e.g. a mounted folder)
+TEMPLATE_PATH = Path(os.getenv("EC_TOOL_TEMPLATE") or (Path(__file__).parent / "templates" / "WK_MS_Art_Perm_Log.xlsx"))
+NO_TEMPLATE = ("The WK template (WK_MS_Art_Perm_Log.xlsx) is not installed on this server. Upload the template in step 1 "
+               "(or the project), or ask the administrator to set EC_TOOL_TEMPLATE to its path.")
+
+
+def template_bytes() -> bytes:
+    """The bundled template, or a clear 503 instead of a crash when this server does not have it."""
+    try:
+        return TEMPLATE_PATH.read_bytes()
+    except FileNotFoundError:
+        logger.error("EC Tool template missing: %s", TEMPLATE_PATH)
+        raise HTTPException(status_code=503, detail=NO_TEMPLATE)
 
 router = APIRouter(prefix="/ec-tool", tags=["EC Tool"])
 
@@ -166,7 +179,7 @@ _HEADER_CACHE: dict = {}
 async def header_preview(user=Depends(check_access)):
     """Header blocks of the bundled template (MS LOG rows 1–11, Permissions Log rows 1–6) with their cell layout."""
     if "grids" not in _HEADER_CACHE:
-        _HEADER_CACHE["grids"] = await run_in_threadpool(header_grids, TEMPLATE_PATH.read_bytes())
+        _HEADER_CACHE["grids"] = await run_in_threadpool(header_grids, template_bytes())
     return {"sheets": _HEADER_CACHE["grids"], "cells": HEADER_CELLS}
 
 
@@ -291,7 +304,7 @@ async def build(
             raise ValueError
     except ValueError:
         raise HTTPException(status_code=400, detail="'book' must be a JSON object of book details.")
-    tpl = await template.read() if template is not None and template.filename else TEMPLATE_PATH.read_bytes()
+    tpl = await template.read() if template is not None and template.filename else template_bytes()
     exp = await expected.read() if expected is not None and expected.filename else None
     try:
         result = await run_in_threadpool(fill_template, tpl, data, details, True)

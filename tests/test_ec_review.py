@@ -202,3 +202,14 @@ def test_state_saves_never_interleave(tmp_path, monkeypatch):
     [t.join() for t in ts]
     assert store.load_state(5)["n"] == 90  # no lost update, the file always reads
     assert not list((tmp_path / "p5").glob("*.tmp")) and not list((tmp_path / "p5").glob(".*.tmp"))
+
+
+def test_missing_template_is_a_clear_503(monkeypatch, tmp_path):
+    """Testing server 31-Dec-2026: *.xlsx is git-ignored, the bundled template was not deployed — a clear 503, not a crash."""
+    from pathlib import Path
+    from app.domains.post_prod.ec_tool import router as r
+    monkeypatch.setattr(r, "TEMPLATE_PATH", Path(tmp_path) / "missing.xlsx")
+    r._HEADER_CACHE.clear()
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(r.header_preview(user=None))
+    assert e.value.status_code == 503 and "EC_TOOL_TEMPLATE" in e.value.detail

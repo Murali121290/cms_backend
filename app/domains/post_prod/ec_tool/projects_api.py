@@ -35,7 +35,7 @@ from .grouping import CH_NAME, group, merge
 from .models import EcBatch, EcFile, EcProject, EcRun
 from .msp import apply_msp
 from .projects import apply_batch, carry_edits, figures, plan_batch, unique_rels
-from .router import MAX_TOTAL_BYTES, TEMPLATE_PATH, _analyze, _word_files, check_access
+from .router import MAX_TOTAL_BYTES, TEMPLATE_PATH, template_bytes, _analyze, _word_files, check_access
 from .xlsx_patch import TemplateError, fill_template
 
 logger = logging.getLogger("app.post_prod.ec_tool.projects")
@@ -627,7 +627,7 @@ def _template_bytes(db: Session, pid: int) -> tuple[bytes, str]:
     t = db.query(EcFile).filter(EcFile.project_id == pid, EcFile.role == "template", EcFile.state == "active").order_by(EcFile.id.desc()).first()
     if t:
         return store.abs_path(t.stored).read_bytes(), Path(t.rel).name
-    return TEMPLATE_PATH.read_bytes(), TEMPLATE_PATH.name
+    return template_bytes(), TEMPLATE_PATH.name
 
 
 @router.post("/projects/{pid}/template")

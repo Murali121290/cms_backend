@@ -126,7 +126,17 @@ function Editor({ fid, mode, onReady }: { fid: number; mode: 'view' | 'edit'; on
       outer.innerHTML = ''
     }
   }, [loaded, cfg, holder])
-  if (err || error) return <div className="p-6 text-sm text-red-700 bg-red-50 h-full">Could not open the Word file in OnlyOffice: {err || 'the editor script did not load'}</div>
+  if (err || error) return (
+    <div className="p-6 text-sm text-red-700 bg-red-50 h-full space-y-1">
+      <div>Could not open the Word file in OnlyOffice: {err || 'the editor script did not load'}</div>
+      {!err && cfg && (
+        <div className="text-xs">
+          Tried <code>{cfg.onlyoffice_public_url}/web-apps/apps/api/documents/api.js</code>. The server setting ONLYOFFICE_PUBLIC_URL must be an address
+          this browser can reach (not localhost on a shared server); ask the administrator to set it and restart the backend.
+        </div>
+      )}
+    </div>
+  )
   if (!cfg || !loaded) return <div className="p-6 text-sm text-muted h-full"><Loader2 size={16} className="inline animate-spin" /> Opening the Word file…</div>
   return <div ref={box} className="w-full h-full [&>*]:w-full [&>*]:h-full" />
 }
