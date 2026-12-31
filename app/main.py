@@ -127,6 +127,8 @@ from app.domains.post_prod.ec_tool.router import router as ec_tool_router
 app.include_router(ec_tool_router, prefix="/api/v2", tags=["WKH EC Tool"])
 from app.domains.post_prod.ec_tool.projects_api import router as ec_tool_projects_router
 app.include_router(ec_tool_projects_router, prefix="/api/v2", tags=["WKH EC Tool"])
+from app.domains.post_prod.ec_tool.review_api import router as ec_tool_review_router
+app.include_router(ec_tool_review_router, prefix="/api/v2", tags=["WKH EC Tool"])
 
 # XML Conversion Router
 from app.domains.post_prod.xml_conversion.router import router as xml_conversion_router

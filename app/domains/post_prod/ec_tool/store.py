@@ -11,7 +11,15 @@ import json
 import os
 import re
 import shutil
+import threading
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
+
+try:  # the server (Linux): one lock per project across the gunicorn worker processes
+    import fcntl
+except ImportError:  # Windows (tests): a thread lock is enough there
+    fcntl = None
 
 from app.core.paths import UPLOADS_DIR
 
@@ -72,13 +80,60 @@ def load_state(pid: int) -> dict:
         return json.load(f)
 
 
-def save_state(pid: int, state: dict) -> None:
-    p = _state_path(pid)
+_tlocks: dict[int, threading.RLock] = {}
+_held = threading.local()
+
+
+@contextmanager
+def state_lock(pid: int):
+    """Hold while reading, changing and saving a project's state, so two requests (the workbench's auto-save and a
+    review change, in different worker processes) never interleave. Re-entrant within one thread."""
+    pid = int(pid)
+    held = getattr(_held, "pids", None)
+    if held is None:
+        held = _held.pids = {}
+    if held.get(pid):
+        held[pid] += 1
+        try:
+            yield
+        finally:
+            held[pid] -= 1
+        return
+    tl = _tlocks.setdefault(pid, threading.RLock())
+    with tl:
+        fh = None
+        if fcntl is not None:
+            project_dir(pid).mkdir(parents=True, exist_ok=True)
+            fh = open(project_dir(pid) / ".state.lock", "a+")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        held[pid] = 1
+        try:
+            yield
+        finally:
+            held[pid] = 0
+            if fh is not None:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                fh.close()
+
+
+def _atomic_gz(p: Path, data) -> None:
+    """Write to a temp file of this call only (never shared by two writers), then swap it in."""
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    with gzip.open(tmp, "wt", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False)
-    os.replace(tmp, p)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        with open(tmp, "rb+") as f:  # on disk before the swap (rb+: Windows will not fsync a read-only handle)
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def save_state(pid: int, state: dict) -> None:
+    with state_lock(pid):
+        _atomic_gz(_state_path(pid), state)
 
 
 def batch_json(pid: int, n: int, name: str, data: dict | None = None) -> dict | None:
@@ -89,9 +144,7 @@ def batch_json(pid: int, n: int, name: str, data: dict | None = None) -> dict | 
             return None
         with gzip.open(p, "rt", encoding="utf-8") as f:
             return json.load(f)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(p, "wt", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
+    _atomic_gz(p, data)
     return data
 
 

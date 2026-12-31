@@ -103,6 +103,7 @@ const BookEstimation = lazyPage(() => import('@/pages/BookEstimation'), 'BookEst
 const EcProjectDetail = lazyPage(() => import('@/pages/EcProjectDetail'), 'EcProjectDetail')
 const EcBatch = lazyPage(() => import('@/pages/EcBatch'), 'EcBatch')
 const EcDashboard = lazyPage(() => import('@/pages/EcDashboard'), 'EcDashboard')
+const ChapterReview = lazyPage(() => import('@/features/ecTool/ChapterReview'), 'ChapterReview')
 
 /** The workbench on a project's chapters (/ec-tool/projects/:id/work). */
 function EcProjectWork() {
@@ -189,6 +190,7 @@ export const router = createBrowserRouter([
       { path: 'ec-tool/projects/:id', element: <EcToolGuard><EcProjectDetail /></EcToolGuard> },
       { path: 'ec-tool/projects/:id/batch', element: <EcToolGuard><EcBatch /></EcToolGuard> },
       { path: 'ec-tool/projects/:id/work', element: <EcToolGuard><EcProjectWork /></EcToolGuard> },
+      { path: 'ec-tool/projects/:id/review/:pkey', element: <EcToolGuard><ChapterReview /></EcToolGuard> },
       { path: 'journal-production/clients/:clientId', element: <JournalClientPage /> },
       { path: 'journal-production/clients/:clientId/journals/new', element: <CreateJournalPage /> },
       { path: 'journal-production/journals/:journalId', element: <JournalArticlesPage /> },

@@ -10,7 +10,7 @@ import {
 
 type Tab = 'batches' | 'chapters' | 'files' | 'outputs' | 'setup'
 const FILE_KIND: Record<string, [string, 'bl' | 'vi' | 'ok' | 'am' | 'gr']> = {
-  input: ['Word', 'bl'], template: ['Template', 'vi'], output: ['Output', 'ok'], prev_log: ['Previous log', 'vi'],
+  input: ['Word', 'bl'], template: ['Template', 'vi'], output: ['Output', 'ok'], prev_log: ['Previous log', 'vi'], edited: ['Edited Word', 'ok'],
 }
 const FILE_STATE: Record<string, [string, 'am' | 'gr']> = { replaced: ['Replaced', 'am'], not_used: ['Not used', 'gr'], duplicate: ['Same file', 'gr'] }
 
@@ -158,7 +158,7 @@ export function EcProjectDetail() {
               <thead className="bg-surface text-[11px] uppercase tracking-wider text-muted">
                 <tr><th className="px-2 py-2 text-left">Sheet</th><th className="px-2 py-2 text-left">Title</th><th className="px-2 py-2 text-left">Batch</th><th className="px-2 py-2 text-left">File(s)</th>
                   <th className="px-2 py-2 text-right">MSP</th><th className="px-2 py-2 text-right">Refs</th><th className="px-2 py-2 text-right">Tables</th><th className="px-2 py-2 text-right">Item 1</th>
-                  <th className="px-2 py-2 text-right">Figs</th><th className="px-2 py-2 text-right">Perms</th><th className="px-2 py-2 text-right">Open flags</th></tr>
+                  <th className="px-2 py-2 text-right">Figs</th><th className="px-2 py-2 text-right">Perms</th><th className="px-2 py-2 text-right">Open flags</th><th className="px-2 py-2 text-left">Review</th></tr>
               </thead>
               <tbody>
                 {d.chapters.map((c) => (
@@ -169,9 +169,13 @@ export function EcProjectDetail() {
                     <td className="px-2 py-1.5 text-right">{c.msp ?? '—'}</td><td className="px-2 py-1.5 text-right">{c.refs ?? '—'}</td><td className="px-2 py-1.5 text-right">{c.tables ?? '—'}</td>
                     <td className="px-2 py-1.5 text-right">{c.boxes}</td><td className="px-2 py-1.5 text-right">{c.figs}</td><td className="px-2 py-1.5 text-right">{c.perms}</td>
                     <td className="px-2 py-1.5 text-right">{c.flags ? <span className={pillCls('am')}>{c.flags}</span> : '—'}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">
+                      {c.pkey && <Link to={`/ec-tool/projects/${pid}/review/${encodeURIComponent(c.pkey)}`} className="text-primary text-xs font-semibold">Review</Link>}
+                      {c.reviewed && <span className={`${pillCls('ok')} ml-1`} title={`by ${c.reviewed.by}`}>reviewed</span>}
+                    </td>
                   </tr>
                 ))}
-                {!d.chapters.length && <tr><td colSpan={11} className="px-2 py-4 text-muted">No chapters yet — add a batch.</td></tr>}
+                {!d.chapters.length && <tr><td colSpan={12} className="px-2 py-4 text-muted">No chapters yet — add a batch.</td></tr>}
               </tbody>
             </table>
           </div>

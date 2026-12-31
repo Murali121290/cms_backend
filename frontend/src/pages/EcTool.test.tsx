@@ -3,6 +3,8 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { EcTool } from "@/pages/EcTool";
 
+vi.mock("@/features/editor/useOnlyOfficeScript", () => ({ useOnlyOfficeScript: () => ({ loaded: false, error: false }) }));
+
 const chapter = {
   file: "Giusti_Ch 1.docx", n: 1, sheet: "Ch 1", title: "Philosophy of Osteopathic Medicine",
   author: "Michael A. Seffinger and Raymond J. Hruby", msp: 51, words: 12601, refs: 51, tables: 2, boxes: 3,
@@ -73,6 +75,8 @@ describe("EcTool", () => {
     fireEvent.change(byId("ec-book-editor"), { target: { value: "A. Editor" } });
     fireEvent.change(byId("ec-book-isbn"), { target: { value: "978-1" } });
     fireEvent.change(byId("ec-book-chapters"), { target: { value: "40" } });
+    expect(byId("ec-book-parts_style").value).toBe("dash"); // 31-Dec-2026: '1.3 A-D' by default
+    fireEvent.change(byId("ec-book-parts_style"), { target: { value: "paren" } });
     await waitFor(() => expect(document.querySelector('td[data-r="B3"]')?.textContent).toBe("My Book, 2e"));
     expect(document.querySelector('td[data-r="B3"]')?.className).toContain("w");
     expect(byId("ec-book-perm_title").placeholder).toBe("My Book, 2e");
@@ -90,6 +94,7 @@ describe("EcTool", () => {
     // evidence is shown, values are editable
     expect(screen.getByText(/rounded up = 51/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Chapter title"), { target: { value: "Edited title" } });
+    fireEvent.change(screen.getByLabelText("# Item 2 (unnumbered tables)"), { target: { value: "2" } }); // B10
 
     // exclude the table row, set an art type
     fireEvent.click(screen.getByRole("button", { name: /Permissions \(2\)/ }));
@@ -107,12 +112,13 @@ describe("EcTool", () => {
     expect(posts()[1][0]).toBe("/api/v2/ec-tool/build");
     const sent = JSON.parse((posts()[1][1]!.body as FormData).get("chapters") as string);
     expect(sent[0].title).toBe("Edited title");
+    expect(sent[0].item2).toBe(2);
     expect(sent[0].perms.map((p: any) => p.include)).toEqual([true, false]);
     expect(sent[0].perms[1].credit).toBe("Adapted from Smith J, 2020.");
     expect(sent[0].art[0].type).toBe("4/c");
     expect((posts()[1][1]!.body as FormData).get("template")).toBeNull(); // bundled template
     const book = JSON.parse((posts()[1][1]!.body as FormData).get("book") as string);
-    expect(book).toMatchObject({ title: "My Book, 2e", editor: "A. Editor", perm_title: "My Book, 2e", perm_author: "A. Editor", isbn: "978-1", chapters: "40", msp_pp: "3" });
+    expect(book).toMatchObject({ title: "My Book, 2e", editor: "A. Editor", perm_title: "My Book, 2e", perm_author: "A. Editor", isbn: "978-1", chapters: "40", msp_pp: "3", parts_style: "paren" });
 
     // step 3 Excel view: chapter sheet note, missing author flagged, linked formula preview, other writes
     expect(screen.getByTestId("ch-note").textContent).toContain("Not in the Word file: H3 author");
@@ -196,5 +202,40 @@ describe("EcTool book setup (phase 4)", () => {
     const built = JSON.parse((posts("/build")[0][1]!.body as FormData).get("chapters") as string);
     expect(built[0].art[0].pickup).toBe("Pick up from Hall 9781496329936 ch 01 -1.1");
     expect(JSON.parse(localStorage.getItem("ecTool.setup.v1")!).__last.msp.round).toBe("4");
+  });
+
+  it("project mode: Review step between Extract and Fill template; Fill template locked until every chapter is reviewed", async () => {
+    const ch1 = { ...chapter, pkey: "ch:0001", reviewed: { by: "PM1", at: "2026-12-31T10:00:00" }, rrev: 2 };
+    const ch2 = { ...chapter, file: "Giusti_Ch 2.docx", n: 2, sheet: "Ch 2", title: "Second", pkey: "ch:0002", reviewed: null, rrev: 0 };
+    const calls: { url: string; method?: string; body?: any }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url: any, init?: any) => {
+      const u = String(url);
+      calls.push({ url: u, method: init?.method, body: init?.body });
+      const body = u.endsWith("/projects/9/state") && !init?.method
+        ? { project: { id: 9, title: "Giusti", can_edit: true, setup: {}, latest_version: null }, chapters: [ch1, ch2], files: [], grouping: null, overrides: {}, art_meta: [], pickups: null, book: {} }
+        : u.endsWith("/state") ? { ok: true, kept_review: [] }
+        : u.includes("/review/") && u.endsWith("/files") ? { can_edit: true, reviewed: null, files: [] }
+        : u.endsWith("/edited-files") ? { files: [] }
+        : init?.method === "PATCH" ? { chapter: { ...ch2, reviewed: { by: "PM1", at: "2026-12-31T11:00:00" }, rrev: 1 } }
+        : u.endsWith("/options") ? { ai_available: false } : {};
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    render(<MemoryRouter><EcTool projectId={9} /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByText("3 · Review")).toBeTruthy());
+    expect(screen.getByText("4 · Fill template")).toBeTruthy();
+    expect(screen.getByText("1 of 2 reviewed")).toBeTruthy();
+    const fill = () => screen.getAllByRole("button", { name: /Fill template/ }).find((b) => b.tagName === "BUTTON" && !b.textContent?.includes("4 ·"))! as HTMLButtonElement;
+    expect(fill().disabled).toBe(true);
+    expect(screen.getByText(/Fill template opens when all 2 chapters are reviewed/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Review chapters →" }));
+    await waitFor(() => expect(screen.getByTestId("review-step")).toBeTruthy());
+    expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/projects/9/state"))).toBe(true);  // step 2 edits saved first
+    fireEvent.click(screen.getAllByRole("button", { name: /Ch 2/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Mark chapter reviewed/ }));
+    await waitFor(() => expect(screen.getByText(/All chapters reviewed/)).toBeTruthy());
+    expect(fill().disabled).toBe(false);
+    const patch = calls.find((c) => c.method === "PATCH")!;
+    expect(patch.url).toBe("/api/v2/ec-tool/projects/9/review/ch%3A0002");
   });
 });

@@ -7,7 +7,14 @@ export type BookKey =
   | 'msp_pp' | 'refs_pp' | 'tables_pp' | 'figs_pp' | 'item1_pp' | 'item2_pp'
   | 'chapters' | 'fm' | 'budget'
   | 'division' | 'perm_updated' | 'restrict' | 'perm_author' | 'perm_title' | 'isbn' | 'pm' | 'block'
-export type Book = Record<BookKey, string>
+export type Book = Record<BookKey, string> & { parts_style?: string }
+
+// how a figure with parts is written in the chapter art log (xlsx_patch.PARTS_STYLES); not a template cell
+export const PARTS_STYLES: { v: string; label: string }[] = [
+  { v: 'dash', label: 'Figure 1.3 A-D (one row)' },
+  { v: 'paren', label: 'Figure 1.3 (A-D) (one row)' },
+  { v: 'rows', label: 'One row per part (1.3A, 1.3B…)' },
+]
 
 const MS = 'MS LOG'
 const PL = 'Permissions Log'
@@ -237,6 +244,26 @@ export function BookDetails({ book, setBook, files }: { book: Book; setBook: (b:
               </div>
             </div>
           ))}
+          <div className="border border-border rounded-lg">
+            <div className="px-3 py-1.5 bg-surface border-b border-border rounded-t-lg text-sm font-semibold">Chapter sheets · Art log</div>
+            <div className="p-3 flex flex-col gap-0.5">
+              <label htmlFor="ec-book-parts_style" className="text-xs text-text">Figures with parts</label>
+              <select
+                id="ec-book-parts_style"
+                className={inputCls}
+                value={book.parts_style || 'dash'}
+                onChange={(e) => {
+                  const next = { ...book, parts_style: e.target.value }
+                  setBook(next)
+                  saveBook(next)
+                }}
+              >
+                {PARTS_STYLES.map((o) => (
+                  <option key={o.v} value={o.v}>{o.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
           <div className="text-[11px] text-muted">Remembered in this browser: type a saved title to bring its details back.</div>
         </div>
         <div className="border border-[#c6c6c6] rounded-md overflow-hidden xl:sticky xl:top-3">

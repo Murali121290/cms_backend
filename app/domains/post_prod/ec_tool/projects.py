@@ -98,9 +98,10 @@ def carry_edits(old: dict, new: dict) -> tuple[dict, list[str]]:
     """Put the user's step 2 edits of a sheet back on its new reading. Returns (chapter, edits that found no place)."""
     ch = copy.deepcopy(new)
     lost: list[str] = []
-    olds = {_norm_label(a.get("label")): a for a in old.get("art") or []}
+    akey = lambda a: (a.get("kind") or "Figure", _norm_label(a.get("label")))  # 'Algorithm 2.1' is not 'Figure 2.1'
+    olds = {akey(a): a for a in old.get("art") or []}
     for a in ch.get("art") or []:
-        o = olds.pop(_norm_label(a.get("label")), None)
+        o = olds.pop(akey(a), None)
         if not o:
             continue
         for k in ("type", "pickup", "size", "files", "sug", "sug_why", "checks"):
@@ -116,6 +117,8 @@ def carry_edits(old: dict, new: dict) -> tuple[dict, list[str]]:
             p["include"] = o.get("include", p.get("include"))
             if o.get("pickup"):
                 p["pickup"] = o["pickup"]
+            if o.get("edited"):  # caption / credit split by hand in chapter review
+                p["cap"], p["credit"], p["edited"] = o["edited"].get("cap", p.get("cap")), o["edited"].get("credit", p.get("credit")), o["edited"]
     for o in oper.values():
         if o.get("include"):
             lost.append(f"Permission row {o.get('type')} {o.get('num')} is not in the new file")
@@ -126,6 +129,25 @@ def carry_edits(old: dict, new: dict) -> tuple[dict, list[str]]:
     for k in ("title", "author"):
         if not ch.get(k) and old.get(k):
             ch[k] = old[k]
+    # chapter review (31-Dec-2026): values set and rows added in the review panel always come back
+    for k, v in (old.get("review_fields") or {}).items():
+        ch[k] = v
+    if old.get("review_fields"):
+        ch["review_fields"] = dict(old["review_fields"])
+    if old.get("reviewed"):
+        ch["reviewed"] = old["reviewed"]
+    ch["rrev"] = int(old.get("rrev") or 0) + 1  # new content: an older copy in an open page cannot overwrite it
+    have_art = {akey(a) for a in ch.get("art") or []}
+    for a in old.get("art") or []:
+        if a.get("review") and akey(a) not in have_art:
+            ch.setdefault("art", []).append(copy.deepcopy(a))
+    have_perm = {(p.get("type"), _norm_num(p.get("num"))) for p in ch.get("perms") or []}
+    for p in old.get("perms") or []:
+        if p.get("review") and (p.get("type"), _norm_num(p.get("num"))) not in have_perm:
+            ch.setdefault("perms", []).append(copy.deepcopy(p))
+    kept = [f"Figure {a.get('label')} " for a in old.get("art") or [] if a.get("review")]
+    kept += [f"Permission row {p.get('type')} {p.get('num')} " for p in old.get("perms") or [] if p.get("review")]
+    lost[:] = [x for x in lost if not any(x.startswith(k) for k in kept)]
     if lost:
         ch.setdefault("flags", []).append({"area": "Chapter list", "msg": "Edits from the earlier file that found no place: " + "; ".join(lost), "done": False})
     return ch, lost

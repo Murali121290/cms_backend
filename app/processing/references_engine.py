@@ -1,6 +1,8 @@
 import io
 import logging
 import os
+import shutil
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -35,7 +37,8 @@ class ReferencesEngine:
                          run_apa_validation: bool = True,
                          report_only: bool = False,
                          target_style: str = "Auto",
-                         citation_format: str = "auto") -> list[str]:
+                         citation_format: str = "auto",
+                         run_color_only: bool = False) -> list[str]:
         """
         Runs the Reference processing pipeline via PPH, with a local fallback
         that applies bib_/ref_ bookmarks when PPH is unreachable or disabled.
@@ -44,7 +47,13 @@ class ReferencesEngine:
         run_conversion:  Run ReferenceConversion.py via Gemini AI (converts APA ↔ AMA).
                          These two are now independent — conversion runs on the original
                          input file regardless of whether structuring is enabled.
+        run_color_only:  Step 4 — colour-tag the references without changing their text.
+                         Replaces conversion when both are set (same rule as PPH). Falls
+                         back to the local copy of PPH's tagger (ref_color_tagging).
         """
+        if run_color_only:
+            run_conversion = False
+            other_steps = run_structuring or run_num_validation or run_apa_validation
         settings = get_settings()
 
         pph_configured = bool(getattr(settings, "PPH_BASE_URL", None))
@@ -56,6 +65,8 @@ class ReferencesEngine:
                 "PPH unavailable (%s); using local bookmark fallback for %s",
                 reason, os.path.basename(file_path),
             )
+            if run_color_only:
+                return self._run_local_color_tagging(file_path, reason, with_bookmarks=other_steps, report_only=report_only)
             return self._run_local_fallback(file_path, reason)
 
         try:
@@ -68,12 +79,16 @@ class ReferencesEngine:
                 report_only=report_only,
                 target_style=target_style,
                 citation_format=citation_format,
+                run_color_only=run_color_only,
             )
         except PPHClientError as e:
             engine_logger.warning(
                 "PPH request failed (%s); using local bookmark fallback for %s",
                 e, os.path.basename(file_path),
             )
+            if run_color_only:
+                return self._run_local_color_tagging(
+                    file_path, f"PPH error: {e}", with_bookmarks=other_steps, report_only=report_only)
             return self._run_local_fallback(file_path, f"PPH error: {e}")
 
     # ------------------------------------------------------------------
@@ -83,7 +98,8 @@ class ReferencesEngine:
     def _run_pph(self, file_path: str, *,
                  run_structuring: bool, run_conversion: bool,
                  run_num_validation: bool, run_apa_validation: bool,
-                 report_only: bool, target_style: str, citation_format: str) -> list[str]:
+                 report_only: bool, target_style: str, citation_format: str,
+                 run_color_only: bool = False) -> list[str]:
         client = PPHClient()
         with open(file_path, "rb") as f:
             files = {
@@ -103,6 +119,8 @@ class ReferencesEngine:
             "target_style":             target_style,
             "citation_format":          citation_format,
         }
+        if run_color_only:
+            payload["run_color_only"] = "true"
 
         engine_logger.info(f"Submitting reference job to PPH for: {os.path.basename(file_path)}")
         engine_logger.info(f"Payload: {payload}")
@@ -145,6 +163,9 @@ class ReferencesEngine:
                                 os.path.basename(full_path), hl_err,
                             )
 
+        if run_color_only:
+            self._ensure_pph_color_tagging(file_path, generated_files, report_only)
+
         # Generate Reference QA Reports for all produced process logs
         try:
             conversion_log = next((p for p in generated_files if p.endswith("_conversion_log.txt")), None)
@@ -161,8 +182,17 @@ class ReferencesEngine:
             if run_apa_validation and apa_log:
                 log_targets.append((apa_log, "reference_apa_validation"))
 
+            # Step 4 gets its own report, next to the validation report (if any)
+            if run_color_only:
+                color_log = self._process_log(generated_files)
+                if color_log:
+                    color_report = generate_reference_qa_report_html(
+                        file_path, color_log, process_type="reference_color_tagging")
+                    if color_report and os.path.exists(color_report) and color_report not in generated_files:
+                        generated_files.append(color_report)
+
             # If no specific flags matched, fallback to available logs
-            if not log_targets:
+            if not log_targets and not run_color_only:
                 if conversion_log:
                     log_targets.append((conversion_log, "reference_conversion"))
                 if num_log:
@@ -188,10 +218,78 @@ class ReferencesEngine:
         return generated_files
 
     # ------------------------------------------------------------------
+    # Step 4 — colour tagging
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _process_log(paths: list[str]) -> str | None:
+        """PPH's main log (it includes the log of every step)."""
+        return next((p for p in paths if p.endswith("_log.txt")
+                     and not p.endswith(("_conversion_log.txt", "_fix_log.txt"))), None)
+
+    def _ensure_pph_color_tagging(self, file_path: str, generated_files: list[str], report_only: bool) -> None:
+        """A PPH version without Step 4 ignores the flag, and a failed Step 4 is only noted in its log.
+        Unless the log confirms the tagging, colour PPH's output (or the input, for report only) here."""
+        from app.processing.ref_color_tagging import COLOR_LOG_MARKER, tag_reference_colors
+
+        log_path = self._process_log(generated_files)
+        if log_path:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                content = f.read()
+            if COLOR_LOG_MARKER in content and "Conversion successful." in content:
+                return
+        engine_logger.warning("PPH did not confirm Step 4 for %s; colour tagging locally", os.path.basename(file_path))
+        base = os.path.splitext(file_path)[0]
+        processed = next((p for p in generated_files if p.endswith("_Processed.docx")), None)
+        if not log_path:
+            log_path = f"{base}_log.txt"
+            generated_files.append(log_path)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "report_only.docx") if report_only else (processed or f"{base}_Processed.docx")
+            color_log = tag_reference_colors(processed or file_path, target)
+        if not report_only:
+            apply_reference_char_styles(target)
+            if target not in generated_files:
+                generated_files.append(target)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"\n--- COLOUR TAGGING (STEP 4) — run in the CMS ---\n{color_log}")
+
+    def _run_local_color_tagging(self, file_path: str, reason: str, *,
+                                 with_bookmarks: bool, report_only: bool) -> list[str]:
+        """Step 4 without PPH. with_bookmarks: Step 1/2 were selected too, so also do what
+        _run_local_fallback does for them, on the coloured document."""
+        from app.processing.ref_color_tagging import tag_reference_colors
+
+        base = os.path.splitext(file_path)[0]
+        processed_path, log_path = f"{base}_Processed.docx", f"{base}_log.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            colored = os.path.join(tmp, "colored.docx")
+            color_log = tag_reference_colors(file_path, colored)
+            if with_bookmarks and not report_only:
+                generated = self._run_local_fallback(file_path, reason, source_path=colored)
+            else:
+                generated = [log_path]
+                with open(log_path, "w", encoding="utf-8") as f:
+                    f.write(f"Local colour tagging\nreason: {reason}\ninput: {os.path.basename(file_path)}\n")
+                if not report_only:
+                    apply_reference_char_styles(colored)
+                    shutil.copyfile(colored, processed_path)
+                    generated.insert(0, processed_path)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"\n--- COLOUR TAGGING (STEP 4) — run in the CMS ---\n{color_log}")
+        try:
+            report = generate_reference_qa_report_html(file_path, log_path, process_type="reference_color_tagging")
+            if report and os.path.exists(report):
+                generated.append(report)
+        except Exception as qa_err:
+            engine_logger.warning("Failed to generate colour tagging QA report: %s", qa_err)
+        return generated
+
+    # ------------------------------------------------------------------
     # Local fallback
     # ------------------------------------------------------------------
 
-    def _run_local_fallback(self, file_path: str, reason: str) -> list[str]:
+    def _run_local_fallback(self, file_path: str, reason: str, source_path: str | None = None) -> list[str]:
         """Produce the same file shape PPH would (`*_Processed.docx` + `*_log.txt`)
         but with bookmarks generated locally by `apply_local_bookmarks`."""
         folder = os.path.dirname(file_path)
@@ -199,7 +297,7 @@ class ReferencesEngine:
         processed_path = os.path.join(folder, f"{base}_Processed.docx")
         log_path = os.path.join(folder, f"{base}_log.txt")
 
-        stats = apply_local_bookmarks(file_path, processed_path)
+        stats = apply_local_bookmarks(source_path or file_path, processed_path)
 
         try:
             apply_reference_char_styles(processed_path)

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>EC Review bridge</title>
+<script>
+  // Load the plugin library from the same OnlyOffice server that loaded this plugin (port 8083).
+  document.write('<script src="' + location.protocol + '//' + location.hostname + ':8083/sdkjs-plugins/v1/plugins.js"><\/script>');
+</script>
+</head>
+<body>
+<script>
+/* Hidden OnlyOffice plugin for the EC Tool review panel.
+   - Sends the current selection to the panel (window.top.postMessage) when the cursor or selection moves, and on request.
+   - Finds a caption in the document when the panel asks (BroadcastChannel 'ec-review', same origin as the panel). */
+(function () {
+  var timer = null, last = null;
+  var bc = ('BroadcastChannel' in window) ? new BroadcastChannel('ec-review') : null;
+
+  function post(msg) {
+    msg.source = 'ec-oo-plugin';
+    try { window.top.postMessage(msg, '*'); } catch (e) {}
+    if (bc) { try { bc.postMessage(msg); } catch (e) {} }
+  }
+
+  function sendSelection(force) {
+    window.Asc.plugin.executeMethod('GetSelectedText',
+      [{ Numbering: false, Math: false, TableCellSeparator: '\n', ParaSeparator: '\n', TabSymbol: ' ' }],
+      function (text) {
+        text = (text || '').replace(/\r/g, '').trim();
+        if (force || text !== last) { last = text; post({ type: 'selection', text: text }); }
+      });
+  }
+
+  function find(text) {
+    window.Asc.plugin.executeMethod('SearchNext', [{ searchString: text, matchCase: false }, true], function (found) {
+      post({ type: 'found', text: text, found: found !== false });
+    });
+  }
+
+  window.Asc.plugin.init = function () {
+    post({ type: 'ready' });
+    sendSelection(true);
+  };
+  window.Asc.plugin.button = function () {};
+  window.Asc.plugin.event_onTargetPositionChanged = function () {
+    clearTimeout(timer); timer = setTimeout(function () { sendSelection(false); }, 200);
+  };
+
+  function onCommand(d) {
+    if (!d || d.target !== 'ec-oo-plugin') return;
+    if (d.type === 'getSelection') sendSelection(true);
+    if (d.type === 'find' && d.text) find(d.text);
+  }
+  if (bc) bc.onmessage = function (e) { onCommand(e.data); };
+  window.addEventListener('message', function (e) { onCommand(e.data); });
+})();
+</script>
+</body>
+</html>

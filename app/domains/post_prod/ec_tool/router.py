@@ -112,7 +112,7 @@ def _word_files(uploads: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes
     return docx + converted, [rel for rel, _ in converted], errors
 
 
-def _analyze(docs: list[tuple[str, bytes]], ai: bool = False, converted: list[str] | None = None) -> list[dict]:
+def _analyze(docs: list[tuple[str, bytes]], ai: bool = False, converted: list[str] | None = None, layout: bool = False) -> list[dict]:
     """One result per file (not grouped), each with its path inside the upload ('rel')."""
     with tempfile.TemporaryDirectory(prefix="ec_tool_") as tmp:
         paths, rels = [], {}
@@ -128,7 +128,7 @@ def _analyze(docs: list[tuple[str, bytes]], ai: bool = False, converted: list[st
             p.write_bytes(data)
             paths.append(p)
             rels[str(p)] = rel
-        files = analyze_files(paths, ai=ai, rels=rels)
+        files = analyze_files(paths, ai=ai, rels=rels, layout=layout)
     conv = set(converted or [])
     for f in files:
         f["converted"] = f.get("rel") in conv
@@ -180,7 +180,8 @@ async def extract(files: list[UploadFile] = File(...), ai: bool = Form(False), s
     if not docs:
         raise HTTPException(status_code=400, detail="No readable Word files: " + "; ".join(conv_errors[:5]))
     try:
-        per_file = await run_in_threadpool(_analyze, docs, ai, converted)
+        layout = (_json_obj(msp) or {}).get("method") == "layout"  # lay out a standard-format copy only when the book counts that way
+        per_file = await run_in_threadpool(_analyze, docs, ai, converted, layout)
         grouped = _grouped(per_file, structure or None, None, naming, _json_obj(msp))
     except Exception as exc:  # pragma: no cover - surfaced to the UI
         logger.exception("EC Tool extract failed")
