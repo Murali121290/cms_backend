@@ -545,10 +545,6 @@ export function BodInternalPage() {
       return true
     }
 
-    if (!isJobCompleted(job)) {
-      return true
-    }
-
     return isDateInPreset(job.created_at, datePreset)
   }
 
