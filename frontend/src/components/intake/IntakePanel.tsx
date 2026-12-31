@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { FolderInput, Upload, Link2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
-import { inputsApi } from '@/api/inputs'
+import { inputsApi, type ParallelPayload } from '@/api/inputs'
 import { projectIntake, type ProjectIntake } from '@/utils/intake'
 import { toast } from '@/store/useToastStore'
 import { IntakeChip } from './IntakeChip'
@@ -26,6 +26,18 @@ export function IntakePanel({ projectId, fileDetails, canSend, onSent }: Props) 
   const [files, setFiles] = useState<File[]>([])
   const [sending, setSending] = useState(false)
   const firstName = useFirstName()
+  // Stages in parallel with MA for this client (Stage Management: CE assessment, Art Analysis): ticked by
+  // default, the PM can untick per batch. Their owners get the MA mail too.
+  const [parallel, setParallel] = useState<ParallelPayload['available']>([])
+  const [unticked, setUnticked] = useState<Set<string>>(new Set())
+  const awaitingNow = intake?.manuscript?.state === 'awaiting_pm'
+  useEffect(() => {
+    if (!canSend || !awaitingNow) return
+    let alive = true
+    inputsApi.parallelStages(projectId).then(r => { if (alive) setParallel(r.available || []) }).catch(() => {})
+    return () => { alive = false }
+  }, [projectId, canSend, awaitingNow])
+  const ticked = parallel.filter(p => !unticked.has(p.stage)).map(p => p.stage)
 
   const ms = intake?.manuscript
   // Not needed once the project is planned: every batch and its path stay on the Project Input card.
@@ -41,8 +53,10 @@ export function IntakePanel({ projectId, fileDetails, canSend, onSent }: Props) 
         files: mode === 'upload' ? files : undefined,
         path: mode === 'path' ? path.trim() : undefined,
         note: note.trim() || undefined,
+        ...(parallel.length > 0 ? { parallel_stages: ticked } : {}),
       })
-      toast.success(`Sent to the MA team · Project Input/${res.folder}/`)
+      const extra = (res.parallel_stages || []).map(p => p.stage)
+      toast.success(`Sent to the MA team${extra.length ? ` + ${extra.join(' + ')}` : ''} · Project Input/${res.folder}/`)
       onSent?.(res.intake)
     } catch (err: unknown) {
       toast.error(String((err as any)?.response?.data?.detail || 'Could not send to the MA team'))
@@ -125,8 +139,30 @@ export function IntakePanel({ projectId, fileDetails, canSend, onSent }: Props) 
             </div>
           </div>
 
+          {parallel.length > 0 && (
+            <div className="rounded-lg border border-pink-200 bg-pink-50/50 px-3 py-2 space-y-1.5" data-testid="parallel-ticks">
+              <div className="font-semibold text-text">Also at the same time as MA, on the same files · 2 working days</div>
+              {parallel.map(p => (
+                <label key={p.stage} className="flex items-center gap-2" data-testid={`parallel-tick-${p.kind}`}>
+                  <input
+                    type="checkbox"
+                    checked={!unticked.has(p.stage)}
+                    onChange={e => setUnticked(prev => {
+                      const n = new Set(prev)
+                      if (e.target.checked) n.delete(p.stage); else n.add(p.stage)
+                      return n
+                    })}
+                  />
+                  <span className="font-medium text-text">{p.stage}</span>
+                  <span className="text-muted">· {p.owner ? firstName(p.owner) : 'no owner set'} · {p.kind === 'art' ? 'art files' : 'text files'}</span>
+                </label>
+              ))}
+              <div className="text-muted">The MA mail goes to them too. Planning waits for them, or the PM approves with a reason.</div>
+            </div>
+          )}
+
           <div className="flex justify-end">
-            <Button size="sm" disabled={!ready} isLoading={sending} onClick={send}>Send to MA team</Button>
+            <Button size="sm" disabled={!ready} isLoading={sending} onClick={send}>{ticked.length ? `Send to MA team + ${ticked.length} more` : 'Send to MA team'}</Button>
           </div>
         </div>
       )}

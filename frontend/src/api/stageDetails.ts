@@ -59,7 +59,7 @@ export interface PlanningEmailPreview {
 }
 
 export type HoldEmailKind = 'chapter_hold' | 'chapter_resumed' | 'project_hold' | 'project_resumed'
-export type PlanEmailKind = 'launch' | 'chapter_batch' | 'art_batch' | 'plan_updated' | HoldEmailKind
+export type PlanEmailKind = 'launch' | 'chapter_batch' | 'art_batch' | 'plan_updated' | 'track_planned' | HoldEmailKind
 
 export const HOLD_EMAIL_KINDS: readonly HoldEmailKind[] = ['chapter_hold', 'chapter_resumed', 'project_hold', 'project_resumed']
 export const isHoldEmailKind = (k: string): k is HoldEmailKind => (HOLD_EMAIL_KINDS as readonly string[]).includes(k)
@@ -79,6 +79,8 @@ export interface PlanEmailDraft {
   html: string
   /** "Schedule revised" mail of a stage added / removed after approval (Edit stages) */
   stage_edit?: boolean
+  /** Only this track's dates / stages changed: the mail goes to that track's owners (PM in CC). */
+  track?: string | null
   /** The plan has stage groups: the popup offers "Groups → stages" (html) or "Groups only" (html_groups_only). */
   has_groups?: boolean
   html_groups_only?: string
@@ -96,6 +98,7 @@ export interface SendPlanEmailPayload {
   to?: string[]
   cc?: string[]
   stage_edit?: boolean
+  track?: string | null
   layout?: PlanEmailLayout
 }
 
@@ -124,6 +127,10 @@ export interface PlanningPayload {
   items: PlanningItem[]
   /** false = silent save (no approval email). */
   notify?: boolean
+  /** Re-approval of one track (Adjust plan — Art): only that track's owners get the "Plan updated" mail. */
+  track?: string | null
+  /** Approve new chapters while a stage run in parallel with MA (CE assessment, Art Analysis) is open */
+  parallel_override_reason?: string | null
 }
 
 export const stageDetailsApi = {
@@ -146,6 +153,12 @@ export const stageDetailsApi = {
     chapters?: string
   }) =>
     api.get<PlanningEmailPreview>('/api/v1/stage-details/planning-email-preview', { params }).then(r => r.data),
+
+  /** Preview of the "Plan updated" mail before saving: the unsaved dates show as the changed dates; with track,
+   *  only that track's owners and rows (exactly what Confirm & Re-approve will draft). */
+  planUpdatedPreview: (body: { project: string; workflow?: string; reason?: string; track?: string | null;
+    items: { chapters: string; stage_name: string; planned_start_date: string; planned_end_date: string }[] }) =>
+    api.post<PlanningEmailPreview>('/api/v1/stage-details/planning-email-preview', body).then(r => r.data),
 
   listByProject: (project: string) =>
     api.get<StageDetail[]>(`/api/v1/stage-details/project/${encodeURIComponent(project)}`).then(r => r.data),

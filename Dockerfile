@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zlib1g-dev \
     libreoffice-writer \
     libreoffice-java-common \
+    fonts-liberation \
     default-jre \
     perl \
     cpanminus \

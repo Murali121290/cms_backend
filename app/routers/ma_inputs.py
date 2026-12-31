@@ -1157,6 +1157,7 @@ def send_inputs_to_ma(
     path: Optional[str] = Form(None),
     note: Optional[str] = Form(None),
     ma_due: Optional[str] = Form(None),
+    parallel_stages: Optional[str] = Form(None),   # JSON list of the parallel stages kept ticked; omitted = all
     files: Optional[list[UploadFile]] = FastAPIFile(None),
     db: Session = Depends(database.get_db),
     user=Depends(get_current_user_from_cookie),
@@ -1189,6 +1190,7 @@ def send_inputs_to_ma(
     ma_due = ma_intake.fixed_ma_due_iso()  # MA due is always 2 working days
     res = ma_intake.ingest_ma_batch(
         db, project, uploads=uploads, ma_due_str=ma_due, uploaded_by_id=viewer.id, actor_username=viewer.username,
+        parallel_stages=_parse_stage_list(parallel_stages),
     )
     batch_no = int(res["batch_no"])
     file_count = len(res.get("files") or [])
@@ -1217,6 +1219,7 @@ def send_inputs_to_ma(
         "note": note,
         "due": due_iso,
         "intake": project_intake.get_intake(project),
+        "parallel_stages": [{k: s.get(k) for k in ("stage", "kind", "owner", "due")} for s in res.get("parallel_stages") or []],
     }
 
 
@@ -1278,3 +1281,271 @@ def send_new_ma_queries(
     project, _state, _ch_label, _inputs_ci = _load_project_and_access(db, project_id, viewer, batch=batch)
     from app.services import ma_queries
     return ma_queries.send_new_queries_mail(db, project, viewer.username)
+
+
+
+# ── Stages in parallel with MA on the same input files: CE assessment, Art Analysis (app/services/parallel_stages.py)
+
+def _parse_stage_list(raw: Optional[str]) -> Optional[list[str]]:
+    """Form value: a JSON list (or comma list) of the parallel stages the PM kept ticked; omitted = all."""
+    if raw is None:
+        return None
+    raw = raw.strip()
+    if not raw:
+        return []
+    try:
+        import json
+        val = json.loads(raw)
+        if isinstance(val, list):
+            return [str(v) for v in val]
+    except ValueError:
+        pass
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
+class ParallelSaveIn(BaseModel):
+    files: Optional[dict[str, dict[str, Any]]] = None    # {file_id: {level, pages, notes}}
+    summary: Optional[dict[str, Any]] = None             # {level, language, pages_per_day, style, art_count, queries, notes}
+
+
+def _par_project(db: Session, project_id: int) -> Project:
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    return project
+
+
+def _par_can_edit(db: Session, viewer, project: Project, b: int, stage: str) -> bool:
+    """The stage's owner (or its manager), the task's assignee, or an Admin."""
+    from app.services import parallel_stages as par
+    st = par.get_state(project, b, stage) or {}
+    sd = stage_service.get_detail(db, project.project_code, "Inputs" if b == 1 else f"Inputs B{b}", stage)
+    return bool(
+        access.is_admin(viewer)
+        or access.can_manage_row(db, viewer, stage, project.project_code, project.division_code)
+        or (st.get("owner") and st.get("owner") == viewer.username)
+        or (sd is not None and sd.assignee_name == viewer.username)
+    )
+
+
+def _par_access(db: Session, project_id: int, viewer, batch: Optional[int], stage: Optional[str] = None,
+                *, write: bool = False):
+    """Read: the PM, MA managers, and anyone who can edit one of the batch's parallel stages. Write: see
+    _par_can_edit for that stage."""
+    from app.services import parallel_stages as par
+    project = _par_project(db, project_id)
+    b = int(batch) if (batch and int(batch) >= 1) else 1
+    if stage is not None and not par.get_state(project, b, stage):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No {stage} for this batch.")
+    if write:
+        if not _par_can_edit(db, viewer, project, b, stage or ""):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Only the {stage} owner can change it.")
+        return project, b
+    names = [stage] if stage else list(par.batch_states(project, b))
+    ok = (access.is_user_project_pm(db, viewer, project.project_code)
+          or access.can_manage_row(db, viewer, "Manuscript Analysis", project.project_code, project.division_code)
+          or any(_par_can_edit(db, viewer, project, b, n) for n in names))
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to these inputs.")
+    return project, b
+
+
+@router.get("/parallel")
+def get_parallel_stages(
+    project_id: int,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """This batch's parallel stages (with each one's form), and the client's set-up stages (for the send box)."""
+    viewer = _require_user(user)
+    from app.services import parallel_stages as par
+    project = _par_project(db, project_id)
+    b = int(batch) if (batch and int(batch) >= 1) else 1
+    # Only the Project launch gets them: nothing to offer once its inputs were sent, or for later batches
+    launch_sent = bool(ma_intake.list_ma_batches(project))
+    available = [] if (b != 1 or launch_sent) else [
+        {"stage": s.stage_name, "kind": par.kind_of(s.stage_name), "owner": par.owner_of(db, project, s)}
+        for s in par.stages_for(db, project)]
+    if not par.batch_states(project, b):
+        # Nothing started yet: only who would get it (PM's send box)
+        if not (access.is_admin(viewer) or access.is_user_project_pm(db, viewer, project.project_code)
+                or access.can_send_inputs(db, viewer, project)):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to these inputs.")
+        return {"batch_no": b, "stages": [], "available": available}
+    _par_access(db, project_id, viewer, b)
+    stages = [{**par.view(db, project, b, n), "can_edit": _par_can_edit(db, viewer, project, b, n),
+               "can_assign": _par_can_assign(db, viewer, project, b, n)}
+              for n in par.batch_states(project, b)]
+    return {"batch_no": b, "stages": stages, "available": available}
+
+
+class ParallelAssignIn(BaseModel):
+    assignee: Optional[str] = None
+
+
+def _par_can_assign(db: Session, viewer, project: Project, b: int, stage: str) -> bool:
+    """Admin, the project's PM, the stage's owner / manager (like the MA batch's Assigned box)."""
+    from app.services import parallel_stages as par
+    st = par.get_state(project, b, stage) or {}
+    return bool(
+        access.is_admin(viewer)
+        or access.is_user_project_pm(db, viewer, project.project_code)
+        or access.can_manage_row(db, viewer, stage, project.project_code, project.division_code)
+        or (st.get("owner") and st.get("owner") == viewer.username)
+    )
+
+
+@router.get("/parallel/{stage}/assignable")
+def list_parallel_assignable(
+    project_id: int,
+    stage: str,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """The stage's team (its Stage Management roles), lightest open load first."""
+    viewer = _require_user(user)
+    _par_access(db, project_id, viewer, batch, stage)
+    from app.domains.workflow import workspace_tasks
+    return {"people": workspace_tasks._stage_people(db, stage)}
+
+
+@router.post("/parallel/{stage}/assign")
+def assign_parallel_stage(
+    project_id: int,
+    stage: str,
+    payload: ParallelAssignIn,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_user(user)
+    from app.services import parallel_stages as par
+    project, b = _par_access(db, project_id, viewer, batch, stage)
+    if not _par_can_assign(db, viewer, project, b, stage):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Only the {stage} owner can assign it.")
+    par.assign(db, project, b, stage, assignee=payload.assignee, actor=viewer.username)
+    db.commit()
+    return {**par.view(db, project, b, stage), "can_edit": _par_can_edit(db, viewer, project, b, stage),
+            "can_assign": True}
+
+
+@router.put("/parallel/{stage}")
+def save_parallel_stage(
+    project_id: int,
+    stage: str,
+    payload: ParallelSaveIn,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_user(user)
+    from app.services import parallel_stages as par
+    project, b = _par_access(db, project_id, viewer, batch, stage, write=True)
+    par.save_draft(project, b, stage, files=payload.files, summary=payload.summary, actor=viewer.username)
+    db.commit()
+    return {**par.view(db, project, b, stage), "can_edit": True}
+
+
+@router.post("/parallel/{stage}/complete")
+def complete_parallel_stage(
+    project_id: int,
+    stage: str,
+    payload: Optional[ParallelSaveIn] = None,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_user(user)
+    from app.services import parallel_stages as par
+    project, b = _par_access(db, project_id, viewer, batch, stage, write=True)
+    if payload and (payload.files is not None or payload.summary is not None):
+        par.save_draft(project, b, stage, files=payload.files, summary=payload.summary, actor=viewer.username)
+    res = par.complete(db, project, b, stage, actor=viewer.username)
+    return {**par.view(db, project, b, stage), "can_edit": True, "mailed": res.get("mailed")}
+
+
+@router.post("/parallel/{stage}/attachments")
+def upload_parallel_attachment(
+    project_id: int,
+    stage: str,
+    file: UploadFile = FastAPIFile(...),
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """Style sheet / edited sample / art log: saved in Project Input/batchN/Assessments/<stage>/."""
+    viewer = _require_user(user)
+    from app.services import parallel_stages as par
+    project, b = _par_access(db, project_id, viewer, batch, stage, write=True)
+    name = os.path.basename((file.filename or "").replace("\\", "/")).strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="File name missing.")
+    folder = par.attachment_dir(project, b, stage)
+    os.makedirs(folder, exist_ok=True)
+    dest = os.path.join(folder, name)
+    with open(dest, "wb") as out:
+        shutil.copyfileobj(file.file, out)
+    par.add_attachment(project, b, stage, name=name, path=dest, actor=viewer.username)
+    db.commit()
+    return {**par.view(db, project, b, stage), "can_edit": True}
+
+
+@router.get("/parallel/{stage}/attachments/{name}")
+def download_parallel_attachment(
+    project_id: int,
+    stage: str,
+    name: str,
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    viewer = _require_user(user)
+    from app.services import parallel_stages as par
+    project, b = _par_access(db, project_id, viewer, batch, stage)
+    att = next((a for a in (par.get_state(project, b, stage) or {}).get("attachments") or [] if a.get("name") == name), None)
+    if not att or not os.path.exists(att.get("path") or ""):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
+    return StreamingResponse(open(att["path"], "rb"), media_type="application/octet-stream",
+                             headers={"Content-Disposition": content_disposition(name),
+                                      "Access-Control-Expose-Headers": "Content-Disposition"})
+
+
+@router.get("/parallel/{stage}/download")
+def download_parallel_files(
+    project_id: int,
+    stage: str,
+    file_id: Optional[int] = Query(None),
+    batch: Optional[int] = Query(None),
+    db: Session = Depends(database.get_db),
+    user=Depends(get_current_user_from_cookie),
+):
+    """One file (file_id) or all this stage's files as a zip: the same files MA has."""
+    viewer = _require_user(user)
+    from app.services import parallel_stages as par
+    project, b = _par_access(db, project_id, viewer, batch, stage)
+    kind = (par.get_state(project, b, stage) or {}).get("kind") or par.kind_of(stage)
+    ids = [f["file_id"] for f in par.batch_files(db, project, b, kind)]
+    if file_id is not None:
+        if file_id not in ids:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
+        ids = [file_id]
+    rows = [r for r in db.query(models.File).filter(models.File.id.in_(ids or [-1])).all()
+            if r.path and os.path.exists(r.path)]
+    if file_id is not None:
+        if not rows:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
+        return StreamingResponse(open(rows[0].path, "rb"), media_type="application/octet-stream",
+                                 headers={"Content-Disposition": content_disposition(rows[0].filename),
+                                          "Access-Control-Expose-Headers": "Content-Disposition"})
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for r in rows:
+            zf.write(r.path, arcname=r.filename)
+    buf.seek(0)
+    tag = re.sub(r"[^A-Za-z0-9]+", "_", stage).strip("_")
+    zip_name = f"{project.project_code}_{'Batch' + str(b) + '_' if b > 1 else ''}{tag}_files.zip"
+    return StreamingResponse(buf, media_type="application/zip",
+                             headers={"Content-Disposition": content_disposition(zip_name),
+                                      "Access-Control-Expose-Headers": "Content-Disposition"})

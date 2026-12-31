@@ -1,0 +1,51 @@
+{
+  "created_at": "2026-12-24T12:32:00+05:30",
+  "updated_at": "2026-12-24T12:32:00+05:30",
+  "updated_by": "2150",
+  "categories": [
+    {
+      "name": "Cover Services",
+      "items": [
+        { "item": "Cover Mechanical Process", "price": 15, "unit": "Per Cover", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" }
+      ]
+    },
+    {
+      "name": "Composition Services",
+      "items": [
+        { "item": "Composition - Simple", "price": 1.75, "unit": "Per Print Page", "per_page": true, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Composition - Medium", "price": 1.85, "unit": "Per Print Page", "per_page": true, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Alterations", "price": 10, "unit": "Per Hour", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" }
+      ]
+    },
+    {
+      "name": "Editorial Services",
+      "items": [
+        { "item": "Project Management", "price": 2, "unit": "Per Print Page", "per_page": true, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Copy Editing - Simple", "price": 1.5, "unit": "MS page", "per_page": true, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Copy Editing - Moderate", "price": 2, "unit": "MS page", "per_page": true, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Index Generation", "price": 1.25, "unit": "Per Print Page", "per_page": true, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Short Alt Text Writing", "price": 1.5, "unit": "Per Image", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Long Alt Text Writing - Simple", "price": 2, "unit": "Per Image", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Long Alt Text Writing - Moderate", "price": 3.5, "unit": "Per Image", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Long Alt Text Writing - Complex", "price": 5, "unit": "Per Image", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" }
+      ]
+    },
+    {
+      "name": "Illustration Services",
+      "items": [
+        { "item": "Illustration - Redrawn (Simple)", "price": 3, "unit": "Per Image", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Illustration - Redrawn (Moderate)", "price": 5, "unit": "Per Image", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Illustration - Redrawn (Complex)", "price": 10, "unit": "Per Image", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Relabelling", "price": 2, "unit": "Per Image", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "Art Alterations", "price": 10, "unit": "Per Hour", "per_page": false, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" }
+      ]
+    },
+    {
+      "name": "Data Services",
+      "items": [
+        { "item": "Creating PDF eBook", "price": 0.15, "unit": "Per Print Page", "per_page": true, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" },
+        { "item": "ePub 3.0", "price": 0.5, "unit": "Per Print Page", "per_page": true, "created_at": "2026-12-24T12:32:00+05:30", "updated_at": "2026-12-24T12:32:00+05:30", "updated_by": "2150" }
+      ]
+    }
+  ]
+}

@@ -37,6 +37,7 @@ export interface ChapterFile {
 export type FolderKey =
   | 'manuscript' | 'art_input' | 'art' | 'converted' | 'indesign' | 'proof' | 'xml' | 'misc' | 'backup'
   | 'common_art' | 'pdf' | 'font' | 'library' | 'template' | 'print_preset'
+  | 'cover_input' | 'images'
   | 'stylesheet_template'
   | 'template_indesign' | 'template_common_art' | 'template_font' | 'template_library'
 
@@ -106,6 +107,16 @@ export const DESIGN_FOLDER_CONFIG: Record<string, FolderConfig> = {
   misc:         FOLDER_CONFIG.misc,
 }
 
+// Cover chapter (Cover track, like Design): uploads/<client>/<project>/Cover/<folder> (app/services/cover_track.py)
+export const COVER_FOLDER_CONFIG: Record<string, FolderConfig> = {
+  cover_input: { label:'Input',    icon:'FolderOpen', allowUpload:true, allowDownload:true, category:'Input', columns:['fileName','fileType','size','uploadedBy','uploadedOn'] },
+  indesign:    { label:'InDesign', icon:'Layers',     allowUpload:true, allowDownload:true, columns:['fileName','fileType','packageStatus','size','uploadedBy','uploadedOn'] },
+  images:      { label:'Images',   icon:'Image',      allowUpload:true, allowDownload:true, columns:['fileName','fileType','dimensions','dpi','colorProfile','size','uploadedBy','uploadedOn'] },
+  font:        { label:'Font',     icon:'Type',       allowUpload:true, allowDownload:true, columns:['fileName','fileType','size','uploadedBy','uploadedOn'] },
+  pdf:         { label:'Pdf',      icon:'FileText',   allowUpload:true, allowDownload:true, columns:['fileName','fileType','size','uploadedBy','uploadedOn'] },
+  misc:        FOLDER_CONFIG.misc,
+}
+
 export const CE_SUPPORT_FOLDER_CONFIG: Record<string, FolderConfig> = {
   stylesheet_template: { label:'Style sheet template', icon:'FileCode', allowUpload:true, allowDownload:true, columns:['fileName','fileType','size','uploadedBy','uploadedOn'] },
 }
@@ -145,6 +156,7 @@ export const INPUTS_FOLDER_CONFIG: Record<string, FolderConfig> = {
 export function getFolderConfigForChapter(chapterName: string): Record<string, FolderConfig> {
   const name = chapterName.toLowerCase()
   if (name === 'design') return DESIGN_FOLDER_CONFIG
+  if (name === 'cover') return COVER_FOLDER_CONFIG
   if (name === 'ce support') return CE_SUPPORT_FOLDER_CONFIG
   if (name.startsWith('inputs')) return INPUTS_FOLDER_CONFIG
   if (name.includes('art')) return ART_FOLDER_CONFIG

@@ -7,6 +7,7 @@ import { toast } from '@/store/useToastStore'
 import { BookDetails, emptyBook, loadBook, resolveBook, type Book } from '@/features/ecTool/BookDetails'
 import { Link } from 'react-router-dom'
 import { API, bookName, type Project } from '@/features/ecTool/projects'
+import { ChapterReview } from '@/features/ecTool/ChapterReview'
 import { XlWorkbook, type Grids } from '@/features/ecTool/XlPreview'
 import { Castoff, castoffSummary, type CastoffData, type TrimEstimate } from '@/features/ecTool/Castoff'
 import { readArtFiles, type ArtFileMeta, type ArtHeader } from '@/features/ecTool/artHeaders'
@@ -86,6 +87,8 @@ interface Chapter {
   tables: number | null
   boxes: number
   item1_label: string
+  item2?: number
+  item2_label?: string
   figs: string[]
   art: Art[]
   perms: Perm[]
@@ -94,6 +97,9 @@ interface Chapter {
   ev: Record<string, Evidence>
   errors: string[]
   ai?: { model: string; items: number; confirmed: number; different: number; added: number; unverified: number; error?: string }
+  pkey?: string
+  reviewed?: { by: string; at: string } | null
+  rrev?: number
 }
 interface CellWrite {
   sheet: string
@@ -126,8 +132,9 @@ const DEFAULT_ART_TYPES = ['1/c', '2/c', '4/c', 'BW', 'CP']
 const STEPS = [
   { n: 1, title: 'Input', sub: 'Template + Word chapters + book details' },
   { n: 2, title: 'Extract', sub: 'Values found in each Word file' },
-  { n: 3, title: 'Fill template', sub: 'Values written to template cells' },
-  { n: 4, title: 'Output', sub: 'Download + checks' },
+  { n: 3, title: 'Review', sub: 'Word file side by side: add / remove, mark reviewed' },
+  { n: 4, title: 'Fill template', sub: 'Values written to template cells' },
+  { n: 5, title: 'Output', sub: 'Download + checks' },
 ]
 
 const FIELDS: { cell: string; key: keyof Chapter; label: string; numeric?: boolean }[] = [
@@ -139,6 +146,8 @@ const FIELDS: { cell: string; key: keyof Chapter; label: string; numeric?: boole
   { cell: 'B8', key: 'tables', label: '# tables', numeric: true },
   { cell: 'B9', key: 'boxes', label: '# Item 1', numeric: true },
   { cell: 'C9', key: 'item1_label', label: 'Item 1 label' },
+  { cell: 'B10', key: 'item2', label: '# Item 2 (unnumbered tables)', numeric: true },
+  { cell: 'C10', key: 'item2_label', label: 'Item 2 label' },
 ]
 
 function base64ToBlob(b64: string, type: string): Blob {
@@ -379,6 +388,8 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
         .then(async (r) => {
           if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Not saved')
           setSaved('saved')
+          const kept: string[] = (await r.json().catch(() => ({}))).kept_review || []
+          if (kept.length) reloadChapters(kept)
         })
         .catch((e) => {
           setSaved('error')
@@ -388,6 +399,27 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapters, artMeta, pickups, book])
+  // a chapter changed in Review (or another tab) after this page loaded it: the server kept its copy — take it
+  const reloadChapters = (keys: string[]) =>
+    fetch(`${API}/projects/${projectId}/state`).then((r) => r.json()).then((d: { chapters: Chapter[] }) => {
+      const fresh = new Map(d.chapters.map((c) => [c.pkey, c]))
+      setChapters((cs) => cs.map((c) => (c.pkey && keys.includes(c.pkey) && fresh.get(c.pkey) ? fresh.get(c.pkey)! : c)))
+      toast.info(`${keys.length} chapter(s) were changed in Review — the page now shows those changes.`)
+    }).catch(() => undefined)
+  // step 2 edits go to the server before the Review step opens (Review works on the stored chapter)
+  const flushSave = async () => {
+    if (!projectId || !proj?.can_edit || !chapters.length) return
+    try {
+      const r = await fetch(`${API}/projects/${projectId}/state`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chapters, art_meta: artMeta, pickups, book }),
+      })
+      const kept: string[] = r.ok ? (await r.json()).kept_review || [] : []
+      if (kept.length) await reloadChapters(kept)
+    } catch { /* the auto-save shows its own error */ }
+  }
+  const reviewedCount = chapters.filter((c) => c.reviewed).length
+  const allReviewed = !projectId || (chapters.length > 0 && reviewedCount === chapters.length)
   const setBook = (b: Book) => {
     setBookState(b)
     if (result) setStale(true)
@@ -598,8 +630,8 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
       setCo(data.castoff ?? null)
       setStale(false)
       setWriteSheet('')
-      setStep(3)
-      if (data.warnings.length) toast.error(`${data.warnings.length} warning(s) — see step 3.`)
+      setStep(4)
+      if (data.warnings.length) toast.error(`${data.warnings.length} warning(s) — see step 4.`)
       else toast.success(`${data.writes.filter((w) => !w.skipped).length} cells written.`)
     } catch (e: any) {
       setError(e.message)
@@ -630,15 +662,16 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
   }
 
   const goto = (n: number) => {
-    if (n === 1 || (n === 2 && chapters.length) || (n >= 3 && result)) setStep(n)
+    if (n === 3 && projectId && chapters.length) return void flushSave().then(() => setStep(3))
+    if (n === 1 || (n === 2 && chapters.length) || (n >= 4 && result)) setStep(n)
   }
 
   const sheets = useMemo(() => [...new Set(result?.writes.map((w) => w.sheet) ?? [])], [result])
   const shownWrites = result?.writes.filter((w) => !writeSheet || w.sheet === writeSheet) ?? []
 
   return (
-    <div className="space-y-5 max-w-[1400px] mx-auto p-6 text-text">
-      <div className="flex items-center gap-2 text-xs text-muted -mb-3" data-testid="ec-crumbs">
+    <div className={`space-y-5 mx-auto text-text ${step === 3 ? 'max-w-none px-3 py-4' : 'max-w-[1400px] p-6'}`}>
+      <div className="flex items-center gap-2 text-xs text-muted flex-wrap relative z-10" data-testid="ec-crumbs">
         <Link to="/ec-tool" className="hover:text-primary">Projects</Link> ›
         {projectId ? (
           <>
@@ -673,11 +706,11 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
       </div>
 
       {/* step bar */}
-      <div className="grid grid-cols-4 rounded-xl overflow-hidden border border-border">
+      <div className="grid grid-cols-5 rounded-xl overflow-hidden border border-border">
         {STEPS.map((s) => {
           const on = step === s.n
           const done = step > s.n
-          const reachable = s.n === 1 || (s.n === 2 && chapters.length > 0) || (s.n >= 3 && !!result)
+          const reachable = s.n === 1 || (s.n === 2 && chapters.length > 0) || (s.n === 3 && !!projectId && chapters.length > 0) || (s.n >= 4 && !!result)
           return (
             <button
               key={s.n}
@@ -691,7 +724,7 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
               <div className="text-sm font-semibold">
                 {s.n} · {s.title}
               </div>
-              <div className={`text-xs ${on ? 'text-white/80' : 'text-muted'}`}>{s.sub}</div>
+              <div className={`text-xs ${on ? 'text-white/80' : 'text-muted'}`}>{s.n === 3 && !projectId ? 'Projects only (the Word files are kept in a project)' : s.n === 3 && chapters.length ? `${reviewedCount} of ${chapters.length} reviewed` : s.sub}</div>
             </button>
           )
         })}
@@ -1282,7 +1315,69 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
             <div className="text-sm text-muted">
               {chapters.length} chapter(s) · {permCount} permission row(s) · {openFlags} point(s) to review
             </div>
-            <button type="button" onClick={runBuild} disabled={running !== null} className={btnPrimary}>
+            <div className="flex items-center gap-2">
+              {projectId && !allReviewed && <span className="text-xs text-red-700">🔒 Fill template opens when all {chapters.length} chapters are reviewed ({reviewedCount} done)</span>}
+              {projectId && <button type="button" className={allReviewed ? btn : btnPrimary} onClick={() => goto(3)}>Review chapters →</button>}
+              <button type="button" onClick={runBuild} disabled={running !== null || !allReviewed} className={allReviewed ? btnPrimary : btn} title={allReviewed ? '' : 'Mark every chapter reviewed in step 3 first'}>
+                {running === 'build' ? <Loader2 size={16} className="animate-spin" /> : <ChevronRight size={16} />}
+                Fill template
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* 3 · REVIEW: each chapter's Word file next to its values; add what the tool missed, remove what it should not log */}
+      {step === 3 && projectId && ch && (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(150px,1fr)_minmax(0,9fr)] gap-3" data-testid="review-step">
+            <div className="bg-card border border-border rounded-xl p-3 space-y-1.5 max-h-[calc(100vh-150px)] overflow-auto">
+              <div className="text-xs font-semibold text-muted uppercase tracking-wider px-1 pb-1">
+                Chapters ({chapters.length}) · {reviewedCount} reviewed
+              </div>
+              {chapters.map((c, i) => {
+                const open = c.flags.filter((f) => !f.done).length
+                return (
+                  <button key={c.pkey || c.file} type="button" onClick={() => setSel(i)}
+                    className={`w-full text-left px-3 py-2 rounded-lg border text-sm ${i === sel ? 'border-primary bg-primary/5' : 'border-border hover:border-primary'}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">{c.sheet ?? 'No chapter #'}</span>
+                      {c.reviewed ? <span className={pill('ok')}>✔ reviewed</span> : open ? <span className={pill('am')}>{open} to check</span> : <span className={pill('gr')}>not reviewed</span>}
+                    </div>
+                    <div className="text-xs text-muted truncate" title={c.file}>{c.title || c.file}</div>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="bg-card border border-border rounded-xl p-2 min-w-0">
+              {ch.pkey ? (
+                <ChapterReview
+                  key={ch.pkey}
+                  embedded={{
+                    pid: Number(projectId),
+                    pkey: ch.pkey,
+                    chapter: ch,
+                    onChapter: (nc: Chapter) => setChapters((cs) => cs.map((c) => (c.pkey === nc.pkey ? nc : c))),
+                    onReviewed: (v) => {
+                      if (!v) return
+                      const next = chapters.findIndex((c, i) => i > sel && !c.reviewed)
+                      if (next >= 0) setSel(next)
+                    },
+                  }}
+                />
+              ) : (
+                <div className="text-sm text-muted p-6">This chapter has no stored Word file to review.</div>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-3 bg-card border border-border rounded-xl px-4 py-3 flex-wrap" data-testid="review-footer">
+            <span className="text-sm"><b>{reviewedCount} of {chapters.length}</b> chapters reviewed</span>
+            <div className="h-1.5 w-48 bg-border rounded overflow-hidden"><div className="h-full bg-emerald-600" style={{ width: `${(100 * reviewedCount) / Math.max(chapters.length, 1)}%` }} /></div>
+            <span className={`text-xs ml-auto ${allReviewed ? 'text-emerald-700' : 'text-red-700'}`}>
+              {allReviewed ? '✔ All chapters reviewed' : `🔒 ${chapters.length - reviewedCount} chapter(s) not reviewed — Fill template opens when all are reviewed`}
+            </span>
+            <button type="button" className={btn} onClick={() => setStep(2)}>← Back to values</button>
+            <button type="button" onClick={runBuild} disabled={running !== null || !allReviewed} className={btnPrimary}>
               {running === 'build' ? <Loader2 size={16} className="animate-spin" /> : <ChevronRight size={16} />}
               Fill template
             </button>
@@ -1290,8 +1385,8 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
         </>
       )}
 
-      {/* 3 · FILL TEMPLATE */}
-      {step === 3 && result && (
+      {/* 4 · FILL TEMPLATE */}
+      {step === 4 && result && (
         <div className="space-y-4">
           {stale && (
             <div className="flex items-center gap-2 text-sm px-4 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
@@ -1359,15 +1454,15 @@ export function EcTool({ projectId }: { projectId?: number } = {}) {
           )}
           <div className="flex justify-between">
             <button type="button" className={btn} onClick={() => setStep(2)}>Back to values</button>
-            <button type="button" className={btnPrimary} onClick={() => setStep(4)}>
+            <button type="button" className={btnPrimary} onClick={() => setStep(5)}>
               <ChevronRight size={16} /> Output
             </button>
           </div>
         </div>
       )}
 
-      {/* 4 · OUTPUT */}
-      {step === 4 && result && (
+      {/* 5 · OUTPUT */}
+      {step === 5 && result && (
         <div className="space-y-4">
           <div className="bg-card border border-border rounded-xl p-5 flex items-center gap-4 flex-wrap">
             <FileSpreadsheet size={28} className="text-emerald-600" />

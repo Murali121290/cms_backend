@@ -48,6 +48,9 @@ export function BodInternalPage() {
 
   // Selection states for bulk dispatch
   const [selectedJobIds, setSelectedJobIds] = useState<number[]>([])
+  const [isDownloadingPdfs, setIsDownloadingPdfs] = useState(false)
+  const [showDownloadPdfsModal, setShowDownloadPdfsModal] = useState(false)
+  const [modalPdfJobIds, setModalPdfJobIds] = useState<number[]>([])
   const [isBulkDispatching, setIsBulkDispatching] = useState(false)
   const [isBulkManualDispatching, setIsBulkManualDispatching] = useState(false)
   const [dispatchingJobId, setDispatchingJobId] = useState<number | null>(null)
@@ -61,7 +64,7 @@ export function BodInternalPage() {
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('')
-  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'suspended' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'prod_in_progress_inform' | 'prod_in_progress_accessibility' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'qc_revise' | 'ready_to_dispatch' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
+  type QuickFilter = 'all' | 'total_all' | 'fastrack' | 'hold' | 'support' | 'reopen' | 'suspended' | 'total_intake' | 'total_backlog' | 'add_job_all' | 'add_job_awaiting_csv' | 'add_job_awaiting_pdf' | 'analysis_all' | 'analysis_today' | 'analysis_previous' | 'fresh_all' | 'fresh_today' | 'fresh_previous' | 'prod_all' | 'prod_yts' | 'prod_in_progress' | 'prod_in_progress_inform' | 'prod_in_progress_inform_qc' | 'prod_in_progress_accessibility' | 'qc_all' | 'qc_yts' | 'qc_in_progress' | 'qc_revise' | 'ready_to_dispatch' | 'ready_to_dispatch_fresh' | 'ready_to_dispatch_revise' | 'overdue' | 'today_due' | 'tomorrow_due' | 'completed' | 'completed_all' | 'completed_ahead' | 'completed_ontime' | 'completed_delay'
   const [cardFilter, setCardFilter] = useState<QuickFilter>('all')
   const [assigneeFilter, setAssigneeFilter] = useState('all')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list')
@@ -122,7 +125,7 @@ export function BodInternalPage() {
     dueDate: '',
     dispatchedDate: '',
   })
-  const [sortField, setSortField] = useState<string | null>(null)
+  const [sortField, setSortField] = useState<string | null>('created')
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
 
   // Delete Modal states
@@ -542,10 +545,6 @@ export function BodInternalPage() {
       return true
     }
 
-    if (!isJobCompleted(job)) {
-      return true
-    }
-
     return isDateInPreset(job.created_at, datePreset)
   }
 
@@ -725,7 +724,8 @@ export function BodInternalPage() {
   const prodTotal = prodJobs.length
   const prodInProgressJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)).length
   const prodInProgressInformJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && !j.epub_filepath).length
-  const prodInProgressAccessibilityJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath)).length
+  const prodInProgressInformQcJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath) && !j.stage_history?.Production?.inform_qc_completed).length
+  const prodInProgressAccessibilityJobs = prodJobs.filter(j => Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath) && Boolean(j.stage_history?.Production?.inform_qc_completed)).length
   const prodYtsJobs = prodJobs.filter(j => !j.pdf_downloaded && !j.stage_history?.Production?.pdf_downloaded).length
 
   // QC: sub divided into YTS (not started in validator) and In Progress (started in validator)
@@ -997,10 +997,15 @@ export function BodInternalPage() {
       const isDownloaded = Boolean(job.pdf_downloaded || job.stage_history?.Production?.pdf_downloaded)
       if (isDownloaded) {
         const hasEpub = Boolean(job.epub_filename)
+        const isInformQcDone = Boolean(job.stage_history?.Production?.inform_qc_completed)
         return {
-          label: hasEpub ? 'In-Progress (Accessibility)' : 'In-Progress (In-Form)',
+          label: hasEpub
+            ? (isInformQcDone ? 'In-Progress (Accessibility)' : 'In-Progress (In-Form QC)')
+            : 'In-Progress (In-Form)',
           badgeClass: hasEpub
-            ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600'
+            ? (isInformQcDone
+              ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600'
+              : 'bg-fuchsia-500/10 border-fuchsia-500/20 text-fuchsia-600')
             : 'bg-purple-500/10 border-purple-500/20 text-purple-600',
           isOverdue: isOverdueJob,
           isTomorrow: isTomorrowJob,
@@ -1106,8 +1111,10 @@ export function BodInternalPage() {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded)
     } else if (cardFilter === 'prod_in_progress_inform') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && !j.epub_filepath
+    } else if (cardFilter === 'prod_in_progress_inform_qc') {
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath) && !j.stage_history?.Production?.inform_qc_completed
     } else if (cardFilter === 'prod_in_progress_accessibility') {
-      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath)
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Production' && j.status !== 'Hold' && Boolean(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) && Boolean(j.epub_filepath) && Boolean(j.stage_history?.Production?.inform_qc_completed)
     } else if (cardFilter === 'qc_all') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold'
     } else if (cardFilter === 'qc_yts') {
@@ -1118,6 +1125,10 @@ export function BodInternalPage() {
       matchesFilter = !jobCompleted && j.current_stage_name === 'QC' && j.status !== 'Hold' && isReviseQcJob(j)
     } else if (cardFilter === 'ready_to_dispatch') {
       matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold'
+    } else if (cardFilter === 'ready_to_dispatch_fresh') {
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold' && !isReviseQcJob(j)
+    } else if (cardFilter === 'ready_to_dispatch_revise') {
+      matchesFilter = !jobCompleted && j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold' && isReviseQcJob(j)
     } else if (cardFilter === 'overdue') {
       matchesFilter = Boolean(overdueRefDate && !jobCompleted && j.status !== 'Hold' && !isJobRevised(j) && isOverdue(j.due_date, overdueRefDate))
     } else if (cardFilter === 'today_due') {
@@ -1219,8 +1230,10 @@ export function BodInternalPage() {
         if (!isInProgress) return false
       } else if (colFilters.status === 'in_progress_inform') {
         if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || j.epub_filename) return false
+      } else if (colFilters.status === 'in_progress_inform_qc') {
+        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || !j.epub_filename || Boolean(j.stage_history?.Production?.inform_qc_completed)) return false
       } else if (colFilters.status === 'in_progress_accessibility') {
-        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || !j.epub_filename) return false
+        if (jobCompleted || j.current_stage_name !== 'Production' || !(j.pdf_downloaded || j.stage_history?.Production?.pdf_downloaded) || !j.epub_filename || !j.stage_history?.Production?.inform_qc_completed) return false
       } else if (colFilters.status === 'suspended') {
         if (jobCompleted || j.status !== 'Suspended') return false
       } else if (colFilters.status === 'ready_to_dispatch') {
@@ -1313,6 +1326,10 @@ export function BodInternalPage() {
       } else if (sortField === 'created') {
         valA = a.created_at ? new Date(a.created_at).getTime() : 0
         valB = b.created_at ? new Date(b.created_at).getTime() : 0
+        if (valA === valB) {
+          valA = a.id || 0
+          valB = b.id || 0
+        }
       } else if (sortField === 'dueDate') {
         valA = a.due_date ? new Date(a.due_date).getTime() : 0
         valB = b.due_date ? new Date(b.due_date).getTime() : 0
@@ -1537,9 +1554,19 @@ export function BodInternalPage() {
 
       toast.success(`Manual dispatch completed for ${jobIds.length} job(s)!`)
       setSelectedJobIds([])
-      fetchJobs(true)
+      fetchJobs()
     } catch (err: any) {
-      toast.error(getApiErrorMessage(err, 'Failed to complete bulk manual dispatch'))
+      let msg = getApiErrorMessage(err, 'Failed to complete bulk manual dispatch')
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text()
+          const parsed = JSON.parse(text)
+          if (parsed?.detail) msg = String(parsed.detail)
+        } catch {
+          // ignore
+        }
+      }
+      toast.error(msg)
     } finally {
       setIsBulkManualDispatching(false)
     }
@@ -1627,6 +1654,36 @@ export function BodInternalPage() {
               <List size={15} />
             </button>
           </div>
+
+          {(() => {
+            const jobAnalysisList = jobs.filter(
+              j =>
+                j.current_stage_name === 'Job Analysis' &&
+                !isJobCompleted(j) &&
+                j.status !== 'Suspended' &&
+                j.status !== 'Hold' &&
+                Boolean(j.current_assignee) &&
+                Boolean(viewer) &&
+                (String(j.current_assignee) === String(viewer?.username || '') ||
+                  String(j.current_assignee) === String(viewer?.id || ''))
+            )
+            if (!isAdmin && !isManager && !hasRole('Accessibility Specialist Manager') && jobAnalysisList.length === 0) {
+              return null
+            }
+            return (
+              <Button
+                variant="outline"
+                disabled={jobAnalysisList.length === 0}
+                onClick={() => {
+                  setModalPdfJobIds(jobAnalysisList.map(j => j.id))
+                  setShowDownloadPdfsModal(true)
+                }}
+                leftIcon={<Download size={15} />}
+              >
+                Download PDFs ({jobAnalysisList.length})
+              </Button>
+            )
+          })()}
 
           <Button
             variant="outline"
@@ -1756,7 +1813,7 @@ export function BodInternalPage() {
               </div>
               <div className="flex items-baseline justify-between mt-1">
                 <span className="text-lg font-bold text-primary leading-none">{totalIntakeJobs}</span>
-                <span className="text-[8px] text-primary/80 truncate">
+                <span className="text-[9px] font-bold text-primary truncate">
                   {datePreset === 'month'
                     ? `1–${getMonthEndDay(selectedMonth, selectedYear, new Date())} ${MONTH_NAMES[selectedMonth]}`
                     : 'Intake count'}
@@ -2021,7 +2078,9 @@ export function BodInternalPage() {
               </div>
               <div className="flex items-baseline justify-between mt-1">
                 <span className="text-lg font-bold text-text leading-none">{totalJobs}</span>
-                <span className="text-[8px] text-primary/80 truncate">All jobs</span>
+                <span className="text-[9px] font-bold text-primary truncate">
+                  {baseJobs.reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
+                </span>
               </div>
             </div>
           </div>
@@ -2035,7 +2094,7 @@ export function BodInternalPage() {
               Workflow Stages
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-9 gap-2">
             {/* 1. Add Job Stage */}
             <div
               onClick={() => setCardFilter(cardFilter === 'add_job_all' ? 'all' : 'add_job_all')}
@@ -2058,24 +2117,30 @@ export function BodInternalPage() {
                   onClick={(e) => { e.stopPropagation(); setCardFilter(cardFilter === 'add_job_awaiting_csv' ? 'add_job_all' : 'add_job_awaiting_csv') }}
                   className={`flex items-center justify-between px-1 py-0.5 rounded bg-blue-500/5 cursor-pointer hover:bg-blue-500/15 ${cardFilter === 'add_job_awaiting_csv' ? 'ring-1 ring-blue-400' : ''}`}
                   title="PDF received, not in any CSV. Click to show only these">
-                  <span className="text-[8px] font-semibold text-blue-600 truncate">Awaiting CSV</span>
+                  <span className="text-[7.5px] font-semibold text-blue-600 leading-tight">
+                    <span className="block">Awaiting</span>
+                    <span className="block font-bold">CSV</span>
+                  </span>
                   <span className="text-[10px] font-bold text-text">{addJobPdfOnlyCount}</span>
                 </div>
                 <div
                   onClick={(e) => { e.stopPropagation(); setCardFilter(cardFilter === 'add_job_awaiting_pdf' ? 'add_job_all' : 'add_job_awaiting_pdf') }}
                   className={`flex items-center justify-between px-1 py-0.5 rounded bg-blue-500/5 cursor-pointer hover:bg-blue-500/15 ${cardFilter === 'add_job_awaiting_pdf' ? 'ring-1 ring-blue-400' : ''}`}
                   title="CSV row received, PDF not yet received. Click to show only these">
-                  <span className="text-[8px] font-semibold text-blue-600 truncate">Awaiting PDF</span>
+                  <span className="text-[7.5px] font-semibold text-blue-600 leading-tight">
+                    <span className="block">Awaiting</span>
+                    <span className="block font-bold">PDF</span>
+                  </span>
                   <span className="text-[10px] font-bold text-text">{addJobCsvOnlyCount}</span>
                 </div>
               </div>
             </div>
 
             {/* Container for Job Analysis, Production & QC */}
-            <div className="col-span-1 sm:col-span-2 lg:col-span-3 xl:col-span-4 grid grid-cols-1 sm:grid-cols-3 gap-2 min-w-0">
+            <div className="col-span-1 sm:col-span-2 lg:col-span-3 xl:col-span-5 grid grid-cols-1 sm:grid-cols-12 gap-2 min-w-0">
               {/* 2. Job Analysis */}
               <div
-                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('analysis') || cardFilter.startsWith('fresh') ? 'border-cyan-500/60 ring-2 ring-cyan-500/20' : 'border-border/80 hover:border-cyan-500/30'}`}
+                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 sm:col-span-3 ${cardFilter.startsWith('analysis') || cardFilter.startsWith('fresh') ? 'border-cyan-500/60 ring-2 ring-cyan-500/20' : 'border-border/80 hover:border-cyan-500/30'}`}
               >
                 <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
                   <div
@@ -2130,9 +2195,9 @@ export function BodInternalPage() {
                 </div>
               </div>
 
-              {/* 3. Production: subdivided into YTS and In Progress */}
+              {/* 3. Production: subdivided into YTS, In-Form, In-Form QC, and Accessibility */}
               <div
-                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('prod_') ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-border/80 hover:border-purple-500/30'}`}
+                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 sm:col-span-5 ${cardFilter.startsWith('prod_') ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-border/80 hover:border-purple-500/30'}`}
               >
                 <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
                   <div
@@ -2155,7 +2220,7 @@ export function BodInternalPage() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1 pt-1 min-w-0">
+                <div className="grid grid-cols-4 gap-1 pt-1 min-w-0">
                   <button
                     type="button"
                     onClick={() => setCardFilter(cardFilter === 'prod_yts' ? 'all' : 'prod_yts')}
@@ -2163,7 +2228,7 @@ export function BodInternalPage() {
                     title="Assigned, pending PDF download"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-amber-600 flex items-center gap-0.5 truncate">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-amber-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
                         YTS
                       </span>
@@ -2178,11 +2243,26 @@ export function BodInternalPage() {
                     title="In-Progress (In-Form)"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-purple-600 flex items-center gap-0.5 truncate">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-purple-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse shrink-0"></span>
                         IN-FORM
                       </span>
                       <span className="text-xs font-bold text-text shrink-0">{prodInProgressInformJobs}</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCardFilter(cardFilter === 'prod_in_progress_inform_qc' ? 'all' : 'prod_in_progress_inform_qc')}
+                    className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'prod_in_progress_inform_qc' ? 'bg-fuchsia-500/10 border-fuchsia-500/40 ring-1 ring-fuchsia-500/30' : 'bg-background/60 border-border/60 hover:border-fuchsia-500/30 hover:bg-accent/40'}`}
+                    title="In-Progress (In-Form QC)"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-fuchsia-600 flex items-center gap-0.5 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-fuchsia-500 animate-pulse shrink-0"></span>
+                        IN-FORM QC
+                      </span>
+                      <span className="text-xs font-bold text-text shrink-0">{prodInProgressInformQcJobs}</span>
                     </div>
                   </button>
 
@@ -2193,9 +2273,9 @@ export function BodInternalPage() {
                     title="In-Progress (Accessibility)"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-indigo-600 flex items-center gap-0.5 truncate">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-indigo-600 flex items-center gap-0.5 truncate">
                         <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse shrink-0"></span>
-                        ACCESS.
+                        ACCESSIBILITY
                       </span>
                       <span className="text-xs font-bold text-text shrink-0">{prodInProgressAccessibilityJobs}</span>
                     </div>
@@ -2205,7 +2285,7 @@ export function BodInternalPage() {
 
               {/* 4. QC: subdivided into YTS and In Progress */}
               <div
-                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 ${cardFilter.startsWith('qc_') ? 'border-blue-500/60 ring-2 ring-blue-500/20' : 'border-border/80 hover:border-blue-500/30'}`}
+                className={`bg-card border rounded-lg px-2 py-1.5 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-sm min-h-[62px] min-w-0 sm:col-span-4 ${cardFilter.startsWith('qc_') ? 'border-blue-500/60 ring-2 ring-blue-500/20' : 'border-border/80 hover:border-blue-500/30'}`}
               >
                 <div className="flex items-center justify-between pb-1 border-b border-border/50 gap-1">
                   <div
@@ -2266,9 +2346,12 @@ export function BodInternalPage() {
                     title="Revise QC jobs"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[7.5px] font-bold uppercase tracking-tight text-rose-600 flex items-center gap-0.5 truncate">
+                      <span className="text-[7px] font-bold uppercase tracking-tight text-rose-600 flex items-center gap-0.5 leading-tight">
                         <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
-                        REVISE In Prog
+                        <span>
+                          <span className="block">Revise</span>
+                          <span className="block font-bold">In Prog</span>
+                        </span>
                       </span>
                       <span className="text-xs font-bold text-text shrink-0">{qcReviseJobs}</span>
                     </div>
@@ -2293,9 +2376,45 @@ export function BodInternalPage() {
                   Total {dispatchTotal}
                 </span>
               </div>
-              <div className="flex items-baseline justify-between mt-1 pt-0.5">
-                <span className="text-lg font-bold text-[#064E3B] leading-none">{dispatchTotal}</span>
-                <span className="text-[8px] text-[#047857]/80 truncate">Awaiting FTP Delivery</span>
+              <div className="grid grid-cols-2 gap-1 pt-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setCardFilter(cardFilter === 'ready_to_dispatch_fresh' ? 'all' : 'ready_to_dispatch_fresh')
+                  }}
+                  className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'ready_to_dispatch_fresh' ? 'bg-emerald-500/15 border-emerald-500/50 ring-1 ring-emerald-500/30' : 'bg-background/60 border-border/60 hover:border-emerald-500/30 hover:bg-accent/40'}`}
+                  title="Fresh Ready to Dispatch jobs"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[7px] font-bold uppercase tracking-tight text-emerald-700 flex items-center gap-0.5 truncate">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                      FRESH
+                    </span>
+                    <span className="text-xs font-bold text-text shrink-0">
+                      {activeJobs.filter(j => j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold' && !isReviseQcJob(j)).length}
+                    </span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setCardFilter(cardFilter === 'ready_to_dispatch_revise' ? 'all' : 'ready_to_dispatch_revise')
+                  }}
+                  className={`px-1 py-0.5 rounded text-left transition-all border min-w-0 ${cardFilter === 'ready_to_dispatch_revise' ? 'bg-rose-500/10 border-rose-500/40 ring-1 ring-rose-500/30' : 'bg-background/60 border-border/60 hover:border-rose-500/30 hover:bg-accent/40'}`}
+                  title="Revise Ready to Dispatch jobs"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[7px] font-bold uppercase tracking-tight text-rose-600 flex items-center gap-0.5 truncate">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
+                      REVISE
+                    </span>
+                    <span className="text-xs font-bold text-text shrink-0">
+                      {activeJobs.filter(j => j.current_stage_name === 'Ready to Dispatch' && j.status !== 'Hold' && isReviseQcJob(j)).length}
+                    </span>
+                  </div>
+                </button>
               </div>
             </div>
 
@@ -2314,17 +2433,22 @@ export function BodInternalPage() {
                   </div>
                   <span className="text-[9px] font-bold text-emerald-600 uppercase tracking-wider group-hover/title:underline">Dispatched</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('/bod/dispatched')}
-                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors ${(cardFilter === 'completed' || cardFilter === 'completed_all') ? 'bg-emerald-600 text-white' : 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20'}`}
-                  title="Show all Completed jobs"
-                >
-                  Total {completedJobs}
-                </button>
+                <div className="flex items-center gap-1">
+                  <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-emerald-500/10 text-emerald-700 whitespace-nowrap">
+                    {baseJobs.filter(j => isJobCompleted(j)).reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/bod/dispatched')}
+                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold transition-colors ${(cardFilter === 'completed' || cardFilter === 'completed_all') ? 'bg-emerald-600 text-white' : 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20'}`}
+                    title="Show all Completed jobs"
+                  >
+                    Total {completedJobs}
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-1 pt-1">
+              <div className="grid grid-cols-3 gap-0.5 pt-1">
                 <button
                   type="button"
                   onClick={() => navigate('/bod/dispatched?timing=ahead')}
@@ -2860,6 +2984,7 @@ export function BodInternalPage() {
                           { value: 'yts', label: 'YTS' },
                           { value: 'in_progress', label: 'In-Progress' },
                           { value: 'in_progress_inform', label: 'In-Progress (In-Form)' },
+                          { value: 'in_progress_inform_qc', label: 'In-Progress (In-Form QC)' },
                           { value: 'in_progress_accessibility', label: 'In-Progress (Accessibility)' },
                           { value: 'suspended', label: 'Suspended' },
                           { value: 'ready_to_dispatch', label: 'Ready to Dispatch' },
@@ -4345,6 +4470,36 @@ export function BodInternalPage() {
                             Assignee: <span className="font-medium text-text">{getUserDisplayName(event.assignee)}</span>
                           </div>
                         ) : null}
+
+                        {event.stageName === 'Production' && historyJob?.stage_history?.Production?.pdf_downloaded_at && (() => {
+                          const prod = historyJob.stage_history.Production
+                          return (
+                            <div className="mt-2 pl-2.5 border-l-2 border-border/70 space-y-1 text-[11px] text-muted">
+                              <div>
+                                <span className="font-semibold text-purple-600">In-Form:</span>{' '}
+                                {formatDateTime(prod.pdf_downloaded_at)}
+                                {prod.inform_completed_at ? ` → ${formatDateTime(prod.inform_completed_at)}` : ' → In Progress'}
+                                {prod.inform_by && <span className="text-text/80"> ({getUserDisplayName(prod.inform_by)})</span>}
+                              </div>
+                              {prod.inform_completed_at && (
+                                <div>
+                                  <span className="font-semibold text-fuchsia-600">In-Form QC:</span>{' '}
+                                  {formatDateTime(prod.inform_completed_at)}
+                                  {prod.inform_qc_completed_at ? ` → ${formatDateTime(prod.inform_qc_completed_at)}` : ' → In Progress'}
+                                  {prod.inform_qc_by && <span className="text-text/80"> ({getUserDisplayName(prod.inform_qc_by)})</span>}
+                                </div>
+                              )}
+                              {prod.inform_qc_completed_at && (
+                                <div>
+                                  <span className="font-semibold text-indigo-600">Accessibility:</span>{' '}
+                                  {formatDateTime(prod.inform_qc_completed_at)}
+                                  {event.endTime ? ` → ${formatDateTime(event.endTime)}` : ' → In Progress'}
+                                  {event.assignee && <span className="text-text/80"> ({getUserDisplayName(event.assignee)})</span>}
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })()}
                       </div>
                     )
                   })}
@@ -5088,6 +5243,111 @@ export function BodInternalPage() {
           </div>
         </div>
       )}
+      {showDownloadPdfsModal && (() => {
+        const jobAnalysisList = jobs.filter(
+          j =>
+            j.current_stage_name === 'Job Analysis' &&
+            !isJobCompleted(j) &&
+            j.status !== 'Suspended' &&
+            j.status !== 'Hold' &&
+            Boolean(j.current_assignee) &&
+            Boolean(viewer) &&
+            (String(j.current_assignee) === String(viewer?.username || '') ||
+              String(j.current_assignee) === String(viewer?.id || ''))
+        )
+        const allSelected = jobAnalysisList.length > 0 && jobAnalysisList.every(j => modalPdfJobIds.includes(j.id))
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-card border border-border rounded-xl shadow-xl w-full max-w-2xl max-h-[80vh] flex flex-col">
+              <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-text">Download Job Analysis PDFs</h3>
+                  <p className="text-xs text-muted">Select jobs to package their source PDFs into a ZIP archive</p>
+                </div>
+                <button
+                  onClick={() => setShowDownloadPdfsModal(false)}
+                  className="text-muted hover:text-text p-1 rounded-md"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="px-4 py-2 border-b border-border/60 flex items-center justify-between bg-muted/20">
+                <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    onChange={() => {
+                      if (allSelected) setModalPdfJobIds([])
+                      else setModalPdfJobIds(jobAnalysisList.map(j => j.id))
+                    }}
+                    className="w-3.5 h-3.5 rounded border-border"
+                  />
+                  Select All ({jobAnalysisList.length})
+                </label>
+                <span className="text-xs text-muted">{modalPdfJobIds.length} selected</span>
+              </div>
+              <div className="flex-1 overflow-y-auto divide-y divide-border/60">
+                {jobAnalysisList.map(j => (
+                  <label key={j.id} className="px-4 py-2.5 flex items-center gap-3 hover:bg-accent/30 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={modalPdfJobIds.includes(j.id)}
+                      onChange={() =>
+                        setModalPdfJobIds(prev =>
+                          prev.includes(j.id) ? prev.filter(id => id !== j.id) : [...prev, j.id]
+                        )
+                      }
+                      className="w-3.5 h-3.5 rounded border-border shrink-0"
+                    />
+                    <span className="font-mono font-semibold text-text w-28 shrink-0">{j.isbn || j.project_name}</span>
+                    <span className="truncate flex-1 text-text/90">{j.title || '-'}</span>
+                    <span className="text-muted w-28 truncate shrink-0">
+                      {j.current_assignee ? getUserDisplayName(j.current_assignee) : 'Unassigned'}
+                    </span>
+                    <span className="text-muted shrink-0">{j.pdf_page_count ? `${j.pdf_page_count} pp` : '-'}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="px-4 py-3 border-t border-border flex items-center justify-end gap-2">
+                <Button variant="outline" size="sm" onClick={() => setShowDownloadPdfsModal(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={modalPdfJobIds.length === 0 || isDownloadingPdfs}
+                  onClick={async () => {
+                    setIsDownloadingPdfs(true)
+                    try {
+                      const res = await api.post(
+                        '/bod/jobs/bulk-download-pdfs',
+                        { job_ids: modalPdfJobIds },
+                        { responseType: 'blob' }
+                      )
+                      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/zip' }))
+                      const link = document.createElement('a')
+                      link.href = url
+                      link.setAttribute('download', 'bod_selected_pdfs.zip')
+                      document.body.appendChild(link)
+                      link.click()
+                      link.remove()
+                      setTimeout(() => window.URL.revokeObjectURL(url), 1000)
+                      toast.success(`Downloaded PDFs for ${modalPdfJobIds.length} job(s)`)
+                      setShowDownloadPdfsModal(false)
+                    } catch (err: any) {
+                      toast.error(getApiErrorMessage(err, 'Failed to download PDFs'))
+                    } finally {
+                      setIsDownloadingPdfs(false)
+                    }
+                  }}
+                  leftIcon={isDownloadingPdfs ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                >
+                  {isDownloadingPdfs ? 'Downloading...' : `Download PDFs (${modalPdfJobIds.length})`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div >
   )
 }

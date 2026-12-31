@@ -115,7 +115,10 @@ def _project_out(db: Session, p: Project) -> dict:
         "due_date": p.due_date.isoformat() if p.due_date else None,
         # estimate uses the estimated page count; invoices use the actual page count
         "pages": p.estimated_pages or 0, "actual_pages": p.actual_pages or 0, "chapters": p.chapter_count or 0,
-        "status": p.status, "billing_location": p.billing_location,
+        "status": p.status, "billing_location": p.billing_location, "copyediting_level": p.copyediting_level,
+        "composition": p.composition, "color": p.color, "alt_text": p.alt_text,
+        "accessibility": p.accessibility, "xml_standard": p.xml_standard, "manuscript_pages": p.manuscript_pages,
+        "project_type": p.project_type, "category": p.category, "priority": p.priority,
         # for the printed estimate / invoice
         "customer_no": ((getattr(p.client, "division", None) or "").strip() if p.client else "") or p.division_code,  # client's current code first "attention": _attention(p),
         "copyright": p.copyright_year, "edition": p.edition,
@@ -709,6 +712,7 @@ def invoice_pdf_file(project_id: int, invoice_id: int, db: Session = Depends(dat
     """One invoice as a PDF (Estimation team)."""
     p, e = _billing_estimation(db, project_id, user)
     data = _billing_out(db, p, e, user)
+    data["est_items"] = [{"category": i.category, "item": i.item, "quantity": float(i.quantity or 0), "price": float(i.price or 0)} for i in (e.items or [])]
     v = next((x for x in data["invoices"] if x["id"] == invoice_id), None)
     if not v:
         raise HTTPException(404, "Invoice not found")

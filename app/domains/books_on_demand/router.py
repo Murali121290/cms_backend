@@ -3146,7 +3146,8 @@ def update_job_analysis(
             job.due_date = new_due_local
 
     if changes:
-        if not payload.due_date_reason or not payload.due_date_reason.strip():
+        only_complexity = all(c.get("field") == "Complexity" or c.get("field") == "complexity" for c in changes)
+        if not only_complexity and (not payload.due_date_reason or not payload.due_date_reason.strip()):
             raise HTTPException(status_code=400, detail="Update reason is mandatory")
 
         fn = (getattr(current_user, "first_name", None) or "").strip()
@@ -3482,8 +3483,6 @@ def _advance_job_logic(job: BodJob, background_tasks: BackgroundTasks, db: Sessi
             missing_fields.append("PDF Type")
         if not (job.pdf_language or "").strip() or str(job.pdf_language).strip().lower() == "none":
             missing_fields.append("Language")
-        if not (job.complexity or "").strip():
-            missing_fields.append("Complexity")
         if not job.due_date:
             missing_fields.append("Due Date")
         if missing_fields:
@@ -4299,12 +4298,18 @@ def upload_epub(
     current_stage = job.current_stage_name or "Production"
     stage_data = history.get(current_stage, {})
     stage_data["epub_uploaded_at"] = now_iso
+    stage_data["inform_completed_at"] = now_iso
+    stage_data["inform_by"] = getattr(current_user, "username", None) or str(getattr(current_user, "id", ""))
     stage_data["epub_filename"] = file.filename
     history[current_stage] = stage_data
 
     # Do NOT auto-advance to QC on upload. The user remains in Production to open the EPUB Validator,
     # inspect and fix issues, and explicitly click 'Complete Production' when finished.
+    from sqlalchemy.orm.attributes import flag_modified
+
     job.stage_history = history
+    job.current_assignee = None
+    flag_modified(job, "stage_history")
     db.commit()
     db.refresh(job)
     
@@ -4329,12 +4334,19 @@ def replace_zero_kb_pdf(
         raise HTTPException(status_code=404, detail="Job not found")
     if not job.pdf_filepath:
         raise HTTPException(status_code=400, detail="Job has no PDF path")
-    if not _is_pdf_empty(job.pdf_filepath):
-        raise HTTPException(status_code=400, detail="The current PDF is not 0 KB; replacement is not needed")
+    # if not _is_pdf_empty(job.pdf_filepath):
+    #     raise HTTPException(status_code=400, detail="The current PDF is not 0 KB; replacement is not needed")
 
     upload_name = os.path.basename(file.filename or "").strip()
     if not upload_name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="File must be a PDF (.pdf)")
+
+    expected_name = os.path.basename(job.pdf_filepath)
+    if upload_name != expected_name:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Filename mismatch: expected '{expected_name}', got '{upload_name}'",
+        )
 
     content = file.file.read()
     if len(content) < 512:
@@ -4342,6 +4354,15 @@ def replace_zero_kb_pdf(
 
     target_dir = os.path.dirname(job.pdf_filepath)
     os.makedirs(target_dir, exist_ok=True)
+    if os.path.exists(job.pdf_filepath):
+        backup_dir = os.path.join(target_dir, "backup")
+        os.makedirs(backup_dir, exist_ok=True)
+        user_identifier = getattr(current_user, "username", None) or str(getattr(current_user, "id", "unknown"))
+        safe_user = re.sub(r"[^a-zA-Z0-9_-]", "_", user_identifier)
+        name_no_ext = os.path.splitext(os.path.basename(job.pdf_filepath))[0]
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        backup_filename = f"{name_no_ext}_{safe_user}_{ts}.pdf"
+        shutil.move(job.pdf_filepath, os.path.join(backup_dir, backup_filename))
     new_path = os.path.join(target_dir, upload_name)
     with open(new_path, "wb") as out:
         out.write(content)
@@ -4843,6 +4864,12 @@ def sync_qc_reports_and_complete(
 
     job.epub_filename = target_epub_filename
     job.epub_filepath = target_epub_path
+    history = dict(job.stage_history or {})
+    prod_data = dict(history.get("Production") or {})
+    prod_data["inform_completed_at"] = datetime.now(timezone.utc).isoformat()
+    history["Production"] = prod_data
+    job.stage_history = history
+    flag_modified(job, "stage_history")
 
     # 3. Locate or generate ACE Report ZIP
     try:
@@ -4962,3 +4989,69 @@ def trigger_daily_summary(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+
+@router.post("/jobs/bulk-download-pdfs")
+def bulk_download_bod_pdfs(
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Download source PDFs for selected BOD jobs as a single ZIP archive."""
+    job_ids = payload.get("job_ids") or []
+    if not job_ids:
+        raise HTTPException(status_code=400, detail="No job IDs provided")
+
+    jobs = db.query(BodJob).filter(BodJob.id.in_(job_ids)).all()
+    if not jobs:
+        raise HTTPException(status_code=404, detail="No matching jobs found")
+
+    import io
+    buf = io.BytesIO()
+    added = 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for j in jobs:
+            if j.pdf_filepath and os.path.exists(j.pdf_filepath):
+                zf.write(j.pdf_filepath, arcname=os.path.basename(j.pdf_filepath))
+                added += 1
+
+    from fastapi import Response
+
+    if added == 0:
+        raise HTTPException(status_code=404, detail="No PDF files found on disk for selected jobs")
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="bod_selected_pdfs.zip"'},
+    )
+
+
+@router.post("/jobs/{job_id}/complete-inform-qc")
+def complete_inform_qc(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Mark In-Form QC as completed in Production so the job moves to Accessibility."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.current_stage_name != "Production":
+        raise HTTPException(status_code=400, detail="Job must be in Production stage")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    history = dict(job.stage_history or {})
+    prod_data = dict(history.get("Production") or {})
+    prod_data["inform_qc_completed"] = True
+    prod_data["inform_qc_completed_at"] = now_iso
+    prod_data["inform_qc_by"] = getattr(current_user, "username", None) or str(getattr(current_user, "id", ""))
+    history["Production"] = prod_data
+    job.stage_history = history
+    job.current_assignee = None
+    flag_modified(job, "stage_history")
+    db.commit()
+    db.refresh(job)
+    return {"status": "ok", "inform_qc_completed_at": now_iso}

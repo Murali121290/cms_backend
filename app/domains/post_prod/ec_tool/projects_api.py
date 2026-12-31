@@ -35,7 +35,7 @@ from .grouping import CH_NAME, group, merge
 from .models import EcBatch, EcFile, EcProject, EcRun
 from .msp import apply_msp
 from .projects import apply_batch, carry_edits, figures, plan_batch, unique_rels
-from .router import MAX_TOTAL_BYTES, TEMPLATE_PATH, _analyze, _word_files, check_access
+from .router import MAX_TOTAL_BYTES, TEMPLATE_PATH, template_bytes, _analyze, _word_files, check_access
 from .xlsx_patch import TemplateError, fill_template
 
 logger = logging.getLogger("app.post_prod.ec_tool.projects")
@@ -163,7 +163,8 @@ def _light(c: dict) -> dict:
             "batch": c.get("batch"), "batches": c.get("batches") or [], "origin": c.get("origin"), "msp": c.get("msp"),
             "refs": c.get("refs"), "tables": c.get("tables"), "boxes": c.get("boxes"), "figs": len(c.get("art") or []),
             "perms": sum(1 for p in c.get("perms") or [] if p.get("include")),
-            "flags": sum(1 for f in c.get("flags") or [] if not f.get("done"))}
+            "flags": sum(1 for f in c.get("flags") or [] if not f.get("done")),
+            "pkey": c.get("pkey"), "reviewed": c.get("reviewed")}
 
 
 # ---- clients the user may make projects for
@@ -331,22 +332,34 @@ class StateIn(BaseModel):
 def put_state(pid: int, body: StateIn, db: Session = Depends(get_db), user=Depends(check_access)):
     """Step 2 edits, saved as the user works (debounced in the page)."""
     p = _project(db, pid, user, edit=True)
-    st = store.load_state(pid)
-    keys = {c.get("pkey") for c in st.get("chapters") or []}
-    if body.chapters is not None:
-        if {c.get("pkey") for c in body.chapters} != keys:
-            raise HTTPException(status_code=409, detail="The project's chapters changed (another batch was merged) — reload the project.")
-        st["chapters"] = body.chapters
-    for k in ("art_meta", "pickups", "book"):
-        v = getattr(body, k)
-        if v is not None:
-            st[k] = v
-    store.save_state(pid, st)
+    with store.state_lock(pid):
+        st = store.load_state(pid)
+        keys = {c.get("pkey") for c in st.get("chapters") or []}
+        kept: list = []
+        if body.chapters is not None:
+            if {c.get("pkey") for c in body.chapters} != keys:
+                raise HTTPException(status_code=409, detail="The project's chapters changed (another batch was merged) — reload the project.")
+            # a chapter changed in review (or re-read) after this page loaded it: keep the stored one, the page reloads it
+            stored = {c.get("pkey"): c for c in st.get("chapters") or []}
+            out = []
+            for c in body.chapters:
+                o = stored.get(c.get("pkey"))
+                if o and int(o.get("rrev") or 0) > int(c.get("rrev") or 0):
+                    out.append(o)
+                    kept.append(c.get("pkey"))
+                else:
+                    out.append(c)
+            st["chapters"] = out
+        for k in ("art_meta", "pickups", "book"):
+            v = getattr(body, k)
+            if v is not None:
+                st[k] = v
+        store.save_state(pid, st)
     if p.latest_version:
         p.output_stale = True
     p.updated_at = _now()
     db.commit()
-    return {"ok": True, "output_stale": p.output_stale}
+    return {"ok": True, "output_stale": p.output_stale, "kept_review": kept}
 
 
 class RegroupIn(BaseModel):
@@ -358,29 +371,30 @@ class RegroupIn(BaseModel):
 def regroup_project(pid: int, body: RegroupIn, db: Session = Depends(get_db), user=Depends(check_access)):
     """Files → sheets again (a role or sheet changed); edits move with their sheet."""
     p = _project(db, pid, user, edit=True)
-    st = store.load_state(pid)
-    setup = dict(p.setup or {})
-    if body.structure:
-        setup["structure"] = body.structure
-        p.setup = setup
-    files = st.get("files") or []
-    g = group(files, setup.get("structure") or None, body.overrides)
-    fresh = merge(files, g, setup.get("naming") or "id_title")
-    apply_msp(fresh, setup.get("msp") or {})
-    rows = {r["rel"]: r for r in g["rows"]}
-    old = {c.get("pkey"): c for c in st.get("chapters") or []}
-    batch_of = {(f.get("rel") or f.get("file")): f.get("batch") for f in files}
-    out = []
-    for c in fresh:
-        c["pkey"] = rows[c["files"][0]]["key"]
-        o = old.get(c["pkey"])
-        ch = carry_edits(o, c)[0] if o else c
-        ch["batches"] = sorted({b for b in (batch_of.get(r) for r in ch.get("files") or []) if b})
-        ch["batch"] = (o or {}).get("batch") or (ch["batches"][-1] if ch["batches"] else None)
-        ch["origin"] = (o or {}).get("origin") or "new"
-        out.append(ch)
-    st.update({"chapters": out, "grouping": g, "overrides": body.overrides})
-    store.save_state(pid, st)
+    with store.state_lock(pid):
+        st = store.load_state(pid)
+        setup = dict(p.setup or {})
+        if body.structure:
+            setup["structure"] = body.structure
+            p.setup = setup
+        files = st.get("files") or []
+        g = group(files, setup.get("structure") or None, body.overrides)
+        fresh = merge(files, g, setup.get("naming") or "id_title")
+        apply_msp(fresh, setup.get("msp") or {})
+        rows = {r["rel"]: r for r in g["rows"]}
+        old = {c.get("pkey"): c for c in st.get("chapters") or []}
+        batch_of = {(f.get("rel") or f.get("file")): f.get("batch") for f in files}
+        out = []
+        for c in fresh:
+            c["pkey"] = rows[c["files"][0]]["key"]
+            o = old.get(c["pkey"])
+            ch = carry_edits(o, c)[0] if o else c
+            ch["batches"] = sorted({b for b in (batch_of.get(r) for r in ch.get("files") or []) if b})
+            ch["batch"] = (o or {}).get("batch") or (ch["batches"][-1] if ch["batches"] else None)
+            ch["origin"] = (o or {}).get("origin") or "new"
+            out.append(ch)
+        st.update({"chapters": out, "grouping": g, "overrides": body.overrides})
+        store.save_state(pid, st)
     p.chapters = len(out)
     if p.latest_version:
         p.output_stale = True
@@ -453,7 +467,7 @@ def _read_job(run_id: int, batch_id: int, pid: int, uploads: list[tuple[str, byt
         for i in range(0, len(docs), step):
             chunk = docs[i:i + step]
             _heartbeat(db, run, 0.05 + 0.85 * i / len(docs), f"Reading {chunk[0][0].split('/')[-1]} ({i + 1}–{i + len(chunk)} of {len(docs)})")
-            per_file += _analyze(chunk, ai, converted)
+            per_file += _analyze(chunk, ai, converted, (setup.get("msp") or {}).get("method") == "layout")
         per_file.sort(key=lambda c: (c.get("n") is None, c.get("n") or 0, c.get("file") or ""))
         state = store.load_state(pid)
         unique_rels(state.get("files") or [], per_file, batch.n)
@@ -561,9 +575,10 @@ def merge_batch(bid: int, body: MergeIn, db: Session = Depends(get_db), user=Dep
     if b.status != "review":
         raise HTTPException(status_code=409, detail=f"This batch is '{b.status}', not waiting for its merge.")
     read = store.batch_json(p.id, b.n, "read") or {}
-    state = store.load_state(p.id)
-    new_state, summary = apply_batch(state, read.get("files") or [], body.decisions, p.setup or {}, b.n)
-    store.save_state(p.id, new_state)
+    with store.state_lock(p.id):
+        state = store.load_state(p.id)
+        new_state, summary = apply_batch(state, read.get("files") or [], body.decisions, p.setup or {}, b.n)
+        store.save_state(p.id, new_state)
     replaced = set(summary["dropped_old"])
     not_used = set(summary["not_used"])
     for f in db.query(EcFile).filter(EcFile.project_id == p.id, EcFile.role == "input").all():
@@ -612,7 +627,7 @@ def _template_bytes(db: Session, pid: int) -> tuple[bytes, str]:
     t = db.query(EcFile).filter(EcFile.project_id == pid, EcFile.role == "template", EcFile.state == "active").order_by(EcFile.id.desc()).first()
     if t:
         return store.abs_path(t.stored).read_bytes(), Path(t.rel).name
-    return TEMPLATE_PATH.read_bytes(), TEMPLATE_PATH.name
+    return template_bytes(), TEMPLATE_PATH.name
 
 
 @router.post("/projects/{pid}/template")
@@ -687,7 +702,10 @@ async def build_project(pid: int, book: str = Form(""), size_to_g: bool = Form(T
     if last_batch and not last_batch.output_version:
         last_batch.output_version = v
     st["book"] = details
-    store.save_state(pid, st)
+    with store.state_lock(pid):  # the state as it is now (not as loaded before the build), plus the book details
+        now_st = store.load_state(pid)
+        now_st["book"] = details
+        store.save_state(pid, now_st)
     setup = dict(p.setup or {})
     setup["book"] = details
     p.setup = setup

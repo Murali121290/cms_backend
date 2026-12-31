@@ -18,6 +18,7 @@ export const EVENT_TEMPLATE_KEYS = [
   'Chapter Batch Planned',
   'Art Batch Planned',
   'Plan Updated',
+  'Track Planned',
   'Chapter On Hold',
   'Chapter Resumed',
   'Project On Hold',

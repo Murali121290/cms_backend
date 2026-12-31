@@ -17,7 +17,7 @@ import {
   Upload,
   AlertTriangle,
 } from 'lucide-react'
-import { inputsApi, type MaAssignablePerson, type MaDraftRowPayload, type MaInputFileRow, type MaInputsPayload, type MaUnmatchedStaging } from '@/api/inputs'
+import { inputsApi, type ParallelStage, type MaAssignablePerson, type MaDraftRowPayload, type MaInputFileRow, type MaInputsPayload, type MaUnmatchedStaging } from '@/api/inputs'
 import { projectsApi } from '@/api/projects'
 import { chaptersApi } from '@/api/chapters'
 import { getApiErrorMessage } from '@/api/client'
@@ -27,10 +27,11 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useFirstName } from '@/stores/usersStore'
 import { MaArtPlanCard } from '@/components/intake/MaArtPlanCard'
 import { MaQueriesCard } from '@/components/intake/MaQueriesCard'
+import { ParallelStagesPanel } from '@/components/intake/ParallelStagesPanel'
 import { Modal } from '@/components/ui/Modal'
 import { sampleLabel } from '@/utils/chapterTrack'
 
-const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Sample', 'Other']
+const TYPE_OPTIONS: MaInputFileRow['type'][] = ['Manuscript', 'Art', 'Design', 'Cover', 'Sample', 'Other']
 const PART_OPTIONS = ['CH', 'FM', 'BM', 'Index', 'Reference', 'Appendix', 'TOC', 'Complete Book', 'PT', 'Spread sheet']
 // A client sample is a chapter (CH nn), front / back matter or the whole book: "Ch 03 - Sample", "FM - Sample", …
 const SAMPLE_PART_OPTIONS = ['CH', 'FM', 'BM', 'Book']
@@ -65,6 +66,16 @@ export function MaInputsPage() {
   const [unmatched, setUnmatched] = useState<MaUnmatchedStaging[]>([])
   const [resolutions, setResolutions] = useState<Record<string, { action: 'new' | 'replace'; file_id?: number }>>({})
   const [dirty, setDirty] = useState(false)
+  // CE assessment / Art Analysis owners can't open MA: they get only their parallel stages on the same files
+  const [maDenied, setMaDenied] = useState(false)
+  // Parallel stages (CE assessment, Art Analysis) as cards in the step row; one form open at a time
+  const [parallelCards, setParallelCards] = useState<ParallelStage[]>([])
+  const [openParallel, setOpenParallel] = useState<string | null>(null)
+  const loadParallelCards = useCallback(() => {
+    if (!id) return
+    inputsApi.parallelStages(id, batch).then(r => setParallelCards(r.stages || [])).catch(() => setParallelCards([]))
+  }, [id, batch])
+  useEffect(() => { loadParallelCards() }, [loadParallelCards])
   const fileInputRef = useRef<HTMLInputElement>(null)
   const firstName = useFirstName()
   const rowsRef = useRef<MaInputFileRow[]>([])
@@ -99,7 +110,8 @@ export function MaInputsPage() {
         setInputsChapterId(hit?.id ?? null)
       }
     } catch (err) {
-      toast.error(getApiErrorMessage(err, 'Failed to load Inputs workspace'))
+      if ((err as { response?: { status?: number } })?.response?.status === 403) setMaDenied(true)
+      else toast.error(getApiErrorMessage(err, 'Failed to load Inputs workspace'))
     } finally {
       setLoading(false)
     }
@@ -346,6 +358,20 @@ export function MaInputsPage() {
     )
   }
 
+  if (!payload && maDenied) {
+    return (
+      <div className="p-6 max-w-7xl mx-auto space-y-4" data-testid="parallel-only">
+        <div className="flex items-center gap-3 bg-card border border-border rounded-2xl p-4 shadow-sm">
+          <button type="button" onClick={() => navigate(projectBackUrl)} className="p-2 rounded-lg hover:bg-surface text-muted hover:text-text" title="Back to Project">
+            <ArrowLeft size={18} />
+          </button>
+          <div className="text-sm font-bold text-text">Project Input · {batchLabel(batch ?? 1)}</div>
+        </div>
+        <ParallelStagesPanel projectId={id} batch={batch} />
+      </div>
+    )
+  }
+
   if (!payload) {
     return (
       <div className="p-6 max-w-4xl mx-auto">
@@ -400,7 +426,7 @@ export function MaInputsPage() {
               )}
             </div>
             <p className="text-xs text-muted mt-1">
-              Step 1: Download &amp; analyse inputs, upload updated versions · Step 2: Rename to client format &amp; create chapters (copies kept in <code>Project Input/{batchFolder}/</code>) · Step 3: Complete &amp; send to PM
+              Step 1: Download &amp; analyse inputs, upload updated versions · Step 2: Rename to client format &amp; create chapters (copies kept in <code>Project Input/{batchFolder}/</code>) · Step 3: Queries for the PM / later teams · Step 4: Complete &amp; send to PM
             </p>
           </div>
         </div>
@@ -504,8 +530,8 @@ export function MaInputsPage() {
         </div>
       )}
 
-      {/* Step Indicator */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+      {/* Step Indicator (+ CE assessment / Art Analysis: same files, at the same time) */}
+      <div className={`grid grid-cols-1 gap-3 ${({ 0: 'md:grid-cols-4', 1: 'md:grid-cols-3 xl:grid-cols-5', 2: 'md:grid-cols-3 xl:grid-cols-6' } as Record<number, string>)[parallelCards.length] ?? 'md:grid-cols-4 xl:grid-cols-7'}`}>
         {[
           { key: 'analysis', label: '① Analyse & update files', desc: `${updatedCount}/${activeRows.length} updated` },
           { key: 'prepare', label: '② Prepare & create chapters', desc: createdChapters.length ? `${createdChapters.length} chapters ready` : 'Suggest & validate names' },
@@ -550,7 +576,42 @@ export function MaInputsPage() {
             </div>
           )
         })}
+        {parallelCards.map(pc => {
+          const done = pc.status === 'done'
+          const open = openParallel === pc.stage
+          return (
+            <button
+              key={pc.stage}
+              type="button"
+              onClick={() => setOpenParallel(o => (o === pc.stage ? null : pc.stage))}
+              aria-expanded={open}
+              data-testid={`parallel-card-${pc.kind}`}
+              className={`text-left rounded-xl border p-3.5 transition-all ${
+                open
+                  ? 'border-primary bg-primary/5 shadow-xs'
+                  : done
+                    ? 'border-emerald-200 bg-emerald-50/40 hover:border-emerald-300'
+                    : 'border-border bg-card hover:border-primary/50'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-text">
+                <span>{pc.kind === 'art' ? '🖼' : '✍'} {pc.stage}</span>
+                {done && <CheckCircle2 size={14} className="text-emerald-600" />}
+              </div>
+              <p className="text-[11px] text-muted mt-1">
+                {done
+                  ? `✓ Done · ${firstName(pc.completed_by || '')}`
+                  : `${pc.assignee ? firstName(pc.assignee) : 'Unassigned'} · due ${pc.due}`}
+              </p>
+              <p className="text-[10.5px] text-primary mt-1 font-medium">{open ? 'Close ▲' : 'Open ▼'}</p>
+            </button>
+          )
+        })}
       </div>
+
+      {openParallel && (
+        <ParallelStagesPanel projectId={id} batch={batch} maStep={step} stage={openParallel} onChanged={loadParallelCards} />
+      )}
 
       {/* Where the PM said the files are ("Give path"): instructions only, the folder starts empty */}
       {payload.source_path && (
@@ -952,7 +1013,7 @@ export function MaInputsPage() {
       )}
 
       {/* Step ③ Queries: Query Form rows raised from MA (PM inbox / later team's popup) */}
-      {step !== 'analysis' && (createdChapters.length > 0 || isDone) && (
+      {step !== 'analysis' && (
         <MaQueriesCard
           projectId={id}
           batch={batch}

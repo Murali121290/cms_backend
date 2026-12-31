@@ -32,7 +32,7 @@ from app.domains.workflow import custody, rounds, stage_service
 from app.domains.workflow.models import ChapterInfo, StageDetail, StageMaster, WorkflowMaster
 from app.services import tat, tat_replan
 
-EDIT_TRACKS = ("manuscript", "art", "design", "sample")
+EDIT_TRACKS = ("manuscript", "art", "design", "cover", "sample")
 
 
 def _bad(msg: str, code: int = 422):  # 422 Unprocessable (name differs across Starlette versions)

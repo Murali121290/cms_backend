@@ -318,6 +318,40 @@ def write_header(wb: Workbook, book: dict | None, warnings: list[str]) -> None:
             wb.put(sheet, ref, val)
 
 
+PARTS_STYLES = {"dash": "13.1 A-D", "paren": "13.1 (A-D)", "rows": "one row per part (13.1A, 13.1B …)"}
+
+
+def art_rows(art: list[dict], style: str = "dash") -> list[dict]:
+    """Art-log rows with their column A text, in the book's part-label style (feedback 31-Dec-2026).
+
+    'Figure 13.1 A-D' / 'Figure 13.1 (A-D)' / one row per part ('Figure 13.1A' … 'Figure 13.1D'); other kinds keep their
+    name: 'Algorithm 2.1', 'Video 19.1', 'Chapter 1 Summary Illustration (UnFig 1.1)'.
+    """
+    out: list[dict] = []
+    for a in art:
+        kind = a.get("kind") or "Figure"
+        parts = a.get("parts")
+        if parts is None:  # rows saved before 31-Dec-2026: the parts are inside the label ('13.1 A-D')
+            mm = re.match(r"^(\S+)\s+\(?([A-H])-([A-H])\)?$", a.get("label") or "")
+            num, parts = (mm.group(1), f"{mm.group(2)}-{mm.group(3)}") if mm else (a.get("label") or "", "")
+        else:
+            num = a.get("num") or (a.get("label") or "").split(" ")[0]
+        if kind == "UnFig" and re.match(r"(?i)^chapter\s+\S+\s+summary", a.get("note") or ""):
+            out.append({**a, "_text": re.sub(r"(?i)summary illustration", "Summary Illustration", a["note"]) + f" (UnFig {num})"})
+            continue
+        if kind != "Figure" or not parts:
+            out.append({**a, "_text": f"{kind} {a.get('label') if kind == 'Figure' else num}"})
+        elif style == "rows":
+            a0, a1 = parts.split("-")
+            for c in range(ord(a0), ord(a1) + 1):
+                out.append({**a, "_text": f"Figure {num}{chr(c)}"})
+        elif style == "paren":
+            out.append({**a, "_text": f"Figure {num} ({parts})"})
+        else:
+            out.append({**a, "_text": f"Figure {num} {parts}"})
+    return out
+
+
 def fill_template(template: bytes, chapters: list[dict], book: dict | None = None, preview: bool = False) -> dict:
     """Write the book details and chapters into the template. Returns {xlsx, writes, warnings, sanity[, grids]}."""
     wb = Workbook(template)
@@ -365,13 +399,16 @@ def fill_template(template: bytes, chapters: list[dict], book: dict | None = Non
         if ch.get("boxes"):
             wb.put(sheet, "B9", ch["boxes"])
         wb.put(sheet, "C9", ch.get("item1_label"))
+        if ch.get("item2"):  # unnumbered tables (31-Dec-2026): Item 2, B8 stays numbered tables only
+            wb.put(sheet, "B10", ch["item2"])
+            wb.put(sheet, "C10", ch.get("item2_label"))
         first, last = _figure_rows(wb, sheet)
-        art = ch.get("art") or []
+        art = art_rows(ch.get("art") or [], (book or {}).get("parts_style") or "dash")
         if len(art) > last - first + 1:
             warnings.append(f"{sheet}: {len(art)} figures but only {last - first + 1} art-log rows — the rest were not written.")
         for i, a in enumerate(art[: max(0, last - first + 1)]):
             r = first + i
-            wb.put(sheet, f"A{r}", f"Figure {a['label']}")
+            wb.put(sheet, f"A{r}", a["_text"])
             col = ART_COLUMNS.get(a.get("type") or "")
             if col:
                 wb.put(sheet, f"{col}{r}", 1)

@@ -130,6 +130,8 @@ export interface LightChapter {
   figs: number
   perms: number
   flags: number
+  pkey?: string
+  reviewed?: { by: string; at: string } | null
 }
 
 export interface ProjectDetail {

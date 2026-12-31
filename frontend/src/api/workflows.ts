@@ -22,7 +22,7 @@ export interface WorkflowStage {
   updated_at: string
 }
 
-export type WorkflowTrack = 'manuscript' | 'art' | 'design' | 'sample'
+export type WorkflowTrack = 'manuscript' | 'art' | 'design' | 'cover' | 'sample'
 
 /** Project types (app/domains/workflow/project_types.py SERVICE_TYPES). */
 export type ProjectServiceType =

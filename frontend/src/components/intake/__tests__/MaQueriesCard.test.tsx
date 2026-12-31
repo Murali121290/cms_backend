@@ -70,4 +70,12 @@ describe('MaQueriesCard', () => {
     await waitFor(() => expect(inputsApi.sendMaQueries).toHaveBeenCalledWith(1, undefined))
     expect(screen.queryByRole('checkbox')).toBeNull()
   })
+
+  it('before chapters exist explains why queries wait, and still allows "No queries"', async () => {
+    vi.mocked(inputsApi.maQueries).mockResolvedValue({ ...PAYLOAD, chapters: [] } as any)
+    renderCard()
+    expect(await screen.findByTestId('ma-queries-no-chapters')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Add query/ })).toBeNull()
+    expect(screen.getByRole('checkbox')).not.toBeDisabled()
+  })
 })

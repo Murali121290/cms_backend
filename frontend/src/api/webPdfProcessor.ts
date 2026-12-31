@@ -122,9 +122,9 @@ export async function trimProjectPDF(projectId: number, config: TrimConfig): Pro
   }
 }
 
-export async function generateBookmarks(projectId: number, includeSubheadings: boolean = true): Promise<any> {
+export async function generateBookmarks(projectId: number, includeSubheadings: boolean = true, headingDepth: number = 0): Promise<any> {
   try {
-    const { data } = await api.post(`/post-prod/web-pdf-processor/projects/${projectId}/generate-bookmarks?include_subheadings=${includeSubheadings}`);
+    const { data } = await api.post(`/post-prod/web-pdf-processor/projects/${projectId}/generate-bookmarks?include_subheadings=${includeSubheadings}&heading_depth=${headingDepth}`);
     return data;
   } catch (err) {
     throw new Error(getApiErrorMessage(err, 'Failed to generate bookmarks'));
@@ -135,6 +135,8 @@ export interface BookmarkItem {
   level: number;
   title: string;
   page: number;
+  /** UI only: changed in the editor and not saved yet (never sent to the server) */
+  _e?: boolean;
 }
 
 export interface ExistingBookmarksInfo {
@@ -1081,5 +1083,98 @@ export async function runValidationDiff(projectId: number): Promise<ValidationDi
     return data;
   } catch (err) {
     throw new Error(getApiErrorMessage(err, 'Failed to run validation diff'));
+  }
+}
+
+// ── Quick TOC Link (Alt+L) ──────────────────────────────────────────────────
+export interface QuickTocLinkPayload {
+  page: number;                 // 1-based page of the TOC line
+  rects: number[][];            // selection rects as page fractions [x0,y0,x1,y1]
+  two_way?: boolean;
+  target_page?: number | null;  // 1-based, 2-step mode
+  target_rects?: number[][] | null;
+}
+export interface QuickTocLinkResult {
+  status: 'linked' | 'fixed' | 'already' | 'need_target' | 'error';
+  message?: string;
+  title?: string;
+  number?: string | null;
+  target_page?: number;
+  target_label?: string;
+  back_link?: 'added' | 'exists' | 'not_found' | null;
+  heading_found?: boolean;
+}
+export interface QuickTocCheckEntry {
+  toc_page: number;
+  toc_label: string;
+  title: string;
+  number: string;
+  target_page: number | null;
+  target_label: string | null;
+  linked_to: number[];
+  linked_to_labels: string[];
+  status: 'ok' | 'missing' | 'wrong' | 'unknown';
+  has_back_link: boolean | null;
+  rects: number[][];
+}
+export interface QuickTocCheckResult {
+  toc_pages: number[];
+  counts: { ok: number; missing: number; wrong: number; unknown: number };
+  total: number;
+  entries: QuickTocCheckEntry[];
+}
+
+export async function quickTocLink(projectId: number, payload: QuickTocLinkPayload): Promise<QuickTocLinkResult> {
+  try {
+    const { data } = await api.post<QuickTocLinkResult>(`/post-prod/web-pdf-processor/projects/${projectId}/quick-toc-link`, payload);
+    return data;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to create TOC link'));
+  }
+}
+
+export async function quickTocUnlink(projectId: number, payload: QuickTocLinkPayload): Promise<{ removed: number; back_removed: number; title?: string }> {
+  try {
+    const { data } = await api.post(`/post-prod/web-pdf-processor/projects/${projectId}/quick-toc-unlink`, payload);
+    return data;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to remove TOC link'));
+  }
+}
+
+export async function quickTocBatch(projectId: number, items: QuickTocLinkPayload[]): Promise<{ counts: Record<string, number>; results: QuickTocLinkResult[] }> {
+  try {
+    const { data } = await api.post(`/post-prod/web-pdf-processor/projects/${projectId}/quick-toc-batch`, { items });
+    return data;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to link TOC lines'));
+  }
+}
+
+export async function quickTocCheck(projectId: number): Promise<QuickTocCheckResult> {
+  try {
+    const { data } = await api.get<QuickTocCheckResult>(`/post-prod/web-pdf-processor/projects/${projectId}/quick-toc-check`);
+    return data;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Failed to check TOC links'));
+  }
+}
+
+// ── Suggest a link target from the text under a drawn box ────────────────────
+export interface LinkSuggestion {
+  text: string;
+  kind: 'uri' | 'goto' | null;
+  uri: string | null;
+  target_page: number | null;
+  target_label: string | null;
+  source: 'detected' | 'text' | 'none';
+  note: string;
+}
+export async function suggestLink(projectId: number, page: number, rect: number[]): Promise<LinkSuggestion> {
+  try {
+    const { data } = await api.post<LinkSuggestion>(`/post-prod/web-pdf-processor/projects/${projectId}/suggest-link`, { page, rect });
+    return data;
+  } catch (err) {
+    throw new Error(getApiErrorMessage(err, 'Could not read the text under the box'));
   }
 }

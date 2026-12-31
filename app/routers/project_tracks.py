@@ -163,9 +163,93 @@ def apply_stage_edit(project_id: int, body: StageEditIn, db: Session = Depends(d
     from app.domains.workflow.api_v1 import plan_email_drafts
     moved = [a["chapter"] for a in (out.get("affected") or [])]
     operator = " ".join(x for x in ((user.first_name or "").strip(), (user.last_name or "").strip()) if x) or user.username
+    # only the edited track's workflow owners hear about it
+    from app.domains.workflow import stage_service
+    tracks = {stage_service.chapter_track(c) for c in moved} or ({body.track} if body.track else set())
+    track = body.track or (next(iter(tracks)) if len(tracks) == 1 else None)
     out["email_drafts"] = plan_email_drafts(p.project_code, [("plan_updated", moved)], reason=body.reason or None,
-                                            operator=operator, stage_edit=True)
+                                            operator=operator, stage_edit=True, track=track)
     return out
+
+
+# ── Planning page by track: start date per track, who a track's mails go to ─────
+
+_TRACKS = ("manuscript", "art", "design", "cover", "sample")
+
+
+class TrackStartIn(BaseModel):
+    track: Optional[str] = None       # manuscript | art | design | sample
+    start_date: Optional[date] = None  # None clears the track's own date (it uses the project start again)
+    same_for_all: bool = False        # "Same start date for all tracks": one date for every track
+
+
+def _track_starts(p: Project) -> dict:
+    fd = p.file_details if isinstance(p.file_details, dict) else {}
+    starts = fd.get("track_start_dates") if isinstance(fd.get("track_start_dates"), dict) else {}
+    return {"track_start_dates": {t: starts.get(t) for t in _TRACKS}, "same_for_all": bool(fd.get("track_start_same"))}
+
+
+@router.get("/projects/{project_id}/track-start")
+def get_track_start(project_id: int, db: Session = Depends(database.get_db),
+                    user: User = Depends(access.require_workflow_actor)):
+    return _track_starts(_project(db, project_id))
+
+
+@router.put("/projects/{project_id}/track-start")
+def set_track_start(project_id: int, body: TrackStartIn, db: Session = Depends(database.get_db),
+                    user: User = Depends(access.require_workflow_actor)):
+    """Start date of one track's schedule (Planning page), or of every track when same_for_all."""
+    from sqlalchemy.orm.attributes import flag_modified
+    p = _project(db, project_id)
+    _ensure_can_plan(db, user, p, "change the start date")
+    if not body.same_for_all and body.track not in _TRACKS:
+        raise HTTPException(status_code=422, detail=f"Track must be one of {', '.join(_TRACKS)}.")
+    fd = dict(p.file_details or {}) if isinstance(p.file_details, dict) else {}
+    starts = dict(fd.get("track_start_dates") or {}) if isinstance(fd.get("track_start_dates"), dict) else {}
+    value = body.start_date.isoformat() if body.start_date else None
+    for t in (_TRACKS if body.same_for_all else (body.track,)):
+        if value:
+            starts[t] = value
+        else:
+            starts.pop(t, None)
+    fd["track_start_dates"] = starts
+    fd["track_start_same"] = bool(body.same_for_all)
+    p.file_details = fd
+    flag_modified(p, "file_details")
+    db.commit()
+    return _track_starts(p)
+
+
+@router.get("/projects/{project_id}/plan-recipients")
+def plan_recipients(project_id: int, track: str, db: Session = Depends(database.get_db),
+                    user: User = Depends(access.require_workflow_actor)):
+    """Who a track's "Plan updated" / "Schedule revised" mail goes to: that track's workflow stage owners (To),
+    the PM (CC), and the other tracks' owners who are not mailed."""
+    from app.domains.workflow.api_v1 import _project_pm_contacts, track_owner_emails
+    if track not in _TRACKS:
+        raise HTTPException(status_code=422, detail=f"Track must be one of {', '.join(_TRACKS)}.")
+    p = _project(db, project_id)
+    names = {(u.email or "").lower(): (" ".join(x for x in ((u.first_name or "").strip(), (u.last_name or "").strip()) if x)
+                                       or u.username)
+             for u in db.query(User).filter(User.email.isnot(None)).all()}
+
+    def people(emails):
+        return [{"email": e, "name": names.get(e.lower()) or e} for e in emails]
+
+    to = track_owner_emails(db, p, track)
+    in_to = {e.lower() for e in to}
+    others: list[str] = []
+    for t in _TRACKS:
+        if t == track:
+            continue
+        for e in track_owner_emails(db, p, t):
+            if e.lower() not in in_to and e.lower() not in {o.lower() for o in others}:
+                others.append(e)
+    pm_email, pm_name, hybrid = _project_pm_contacts(db, p)
+    # Same as the mail: someone already in To (a PM who owns a stage) is not repeated in CC
+    cc = [{"email": e, "name": (pm_name if e == pm_email else names.get(e.lower()) or e)}
+          for e in (pm_email, hybrid) if e and e.lower() not in in_to]
+    return {"track": track, "to": people(to), "cc": cc, "not_mailed": people(others)}
 
 
 @router.get("/projects/{project_id}/stage-edits")

@@ -1,10 +1,10 @@
 /**
  * One rule for a chapter's track, the same as the backend (stage_service.chapter_track):
  *   "Ch 01 - Sample" / "Book - Sample" / "Sample 01" → sample (checked first)
- *   "Design" → design · a name with the word "art" → art · "CE support" → support · Inputs → intake
+ *   "Design" → design · "Cover" → cover · a name with the word "art" → art · "CE support" → support · Inputs → intake
  *   everything else → manuscript
  */
-export type ChapterTrack = 'manuscript' | 'art' | 'design' | 'sample' | 'support' | 'intake'
+export type ChapterTrack = 'manuscript' | 'art' | 'design' | 'cover' | 'sample' | 'support' | 'intake'
 
 const SAMPLE_RE = /(^sample\b|-\s*sample$)/i
 
@@ -17,6 +17,7 @@ export function chapterTrack(name: string | null | undefined): ChapterTrack {
   if (low === 'inputs' || /^inputs(?:\s+b\d+|\s*·\s*batch\s*\d+)$/.test(low)) return 'intake'
   if (isSampleChapter(low)) return 'sample'
   if (low === 'design') return 'design'
+  if (low === 'cover') return 'cover'
   if (low === 'ce support') return 'support'
   if (/\bart\b/.test(low)) return 'art'
   return 'manuscript'

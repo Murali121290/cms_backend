@@ -42,6 +42,7 @@ const TRACK_OPTIONS: { value: WorkflowTrack; label: string }[] = [
   { value: 'manuscript', label: 'Manuscript' },
   { value: 'art', label: 'Art' },
   { value: 'design', label: 'Design' },
+  { value: 'cover', label: 'Cover' },
   { value: 'sample', label: 'Sample' },
 ]
 
@@ -49,6 +50,7 @@ const TRACK_BADGE_CLASS: Record<WorkflowTrack, string> = {
   manuscript: 'bg-sky-50 text-sky-700 border-sky-200',
   art: 'bg-amber-50 text-amber-700 border-amber-200',
   design: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  cover: 'bg-rose-50 text-rose-700 border-rose-200',
   sample: 'bg-violet-50 text-violet-700 border-violet-200',
 }
 

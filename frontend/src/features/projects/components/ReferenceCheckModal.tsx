@@ -25,6 +25,7 @@ export function ReferenceCheckModal({ file, isOpen, onClose }: ReferenceCheckMod
   const [runValidation, setRunValidation] = useState(true);
   const [runNameYear, setRunNameYear] = useState(false);
   const [runStructuring, setRunStructuring] = useState(false);
+  const [runColorOnly, setRunColorOnly] = useState(false);
   const [reportOnly, setReportOnly] = useState(false);
 
   // Conditional options
@@ -39,11 +40,23 @@ export function ReferenceCheckModal({ file, isOpen, onClose }: ReferenceCheckMod
   if (runValidation) pipelineSteps.push("① Number Validation");
   if (runNameYear) pipelineSteps.push("② Name & Year Validation (APA)");
   if (runStructuring) pipelineSteps.push("③ AI Reference Conversion");
+  if (runColorOnly) pipelineSteps.push("④ Reference Colour Tagging Only");
+
+  // Step 3 (conversion) and Step 4 (colour only) are alternatives, as on the PPH page
+  function toggleStructuring() {
+    if (!runStructuring) setRunColorOnly(false);
+    setRunStructuring(!runStructuring);
+  }
+
+  function toggleColorOnly() {
+    if (!runColorOnly) setRunStructuring(false);
+    setRunColorOnly(!runColorOnly);
+  }
 
   async function handleSubmit() {
     setErrorMsg(null);
 
-    if (!runValidation && !runNameYear && !runStructuring) {
+    if (!runValidation && !runNameYear && !runStructuring && !runColorOnly) {
       setErrorMsg("Please select at least one processing option.");
       return;
     }
@@ -61,6 +74,7 @@ export function ReferenceCheckModal({ file, isOpen, onClose }: ReferenceCheckMod
         run_name_year_validation: runNameYear,
         run_structuring: false,          // legacy ReferencesStructing.py — always off
         run_conversion: runStructuring,  // Gemini AI conversion — controlled by Step 3
+        run_color_only: runColorOnly,    // colour tags only, no text change — Step 4
         citation_format: citationFormat,
         target_style: targetStyle,
         report_only: reportOnly,
@@ -228,7 +242,7 @@ export function ReferenceCheckModal({ file, isOpen, onClose }: ReferenceCheckMod
 
           {/* Step 3: AI Reference Conversion */}
           <label className="flex items-start gap-3 cursor-pointer p-3 rounded-lg border-2 border-transparent hover:border-blue-300 transition-colors"
-            onMouseDown={() => setRunStructuring(!runStructuring)}>
+            onMouseDown={toggleStructuring}>
             <span
               role="checkbox"
               aria-checked={runStructuring}
@@ -268,6 +282,33 @@ export function ReferenceCheckModal({ file, isOpen, onClose }: ReferenceCheckMod
               </select>
             </div>
           )}
+
+          {/* Step 4: Reference Colour Tagging Only (alternative to Step 3) */}
+          <label className="flex items-start gap-3 cursor-pointer p-3 rounded-lg border-2 border-transparent hover:border-blue-300 transition-colors"
+            onMouseDown={toggleColorOnly}>
+            <span
+              role="checkbox"
+              aria-checked={runColorOnly}
+              aria-label="Step 4 — Reference Colour Tagging Only"
+              className="inline-flex items-center justify-center w-5 h-5 rounded border-2 flex-shrink-0 mt-0.5 transition-colors"
+              style={{
+                borderColor: runColorOnly ? "#C9821A" : "#D1CBC3",
+                backgroundColor: runColorOnly ? "#C9821A" : "#FFFFFF",
+              }}
+            >
+              {runColorOnly && <Check size={14} color="#FFFFFF" strokeWidth={3} />}
+            </span>
+            <div className="flex-1">
+              <div className="text-sm font-semibold text-text">Step 4 — Reference Colour Tagging Only</div>
+              <div className="text-xs text-text mt-1">
+                Applies colour tags to every reference (author, year, title, source…). This step never changes the reference text.
+                Possible DOI, year-suffix and alphabetical-order issues are flagged with Word comments. Use instead of Step 3.
+              </div>
+              <div className="text-xs text-blue-600 font-medium mt-2">
+                🎨 Output: .docx with colour-tagged references and Word comments
+              </div>
+            </div>
+          </label>
 
           {/* Report Only Option */}
           <div className="pt-2 border-t border-blue-200">

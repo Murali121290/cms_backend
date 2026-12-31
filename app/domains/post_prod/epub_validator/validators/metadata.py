@@ -396,7 +396,7 @@ def _detect_wcag_level_from_images(opf_path: str, default_level: str = "AA") -> 
 
     if total_images == 0 or missing_alt == 0:
         return "AA", total_images, missing_alt
-    if missing_alt > 5:
+    if missing_alt >= 5:
         return "Inaccessible", total_images, missing_alt
     return "A", total_images, missing_alt
 

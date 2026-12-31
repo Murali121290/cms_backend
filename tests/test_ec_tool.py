@@ -416,7 +416,8 @@ def test_castoff_giusti(chapters):
     # from 213.95 / 2014.66 / 2040.66 / 264.66
     assert co["pages"] == {"I5": 210.51, "I6": 1982.27, "I8": 2008.27, "I11": 232.27}
     assert co["status"] == "over"  # positive difference = over budget
-    assert co["untyped"] == 253 and co["pages_all_images"]["I5"] == round(210.51 + 126.5, 2)
+    # 31-Dec-2026 parts rules: 4.3 A-C and 10.6 A-B ('A: … B: …' legends) now counted as parts: 253 → 256
+    assert co["untyped"] == 256 and co["pages_all_images"]["I5"] == round(210.51 + 128.0, 2)
     ms = co["calc"]["MS LOG"]
     assert ms["I8"] == 2008.27 and ms["C10"] == co["totals"]["msp"] and ms["C9"] == co["totals"]["tables"]
     assert ms["R15"] == co["rows"][0]["R"] and ms["Q15"] == 0
@@ -626,3 +627,167 @@ def test_illustration_sheets_and_art_file_chapter():
     g = group([{"rel": "Barnum/Chapter 10/ch_10_art_ms_1 revised.docx", "file": "x", "n": None},
                {"rel": "Barnum/Chapter 33/ch_33_artwork_mgb edits.docx", "file": "y", "n": None}], "ch")
     assert [(r["role"], r["sheet"]) for r in g["rows"]] == [("figures", "Ch 10"), ("figures", "Ch 33")]
+
+# ---- user feedback (EC tool analysis.xlsx, 31-Dec-2026): synthetic copies of each missed shape
+
+def test_feedback_part_letters():
+    from app.domains.post_prod.ec_tool.extract import part_letters
+
+    cases = {
+        "Figure 26.3. A: Plaque on the arm. B: Close view. C and D: Biopsy.": "ABCD",  # Hall colon style
+        "Figure 26.9. A and B: Papules. C: Scale.": "ABC",
+        "Fig 1.7A-B. Forceps and snare.": "AB",  # Jain number suffix
+        "Fig 4.2A : Low power. 4.2B: High power.": "AB",
+        "FIGURE 13.6. Panel A shows sinus rhythm; panel B and panel C show block.": "ABC",  # Schocken panels
+        "Figure 6.2. Mucosa (A, H&E, x400) and crypts (B).": "AB",
+        "Figure 15.1. A: View.\xa0B:\xa0Side.": "AB",  # non-breaking spaces (Holzman)
+        "Figure 36.7. A. Front. B. Back. (From Muscolino, J.E. Manual Therapy.)": "AB",  # 'J.E.' initials are not part E
+        "Figure 2.1. Leads I, II and III (arrow at 20C).": "",
+    }
+    for text, want in cases.items():
+        assert "".join(part_letters(text)) == want, text
+
+
+def test_feedback_credit_helpers():
+    from app.domains.post_prod.ec_tool.extract import CREDIT_START, strip_marker, split_fig_num, trailing_credit
+
+    assert strip_marker("aModified from Sokolow M, Lyon TP.") == "Modified from Sokolow M, Lyon TP."
+    assert strip_marker("Note: The late Dr. Brauer compiled this chart.").startswith("The late")
+    for lead in ["Derived from Smith J.", "Reused with permission from Doe J.", "mage originally published in: Open Anesthesia.",
+                 "Image created by Jane Roe, MD."]:
+        assert CREDIT_START.match(lead), lead
+    assert split_fig_num("1.7A")[0] == "1.7"
+    cap, credit = trailing_credit("Atrial tachycardia sites. This is from: Kistler PM, et al. J Am Coll Cardiol. 2006;48:1010. [Permission.]")
+    assert credit.startswith("This is from: Kistler PM")
+
+
+@pytest.fixture(scope="module")
+def feedback(tmp_path_factory):
+    body = [
+        _p("<CN>Chapter 5"), _p("<CT>Feedback Rules"),
+        _p("<CAU>Ann Lee,"), _p("Bob Ray and Cy Doe"),  # names go on after <CAU> (Hall 13, 20)
+        _p("Body text. See Figure 5.1, Figure 5.2, Table 5.1 and Table 5.2."),
+        _p("<UNTAB 1>"), _table([["Drug", "Dose"], ["A", "1 mg"]]), _p("</UNTAB 1>"),  # Hall 20 → Item 2
+        _p("<UNNUM>"), _table([["Step", "Action"], ["1", "Rest"]]), _p("</UNNUM>"),  # Hall 1 → Item 2
+        _p("<UN_BX>"), _p("Key fact"), _p("Wash hands."), _p("</UN_BX>"),  # Schocken unnumbered box
+        _p("<Table 5-1>"), _table([["Drugs", "Use"], ["X", "Y"]]),  # Holzman 12: tag, no 'TABLE 5-1' caption
+        _p("<TFN>aDerived from Smith J. Drug Handbook. 2020."),
+        _p("TABLE 5.2 Causes Based on Location. Adapted from Roe A et al. J Med. 2018;4:1-2."),  # Holzman 38 caption-line credit
+        _table([["Site", "Cause"], ["Left", "Z"]]),
+        _p("<FIG5.4>"),  # Holzman 23: placed, no legend
+        _p("ALGORITHM 5.1\tApproach to chest pain", style="Normal"),  # Kollef
+        _p("Watch Animation 5.1 for the cycle."),  # Schocken
+        _p("Figure Legends"),
+        _p("Figure 5.2. Panel A shows the heart; panel B shows the lung."),  # out of order on purpose
+        _p("Figure 5.1. A: Hand. B: Foot. C: Leg."),
+        _p("Reused with permission from Doe J. Hands. Wolters Kluwer; 2019."),
+        _p("Fig 5.3A-B. Two views."),
+        _p("References"), _p("Alpha, A. (2024). First work. Journal, 1, 1–2.", style="ref"),
+    ]
+    return analyze_files([_docx(tmp_path_factory.mktemp("fb") / "Chapter 5.docx", body)])[0]
+
+
+def test_feedback_author_continues(feedback):
+    assert feedback["author"] == "Ann Lee, Bob Ray and Cy Doe"
+    assert _flags(feedback, "Author names go on")
+
+
+def test_feedback_tables_item2_and_boxes(feedback):
+    assert feedback["tables"] == 2 and feedback["ev"]["B8"]["items"] == ["5-1", "5.2"]  # numbers as written in the file
+    assert (feedback["item2"], feedback["item2_label"]) == (2, "Unnumbered tables")
+    assert feedback["boxes"] == 1 and "Unnumbered boxes" in feedback["item1_label"]
+
+
+def test_feedback_art_rows(feedback):
+    rows = [(a.get("kind", "Figure"), a["label"]) for a in feedback["art"]]
+    assert rows[:4] == [("Figure", "5.1 A-C"), ("Figure", "5.2 A-B"), ("Figure", "5.3 A-B"), ("Figure", "5.4")]
+    assert ("Algorithm", "5.1") in rows and ("Animation", "5.1") in rows
+    assert _flags(feedback, "out of order") and _flags(feedback, "no legend: 5.4")
+
+
+def test_feedback_credits(feedback):
+    got = {(p["type"], p["num"].replace("-", ".")): p["credit"] for p in feedback["perms"]}
+    assert got[("Figure", "5.1")].startswith("Reused with permission from Doe J")
+    assert got[("Table", "5.1")].startswith("Derived from Smith J")
+    assert got[("Table", "5.2")].startswith("Adapted from Roe A")
+    assert not any("Based on Location" in c for c in got.values())
+
+
+def test_feedback_item2_and_parts_style_in_workbook(feedback):
+    from app.domains.post_prod.ec_tool.xlsx_patch import art_rows
+
+    out = fill_template(TEMPLATE_PATH.read_bytes(), [feedback], {"parts_style": "paren"})
+    ws = openpyxl.load_workbook(io.BytesIO(out["xlsx"]))["Ch 5"]
+    assert (ws["B10"].value, ws["C10"].value) == (2, "Unnumbered tables")
+    labels = [ws.cell(r, 1).value for r in range(26, 34) if ws.cell(r, 1).value]
+    assert "Figure 5.1 (A-C)" in labels or "5.1 (A-C)" in labels
+    per_part = [r["_text"] for r in art_rows([{"kind": "Figure", "num": "5.1", "label": "5.1 A-C", "parts": "A-C"}], "rows")]
+    assert len(per_part) == 3 and per_part[0].endswith("5.1A")
+
+
+# ---- MSP by standard layout (POC, 31-Dec-2026)
+
+def test_msp_layout_value_and_nearest_quarter():
+    from app.domains.post_prod.ec_tool.msp import add_raw, end_index, msp_value
+
+    raw = {"words": 2600, "layout_pages": 10.37, "layout": {"found": {"font": "Calibri", "size": 11, "spacing": 1.0, "margins": 1.0}}}
+    value, rule = msp_value(raw, "layout", round_to=-4)
+    assert value == 10.25 and "reformatted for counting (file: Calibri, 11 pt" in rule and "nearest quarter" in rule
+    assert msp_value(raw, "layout", round_to=4)[0] == 10.5  # 'up to ¼' still available
+    est, why = msp_value({"words": 2760, "layout": {"error": "LibreOffice is not installed on this server"}}, "layout", round_to=-4)
+    assert est == 10 and "layout count not available (LibreOffice is not installed" in why
+    assert add_raw({"words": 1, "layout_pages": 2.5}, {"words": 1, "layout_pages": 1.25})["layout_pages"] == 3.75
+    # Hall 20: a 'Table' column header inside <UNTAB> is not the end of the body; 'Suggested Reading:' is
+    texts = ["Body", "<UNTAB 1>", "Table", "</UNTAB 1>", "More body", "Suggested Reading:", "Ref 1"]
+    assert end_index(texts) == 5
+
+
+def _layout_doc(tmp_path, name, rpr, spacing):
+    para = lambda t: (f'<w:p><w:pPr><w:spacing w:line="{spacing}" w:lineRule="auto"/></w:pPr>'
+                      f'<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{_esc(t)}</w:t></w:r></w:p>')
+    text = " ".join(["The quick brown fox jumps over the lazy dog near the riverbank today."] * 6)
+    body = ([para("<H1>Introduction")] + [para(text) for _ in range(40)] + [_table([["Drug", "Dose"], ["A", "1 mg"]])]
+            + [para("References")] + [para("Alpha A. A reference that must not be counted. 2024.") for _ in range(60)])
+    return _docx(tmp_path / name, body)
+
+
+def test_msp_layout_standard_copy(tmp_path):
+    from app.domains.post_prod.ec_tool.msp_layout import standard_copy
+
+    src = _layout_doc(tmp_path, "calibri.docx", '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/>', 240)
+    found = standard_copy(src, tmp_path / "copy.docx")
+    assert (found["font"], found["size"], found["spacing"], found["standard"]) == ("Calibri", 11.0, 1.0, False)
+    xml = zipfile.ZipFile(tmp_path / "copy.docx").read("word/document.xml").decode()
+    assert "<w:tbl>" not in xml and "References" not in xml and "&lt;H1&gt;" not in xml and "Introduction" in xml
+    assert 'w:sz w:val="24"' in xml and 'w:line="480"' in xml and "Calibri" not in xml
+    assert 'w:w="12240"' in xml and 'w:left="1440"' in xml
+
+
+@pytest.mark.skipif(not __import__("shutil").which("soffice"), reason="LibreOffice not installed here (runs in the backend container)")
+def test_msp_layout_same_pages_whatever_the_format(tmp_path):
+    from app.domains.post_prod.ec_tool.msp_layout import layout_pages
+
+    a = layout_pages(_layout_doc(tmp_path, "calibri.docx", '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/>', 240))
+    b = layout_pages(_layout_doc(tmp_path, "tnr.docx", '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/>', 480))
+    assert a["pages"] and abs(a["pages"] - b["pages"]) <= 0.25
+
+
+def test_status_check_fixes_31_dec():
+    """Status check of the feedback file (31-Dec-2026): three rules that were still open."""
+    from app.domains.post_prod.ec_tool.extract import fig_label, trailing_credit
+    # Jain 4: suffix-numbered legends and short part references
+    assert fig_label("4.5A", "Atrophy (5A) or moderate blunting (4.5B).") == "4.5 A-B"
+    assert fig_label("4.13A", ",B: The mucosa shows ischemic changes") == "4.13 A-B"
+    assert fig_label("4.29", "In the mucosa (29A) or submucosa (29B).") == "4.29 A-B"
+    assert fig_label("4.22A", "Malakoplakia.") == "4.22A" and fig_label("27-15", "Courtesy of J.E. Moore.") == "27-15"
+    # Schocken 8: credit as the last sentence, reference number glued on
+    assert trailing_credit("Rhythm strip. Reused with permission from the Holter ECG Warehouse.114")[1].startswith("Reused with permission")
+    assert trailing_credit("Rhythm strip. Derived from Smith J. 2019.")[1] == "Derived from Smith J. 2019."
+
+
+def test_short_part_references_jain4():
+    from app.domains.post_prod.ec_tool.extract import short_ref_letters
+    assert short_ref_letters("4.5", "Atrophy (5A), blunting (4.5B) and (4.5C).", True) == {"A", "B", "C"}
+    assert short_ref_letters("4.13", ",B: The mucosa shows ischemic changes", True) == {"B"}
+    assert short_ref_letters("4.29", "In the mucosa (29A) or submucosa (29B).", False) == {"A", "B"}
+    assert short_ref_letters("13.2", "Seen in (A) and (12B).", False) == set()  # another figure's reference

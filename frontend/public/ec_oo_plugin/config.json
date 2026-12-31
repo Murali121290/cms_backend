@@ -1,0 +1,25 @@
+{
+  "name": "EC Review bridge",
+  "guid": "asc.{6E2C1F0A-4B7D-4C1E-9A55-EC7001100001}",
+  "version": "1.0.0",
+  "minVersion": "8.0.0",
+  "variations": [
+    {
+      "description": "Sends the selected text to the EC Tool review panel and finds captions on request.",
+      "url": "index.html",
+      "icons": [],
+      "isViewer": true,
+      "EditorsSupport": ["word"],
+      "type": "background",
+      "isSystem": true,
+      "isVisual": false,
+      "isModal": false,
+      "isInsideMode": false,
+      "initDataType": "none",
+      "initData": "",
+      "isUpdateOleOnResize": false,
+      "buttons": [],
+      "events": ["onTargetPositionChanged"]
+    }
+  ]
+}

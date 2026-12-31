@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EC Tool – Chapter review with OnlyOffice (sample)</title>
+<style>
+  :root{--bg:#f5f6f8;--panel:#fff;--line:#e2e5ea;--ink:#1f2937;--mut:#6b7280;--acc:#2563eb;--acc2:#dbeafe;--warn:#b45309;--warnbg:#fef3c7;--ok:#15803d;--okbg:#dcfce7;--add:#7c3aed;--addbg:#ede9fe}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.45 system-ui,Segoe UI,Arial,sans-serif;color:var(--ink);background:var(--bg);height:100vh;display:flex;flex-direction:column}
+  .sample{background:#111827;color:#fff;font-size:12px;padding:4px 14px}
+  header{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+  header h1{font-size:15px;margin:0 8px 0 0}
+  select,button,input,textarea{font:inherit}
+  button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 10px;cursor:pointer}
+  button:hover{background:#f3f4f6}
+  button.pri{background:var(--acc);color:#fff;border-color:var(--acc)}
+  button.pri:hover{background:#1d4ed8}
+  button.okb{background:var(--ok);color:#fff;border-color:var(--ok)}
+  .mut{color:var(--mut)}
+  .sp{flex:1}
+  .chip{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:#eef2f7;color:#374151}
+  .chip.warn{background:var(--warnbg);color:var(--warn)}
+  .chip.ok{background:var(--okbg);color:var(--ok)}
+  .chip.add{background:var(--addbg);color:var(--add)}
+  main{flex:1;display:flex;min-height:0}
+  /* left: Word view mock */
+  .word{flex:1.25;display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--line)}
+  .lotb{display:flex;gap:6px;align-items:center;padding:6px 10px;background:#eceff3;border-bottom:1px solid #d6dae0;font-size:12px}
+  .lotb .ico{width:22px;height:20px;border-radius:3px;background:#dfe3e8;display:inline-block}
+  .lotb .ro{margin-left:auto}
+  .pagewrap{flex:1;overflow:auto;background:#9aa3ad;padding:24px}
+  .page{background:#fff;max-width:720px;margin:0 auto;padding:56px 64px;box-shadow:0 2px 8px rgba(0,0,0,.3);font-family:"Times New Roman",serif;font-size:15px}
+  .page p{margin:0 0 9px}
+  .tag{color:#9333ea;font-family:Consolas,monospace;font-size:12px}
+  .page .cn{font-size:20px;font-weight:bold}
+  .page .ct{font-size:22px;font-weight:bold;margin-bottom:14px}
+  .page .h1{font-weight:bold;font-size:17px;margin-top:18px}
+  .page .leg{background:#fafafa;border-left:3px solid #cbd5e1;padding:4px 8px}
+  .page table{border-collapse:collapse;margin:6px 0 10px;font-size:13px;width:100%}
+  .page td,.page th{border:1px solid #999;padding:3px 6px}
+  .hit{background:#fde68a !important;outline:2px solid #f59e0b;transition:background .3s}
+  /* right: tool panel */
+  .tool{flex:1;display:flex;flex-direction:column;min-width:380px;max-width:560px;background:var(--panel)}
+  .tabs{display:flex;border-bottom:1px solid var(--line)}
+  .tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;padding:9px 14px;background:none}
+  .tabs button.on{border-bottom-color:var(--acc);color:var(--acc);font-weight:600}
+  .tpane{flex:1;overflow:auto;padding:10px 14px}
+  .flags{background:var(--warnbg);border:1px solid #fcd34d;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:13px}
+  .flags b{color:var(--warn)}
+  .flags li{margin:2px 0}
+  table.t{width:100%;border-collapse:collapse;font-size:13px}
+  table.t th{text-align:left;color:var(--mut);font-weight:500;border-bottom:1px solid var(--line);padding:5px 4px}
+  table.t td{border-bottom:1px solid #f0f1f4;padding:5px 4px;vertical-align:top}
+  table.t tr.off td{color:#9ca3af;text-decoration:line-through}
+  table.t tr.added td{background:#faf7ff}
+  .lnk{color:var(--acc);cursor:pointer;font-size:12px;white-space:nowrap}
+  .lnk:hover{text-decoration:underline}
+  .addbox{border-top:1px solid var(--line);padding:10px 14px;background:#fbfbfd}
+  .addbox h3{margin:0 0 6px;font-size:13px}
+  .sel{border:1px dashed #c4b5fd;background:var(--addbg);border-radius:6px;padding:6px 8px;font-size:13px;min-height:32px;margin-bottom:8px;max-height:70px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+  .row label{font-size:12px;color:var(--mut)}
+  .row input,.row select{border:1px solid var(--line);border-radius:5px;padding:4px 6px}
+  .note{font-size:12px;color:var(--mut)}
+  .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#111827;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;opacity:0;transition:opacity .3s;pointer-events:none}
+  .toast.on{opacity:1}
+  .reviewed{display:none}
+  .seg{display:inline-flex;border:1px solid #c9ced6;border-radius:6px;overflow:hidden}
+  .seg button{border:0;border-radius:0;padding:3px 10px;font-size:12px;background:#fff}
+  .seg button.on{background:var(--acc);color:#fff}
+  .page.editing{outline:3px solid #93c5fd}
+  .page.editing p:focus{outline:none}
+  .chg{background:#fef9c3}
+  .lotb select{font-size:12px;padding:2px 4px}
+  .modal{position:fixed;inset:0;background:rgba(17,24,39,.45);display:none;align-items:center;justify-content:center}
+  .modal.on{display:flex}
+  .modal .box{background:#fff;border-radius:10px;width:620px;max-width:92vw;padding:16px 18px;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+  .modal h2{font-size:16px;margin:0 0 8px}
+</style>
+</head>
+<body>
+<div class="sample">SAMPLE – the left pane is the <b>real OnlyOffice editor</b> opening a made-up demo chapter. Saves stay in OnlyOffice's temporary cache only (nothing is written to the CMS). The tool results on the right are demo data.</div>
+<header>
+  <h1>Chapter review</h1>
+  <span class="mut">Demo Book 6e · Batch 2</span>
+  <button id="prev">◀ Prev</button>
+  <select id="chap"></select>
+  <button id="next">Next ▶</button>
+  <span id="revChip" class="chip">Not reviewed</span>
+  <span class="sp"></span>
+  <span class="chip" id="addCount">0 added in review</span>
+  <button id="dlBtn">⬇ Updated Word files (<span id="dlN">0</span>)</button>
+  <button onclick="toast('Back to project → Chapters tab')">Back to project</button>
+  <button class="okb" id="markRev">✔ Mark chapter reviewed</button>
+</header>
+<main>
+  <section class="word">
+    <div class="lotb">
+      <b style="color:#b91c1c">ONLYOFFICE</b>
+      <span class="mut" id="fileName">Ch 13.docx</span>
+      <select id="verSel" title="File versions"></select>
+      <span class="seg"><button id="mView" class="on">View</button><button id="mEdit">Edit</button></span>
+      <span class="chip ro" id="modeChip">View only</span>
+      <button id="saveBtn" class="pri" style="display:none;font-size:12px;padding:3px 10px">💾 Save as new version</button>
+      <button id="discBtn" style="display:none;font-size:12px;padding:3px 10px">Discard changes</button>
+      <span class="chip" id="trackChip" style="display:none">Track changes ON</span>
+    </div>
+    <div id="reread" class="lotb" style="display:none;background:#ecfdf5;color:#065f46">
+      Saved <b id="rrVer"></b>. The tool's results still come from the previous version.
+      <button class="pri" style="font-size:12px;padding:3px 10px;margin-left:auto" id="rrBtn">Re-read this chapter</button>
+      <button style="font-size:12px;padding:3px 10px" onclick="$('reread').style.display='none'">Later</button>
+    </div>
+    <div id="ooWrap" style="flex:1;min-height:0;position:relative;background:#e5e7eb">
+      <div id="ooHost" style="position:absolute;inset:0"></div>
+      <div id="ooMsg" class="note" style="position:absolute;top:40%;width:100%;text-align:center">Loading OnlyOffice…</div>
+    </div>
+  </section>
+  <section class="tool">
+    <div class="tabs" id="tabs">
+      <button data-t="details" class="on">Details</button>
+      <button data-t="art">Art</button>
+      <button data-t="tables">Tables &amp; boxes</button>
+      <button data-t="perms">Permissions</button>
+    </div>
+    <div class="tpane" id="tpane"></div>
+    <div class="addbox">
+      <h3>+ Add from selection <span class="chip warn" id="linkChip" style="margin-left:6px">Selection link: starting…</span></h3>
+      <div class="note" style="margin-bottom:6px">Select text in the document. It shows below straight away; click <b>Use selection</b>, choose what it is, and <b>Add</b>. (If the link is off, press Ctrl+C first; a paste box opens if the clipboard is blocked.)</div>
+      <div class="sel" id="selText"><span class="mut">Nothing selected yet</span></div>
+      <div class="row">
+        <button id="useSel">Use selection</button>
+        <label>Add as</label>
+        <select id="addKind">
+          <option value="author">Author (H3)</option>
+          <option value="title">Chapter title (H2)</option>
+          <option value="figure">Figure</option>
+          <option value="table">Table</option>
+          <option value="unnum">Unnumbered table (Item 2)</option>
+          <option value="box">Box (Item 1)</option>
+          <option value="perm">Permission credit</option>
+          <option value="algorithm">Algorithm</option>
+          <option value="diagram">Diagram</option>
+          <option value="animation">Animation</option>
+          <option value="video">Video</option>
+          <option value="unfig">Unnumbered figure</option>
+        </select>
+      </div>
+      <div class="row" id="extra"></div>
+      <div class="row"><button class="pri" id="addBtn">Add to chapter</button><span class="note">Saved as a hand edit: kept in later batches and outputs.</span></div>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<div class="modal" id="dlModal"><div class="box">
+  <h2>Deliver updated Word files</h2>
+  <p class="note" style="margin-top:0">Only chapters edited in review are listed. In this sample the download links are the real edited files from OnlyOffice. The original files stay stored as v1. Each download is the latest saved version, with the same file name as received.</p>
+  <table class="t" id="dlTable"></table>
+  <div class="row" style="margin-top:10px">
+    <label><input type="checkbox" id="dlTrack" checked> Keep my edits as Word tracked changes</label>
+  </div>
+  <div class="row" style="justify-content:flex-end;margin-top:8px">
+    <button onclick="$('dlModal').classList.remove('on')">Close</button>
+    <button class="pri" onclick="dlAll()">⬇ Download all as ZIP</button>
+  </div>
+</div></div>
+
+<script>
+/* ---------------- demo data ---------------- */
+const CH = {
+  "Ch 13": {
+    file: "Ch 13.docx", url: "ec_demo_ch13.docx",
+    paras: [
+      ['p13a','cn','<span class="tag">&lt;CN&gt;</span>13'],
+      ['p13b','ct','<span class="tag">&lt;CT&gt;</span>Sample Skin Disorders'],
+      ['p13c','','<span class="tag">&lt;CAU&gt;</span>'],
+      ['p13d','','Alex Rivera and'],
+      ['p13e','','Sam Patel'],
+      ['p13f','h1','Introduction'],
+      ['p13g','','Demo text about the topic. See Figure 13.1 and <span class="tag">&lt;TAB 13-1 to 13-4&gt;</span> for an overview.'],
+      ['p13h','','<span class="tag">&lt;TABLE_CAP&gt;</span>TABLE 13-1 Demo classification'],
+      ['p13t1','','<table><tr><th>Type</th><th>Feature</th></tr><tr><td>A</td><td>Demo</td></tr></table>'],
+      ['p13i','','<span class="tag">&lt;TABLE_CAP&gt;</span>TABLE 13-2 Demo findings'],
+      ['p13t2','','<table><tr><th>Finding</th><th>Rate</th></tr><tr><td>Demo</td><td>10%</td></tr></table>'],
+      ['p13j','','<span class="tag">&lt;TABLE_CAP&gt;</span>TABLE 13-4 Demo treatment'],
+      ['p13k','h1','Figures'],
+      ['p13l','leg','FIGURE 13.2 Demo lesion. (A) Early stage. (B) Late stage. Courtesy of Demo Hospital.'],
+      ['p13m','leg','FIGURE 13.1 Demo overview. A: Front view. B: Side view. C and D: Close-ups.'],
+      ['p13n','leg','FIGURE 13.3 Demo histology.'],
+      ['p13o','','Reused with permission from the Demo Image Library.'],
+      ['p13p','','<span class="tag">&lt;FIG13.4&gt;</span>'],
+    ],
+    details: {H1:'13', H2:'Sample Skin Disorders', H3:'', B6:'14', B7:'38', B8:'3', B9:'0', C9:'', B10:'0', C10:''},
+    art: [
+      {n:'13.1', parts:'A-D', type:'4/c', src:'p13m'},
+      {n:'13.2', parts:'A-B', type:'4/c', src:'p13l'},
+      {n:'13.3', parts:'', type:'4/c', src:'p13n'},
+    ],
+    tables: [
+      {n:'Table 13-1', src:'p13h'},{n:'Table 13-2', src:'p13i'},{n:'Table 13-4', src:'p13j'},
+    ],
+    perms: [
+      {item:'Figure 13.2', credit:'Courtesy of Demo Hospital.', need:'Yes', src:'p13l'},
+    ],
+    flags: [
+      ['H3 author is empty: names may be on the next lines','p13d'],
+      ['Table 13-3 is cited (TAB 13-1 to 13-4) but has no caption','p13g'],
+      ['Figure legends are out of order in the file (13.2 before 13.1)','p13l'],
+      ['Figure 13.4 is placed but has no legend','p13p'],
+      ['Possible credit under Figure 13.3 not used: "Reused with permission…"','p13o'],
+    ]
+  },
+  "Ch 14": {
+    file: "Ch 14.docx", url: "ec_demo_ch14.docx",
+    paras: [
+      ['p14a','cn','<span class="tag">&lt;CN&gt;</span>14'],
+      ['p14b','ct','<span class="tag">&lt;CT&gt;</span>Sample Care Pathways'],
+      ['p14c','','<span class="tag">&lt;CAU&gt;</span>Jordan Lee, Casey Morgan'],
+      ['p14d','h1','Overview'],
+      ['p14e','','Demo text. The flow is shown in Algorithm 14.1.'],
+      ['p14f','','<span class="tag">&lt;ALG-T1&gt;</span>ALGORITHM 14.1 Demo decision path'],
+      ['p14g','','<span class="tag">&lt;UN_BX&gt;</span>Key safety notes (demo box)<span class="tag">&lt;/UN_BX&gt;</span>'],
+      ['p14h','leg','FIGURE 14.1 Demo chart. Panel A: before. Panel B: after.'],
+    ],
+    details: {H1:'14', H2:'Sample Care Pathways', H3:'Jordan Lee, Casey Morgan', B6:'9', B7:'21', B8:'0', B9:'0', C9:'', B10:'0', C10:''},
+    art: [{n:'14.1', parts:'', type:'4/c', src:'p14h'}],
+    tables: [],
+    perms: [],
+    flags: [
+      ['Caption "ALGORITHM 14.1" found but no art row','p14f'],
+      ['Box tag UN_BX found but not counted','p14g'],
+    ]
+  }
+};
+const added = {}; const reviewed = {};
+let cur = "Ch 13", tab = "details";
+
+/* ---------------- render ---------------- */
+const $ = id => document.getElementById(id);
+function renderChapSelect(){
+  $('chap').innerHTML = Object.keys(CH).map(k=>`<option ${k===cur?'selected':''}>${k}${reviewed[k]?' ✔':''}</option>`).join('');
+}
+/* ---------------- OnlyOffice: file versions + editing ---------------- */
+const OO_PUBLIC = location.protocol + '//' + location.hostname + ':8083';  // OnlyOffice's own port, as the CMS uses (ONLYOFFICE_PUBLIC_URL)
+const OO_FETCH = 'http://nginx';            // how the OnlyOffice container reaches files served by nginx
+const CALLBACK = 'http://backend:8000/api/v2/onlyoffice/callback/0?mode=original'; // sample: CMS refuses saves for file 0, so nothing is stored
+Object.values(CH).forEach(c=>{ c.versions = [{v:1, by:'Original · Batch 2', url: OO_FETCH + '/' + c.url, dl: c.url}]; });
+/* bridge to the hidden EC Review plugin inside OnlyOffice (ec_oo_plugin/): live selection + find */
+const PLUGIN_GUID = 'asc.{6E2C1F0A-4B7D-4C1E-9A55-EC7001100001}';
+const bc = ('BroadcastChannel' in window) ? new BroadcastChannel('ec-review') : null;
+let pluginReady = false, liveSel = '';
+function toPlugin(msg){ msg.target = 'ec-oo-plugin'; if(bc) bc.postMessage(msg); }
+function onPlugin(d){
+  if(!d || d.source !== 'ec-oo-plugin') return;
+  if(d.type === 'ready'){ pluginReady = true; setLink(); }
+  if(d.type === 'selection'){ pluginReady = true; setLink(); liveSel = d.text || '';
+    if(liveSel){ $('selText').innerHTML = '<span class="mut">Selected in document:</span> “'+esc(liveSel.slice(0,300))+'”'; }
+    else if(!selText){ $('selText').innerHTML = '<span class="mut">Nothing selected yet</span>'; } }
+  if(d.type === 'found'){ toast(d.found ? 'Found in document: “'+d.text+'”' : 'Not found in document: “'+d.text+'”'); }
+}
+window.addEventListener('message', e=>{ let d = e.data; if(typeof d === 'string'){ try{ d = JSON.parse(d); }catch(x){ return; } } onPlugin(d); });
+if(bc) bc.onmessage = e=>onPlugin(e.data);
+function esc(t){ return t.replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function setLink(){ const el = $('linkChip'); if(el){ el.className = 'chip '+(pluginReady?'ok':'warn'); el.textContent = pluginReady ? 'Selection link ON' : 'Selection link off: use Ctrl+C'; } }
+let viewV = null, editing = false, dirty = false, docEditor = null, connector = null, pendingSave = false;
+function latest(c){ return c.versions[c.versions.length-1]; }
+function loadApi(){
+  return new Promise((res, rej)=>{
+    if(window.DocsAPI) return res();
+    const sc = document.createElement('script'); sc.src = OO_PUBLIC + '/web-apps/apps/api/documents/api.js';
+    sc.onload = ()=>res(); sc.onerror = ()=>rej(new Error('OnlyOffice not reachable')); document.head.appendChild(sc);
+  });
+}
+function renderPage(){
+  const c = CH[cur]; if(viewV===null) viewV = latest(c).v;
+  $('fileName').textContent = c.file;
+  $('verSel').innerHTML = c.versions.map(x=>`<option value="${x.v}" ${x.v===viewV?'selected':''}>v${x.v} · ${x.by}</option>`).join('');
+  openEditor(false);
+}
+function openEditor(ed){
+  const c = CH[cur], ver = c.versions.find(x=>x.v===viewV);
+  if(ed && viewV!==latest(c).v){ toast('Only the latest version can be edited'); ed=false; }
+  editing = ed; dirty = false; connector = null; pluginReady = false; liveSel = ''; setLink();
+  $('mView').classList.toggle('on',!ed); $('mEdit').classList.toggle('on',ed);
+  $('modeChip').textContent = ed ? 'Editing v'+latest(c).v+' · not saved' : (viewV===latest(c).v?'View only':'Old version · view only');
+  $('modeChip').className = 'chip ro'+(ed?' warn':'');
+  $('saveBtn').style.display = ed?'':'none'; $('discBtn').style.display = ed?'':'none'; $('trackChip').style.display = ed?'':'none';
+  $('ooMsg').textContent = 'Loading OnlyOffice…'; $('ooMsg').style.display='';
+  loadApi().then(()=>{
+    if(docEditor){ try{ docEditor.destroyEditor(); }catch(e){} docEditor=null; }
+    $('ooHost').innerHTML = '<div id="ooFrame"></div>';
+    docEditor = new DocsAPI.DocEditor('ooFrame', {
+      width:'100%', height:'100%', type:'desktop', documentType:'word',
+      document:{ fileType:'docx', title:c.file, url:ver.url,
+        key:('ecsample-'+cur+'-v'+ver.v+'-'+Date.now()).replace(/\W/g,''),
+        permissions:{ edit:ed, review:true, download:true, print:true, comment:true, copy:true } },
+      editorConfig:{ mode: ed?'edit':'view', lang:'en', callbackUrl: CALLBACK,
+        user:{ id:'ec-sample', name:'EC Review (sample)' },
+        plugins:{ autostart:[PLUGIN_GUID], pluginsData:[location.origin + '/ec_oo_plugin/config.json'] },
+        customization:{ compactHeader:true, toolbarNoTabs:false, hideRightMenu:true, forcesave:false,
+          review:{ trackChanges: ed, showReviewChanges:false, reviewDisplay:'markup' }, trackChanges: ed } },
+      events:{
+        onAppReady:()=>{ $('ooMsg').style.display='none'; },
+        onDocumentReady:()=>{ $('ooMsg').style.display='none';
+          try{ connector = docEditor.createConnector(); }catch(e){ connector = null; } },
+        onDocumentStateChange:(e)=>{ if(editing && e.data){ dirty = true; $('modeChip').textContent='Editing · unsaved changes'; } },
+        onDownloadAs:(e)=>{ if(pendingSave){ pendingSave=false; storeVersion(e.data.url); } },
+        onError:(e)=>{ $('ooMsg').style.display=''; $('ooMsg').textContent='OnlyOffice error: '+JSON.stringify(e.data); },
+      }
+    });
+  }).catch(err=>{ $('ooMsg').style.display=''; $('ooMsg').innerHTML='Could not load OnlyOffice from '+OO_PUBLIC+'/web-apps/… <br>Open this page from http://localhost:8080 with the cms_onlyoffice container running.'; });
+}
+$('mView').onclick = ()=>{ if(dirty && !confirm('Discard unsaved changes?')) return; openEditor(false); };
+$('mEdit').onclick = ()=>openEditor(true);
+$('discBtn').onclick = ()=>{ if(!dirty || confirm('Discard unsaved changes?')) openEditor(false); };
+$('verSel').onchange = e=>{ if(dirty && !confirm('Discard unsaved changes?')){ e.target.value=viewV; return; } viewV=+e.target.value; openEditor(false); };
+$('saveBtn').onclick = ()=>{
+  if(!docEditor) return;
+  if(!dirty && !confirm('No changes seen yet. Save a new version anyway?')) return;
+  pendingSave = true; toast('Saving… OnlyOffice is building the Word file');
+  docEditor.downloadAs('docx');   // the real edited file, tracked changes included
+};
+function storeVersion(publicUrl){
+  const c = CH[cur], v = latest(c).v+1;
+  const internal = publicUrl.replace(/^https?:\/\/[^/]+/, 'http://onlyoffice');   // same file, as the OnlyOffice container reaches itself
+  c.versions.push({v, by:'You · '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}), url: internal, dl: publicUrl});
+  viewV = v; dirty = false; renderPage();
+  $('rrVer').textContent = c.file+' v'+v; $('reread').style.display='flex';
+  updDl(); toast('Saved '+c.file+' as v'+v+' (original v1 kept)');
+}
+/* jump: search in OnlyOffice through the connector if this edition allows it, else copy the text for Ctrl+F */
+function paraText(id){
+  for(const c of Object.values(CH)){ const p = c.paras.find(x=>x[0]===id); if(p) return p[2].replace(/<[^>]+>/g,'').replace(/&lt;[^&]*&gt;/g,'').trim(); }
+  return '';
+}
+function jump(id){
+  const t = paraText(id).slice(0,40); if(!t) return;
+  if(pluginReady){ toPlugin({type:'find', text:t}); return; }
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(
+    ()=>toast('Copied “'+t+'”. Click in the document, press Ctrl+F, then Ctrl+V'),
+    ()=>toast('Search the document (Ctrl+F) for: '+t));
+}
+/* re-read (sample): in the real tool the server reads the saved version again */
+$('rrBtn').onclick = ()=>{
+  const c = CH[cur];
+  $('reread').style.display='none';
+  toast('Sample: the real tool re-reads '+c.file+' v'+latest(c).v+' on the server; items added in review are kept');
+};
+/* deliver */
+function changed(){ return Object.entries(CH).filter(([k,c])=>c.versions.length>1); }
+function updDl(){ $('dlN').textContent = changed().length; }
+$('dlBtn').onclick = ()=>{
+  const rows = changed();
+  $('dlTable').innerHTML = '<tr><th>Chapter</th><th>File</th><th>Latest</th><th>Saved by</th><th></th></tr>' + (rows.map(([k,c])=>{
+    const l = latest(c); return `<tr><td>${k}</td><td>${c.file}</td><td>v${l.v}</td><td>${l.by}</td><td><a class="lnk" href="${l.dl}" download="${c.file}" target="_blank">⬇ download</a></td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="mut">No Word file edited yet. Use Edit on the left, then Save.</td></tr>');
+  $('dlModal').classList.add('on');
+};
+function dlAll(){
+  const n = changed().length; if(!n){ toast('Nothing to download yet'); return; }
+  toast('Real tool: one ZIP (Updated_Word_files_'+new Date().toISOString().slice(0,10)+'.zip, '+n+' file'+(n>1?'s':'')+'). Sample: use the per-file links.');
+  $('dlModal').classList.remove('on');
+}
+function flagsHtml(){
+  const f = CH[cur].flags; if(!f.length) return '';
+  return `<div class="flags"><b>⚠ ${f.length} to check</b><ul style="margin:4px 0 0 16px;padding:0">${
+    f.map(([t,id])=>`<li>${t} <span class="lnk" onclick="jump('${id}')">⤴ show</span></li>`).join('')}</ul></div>`;
+}
+function addedRows(kind){ return (added[cur]||[]).filter(a=>kind.includes(a.kind)); }
+function renderTab(){
+  const c = CH[cur]; let h = flagsHtml();
+  if(tab==='details'){
+    const d = c.details;
+    const lab = {H1:'Chapter #',H2:'Title',H3:'Author(s)',B6:'MSP',B7:'References',B8:'# Tables',B9:'Item 1 (boxes)',C9:'Item 1 label',B10:'Item 2',C10:'Item 2 label'};
+    h += `<table class="t"><tr><th>Cell</th><th>Field</th><th>Value</th><th></th></tr>${
+      Object.keys(lab).map(k=>`<tr${d['_a_'+k]?' class="added"':''}><td>${k}</td><td>${lab[k]}</td><td>${d[k]||'<span class="chip warn">empty</span>'}${d['_a_'+k]?' <span class="chip add">added in review</span>':''}${k==='B6'&&c.msp?mspHtml(c.msp):''}</td><td><span class="lnk" onclick="editCell('${k}')">edit</span></td></tr>`).join('')}</table>`;
+  }
+  if(tab==='art'){
+    const rows = c.art.map((a,i)=>({...a,i})).concat(addedRows(['figure','algorithm','diagram','animation','video','unfig']).map(a=>({n:a.label,parts:a.parts||'',type:a.type||'4/c',src:a.src,added:1})));
+    rows.sort((x,y)=>String(x.n).localeCompare(String(y.n),undefined,{numeric:true}));
+    h += `<table class="t"><tr><th>Figure #</th><th>Parts</th><th>Type</th><th></th></tr>${
+      rows.map(r=>`<tr class="${r.added?'added':''} ${r.off?'off':''}"><td>${r.n} ${r.added?'<span class="chip add">added</span>':''}</td><td>${r.parts||'–'}</td><td>${r.type}</td><td>${r.src?`<span class="lnk" onclick="jump('${r.src}')">⤴ jump</span> `:''}<span class="lnk" onclick="this.closest('tr').classList.toggle('off')">on/off</span></td></tr>`).join('')}</table>
+      <p class="note">Rows are sorted by number. Label style follows Book Setup (here “13.1 A-D”).</p>`;
+  }
+  if(tab==='tables'){
+    const rows = c.tables.concat(addedRows(['table','unnum','box']).map(a=>({n:a.label,src:a.src,added:1})));
+    h += `<table class="t"><tr><th>Item</th><th></th></tr>${
+      rows.map(r=>`<tr class="${r.added?'added':''}"><td>${r.n} ${r.added?'<span class="chip add">added</span>':''}</td><td>${r.src?`<span class="lnk" onclick="jump('${r.src}')">⤴ jump</span>`:''}</td></tr>`).join('') || '<tr><td class="mut">None found</td></tr>'}</table>`;
+  }
+  if(tab==='perms'){
+    const rows = c.perms.concat(addedRows(['perm']).map(a=>({item:a.target,credit:a.text,need:'Check',src:a.src,added:1})));
+    h += `<table class="t"><tr><th>Item</th><th>Credit</th><th>Need</th><th></th></tr>${
+      rows.map(r=>`<tr class="${r.added?'added':''}"><td>${r.item}</td><td>${r.credit} ${r.added?'<span class="chip add">added</span>':''}</td><td>${r.need}</td><td>${r.src?`<span class="lnk" onclick="jump('${r.src}')">⤴</span>`:''}</td></tr>`).join('') || '<tr><td class="mut" colspan="4">None found</td></tr>'}</table>`;
+  }
+  $('tpane').innerHTML = h;
+  const n = Object.values(added).reduce((s,a)=>s+a.length,0);
+  $('addCount').textContent = n+' added in review';
+  $('revChip').className = 'chip'+(reviewed[cur]?' ok':''); $('revChip').textContent = reviewed[cur]?'Reviewed ✔':'Not reviewed';
+}
+function mspHtml(m){
+  return `<div class="note" style="margin-top:4px;border-left:3px solid #93c5fd;padding-left:6px">
+    <b>How:</b> a copy of the chapter is set to <b>Times New Roman 12 pt, double-spaced, 1-inch margins, Letter</b> and laid out by LibreOffice; the pages are counted.<br>
+    File as received: ${m.orig} → ${m.changed ? '<span class="chip warn">reformatted for counting</span>' : '<span class="chip ok">already standard</span>'}<br>
+    Counted: body text, boxes, chapter questions. Left out: references (B7), tables (B8), legends, pictures, tags, deleted tracked text.<br>
+    Layout: ${m.exact} pages → nearest quarter page = <b>${m.value}</b>
+    · <span class="lnk" onclick="toast('Downloading the formatted copy (for checking only; the source file is not changed)')">⬇ formatted copy (PDF)</span></div>`;
+}
+CH['Ch 13'].msp = {orig:'Calibri 11 pt, single-spaced, 0.75-inch margins', changed:true, exact:'45.02', value:'45'};
+CH['Ch 13'].details.B6 = '45';
+CH['Ch 14'].msp = {orig:'Times New Roman 12 pt, double-spaced, 1-inch margins', changed:false, exact:'8.81', value:'8.75'};
+CH['Ch 14'].details.B6 = '8.75';
+function renderAll(){ renderChapSelect(); renderPage(); renderTab(); clearSel(); renderExtra(); }
+
+/* ---------------- selection + add ---------------- */
+let selText = '', selSrc = null;
+function clearSel(){ selText=''; selSrc=null; $('selText').innerHTML='<span class="mut">Nothing selected yet</span>'; }
+$('useSel').onclick = async ()=>{
+  let t = '';
+  if(pluginReady){
+    toPlugin({type:'getSelection'});
+    await new Promise(r=>setTimeout(r, 400));       // the plugin answers with the current selection
+    t = (liveSel||'').trim();
+    if(!t){ toast('Select some text in the document first'); return; }
+  } else {
+    try{ t = (await navigator.clipboard.readText()).trim(); }catch(e){ t = ''; }
+    if(!t){ t = (prompt('Paste the text you copied from the document (Ctrl+V):')||'').trim(); }
+    if(!t){ toast('Copy some text in the document first (Ctrl+C)'); return; }
+  }
+  selText = t; selSrc = null;
+  $('selText').innerHTML = '<span class="mut">Using:</span> “'+esc(t.slice(0,300))+'”';
+  guessKind(t); renderExtra();
+};
+function guessKind(t){
+  let k = null, m;
+  if(/^(from|adapted|modified|courtesy|reused|reproduced|source|derived|image (originally|created))/i.test(t)) k='perm';
+  else if(m=/^algorithm/i.exec(t)) k='algorithm';
+  else if(/^diagram/i.test(t)) k='diagram';
+  else if(/^animation/i.test(t)) k='animation';
+  else if(/^video/i.test(t)) k='video';
+  else if(/^fig/i.test(t)) k='figure';
+  else if(/^table/i.test(t)) k='table';
+  else if(/^[A-Z][a-z]+ [A-Z]/.test(t) && t.length<60) k='author';
+  if(k) $('addKind').value = k;
+}
+function numFrom(t){ const m = /(\d+[.\-]\d+)/.exec(t||''); return m?m[1]:''; }
+function renderExtra(){
+  const k = $('addKind').value, n = numFrom(selText);
+  const items = CH[cur].art.map(a=>'Figure '+a.n).concat(CH[cur].tables.map(t=>t.n));
+  let h = '';
+  if(['figure','table','algorithm','diagram','animation','video','unfig','box','unnum'].includes(k))
+    h += `<label>Number</label><input id="xNum" size="7" value="${n}" placeholder="${k==='unfig'||k==='unnum'||k==='box'?'optional':'13.4'}">`;
+  if(k==='figure') h += `<label>Parts</label><input id="xParts" size="5" placeholder="A-D"><label>Type</label><select id="xType"><option>4/c</option><option>2/c</option><option>1/c</option><option>BW</option></select>`;
+  if(k==='perm') h += `<label>For</label><select id="xTarget">${items.map(i=>`<option>${i}</option>`).join('')}</select>`;
+  if(k==='author') h += `<label>How</label><select id="xMode"><option>Append to author</option><option>Replace author</option></select>`;
+  $('extra').innerHTML = h;
+}
+$('addKind').onchange = renderExtra;
+$('addBtn').onclick = ()=>{
+  const k = $('addKind').value;
+  if(!selText && !['unfig','unnum','box'].includes(k)){ toast('Use a selection first'); return; }
+  const d = CH[cur].details; added[cur] = added[cur]||[];
+  const v = id => (document.getElementById(id)||{}).value||'';
+  const names = {figure:'',algorithm:'Algorithm ',diagram:'Diagram ',animation:'Animation ',video:'Video ',unfig:'UnFig ',table:'Table ',unnum:'Unnumbered table ',box:'Box '};
+  if(k==='author'){
+    const nm = selText.replace(/\s+and$/,'');
+    d.H3 = v('xMode').startsWith('Replace')||!d.H3 ? nm : d.H3+', '+nm; d._a_H3=1;
+    added[cur].push({kind:k}); tab='details';
+  } else if(k==='title'){ d.H2 = selText; d._a_H2=1; added[cur].push({kind:k}); tab='details'; }
+  else if(k==='perm'){ added[cur].push({kind:k,target:v('xTarget'),text:selText,src:selSrc}); tab='perms'; }
+  else {
+    const num = v('xNum');
+    if(['figure','algorithm','diagram','animation','video'].includes(k) && !num){ toast('Enter the number'); return; }
+    added[cur].push({kind:k,label:(names[k]+num).trim()||names[k].trim(),parts:v('xParts'),type:v('xType'),src:selSrc});
+    if(k==='table'){ d.B8 = String(+d.B8+1); d._a_B8=1; tab='tables'; }
+    else if(k==='unnum'){ d.B10 = String(+d.B10+1); d.C10='Unnumbered table'+(+d.B10>1?'s':''); d._a_B10=1; tab='tables'; }
+    else if(k==='box'){ d.B9 = String(+d.B9+1); d.C9 = d.C9||'Box'; d._a_B9=1; tab='tables'; }
+    else tab='art';
+  }
+  document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
+  renderTab(); clearSel(); renderExtra();
+  toast('Added to '+cur+' · saved as a hand edit');
+};
+function editCell(k){
+  const d = CH[cur].details; const nv = prompt('New value for '+k, d[k]||'');
+  if(nv!==null){ d[k]=nv; d['_a_'+k]=1; (added[cur]=added[cur]||[]).push({kind:'edit'}); renderTab(); }
+}
+
+/* ---------------- nav ---------------- */
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
+  tab=b.dataset.t; document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b)); renderTab();
+});
+const keys = Object.keys(CH);
+function go(k){ if(dirty && !confirm('Unsaved changes in the Word file. Leave without saving?')){ renderChapSelect(); return; } cur=k; viewV=null; $('reread').style.display='none'; renderAll(); }
+$('chap').onchange = e=>go(e.target.value.replace(' ✔',''));
+$('prev').onclick = ()=>go(keys[(keys.indexOf(cur)+keys.length-1)%keys.length]);
+$('next').onclick = ()=>go(keys[(keys.indexOf(cur)+1)%keys.length]);
+$('markRev').onclick = ()=>{ reviewed[cur]=!reviewed[cur]; renderChapSelect(); renderTab(); toast(reviewed[cur]?cur+' marked reviewed':cur+' review cleared'); };
+function toast(t){ const e=$('toast'); e.textContent=t; e.classList.add('on'); clearTimeout(e._t); e._t=setTimeout(()=>e.classList.remove('on'),2200); }
+renderAll();
+</script>
+</body>
+</html>

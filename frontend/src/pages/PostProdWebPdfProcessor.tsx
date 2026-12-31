@@ -47,6 +47,7 @@ import {
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { toast } from '@/store/useToastStore';
+import { useToast as useToastState } from '@/components/ui/useToast';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { useSessionStore } from '@/stores/sessionStore';
 import { Select } from '@/components/ui/Select';
@@ -116,6 +117,14 @@ import {
   updateDocumentProperties,
   getPdfHistoryStatus,
   undoPdfEdit,
+  quickTocLink,
+  quickTocUnlink,
+  quickTocBatch,
+  quickTocCheck,
+  suggestLink,
+  type QuickTocCheckResult,
+  type QuickTocCheckEntry,
+  type QuickTocLinkPayload,
   redoPdfEdit,
   type PageDimensionItem,
   type PageLinkItem,
@@ -627,12 +636,38 @@ export function PostProdWebPdfProcessor() {
     kind: 'goto' | 'uri';
     target_page: number;
     uri: string;
+    // auto-fill from the text under the box
+    srcText?: string;
+    suggestNote?: string;
+    suggesting?: boolean;
+    userTyped?: boolean;
   } | null>(null);
   const [savingLinkEdit, setSavingLinkEdit] = useState(false);
   const pageLinksCacheRef = useRef<Map<string, { width_pt: number; height_pt: number; links: PageLinkItem[] }>>(new Map());
   const linksDirtyRef = useRef(false);
   const lastLinkToastRef = useRef(0);
   const [linkOverlayNonce, setLinkOverlayNonce] = useState(0);
+  // Read the text under a link box and fill the target (URL / DOI / e-mail / page).
+  // auto = true when a box was just drawn: never overwrite what the user already typed.
+  const fillLinkFromText = async (page: number, rect: [number, number, number, number], auto: boolean) => {
+    if (!selectedProject) return;
+    setEditLinkModal((m) => (m && m.rect === rect ? { ...m, suggesting: true } : m));
+    try {
+      const sg = await suggestLink(selectedProject.id, page, rect);
+      setEditLinkModal((m) => {
+        if (!m || m.rect !== rect) return m;
+        const base = { ...m, suggesting: false, srcText: sg.text, suggestNote: sg.note };
+        if (auto && m.userTyped) return base;
+        if (sg.kind === 'uri' && sg.uri) return { ...base, kind: 'uri' as const, uri: sg.uri };
+        if (sg.kind === 'goto' && sg.target_page) return { ...base, kind: 'goto' as const, target_page: sg.target_page, target_label: sg.target_label || undefined } as any;
+        return base;
+      });
+    } catch {
+      setEditLinkModal((m) => (m && m.rect === rect ? { ...m, suggesting: false, suggestNote: 'Could not read the text under the box' } : m));
+    }
+  };
+  const fillLinkFromTextRef = useRef(fillLinkFromText);
+  fillLinkFromTextRef.current = fillLinkFromText;
   const [overlapLinksMenu, setOverlapLinksMenu] = useState<{
     x: number;
     y: number;
@@ -664,6 +699,22 @@ export function PostProdWebPdfProcessor() {
   const [savingBookmarks, setSavingBookmarks] = useState(false);
   const [draggedBookmarkIndex, setDraggedBookmarkIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  // Quick-bookmark editor: selection, undo history, unsaved flag
+  const [selectedBms, setSelectedBms] = useState<number[]>([]);
+  const [bmDirty, setBmDirty] = useState(false);
+  const [showBmCloseConfirm, setShowBmCloseConfirm] = useState(false);
+  // Quick TOC Link (Alt+L): 2-step pending source, check panel
+  const [tocPending, setTocPending] = useState<(QuickTocLinkPayload & { title: string }) | null>(null);
+  const [showTocCheck, setShowTocCheck] = useState(false);
+  const [tocCheck, setTocCheck] = useState<QuickTocCheckResult | null>(null);
+  const [tocCheckLoading, setTocCheckLoading] = useState(false);
+  const [tocBusy, setTocBusy] = useState(false);
+  const [tocFilter, setTocFilter] = useState<'all' | 'problems'>('problems');
+  const [tocTwoWay, setTocTwoWay] = useState(false); // only for the panel's Link / Fix all buttons
+  const bmUndoRef = useRef<BookmarkItem[][]>([]);
+  const bmLastClickRef = useRef<number | null>(null);
+  // Printed page labels from the PDF (index 0 = PDF page 1), e.g. ['i','ii',…,'1','2']
+  const [bmPageLabels, setBmPageLabels] = useState<string[] | null>(null);
 
   // Bookmarks
   const [generatingBookmarks, setGeneratingBookmarks] = useState(false);
@@ -671,6 +722,17 @@ export function PostProdWebPdfProcessor() {
   const [existingBookmarksInfo, setExistingBookmarksInfo] = useState<ExistingBookmarksInfo | null>(null);
   const [checkingExistingBookmarks, setCheckingExistingBookmarks] = useState(false);
   const [includeSubheadings, setIncludeSubheadings] = useState(true);
+  // Bookmark depth: 0 = TOC only, 2 = + headings inside chapters (Level 2), 3 = Level 2 & 3. Remembered per project.
+  const [headingDepth, setHeadingDepthState] = useState<number>(0);
+  const headingDepthKey = (pid?: number) => `webpdf.bookmarkHeadingDepth.${pid ?? 'none'}`;
+  const setHeadingDepth = (v: number) => {
+    setHeadingDepthState(v);
+    if (selectedProject?.id) localStorage.setItem(headingDepthKey(selectedProject.id), String(v));
+  };
+  useEffect(() => {
+    const saved = selectedProject?.id ? localStorage.getItem(headingDepthKey(selectedProject.id)) : null;
+    setHeadingDepthState(saved ? Number(saved) || 0 : 0);
+  }, [selectedProject?.id]);
   const [bookmarksStatus, setBookmarksStatus] = useState<any>(null);
 
   // TOC Links (Step 6)
@@ -1737,7 +1799,9 @@ export function PostProdWebPdfProcessor() {
               kind: 'goto',
               target_page: pageNum,
               uri: 'https://',
+              suggesting: true,
             });
+            void fillLinkFromTextRef.current(pageNum, newRect, true);
           };
 
           iframeDoc.addEventListener('mousemove', onDrawMove, true);
@@ -2226,6 +2290,8 @@ export function PostProdWebPdfProcessor() {
       if (!(e.ctrlKey || e.metaKey)) return;
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      // Inside the bookmark editor Ctrl+Z undoes the bookmark list, not the PDF
+      if (bookmarkContainerRef.current && bookmarkContainerRef.current.contains(e.target as Node)) return;
       const k = e.key.toLowerCase();
       if (k === 'z' && !e.shiftKey) {
         if (canUndoPdf) {
@@ -2511,7 +2577,7 @@ export function PostProdWebPdfProcessor() {
     setGeneratingBookmarks(true);
     setBookmarksStatus(null);
     try {
-      const data = await generateBookmarks(selectedProject.id, includeSubheadings);
+      const data = await generateBookmarks(selectedProject.id, includeSubheadings, headingDepth);
       setBookmarksStatus(data);
       toast.success('Bookmarks generated successfully!');
 
@@ -2554,6 +2620,9 @@ export function PostProdWebPdfProcessor() {
     try {
       const bm = await getBookmarks(selectedProject.id);
       setEditingBookmarksList(bm);
+      bmUndoRef.current = [];
+      setSelectedBms([]);
+      setBmDirty(false);
     } catch (err: any) {
       toast.error(err.message || 'Failed to fetch bookmarks');
       setShowEditBookmarksModal(false);
@@ -2566,8 +2635,10 @@ export function PostProdWebPdfProcessor() {
     if (!selectedProject) return;
     setSavingBookmarks(true);
     try {
-      await updateBookmarks(selectedProject.id, editingBookmarksList);
+      await updateBookmarks(selectedProject.id, sanitizeBookmarkLevels(editingBookmarksList).map(({ _e, ...b }) => b));
       toast.success('Bookmarks updated!');
+      setBmDirty(false);
+      bmUndoRef.current = [];
       setPdfRefreshKey((prev) => prev + 1);
       setShowEditBookmarksModal(false);
     } catch (err: any) {
@@ -2601,8 +2672,9 @@ export function PostProdWebPdfProcessor() {
 
     const list = [...editingBookmarksList];
     const [draggedItem] = list.splice(draggedBookmarkIndex, 1);
-    list.splice(dropIndex, 0, draggedItem);
-    setEditingBookmarksList(list);
+    list.splice(dropIndex, 0, { ...draggedItem, _e: true });
+    commitBookmarks(list);
+    setSelectedBms([dropIndex]);
     setDraggedBookmarkIndex(null);
     setDragOverIndex(null);
   };
@@ -2612,6 +2684,75 @@ export function PostProdWebPdfProcessor() {
     setDragOverIndex(null);
   };
 
+  // Printed page number for a PDF page (falls back to the PDF page number)
+  const pageLabelOf = (pdfPage: number): string => {
+    const l = bmPageLabels?.[pdfPage - 1];
+    return l && l.trim() ? l.trim() : String(pdfPage);
+  };
+  // Printed page text typed by the user -> PDF page number (null if not found)
+  const pdfPageFromLabel = (v: string): number | null => {
+    const t = v.trim();
+    if (!t) return null;
+    const m = t.match(/^#\s*(\d+)$/);            // "#76" = force PDF page 76
+    if (m) return parseInt(m[1], 10);
+    if (bmPageLabels && bmPageLabels.length) {
+      const i = bmPageLabels.findIndex((l) => (l || '').trim().toLowerCase() === t.toLowerCase());
+      if (i >= 0) return i + 1;
+      return null;
+    }
+    return /^\d+$/.test(t) ? parseInt(t, 10) : null;
+  };
+
+  // Load page labels from the preview's pdf.js document while the editor is open
+  useEffect(() => {
+    if (!showEditBookmarksModal) return;
+    let tries = 0, stop = false;
+    const load = async () => {
+      if (stop) return;
+      try {
+        const el = iframeRef.current as (HTMLElement & { initPromise?: Promise<any> }) | null;
+        const res: any = el ? await Promise.resolve(el.initPromise) : null;
+        const app = res?.viewerApp || res;
+        const pdfDoc = app?.pdfDocument;
+        if (pdfDoc) {
+          const labels: string[] | null = await pdfDoc.getPageLabels();
+          if (!stop) setBmPageLabels(labels && labels.length ? labels : null);
+          return;
+        }
+      } catch { /* retry */ }
+      if (++tries < 20) setTimeout(load, 500);
+    };
+    load();
+    return () => { stop = true; };
+  }, [showEditBookmarksModal, pdfRefreshKey, selectedProject?.id]);
+
+  // Fix levels so the outline is always valid: first = 1, never skip a level, max 6
+  const sanitizeBookmarkLevels = (list: BookmarkItem[]): BookmarkItem[] => {
+    let prev = 0;
+    return list.map((b) => {
+      let lv = Math.max(1, Math.min(6, Math.round(b.level || 1)));
+      if (lv > prev + 1) lv = prev + 1;
+      prev = lv;
+      return lv === b.level ? b : ({ ...b, level: lv, _e: true } as BookmarkItem);
+    });
+  };
+
+  // Every structural change goes through here: undo snapshot + sanitize + dirty flag
+  const commitBookmarks = (next: BookmarkItem[], prevList: BookmarkItem[] = editingBookmarksList) => {
+    bmUndoRef.current.push(prevList.map((b) => ({ ...b })));
+    if (bmUndoRef.current.length > 100) bmUndoRef.current.shift();
+    setEditingBookmarksList(sanitizeBookmarkLevels(next));
+    setBmDirty(true);
+  };
+
+  const undoBookmarks = () => {
+    const last = bmUndoRef.current.pop();
+    if (!last) { toast.info('Nothing to undo'); return; }
+    setEditingBookmarksList(last);
+    setSelectedBms((sel) => sel.filter((i) => i < last.length));
+    setBmDirty(true);
+  };
+
   const moveBookmark = (index: number, direction: 'up' | 'down') => {
     const list = [...editingBookmarksList];
     if (direction === 'up' && index > 0) {
@@ -2619,43 +2760,51 @@ export function PostProdWebPdfProcessor() {
     } else if (direction === 'down' && index < list.length - 1) {
       [list[index + 1], list[index]] = [list[index], list[index + 1]];
     }
-    setEditingBookmarksList(list);
+    commitBookmarks(list);
+  };
+
+  // Set an exact level (1,2,3...) on one or many bookmarks
+  const setBookmarksLevel = (indices: number[], level: number) => {
+    if (!indices.length) return;
+    const list = editingBookmarksList.map((b, i) => (indices.includes(i) ? ({ ...b, level, _e: b._e || b.level !== level } as BookmarkItem) : b));
+    commitBookmarks(list);
+    const fixed = sanitizeBookmarkLevels(list);
+    if (indices.some((i) => fixed[i] && fixed[i].level !== level)) {
+      toast.info(`Some set to L${Math.min(...indices.map((i) => fixed[i]?.level ?? level))} — a bookmark can't skip a level`);
+    }
   };
 
   const changeBookmarkLevel = (index: number, change: number) => {
-    const list = [...editingBookmarksList];
-    const prevLevel = index > 0 ? list[index - 1].level : 0;
-    const maxAllowedLevel = prevLevel + 1; // Can never skip a parent level in PDF hierarchy
-
-    let newLevel = list[index].level + change;
-    if (change > 0 && newLevel > maxAllowedLevel) {
-      newLevel = maxAllowedLevel;
-    }
-    if (newLevel < 1) {
-      newLevel = 1;
-    }
-
-    list[index] = { ...list[index], level: newLevel };
-
-    // Cascade sanitize subsequent items so no item skips a level
-    let currentMax = newLevel;
-    for (let i = index + 1; i < list.length; i++) {
-      if (list[i].level > currentMax + 1) {
-        list[i] = { ...list[i], level: currentMax + 1 };
-      }
-      currentMax = list[i].level;
-    }
-
-    setEditingBookmarksList(list);
+    const targets = selectedBms.includes(index) && selectedBms.length > 1 ? selectedBms : [index];
+    const list = editingBookmarksList.map((b, i) => (targets.includes(i) ? ({ ...b, level: b.level + change, _e: true } as BookmarkItem) : b));
+    commitBookmarks(list);
   };
 
   const removeBookmark = (index: number) => {
-    const list = [...editingBookmarksList];
-    list.splice(index, 1);
-    setEditingBookmarksList(list);
+    const targets = selectedBms.includes(index) && selectedBms.length > 1 ? selectedBms : [index];
+    commitBookmarks(editingBookmarksList.filter((_, i) => !targets.includes(i)));
+    setSelectedBms([]);
   };
 
   const bookmarkContainerRef = useRef<HTMLDivElement>(null);
+
+  const focusBookmarkRow = (idx: number, editTitle = false) => {
+    setTimeout(() => {
+      const root = bookmarkContainerRef.current;
+      if (!root) return;
+      const rows = root.querySelectorAll<HTMLElement>('[data-bm-row]');
+      const row = rows[idx];
+      if (!row) return;
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (editTitle) {
+        const input = row.querySelector<HTMLInputElement>('input[data-bookmark-title]');
+        input?.focus();
+        input?.select();
+      } else {
+        root.focus({ preventScroll: true });
+      }
+    }, 80);
+  };
 
   const addBookmark = (index?: number) => {
     const list = [...editingBookmarksList];
@@ -2666,93 +2815,395 @@ export function PostProdWebPdfProcessor() {
     const newBm: BookmarkItem = {
       title: 'New Bookmark',
       level: sourceBm ? sourceBm.level : 1,
-      page: sourceBm ? sourceBm.page : (previewPage ?? 1)
+      page: sourceBm ? sourceBm.page : (previewPage ?? 1),
+      _e: true,
     };
 
     list.splice(insertAt, 0, newBm);
-    setEditingBookmarksList(list);
-
-    // Scroll to the newly added bookmark and focus its title input
-    setTimeout(() => {
-      if (bookmarkContainerRef.current) {
-        const items = bookmarkContainerRef.current.querySelectorAll<HTMLInputElement>('input[data-bookmark-title]');
-        if (items.length > insertAt) {
-          const input = items[insertAt];
-          input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          input.focus();
-          input.select();
-        }
-      }
-    }, 100);
+    commitBookmarks(list);
+    setSelectedBms([insertAt]);
+    focusBookmarkRow(insertAt, true);
   };
 
-  // ── QUICK BOOKMARK SHORTCUT (Ctrl + B / Cmd + B for Windows & Mac) ────────
-  // When text is selected/copied, pressing Ctrl+B appends it directly into the
-  // Edit Bookmarks list without any modal popup! The page input is auto-focused for quick entry.
-  useEffect(() => {
-    const handleKeyDown = async (e: KeyboardEvent) => {
-      // Trigger on Ctrl+B (Windows/Linux) or Cmd+B (Mac)
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
-        if (!selectedProject) return;
+  // Guess a level from the heading text and (if known) its font size vs. body text
+  const guessBookmarkLevel = (title: string, fontRatio: number | null, prevLevel: number): number => {
+    const t = title.trim();
+    if (/^(part|chapter|section|unit|module|appendix|book)\b/i.test(t)) return 1;
+    if (/^(preface|foreword|introduction|acknowledg|contents|index|glossary|bibliography|references|notes|about the|epilogue|prologue|conclusion)/i.test(t)) return 1;
+    const num = t.match(/^(\d+(?:\.\d+){0,4})\.?\s/);
+    if (num) return Math.min(6, num[1].split('.').length);
+    if (fontRatio !== null) {
+      if (fontRatio >= 1.45) return 1;
+      if (fontRatio >= 1.12) return 2;
+      return 3;
+    }
+    return Math.max(1, prevLevel || 1);
+  };
 
-        e.preventDefault();
-
-        // 1. Try to read highlighted selection from window
-        let text = window.getSelection()?.toString().trim() || '';
-
-        // 2. If nothing highlighted in window (e.g. selected inside PDF viewer), try reading clipboard
-        if (!text && navigator.clipboard && navigator.clipboard.readText) {
-          try {
-            text = (await navigator.clipboard.readText()).trim();
-          } catch { }
-        }
-
-        if (text) {
-          text = text.replace(/\s+/g, ' ');
-        }
-
-        // Open Step 5 & Edit Bookmarks if not already open
-        setActiveStep(5);
-        let list = [...editingBookmarksList];
-        if (!showEditBookmarksModal || list.length === 0) {
-          try {
-            setLoadingBookmarks(true);
-            list = await getBookmarks(selectedProject.id);
-          } catch { } finally {
-            setLoadingBookmarks(false);
-          }
-        }
-        setShowEditBookmarksModal(true);
-
-        const newTitle = text || 'New Bookmark';
-        const lastPage = list.length > 0 ? list[list.length - 1].page : 1;
-
-        const newBm: BookmarkItem = {
-          title: newTitle,
-          level: 1,
-          page: lastPage,
-        };
-
-        const updatedList = [...list, newBm];
-        setEditingBookmarksList(updatedList);
-        toast.success(`Added "${newTitle}" to bookmarks! Adjust page and click Save Changes.`);
-
-        // Auto-scroll and focus on the newly added item's page input
-        setTimeout(() => {
-          const pageInputs = document.querySelectorAll<HTMLInputElement>('input[data-bookmark-page]');
-          if (pageInputs.length > 0) {
-            const lastInput = pageInputs[pageInputs.length - 1];
-            lastInput.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            lastInput.focus();
-            lastInput.select();
-          }
-        }, 150);
+  // Create a bookmark from text, in page order, at a given or guessed level
+  const quickAddBookmark = async (rawText: string, page: number | null, level: number | null, fontRatio: number | null) => {
+    if (!selectedProject) return;
+    const text = rawText.replace(/\s+/g, ' ').trim().slice(0, 200);
+    setActiveStep(5);
+    let list = editingBookmarksList;
+    if (!showEditBookmarksModal || list.length === 0) {
+      try {
+        setLoadingBookmarks(true);
+        list = await getBookmarks(selectedProject.id);
+        bmUndoRef.current = [];
+      } catch { list = []; } finally {
+        setLoadingBookmarks(false);
       }
-    };
+    }
+    setShowEditBookmarksModal(true);
 
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [selectedProject, showEditBookmarksModal, editingBookmarksList]);
+    const targetPage = page ?? previewPage ?? (list.length ? list[list.length - 1].page : 1);
+    // No duplicates: same title (ignoring case/spaces/punctuation) already on this page
+    const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, '');
+    const key = norm(text);
+    if (key) {
+      const dup = list.findIndex((b) => b.page === targetPage && norm(b.title) === key);
+      if (dup >= 0) {
+        if (level !== null && list[dup].level !== level) {
+          commitBookmarks(list.map((b, i) => (i === dup ? { ...b, level, _e: true } : b)), list);
+          toast.info(`Already bookmarked (p.${pageLabelOf(targetPage)}) — changed to Level ${level}`);
+        } else {
+          if (list !== editingBookmarksList) setEditingBookmarksList(list);
+          toast.warning(`"${text.slice(0, 40)}" is already a bookmark on p.${pageLabelOf(targetPage)} — not added again`);
+        }
+        setSelectedBms([dup]);
+        focusBookmarkRow(dup);
+        return;
+      }
+    }
+    // insert after the last bookmark whose page <= target page
+    let insertAt = 0;
+    for (let i = 0; i < list.length; i++) if (list[i].page <= targetPage) insertAt = i + 1;
+    const prevLevel = insertAt > 0 ? list[insertAt - 1].level : 1;
+    const lv = level ?? guessBookmarkLevel(text, fontRatio, prevLevel);
+    const next = [...list];
+    next.splice(insertAt, 0, { title: text || 'New Bookmark', level: lv, page: targetPage, _e: true });
+    commitBookmarks(next, list);
+    setSelectedBms([insertAt]);
+    const finalLv = sanitizeBookmarkLevels(next)[insertAt].level;
+    toast.success(`Added "${text || 'New Bookmark'}" → p.${pageLabelOf(targetPage)}, Level ${finalLv}. Press 1/2/3 to change, then Save.`);
+    focusBookmarkRow(insertAt, !text);
+  };
+  const quickAddRef = useRef(quickAddBookmark);
+  quickAddRef.current = quickAddBookmark;
+
+  // Read the selection inside the PDF preview: text, page number, font size ratio
+  const readPdfSelection = (): { text: string; page: number | null; fontRatio: number | null; rects: number[][] } => {
+    const el = iframeRef.current as (HTMLElement & { iframe?: HTMLIFrameElement }) | null;
+    const doc = el?.iframe?.contentDocument;
+    const sel = doc?.getSelection?.() || null;
+    let text = sel?.toString().trim() || '';
+    let page: number | null = null;
+    let fontRatio: number | null = null;
+    let rects: number[][] = [];
+    if (sel && sel.rangeCount && text) {
+      const node = sel.anchorNode;
+      const elem = (node && (node.nodeType === 1 ? node : node.parentElement)) as HTMLElement | null;
+      const pageEl = elem?.closest?.('.page[data-page-number]') as HTMLElement | null;
+      if (pageEl) page = parseInt(pageEl.getAttribute('data-page-number') || '', 10) || null;
+      try {
+        const span = elem?.closest?.('span') as HTMLElement | null;
+        const win = doc?.defaultView;
+        if (span && pageEl && win) {
+          const fs = (x: Element) => parseFloat(win.getComputedStyle(x).fontSize) || 0;
+          const mine = fs(span);
+          const sizes = Array.from(pageEl.querySelectorAll('.textLayer span'))
+            .filter((x) => (x.textContent || '').trim().length > 3)
+            .map(fs).filter((v) => v > 0).sort((a, b) => a - b);
+          const body = sizes.length ? sizes[Math.floor(sizes.length / 2)] : 0;
+          if (mine > 0 && body > 0) fontRatio = mine / body;
+        }
+      } catch { /* best effort */ }
+      // selection boxes as fractions of the page (zoom independent)
+      try {
+        if (pageEl) {
+          const pb = pageEl.getBoundingClientRect();
+          for (let i = 0; i < sel.rangeCount; i++) {
+            for (const cr of Array.from(sel.getRangeAt(i).getClientRects())) {
+              if (cr.width < 1 || cr.height < 1) continue;
+              const x0 = (cr.left - pb.left) / pb.width, y0 = (cr.top - pb.top) / pb.height;
+              const x1 = (cr.right - pb.left) / pb.width, y1 = (cr.bottom - pb.top) / pb.height;
+              if (x1 < 0 || y1 < 0 || x0 > 1 || y0 > 1) continue;   // part of another page
+              rects.push([Math.max(0, x0), Math.max(0, y0), Math.min(1, x1), Math.min(1, y1)].map((v) => +v.toFixed(5)));
+            }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    if (!text) text = window.getSelection()?.toString().trim() || '';
+    return { text, page, fontRatio, rects };
+  };
+
+  // ── QUICK BOOKMARK SHORTCUTS ─────────────────────────────────────────────
+  //  Select text in the PDF preview, then:
+  //    Ctrl+B          → add bookmark, level guessed from text / font size
+  //    Alt+1 / 2 / 3   → add bookmark at Level 1 / 2 / 3
+  //  (Alt is used because Chrome reserves Ctrl+1..9 for switching tabs.)
+  const viewerCurrentPage = (): number => {
+    const el = iframeRef.current as (HTMLElement & { iframe?: HTMLIFrameElement }) | null;
+    const app = (el?.iframe?.contentWindow as any)?.PDFViewerApplication;
+    return Number(app?.page) || previewPage || 1;
+  };
+
+  // Progress toast: shows "Searching…" at once, then turns into the result
+  const busyToast = (title: string): string =>
+    useToastState.getState().addToast({ title, variant: 'processing', duration: 0 });
+  const doneToast = (id: string, variant: 'success' | 'error' | 'info' | 'warning', title: string) =>
+    useToastState.getState().updateToast(id, { title, variant, duration: variant === 'error' ? 6000 : 4000 });
+
+  // After a TOC link edit: do NOT reload the whole PDF each time (slow on big books).
+  // Link boxes (Edit Links view) refresh at once; the preview itself reloads once,
+  // a few seconds after the last edit, so many Alt+L presses in a row stay fast.
+  const tocReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const afterTocEdit = (_stayOnPage: number) => {
+    pageLinksCacheRef.current.clear();
+    setLinkOverlayNonce((n) => n + 1);
+    setCanUndoPdf(true);
+    setCanRedoPdf(false);
+    if (showTocCheck) void loadTocCheck(true);
+    if (tocReloadTimerRef.current) clearTimeout(tocReloadTimerRef.current);
+    tocReloadTimerRef.current = setTimeout(() => {
+      tocReloadTimerRef.current = null;
+      const pg = viewerCurrentPage();
+      setPdfRefreshKey((k) => k + 1);
+      setTimeout(() => { setPreviewPage(pg); setNavNonce((n) => n + 1); }, 400);
+    }, 8000);
+  };
+  useEffect(() => () => { if (tocReloadTimerRef.current) clearTimeout(tocReloadTimerRef.current); }, []);
+
+  const tocResultToast = (r: { status: string; message?: string; title?: string; target_label?: string; back_link?: string | null }, id?: string) => {
+    const t = (r.title || '').slice(0, 40);
+    const back = r.back_link === 'added' ? ' + back-link' : r.back_link === 'not_found' ? ' (heading not found — no back-link)' : '';
+    let v: 'success' | 'error' | 'info' = 'error';
+    let msg = r.message || 'Could not link';
+    if (r.status === 'linked') { v = 'success'; msg = `✓ Page ${r.target_label} found — linked "${t}"${back}`; }
+    else if (r.status === 'fixed') { v = 'success'; msg = `✓ Fixed "${t}" → now p.${r.target_label}${back}`; }
+    else if (r.status === 'already') { v = 'info'; msg = `"${t}" is already linked to p.${r.target_label}${r.back_link === 'added' ? ' — back-link added' : ''}`; }
+    if (id) doneToast(id, v, msg);
+    else toast[v](msg);
+  };
+
+  const runQuickTocLink = async (twoWay: boolean) => {
+    if (!selectedProject) return;
+    if (tocBusy) { toast.info('Still working on the last link…'); return; }
+    const { text, page, rects } = readPdfSelection();
+    // Step 2 of the 2-step mode: the user is now on the target page
+    if (tocPending) {
+      const targetPage = (text && page) ? page : viewerCurrentPage();
+      const src = tocPending;
+      setTocBusy(true);
+      const tid = busyToast(`🔗 Linking to page ${pageLabelOf(targetPage)}…`);
+      try {
+        const r = await quickTocLink(selectedProject.id, {
+          page: src.page, rects: src.rects, two_way: src.two_way,
+          target_page: targetPage, target_rects: text && page === targetPage ? rects : null,
+        });
+        setTocPending(null);
+        tocResultToast(r, tid);
+        if (r.status === 'linked' || r.status === 'fixed' || r.back_link === 'added') afterTocEdit(src.page);
+      } catch (err: any) {
+        doneToast(tid, 'error', err.message);
+      } finally { setTocBusy(false); }
+      return;
+    }
+    if (!text || !page || !rects.length) {
+      toast.info('Select a TOC line in the PDF first, then press Alt+L');
+      return;
+    }
+    setTocBusy(true);
+    const tid = busyToast(`🔍 Searching the page for "${text.replace(/\s+/g, ' ').slice(0, 35)}…"`);
+    try {
+      const r = await quickTocLink(selectedProject.id, { page, rects, two_way: twoWay });
+      if (r.status === 'need_target') {
+        setTocPending({ page, rects, two_way: twoWay, title: r.title || text });
+        doneToast(tid, 'warning', `${r.message}. Go to the target heading and press Alt+L again (Esc to cancel)`);
+        return;
+      }
+      tocResultToast(r, tid);
+      if (r.status === 'linked' || r.status === 'fixed' || r.back_link === 'added') afterTocEdit(page);
+    } catch (err: any) {
+      doneToast(tid, 'error', err.message);
+    } finally { setTocBusy(false); }
+  };
+
+  const runQuickTocUnlink = async () => {
+    if (!selectedProject || tocBusy) return;
+    const { text, page, rects } = readPdfSelection();
+    if (!text || !page || !rects.length) return;
+    setTocBusy(true);
+    const tid = busyToast('🗑️ Removing link…');
+    try {
+      const r = await quickTocUnlink(selectedProject.id, { page, rects });
+      if (r.removed || r.back_removed) {
+        doneToast(tid, 'success', `Removed link from "${(r.title || text).slice(0, 40)}"${r.back_removed ? ' + back-link' : ''}`);
+        afterTocEdit(page);
+      } else doneToast(tid, 'info', 'No link on the selected line');
+    } catch (err: any) {
+      doneToast(tid, 'error', err.message);
+    } finally { setTocBusy(false); }
+  };
+
+  const loadTocCheck = async (silent = false) => {
+    if (!selectedProject) return;
+    if (!silent) setTocCheckLoading(true);
+    try {
+      setTocCheck(await quickTocCheck(selectedProject.id));
+    } catch (err: any) {
+      toast.error(err.message);
+    } finally { setTocCheckLoading(false); }
+  };
+
+  const fixAllMissingToc = async () => {
+    if (!selectedProject || !tocCheck || tocBusy) return;
+    const items = tocCheck.entries.filter((e) => e.status === 'missing')
+      .map((e) => ({ page: e.toc_page, rects: e.rects, two_way: tocTwoWay }));
+    if (!items.length) { toast.info('Nothing missing 🎉'); return; }
+    setTocBusy(true);
+    const tid = busyToast(`🔍 Searching pages for ${items.length} TOC line(s)…`);
+    try {
+      const r = await quickTocBatch(selectedProject.id, items);
+      const ok = (r.counts.linked || 0) + (r.counts.fixed || 0);
+      const failed = items.length - ok - (r.counts.already || 0);
+      doneToast(tid, ok ? 'success' : 'warning', `Linked ${ok} of ${items.length} missing TOC lines${failed ? ` • ${failed} need manual (Alt+L)` : ''}`);
+      afterTocEdit(viewerCurrentPage());
+      await loadTocCheck(true);
+    } catch (err: any) {
+      doneToast(tid, 'error', err.message);
+    } finally { setTocBusy(false); }
+  };
+
+  const fixOneToc = async (e: QuickTocCheckEntry) => {
+    if (!selectedProject || tocBusy) return;
+    setTocBusy(true);
+    const tid = busyToast(`🔍 Searching page ${e.number} for "${e.title.slice(0, 35)}…"`);
+    try {
+      const r = await quickTocLink(selectedProject.id, { page: e.toc_page, rects: e.rects, two_way: tocTwoWay });
+      if (r.status === 'need_target') {
+        setTocPending({ page: e.toc_page, rects: e.rects, two_way: tocTwoWay, title: e.title });
+        doneToast(tid, 'warning', 'Go to the target heading and press Alt+L');
+        return;
+      }
+      tocResultToast(r, tid);
+      if (r.status === 'linked' || r.status === 'fixed' || r.back_link === 'added') afterTocEdit(e.toc_page);
+    } catch (err: any) {
+      doneToast(tid, 'error', err.message);
+    } finally { setTocBusy(false); }
+  };
+
+  const handleQuickBookmarkKey = async (e: KeyboardEvent, fromPdf = false) => {
+    if (!selectedProject) return;
+    // ── TOC link keys ──
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyL') {
+      e.preventDefault(); e.stopPropagation();
+      if (e.repeat) return;
+      await runQuickTocLink(e.shiftKey); // Alt+L = one-way, Alt+Shift+L = two-way
+      return;
+    }
+    if (e.key === 'Escape' && tocPending) {
+      setTocPending(null);
+      toast.info('TOC link cancelled');
+      return;
+    }
+    if (fromPdf && (e.key === 'Delete') && !e.ctrlKey && !e.altKey) {
+      const { text } = readPdfSelection();
+      if (text) { e.preventDefault(); e.stopPropagation(); await runQuickTocUnlink(); }
+      return;
+    }
+    const isB = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'b';
+    const altDigit = e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-6]$/.test(e.code) ? parseInt(e.code.slice(5), 10) : null;
+    if (!isB && altDigit === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
+    let { text, page, fontRatio } = readPdfSelection();
+    if (!text && isB && navigator.clipboard?.readText) {
+      try { text = (await navigator.clipboard.readText()).trim(); } catch { }
+    }
+    if (!text && altDigit !== null) {
+      // No text selected: Alt+digit sets the level of selected bookmarks instead
+      if (showEditBookmarksModal && selectedBms.length) setBookmarksLevel(selectedBms, altDigit);
+      else toast.info('Select heading text in the PDF first, then press Alt+1/2/3');
+      return;
+    }
+    await quickAddRef.current(text, page, altDigit, fontRatio);
+  };
+  const quickKeyRef = useRef(handleQuickBookmarkKey);
+  quickKeyRef.current = handleQuickBookmarkKey;
+
+  // Listen in the main window …
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => { void quickKeyRef.current(e); };
+    window.addEventListener('keydown', h, true);
+    return () => window.removeEventListener('keydown', h, true);
+  }, []);
+
+  // … and inside the PDF preview iframe (keys pressed there never reach the window)
+  useEffect(() => {
+    const el = iframeRef.current as (HTMLElement & { initPromise?: Promise<any>; iframe?: HTMLIFrameElement }) | null;
+    if (!el || !pdfViewerUrl) return;
+    let doc: Document | null = null;
+    const h = (e: KeyboardEvent) => { void quickKeyRef.current(e, true); };
+    let cancelled = false;
+    Promise.resolve(el.initPromise).then(() => {
+      if (cancelled) return;
+      doc = el.iframe?.contentDocument || null;
+      doc?.addEventListener('keydown', h, true);
+    }).catch(() => { });
+    return () => { cancelled = true; doc?.removeEventListener('keydown', h, true); };
+  }, [pdfViewerUrl, pdfRefreshKey, selectedProject?.id]);
+
+  // Keys inside the bookmark panel (when not typing in a box)
+  const handleBookmarkPanelKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const tag = (e.target as HTMLElement).tagName;
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA';
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) {
+      e.preventDefault(); undoBookmarks(); return;
+    }
+    if (typing) {
+      if (e.key === 'Escape' || e.key === 'Enter') { (e.target as HTMLElement).blur(); bookmarkContainerRef.current?.focus(); }
+      return;
+    }
+    if (!selectedBms.length) return;
+    const first = Math.min(...selectedBms);
+    if (/^[1-6]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault(); setBookmarksLevel(selectedBms, parseInt(e.key, 10));
+    } else if (e.key === 'Tab') {
+      e.preventDefault(); changeBookmarkLevel(first, e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault(); removeBookmark(first);
+    } else if (e.key === 'F2') {
+      e.preventDefault(); focusBookmarkRow(first, true);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = Math.max(0, Math.min(editingBookmarksList.length - 1, (e.key === 'ArrowDown' ? Math.max(...selectedBms) + 1 : first - 1)));
+      if (e.altKey) { moveBookmark(first, e.key === 'ArrowDown' ? 'down' : 'up'); setSelectedBms([n]); }
+      else { setSelectedBms([n]); bmLastClickRef.current = n; }
+      setPreviewPage(editingBookmarksList[n]?.page ?? null);
+      focusBookmarkRow(n);
+    } else if (e.key === 'Escape') {
+      setSelectedBms([]);
+    }
+  };
+
+  const handleBookmarkRowClick = (e: React.MouseEvent, index: number, page: number) => {
+    if (e.shiftKey && bmLastClickRef.current !== null) {
+      const a = Math.min(bmLastClickRef.current, index), b = Math.max(bmLastClickRef.current, index);
+      setSelectedBms(Array.from({ length: b - a + 1 }, (_, k) => a + k));
+    } else if (e.ctrlKey || e.metaKey) {
+      setSelectedBms((sel) => (sel.includes(index) ? sel.filter((i) => i !== index) : [...sel, index]));
+      bmLastClickRef.current = index;
+    } else {
+      setSelectedBms([index]);
+      bmLastClickRef.current = index;
+      setPreviewPage(page);
+    }
+    bookmarkContainerRef.current?.focus({ preventScroll: true });
+  };
 
   const handleAnalyzeLinks = async (explicitLinkType?: any) => {
     if (!selectedProject) return;
@@ -3588,6 +4039,20 @@ export function PostProdWebPdfProcessor() {
                     Bookmarks
                   </button>
 
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const open = !showTocCheck;
+                      setShowTocCheck(open);
+                      if (open) { setShowEditBookmarksModal(false); void loadTocCheck(); }
+                    }}
+                    className={`text-[11px] font-semibold flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors whitespace-nowrap ${showTocCheck ? 'bg-primary text-white border-primary' : 'text-primary hover:text-primary/80 bg-primary/10 hover:bg-primary/20 border-primary/20'}`}
+                    title="TOC links: check & fix. In the PDF select a TOC line → Alt+L"
+                  >
+                    <Link2 size={12} />
+                    TOC Links
+                  </button>
+
                   {/* Advanced Tools Dropdown */}
                   <div className="relative">
                     <button
@@ -3681,6 +4146,165 @@ export function PostProdWebPdfProcessor() {
 
             <div className="flex-1 rounded-xl overflow-hidden bg-card border border-border relative flex">
               {/* SLIDE-OUT INTERACTIVE BOOKMARK SIDEBAR OVER THE PREVIEW */}
+              {tocPending && (
+                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-3 rounded-lg border border-amber-500/50 bg-[#1e1f20]/95 px-3 py-2 text-xs text-gray-200 shadow-2xl">
+                  <span className="text-amber-400 font-bold">🎯 Step 2</span>
+                  <span className="max-w-[320px] truncate">Linking “{tocPending.title}” — go to its heading (select it), then press <b className="text-white">Alt+L</b></span>
+                  <button type="button" onClick={() => setTocPending(null)} className="px-2 py-0.5 rounded text-gray-300 hover:text-white hover:bg-[#3a3b3c]">Cancel (Esc)</button>
+                </div>
+              )}
+
+              {showTocCheck && (
+                <div className="w-[300px] sm:w-[360px] shrink-0 border-r border-[#3a3b3c] bg-[#1e1f20] text-gray-200 flex flex-col z-20 shadow-2xl animate-in slide-in-from-left duration-200">
+                  <div className="p-3 border-b border-[#3a3b3c] flex items-center justify-between bg-[#2a2b2d]">
+                    <div className="flex items-center gap-2">
+                      <Link2 size={15} className="text-primary" />
+                      <span className="text-xs font-bold text-white uppercase tracking-wider">TOC Links</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => loadTocCheck()} className="p-1 rounded text-gray-400 hover:text-white hover:bg-[#3a3b3c]" title="Re-check">
+                        <RefreshCw size={13} className={tocCheckLoading ? 'animate-spin' : ''} />
+                      </button>
+                      <button type="button" onClick={() => setShowTocCheck(false)} className="p-1 rounded text-gray-400 hover:text-white hover:bg-[#3a3b3c]" title="Close">
+                        <XCircle size={15} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 bg-[#252627] border-b border-[#3a3b3c] text-[10px] text-gray-400 space-y-1.5">
+                    <div title={'Select a TOC line in the PDF → Alt+L (auto page + heading)\nAlt+Shift+L = always two-way\nNo page number? Go to the heading, press Alt+L again\nSelect a linked line → Delete = remove link\nToolbar ↶ = undo'}>
+                      Select TOC line → <b className="text-gray-200">Alt+L</b> one-way • <b className="text-gray-200">Alt+Shift+L</b> two-way • <b className="text-gray-200">Del</b> remove <span className="text-gray-500">(hover ⓘ)</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={tocTwoWay} onChange={(e) => setTocTwoWay(e.target.checked)} className="accent-primary" />
+                        Two-way for Link / Fix all
+                      </label>
+                      <button
+                        type="button"
+                        disabled={tocBusy || !tocCheck || !tocCheck.counts.missing}
+                        onClick={fixAllMissingToc}
+                        className="px-2 py-1 rounded font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40"
+                        title="Link every red (missing) line. Existing links are never changed."
+                      >
+                        {tocBusy ? 'Working…' : `Fix all missing${tocCheck?.counts.missing ? ` (${tocCheck.counts.missing})` : ''}`}
+                      </button>
+                    </div>
+                    {tocCheck && (
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <span className="px-1.5 rounded bg-emerald-500/15 text-emerald-400">● {tocCheck.counts.ok} linked</span>
+                        <span className="px-1.5 rounded bg-red-500/15 text-red-400">● {tocCheck.counts.missing} missing</span>
+                        <span className="px-1.5 rounded bg-amber-500/15 text-amber-400">● {tocCheck.counts.wrong} wrong page</span>
+                        {tocCheck.counts.unknown > 0 && <span className="px-1.5 rounded bg-gray-500/20 text-gray-400">● {tocCheck.counts.unknown} no page</span>}
+                        <button type="button" onClick={() => setTocFilter(tocFilter === 'all' ? 'problems' : 'all')} className="ml-auto text-primary hover:underline">
+                          {tocFilter === 'all' ? 'Show problems' : 'Show all'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex-1 overflow-y-auto p-2 space-y-1">
+                    {tocCheckLoading && !tocCheck ? (
+                      <div className="py-16 flex flex-col items-center gap-2 text-gray-400"><RefreshCw size={20} className="animate-spin text-primary" /><span className="text-xs">Checking TOC…</span></div>
+                    ) : !tocCheck || tocCheck.total === 0 ? (
+                      <div className="p-6 text-center text-gray-400 text-xs">No TOC lines with page numbers found. You can still select a line and press Alt+L.</div>
+                    ) : (() => {
+                      const rows = tocCheck.entries.filter((e) => tocFilter === 'all' || e.status !== 'ok');
+                      if (!rows.length) return <div className="p-6 text-center text-emerald-400 text-xs font-semibold">✓ All {tocCheck.total} TOC lines are linked correctly</div>;
+                      return rows.map((e, i) => {
+                        const st = {
+                          ok: { dot: 'bg-emerald-400', text: 'linked', cls: 'text-emerald-400' },
+                          missing: { dot: 'bg-red-400', text: 'not linked', cls: 'text-red-400' },
+                          wrong: { dot: 'bg-amber-400', text: `goes to p.${e.linked_to_labels.join(', ')}`, cls: 'text-amber-400' },
+                          unknown: { dot: 'bg-gray-500', text: `page "${e.number}" not found`, cls: 'text-gray-400' },
+                        }[e.status];
+                        return (
+                          <div
+                            key={`${e.toc_page}-${i}`}
+                            onClick={() => triggerTemporaryHighlight(e.toc_page, e.title.split(' ').slice(0, 5).join(' '))}
+                            className="group flex items-start gap-2 p-1.5 rounded border border-transparent hover:border-[#3a3b3c] hover:bg-[#2a2b2d] bg-[#242526] cursor-pointer"
+                            title={`TOC p.${e.toc_label} → printed p.${e.number}${e.target_page ? ` (PDF ${e.target_page})` : ''}${e.has_back_link === false ? '\nNo back-link' : ''}`}
+                          >
+                            <span className={`mt-1 w-2 h-2 rounded-full shrink-0 ${st.dot}`} />
+                            <div className="flex-1 min-w-0">
+                              <div className="text-xs text-gray-100 truncate">{e.title}</div>
+                              <div className={`text-[10px] ${st.cls}`}>p.{e.number} • {st.text}{e.status === 'ok' && e.has_back_link === false ? ' • no back-link' : ''}</div>
+                            </div>
+                            {e.status !== 'ok' && (
+                              <button
+                                type="button"
+                                disabled={tocBusy}
+                                onClick={(ev) => { ev.stopPropagation(); void fixOneToc(e); }}
+                                className="shrink-0 text-[10px] px-1.5 py-0.5 rounded border border-primary/40 text-primary hover:bg-primary/15 disabled:opacity-40"
+                                title={e.status === 'wrong' ? 'Re-link to the printed page' : 'Link this line'}
+                              >
+                                {e.status === 'wrong' ? 'Fix' : 'Link'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                </div>
+              )}
+
+              {showBmCloseConfirm && (
+                <div
+                  className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-[2px] animate-in fade-in duration-150"
+                  onClick={() => setShowBmCloseConfirm(false)}
+                  onKeyDown={(e) => { if (e.key === 'Escape') setShowBmCloseConfirm(false); }}
+                >
+                  <div
+                    className="w-[360px] rounded-xl border border-[#3a3b3c] bg-[#1e1f20] text-gray-200 shadow-2xl animate-in zoom-in-95 duration-150"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-start gap-3 p-4 pb-3">
+                      <div className="shrink-0 rounded-full bg-amber-500/15 p-2 text-amber-400">
+                        <Bookmark size={18} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white">Unsaved bookmark changes</div>
+                        <div className="mt-1 text-xs text-gray-400 leading-relaxed">
+                          You changed <span className="font-semibold text-amber-400">{editingBookmarksList.filter((b) => b._e).length} bookmark(s)</span>.
+                          Save them into the PDF before closing?
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 border-t border-[#3a3b3c] bg-[#252627] px-4 py-3 rounded-b-xl">
+                      <button
+                        type="button"
+                        autoFocus
+                        onClick={() => setShowBmCloseConfirm(false)}
+                        className="h-8 px-3 rounded-md text-xs font-semibold text-gray-300 hover:text-white hover:bg-[#3a3b3c]"
+                      >
+                        Keep editing
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowBmCloseConfirm(false);
+                          setShowEditBookmarksModal(false);
+                          setBmDirty(false);
+                          setSelectedBms([]);
+                          bmUndoRef.current = [];
+                          toast.info('Changes discarded');
+                        }}
+                        className="h-8 px-3 rounded-md text-xs font-semibold text-red-400 border border-red-500/40 hover:bg-red-500/15"
+                      >
+                        Discard
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingBookmarks}
+                        onClick={async () => { setShowBmCloseConfirm(false); await handleSaveBookmarks(); }}
+                        className="h-8 px-3 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
+                      >
+                        Save &amp; Close
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {showEditBookmarksModal && (
                 <div className="w-[300px] sm:w-[340px] shrink-0 border-r border-[#3a3b3c] bg-[#1e1f20] text-gray-200 flex flex-col z-20 shadow-2xl animate-in slide-in-from-left duration-200">
                   <div className="p-3 border-b border-[#3a3b3c] flex items-center justify-between bg-[#2a2b2d]">
@@ -3692,6 +4316,17 @@ export function PostProdWebPdfProcessor() {
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
+                      {bmDirty && (
+                        <span className="text-[9px] font-semibold text-amber-400 whitespace-nowrap" title="Click Save to write changes into the PDF">● Unsaved</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={undoBookmarks}
+                        className="text-[10px] px-1.5 h-6 rounded text-gray-300 hover:text-white hover:bg-[#3a3b3c]"
+                        title="Undo (Ctrl+Z)"
+                      >
+                        Undo
+                      </button>
                       <Button
                         size="sm"
                         onClick={handleSaveBookmarks}
@@ -3703,7 +4338,11 @@ export function PostProdWebPdfProcessor() {
                       </Button>
                       <button
                         type="button"
-                        onClick={() => setShowEditBookmarksModal(false)}
+                        onClick={() => {
+                          if (bmDirty) { setShowBmCloseConfirm(true); return; }
+                          setShowEditBookmarksModal(false);
+                          setSelectedBms([]);
+                        }}
                         className="p-1 hover:bg-[#3a3b3c] rounded text-gray-400 hover:text-white transition-colors"
                         title="Close bookmark editor"
                       >
@@ -3714,7 +4353,9 @@ export function PostProdWebPdfProcessor() {
 
                   {/* Subtitle helper */}
                   <div className="px-3 py-1.5 bg-[#252627] border-b border-[#3a3b3c] flex items-center justify-between text-[10px] text-gray-400">
-                    <span>Drag ⋮⋮ to reorder • ◀ ▶ to change levels</span>
+                    <span title={'In PDF: select heading text → Ctrl+B (auto level) or Alt+1/2/3\nIn list: click row → 1/2/3 = level, Tab/Shift+Tab = in/out, Del = delete, F2 = rename, Ctrl+Z = undo\nCtrl/Shift+click = select many, Alt+↑/↓ = move'}>
+                      Select text in PDF → <b className="text-gray-200">Ctrl+B</b> / <b className="text-gray-200">Alt+1·2·3</b> • Row → <b className="text-gray-200">1·2·3</b> <span className="text-gray-500">(hover ⓘ)</span>
+                    </span>
                     <button
                       type="button"
                       onClick={() => addBookmark()}
@@ -3725,7 +4366,7 @@ export function PostProdWebPdfProcessor() {
                   </div>
 
                   {/* Scrollable draggable bookmarks tree */}
-                  <div ref={bookmarkContainerRef} className="flex-1 overflow-y-auto p-2 space-y-1 select-none">
+                  <div ref={bookmarkContainerRef} tabIndex={0} onKeyDown={handleBookmarkPanelKey} className="flex-1 overflow-y-auto p-2 space-y-1 select-none outline-none">
                     {loadingBookmarks ? (
                       <div className="py-16 flex flex-col items-center justify-center gap-2 text-gray-400">
                         <RefreshCw size={20} className="animate-spin text-primary" />
@@ -3754,6 +4395,8 @@ export function PostProdWebPdfProcessor() {
                           'text-rose-400 border-rose-500/40 bg-rose-500/10',
                         ];
                         const badgeClass = levelColors[(bm.level - 1) % levelColors.length];
+                        const isSelected = selectedBms.includes(index);
+                        const titleStyle = bm.level === 1 ? 'font-bold text-white' : bm.level === 2 ? 'font-medium text-sky-300' : 'font-normal text-gray-400';
 
                         return (
                           <div
@@ -3763,9 +4406,13 @@ export function PostProdWebPdfProcessor() {
                             onDragOver={(e) => handleBookmarkDragOver(e, index)}
                             onDrop={(e) => handleBookmarkDrop(e, index)}
                             onDragEnd={handleBookmarkDragEnd}
-                            onClick={() => setPreviewPage(bm.page)}
-                            className={`group flex items-center gap-1.5 p-1 rounded border transition-all cursor-pointer ${isDragging ? 'opacity-30 border-dashed border-primary bg-primary/10' :
+                            data-bm-row
+                            onClick={(e) => handleBookmarkRowClick(e, index, bm.page)}
+                            title={bm._e ? 'Changed — not saved yet' : undefined}
+                            className={`group relative flex items-center gap-1.5 p-1 rounded border border-l-[3px] transition-all cursor-pointer focus-within:!border-primary focus-within:ring-2 focus-within:ring-primary/50 focus-within:!bg-primary/20 ${bm._e ? '!border-l-amber-400' : ''} ${isDragging ? 'opacity-30 border-dashed border-primary bg-primary/10' :
                                 isDragOver ? 'border-primary ring-2 ring-primary/40 bg-[#2f3133]' :
+                                isSelected ? 'border-primary/70 bg-primary/15' :
+                                bm._e ? 'border-transparent border-l-amber-400 bg-amber-500/10 hover:bg-amber-500/15' :
                                   'border-transparent hover:border-[#3a3b3c] hover:bg-[#2a2b2d] bg-[#242526]'
                               }`}
                             style={{ paddingLeft: `${Math.max(4, (bm.level - 1) * 14 + 4)}px` }}
@@ -3779,29 +4426,22 @@ export function PostProdWebPdfProcessor() {
                               <GripVertical size={13} />
                             </div>
 
-                            {/* Level Badge + Indent / Outdent Controls */}
-                            <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-                              <span className={`text-[9px] font-bold px-1 rounded border ${badgeClass} font-mono`}>
-                                L{bm.level}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => changeBookmarkLevel(index, -1)}
-                                disabled={bm.level <= 1}
-                                className="p-0.5 text-gray-400 hover:text-white hover:bg-[#3a3b3c] rounded disabled:opacity-20"
-                                title="Promote (Level Up / Outdent)"
-                              >
-                                <ArrowLeft size={10} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => changeBookmarkLevel(index, 1)}
-                                disabled={bm.level >= 6}
-                                className="p-0.5 text-gray-400 hover:text-white hover:bg-[#3a3b3c] rounded disabled:opacity-20 rotate-180"
-                                title="Demote (Indent / Child)"
-                              >
-                                <ArrowLeft size={10} />
-                              </button>
+                            {/* Level buttons: click 1 / 2 / 3 to set the level directly */}
+                            <div className="flex items-center shrink-0 rounded border border-[#3a3b3c] overflow-hidden" onClick={(e) => e.stopPropagation()}>
+                              {[1, 2, 3].map((lv) => (
+                                <button
+                                  key={lv}
+                                  type="button"
+                                  onClick={() => setBookmarksLevel(isSelected && selectedBms.length > 1 ? selectedBms : [index], lv)}
+                                  className={`text-[9px] font-mono font-bold w-[18px] h-[16px] leading-none transition-colors ${bm.level === lv ? badgeClass + ' border-0' : 'text-gray-500 hover:text-white hover:bg-[#3a3b3c]'}`}
+                                  title={`Set Level ${lv}${isSelected && selectedBms.length > 1 ? ` (all ${selectedBms.length} selected)` : ''}`}
+                                >
+                                  L{lv}
+                                </button>
+                              ))}
+                              {bm.level > 3 && (
+                                <span className={`text-[9px] font-mono font-bold px-1 h-[16px] leading-[16px] ${badgeClass} border-0`}>L{bm.level}</span>
+                              )}
                             </div>
 
                             {/* Bookmark Title */}
@@ -3812,10 +4452,12 @@ export function PostProdWebPdfProcessor() {
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) => {
                                 const list = [...editingBookmarksList];
-                                list[index].title = e.target.value;
+                                list[index] = { ...list[index], title: e.target.value, _e: true };
                                 setEditingBookmarksList(list);
+                                setBmDirty(true);
                               }}
-                              className="flex-1 min-w-0 text-xs px-1.5 py-0.5 bg-transparent hover:bg-[#1a1b1c] focus:bg-[#1a1b1c] border border-transparent hover:border-[#3a3b3c] focus:border-primary rounded outline-none text-gray-100 font-medium truncate"
+                              title={bm.title}
+                              className={`flex-1 min-w-0 text-xs px-1.5 py-0.5 bg-transparent hover:bg-[#1a1b1c] focus:bg-[#1a1b1c] border border-transparent hover:border-[#3a3b3c] focus:border-primary rounded outline-none truncate ${titleStyle}`}
                             />
 
                             {/* Page Number Editable Input */}
@@ -3826,18 +4468,30 @@ export function PostProdWebPdfProcessor() {
                             >
                               <span className="text-[10px] font-mono text-gray-500 mr-0.5">p.</span>
                               <input
-                                type="number"
-                                min="1"
+                                type="text"
                                 data-bookmark-page
-                                value={bm.page}
-                                onChange={(e) => {
+                                key={`pg-${index}-${bm.page}-${bmPageLabels ? 'l' : 'n'}`}
+                                defaultValue={pageLabelOf(bm.page)}
+                                title={`Printed page ${pageLabelOf(bm.page)} • PDF page ${bm.page}${bmPageLabels ? '\nType the printed page (e.g. 63, xii). Use #76 for PDF page 76.' : ''}`}
+                                onBlur={(e) => {
+                                  const v = e.target.value;
+                                  if (v.trim() === pageLabelOf(bm.page)) return;
+                                  const n = pdfPageFromLabel(v);
+                                  if (!n || n < 1 || (bmPageLabels && n > bmPageLabels.length)) {
+                                    toast.error(`No printed page "${v.trim()}" in this PDF`);
+                                    e.target.value = pageLabelOf(bm.page);
+                                    return;
+                                  }
                                   const list = [...editingBookmarksList];
-                                  list[index].page = parseInt(e.target.value) || 1;
+                                  list[index] = { ...list[index], page: n, _e: true };
                                   setEditingBookmarksList(list);
+                                  setBmDirty(true);
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter') {
-                                    setPreviewPage(bm.page);
+                                    const n = pdfPageFromLabel((e.target as HTMLInputElement).value);
+                                    (e.target as HTMLInputElement).blur();
+                                    if (n) setPreviewPage(n);
                                   }
                                 }}
                                 className="w-10 text-[10px] font-mono font-bold text-gray-200 bg-transparent outline-none text-center"
@@ -4422,22 +5076,34 @@ export function PostProdWebPdfProcessor() {
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between shrink-0 gap-3">
-                      <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-text">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 shrink-0">
+                      <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-text whitespace-nowrap">
                         <input
                           type="checkbox"
                           checked={includeSubheadings}
                           onChange={(e) => setIncludeSubheadings(e.target.checked)}
                           className="rounded border-border bg-background focus:ring-primary accent-primary w-3.5 h-3.5"
                         />
-                        Include Chapter Subheadings (H3)
+                        Include TOC Sub-entries
                       </label>
-                      {(!existingBookmarksInfo || !existingBookmarksInfo.has_existing_bookmarks) && (
+                      <label className="flex items-center gap-2 text-xs font-medium text-text w-full" title="Also bookmark headings printed inside each chapter (not listed in the Contents)">
+                        Levels
+                        <select
+                          value={headingDepth}
+                          onChange={(e) => setHeadingDepth(Number(e.target.value))}
+                          className="h-7 flex-1 min-w-0 rounded border border-border bg-background px-1 text-xs focus:ring-primary"
+                        >
+                          <option value={0}>TOC only</option>
+                          <option value={2}>TOC + chapter headings (Level 2)</option>
+                          <option value={3}>TOC + chapter headings (Level 2 &amp; 3)</option>
+                        </select>
+                      </label>
+                      {(
                         <Button
                           onClick={handleGenerateBookmarks}
                           disabled={generatingBookmarks}
                           leftIcon={generatingBookmarks ? <RefreshCw size={14} className="animate-spin" /> : <FileText size={14} />}
-                          className="text-xs font-semibold h-8 px-4 shrink-0"
+                          className="text-xs font-semibold h-8 px-4 w-full"
                         >
                           {generatingBookmarks ? 'Generating...' : (bookmarksStatus?.success || ['Bookmarked', 'TOC Linked', 'URL Linked', 'Email Linked', 'Endnote Linked', 'Crossref Linked', 'Index Linked', 'Glossary Linked'].includes(selectedProject.status) ? 'Re-generate' : 'Generate')}
                         </Button>
@@ -4463,6 +5129,12 @@ export function PostProdWebPdfProcessor() {
                               <span className="text-muted-foreground">Bookmarks Created</span>
                               <span className="text-text">{bookmarksStatus.bookmarks_generated} items</span>
                             </div>
+                            {typeof bookmarksStatus.chapter_headings_added === 'number' && (bookmarksStatus.heading_depth ?? 0) >= 2 && (
+                              <div className="flex flex-col gap-1">
+                                <span className="text-muted-foreground">Chapter Headings</span>
+                                <span className="text-text">{bookmarksStatus.chapter_headings_added} added</span>
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div className="bg-background/50 p-3 rounded border border-amber-500/20 mt-3 text-xs text-red-500">
@@ -7041,6 +7713,7 @@ export function PostProdWebPdfProcessor() {
                     const num = parseInt(v, 10);
                     setEditLinkModal({
                       ...editLinkModal,
+                      userTyped: true,
                       target_page: !isNaN(num) && /^\d+$/.test(v.trim()) ? Math.max(1, num) : editLinkModal.target_page,
                       target_label: v.trim() || undefined,
                     } as any);
@@ -7055,12 +7728,34 @@ export function PostProdWebPdfProcessor() {
                 <input
                   type="text"
                   value={editLinkModal.uri}
-                  onChange={(e) => setEditLinkModal({ ...editLinkModal, uri: e.target.value })}
+                  onChange={(e) => setEditLinkModal({ ...editLinkModal, uri: e.target.value, userTyped: true })}
                   placeholder="https://example.com"
                   className="w-full text-xs px-2.5 py-1.5 rounded-md border border-border bg-background text-text focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
             )}
+            <div className="rounded-md border border-border bg-surface-hover/40 px-2.5 py-1.5 text-[11px] text-text-muted space-y-1">
+              {editLinkModal.suggesting ? (
+                <div className="flex items-center gap-1.5"><RefreshCw size={11} className="animate-spin text-primary" /> Reading the text under the box…</div>
+              ) : editLinkModal.srcText !== undefined ? (
+                <>
+                  <div className="truncate" title={editLinkModal.srcText}>
+                    From text: <span className="font-mono text-text">“{editLinkModal.srcText || '—'}”</span>
+                  </div>
+                  {editLinkModal.suggestNote && <div className="text-primary">{editLinkModal.suggestNote}</div>}
+                </>
+              ) : (
+                <div>Fill the target from the text under the box:</div>
+              )}
+              <button
+                type="button"
+                disabled={!!editLinkModal.suggesting}
+                onClick={() => fillLinkFromText(editLinkModal.page, editLinkModal.rect, false)}
+                className="text-primary font-semibold hover:underline disabled:opacity-40"
+              >
+                ↻ Read from text
+              </button>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="ghost" type="button" disabled={savingLinkEdit} onClick={() => setEditLinkModal(null)} className="text-xs font-semibold">
                 Cancel

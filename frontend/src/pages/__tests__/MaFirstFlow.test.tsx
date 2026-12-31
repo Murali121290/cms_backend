@@ -47,6 +47,7 @@ vi.mock('@/api/projects', () => ({
 vi.mock('@/api/inputs', () => ({
   inputsApi: {
     get: vi.fn(),
+    parallelStages: vi.fn(() => Promise.resolve({ batch_no: 1, stages: [], available: [] })),
     downloadUrl: vi.fn((id: number) => `/api/v2/projects/${id}/inputs/download`),
     uploadUpdated: vi.fn(),
     resolveUnmatched: vi.fn(),

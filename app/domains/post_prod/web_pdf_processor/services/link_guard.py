@@ -16,6 +16,18 @@ import os
 import re
 
 import fitz
+import weakref
+
+# Links added in this run per page. PyMuPDF does not return newly inserted links from
+# page.get_links() until the file is saved, so overlap checks also look here.
+_ADDED = weakref.WeakKeyDictionary()
+
+
+def _added_on(page) -> list:
+    try:
+        return _ADDED.setdefault(page.parent, {}).setdefault(page.number, [])
+    except TypeError:
+        return []
 
 # Two links are "on the same text" when their boxes overlap this much (intersection / union).
 # Union (not the smaller box) so a small link nested inside a larger one is not treated as a duplicate.
@@ -49,16 +61,95 @@ def _target(link: dict) -> tuple:
     return (kind,)
 
 
-def insert_link_replacing(page: fitz.Page, link: dict) -> bool:
+def _tight_rect(page: fitz.Page, rect: fitz.Rect) -> fitz.Rect:
+    """Shrink a one-line link box to the visible text height of that line.
+
+    PyMuPDF text boxes are ~1.7x the font size tall; in tightly-leaded books that is taller than the
+    line gap, so links on neighbouring lines overlap. Left/right edges are kept (full text stays
+    covered). Boxes spanning several lines (TOC entries, headings) are returned unchanged.
+    """
+    rect = fitz.Rect(rect)
+    if rect.is_empty or rect.height <= 0:
+        return rect
+    try:
+        d = page.get_text("dict", clip=rect + (-1, -1, 1, 1))
+    except Exception:
+        return rect
+    lines = []
+    for b in d.get("blocks", []):
+        if b.get("type") != 0:
+            continue
+        for ln in b.get("lines", []):
+            spans = [sp for sp in ln.get("spans", []) if sp.get("text", "").strip()]
+            if not spans:
+                continue
+            d_x, d_y = ln.get("dir", (1, 0))
+            if abs(d_y) > 0.05 or d_x < 0:
+                return rect  # rotated / vertical text -> keep box as is
+            lb = fitz.Rect(ln["bbox"])
+            inter = lb & rect
+            if inter.is_empty or inter.height < 0.5 * min(lb.height, rect.height):
+                continue  # only a sliver of a neighbouring line
+            size = max(sp.get("size", 0) for sp in spans)
+            base = max(sp["origin"][1] for sp in spans)
+            lines.append((base, size))
+    if not lines:
+        return rect
+    bases = sorted({round(b) for b, _ in lines})
+    size = max(sz for _, sz in lines)
+    if size <= 0 or bases[-1] - bases[0] > 0.6 * size:
+        return rect  # several lines -> keep as is
+    base = max(b for b, _ in lines)
+    y0 = max(rect.y0, base - 0.85 * size)
+    y1 = min(rect.y1, base + 0.30 * size)
+    if y1 - y0 < 0.7 * size:
+        return rect
+    return fitz.Rect(rect.x0, y0, rect.x1, y1)
+
+
+def _trim_vertical_overlap(new_rect: fitz.Rect, others) -> fitz.Rect:
+    """Cut the top/bottom strip of new_rect that overlaps links on the line above/below.
+    Links on the same line (vertical centres close) are left to the duplicate logic."""
+    r = fitz.Rect(new_rect)
+    min_h = r.height * 0.5
+    for o in others:
+        o = fitz.Rect(o)
+        inter = r & o
+        if inter.is_empty or inter.get_area() <= 0:
+            continue
+        if abs((o.y0 + o.y1) / 2 - (r.y0 + r.y1) / 2) < 0.5 * min(o.height, r.height):
+            continue  # same line
+        if o.y0 < r.y0:          # other link is above -> move our top down
+            mid = (r.y0 + o.y1) / 2
+            if r.y1 - mid >= min_h:
+                r.y0 = mid
+        else:                    # other link is below -> move our bottom up
+            mid = (r.y1 + o.y0) / 2
+            if mid - r.y0 >= min_h:
+                r.y1 = mid
+    return r
+
+
+def insert_link_replacing(page: fitz.Page, link: dict, tighten: bool = True) -> bool:
     """Add `link` to `page`, first removing links that cover the same text.
-    Returns False (and adds nothing) when an identical link is already there."""
-    new_rect = fitz.Rect(link["from"])
+    Returns False (and adds nothing) when an identical link is already there.
+    tighten=True (auto link steps): fit a one-line box to its text and keep it from overlapping links
+    on the lines above/below. tighten=False (manual Edit Links): keep the box exactly as drawn."""
+    orig_rect = fitz.Rect(link["from"])
+    new_rect = _tight_rect(page, orig_rect) if tighten else orig_rect
     new_target = _target(link)
     # Re-read the links after each delete: link dicts go stale once the page changes.
+    added = _added_on(page)
+    for ar, at in added:
+        if at == new_target and (_iou(new_rect, ar) >= SAME_TEXT_IOU or _iou(orig_rect, ar) >= SAME_TEXT_IOU):
+            return False  # same link already added in this run
     while True:
         clash = None
         for ex in page.get_links():
-            if ex.get("from") is None or _iou(new_rect, ex["from"]) < SAME_TEXT_IOU:
+            if ex.get("from") is None:
+                continue
+            # Compare with the original size too, so old full-height links from earlier runs are replaced, not stacked
+            if _iou(new_rect, ex["from"]) < SAME_TEXT_IOU and _iou(orig_rect, ex["from"]) < SAME_TEXT_IOU:
                 continue
             if _target(ex) == new_target:
                 return False  # already linked to the same place
@@ -67,7 +158,15 @@ def insert_link_replacing(page: fitz.Page, link: dict) -> bool:
         if clash is None:
             break
         page.delete_link(clash)
+    if tighten:
+        new_rect = _trim_vertical_overlap(
+            new_rect,
+            [ex["from"] for ex in page.get_links() if ex.get("from") is not None] + [ar for ar, _ in added],
+        )
+    link = dict(link)
+    link["from"] = new_rect
     page.insert_link(link)
+    added.append((fitz.Rect(new_rect), new_target))
     return True
 
 

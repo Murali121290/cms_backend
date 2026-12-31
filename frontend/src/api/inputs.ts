@@ -22,7 +22,7 @@ export interface MaInputFileRow {
   updated_by?: string | null
   updated_at?: string | null
   not_needed: boolean
-  type: 'Manuscript' | 'Art' | 'Design' | 'Sample' | 'Other'
+  type: 'Manuscript' | 'Art' | 'Design' | 'Cover' | 'Sample' | 'Other'
   part: string
   nn: string
   letter?: string
@@ -143,6 +143,61 @@ export interface SendToMaResponse {
   note: string | null
   due: string | null
   intake: ProjectIntake | null
+  parallel_stages?: { stage: string; kind: ParallelKind; owner: string | null; due: string }[]
+}
+
+/** Stages in parallel with MA on the same input files: CE assessment (text files), Art Analysis (art files). */
+export type ParallelKind = 'ce' | 'art'
+export interface ParallelFileRow {
+  file_id: number
+  filename: string
+  chapter: string | null
+  level: string | null
+  pages: number | null
+  notes: string
+}
+export interface ParallelSummary {
+  level?: string | null
+  language?: string
+  pages_per_day?: number | null
+  style?: string
+  art_count?: number | null
+  queries?: string
+  notes?: string
+}
+export interface ParallelStage {
+  stage: string
+  kind: ParallelKind
+  batch_no: number
+  file_label: string
+  file_levels: string[]
+  summary_levels: string[]
+  summary_fields: string[]
+  owner: string | null
+  /** The person doing it (the owner assigns someone of the stage's team, like the MA batch) */
+  assignee: string | null
+  due: string | null
+  status: 'open' | 'done'
+  completed_at?: string | null
+  completed_by?: string | null
+  override?: { by: string; at: string; reason: string } | null
+  summary: ParallelSummary
+  attachments: { name: string; by: string; at: string }[]
+  files: ParallelFileRow[]
+  ma_step: string
+  level_counts: Record<string, number>
+  can_edit: boolean
+  can_assign?: boolean
+}
+export interface ParallelPayload {
+  batch_no: number
+  stages: ParallelStage[]
+  /** The client's parallel stages (Stage Management) and who owns them: the PM's send box */
+  available: { stage: string; kind: ParallelKind; owner: string | null }[]
+}
+export interface ParallelSaveBody {
+  files?: Record<string, { level: string | null; pages?: number | null; notes?: string }>
+  summary?: ParallelSummary
 }
 
 export interface MaCreateChaptersResponse {
@@ -271,9 +326,10 @@ export const inputsApi = {
   /** PM → MA team: upload files and/or give the path where they are. */
   sendToMa: async (
     projectId: number,
-    body: { files?: File[]; path?: string; note?: string; ma_due?: string },
+    body: { files?: File[]; path?: string; note?: string; ma_due?: string; parallel_stages?: string[] },
   ): Promise<SendToMaResponse> => {
     const fd = new FormData()
+    if (body.parallel_stages !== undefined) fd.append('parallel_stages', JSON.stringify(body.parallel_stages))
     ;(body.files || []).forEach(f => fd.append('files', f))
     if (body.path) fd.append('path', body.path)
     if (body.note) fd.append('note', body.note)
@@ -283,6 +339,52 @@ export const inputsApi = {
     })
     return data
   },
+
+  /** The stage's team (Stage Management roles), lightest open load first */
+  parallelAssignable: async (projectId: number, stage: string, batch?: number): Promise<{ people: MaAssignablePerson[] }> => {
+    const { data } = await api.get<{ people: MaAssignablePerson[] }>(`/projects/${projectId}/inputs/parallel/${encodeURIComponent(stage)}/assignable${q(batch)}`)
+    return data
+  },
+
+  assignParallelStage: async (projectId: number, stage: string, assignee: string | null, batch?: number): Promise<ParallelStage> => {
+    const { data } = await api.post<ParallelStage>(`/projects/${projectId}/inputs/parallel/${encodeURIComponent(stage)}/assign${q(batch)}`, { assignee })
+    return data
+  },
+
+  parallelStages: async (projectId: number, batch?: number): Promise<ParallelPayload> => {
+    const { data } = await api.get<ParallelPayload>(`/projects/${projectId}/inputs/parallel${q(batch)}`)
+    return data
+  },
+
+  saveParallelStage: async (projectId: number, stage: string, body: ParallelSaveBody, batch?: number): Promise<ParallelStage> => {
+    const { data } = await api.put<ParallelStage>(`/projects/${projectId}/inputs/parallel/${encodeURIComponent(stage)}${q(batch)}`, body)
+    return data
+  },
+
+  completeParallelStage: async (projectId: number, stage: string, body: ParallelSaveBody, batch?: number): Promise<ParallelStage> => {
+    const { data } = await api.post<ParallelStage>(`/projects/${projectId}/inputs/parallel/${encodeURIComponent(stage)}/complete${q(batch)}`, body)
+    return data
+  },
+
+  uploadParallelAttachment: async (projectId: number, stage: string, file: File, batch?: number): Promise<ParallelStage> => {
+    const fd = new FormData()
+    fd.append('file', file)
+    const { data } = await api.post<ParallelStage>(`/projects/${projectId}/inputs/parallel/${encodeURIComponent(stage)}/attachments${q(batch)}`, fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return data
+  },
+
+  /** Download URL: one file (fileId) or all this stage's files as a zip */
+  parallelDownloadUrl: (projectId: number, stage: string, batch?: number, fileId?: number) => {
+    const params = new URLSearchParams()
+    if (batch && batch > 1) params.set('batch', String(batch))
+    if (fileId != null) params.set('file_id', String(fileId))
+    const qs = params.toString()
+    return `/api/v2/projects/${projectId}/inputs/parallel/${encodeURIComponent(stage)}/download${qs ? `?${qs}` : ''}`
+  },
+  parallelAttachmentUrl: (projectId: number, stage: string, name: string, batch?: number) =>
+    `/api/v2/projects/${projectId}/inputs/parallel/${encodeURIComponent(stage)}/attachments/${encodeURIComponent(name)}${q(batch)}`,
 
   listAssignable: async (projectId: number): Promise<{ people: MaAssignablePerson[] }> => {
     const { data } = await api.get<{ people: MaAssignablePerson[] }>(`/projects/${projectId}/inputs/assignable`)

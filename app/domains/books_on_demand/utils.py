@@ -129,7 +129,7 @@ def generate_bod_history_csv(job, target_dir: str) -> str:
                                 missing_alt += 1
             if total_images == 0 or missing_alt == 0:
                 wcag_conformance = "AA"
-            elif missing_alt > 5:
+            elif missing_alt >= 5:
                 wcag_conformance = "None"
             else:
                 wcag_conformance = "A"

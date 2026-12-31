@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react'
 
 // ---- Book setup (step 1): MS-page method, chapter structure, previous edition log — remembered per book title
 
-export type MspMethod = 'words' | 'chars' | 'word_pages' | 'std'
+export type MspMethod = 'words' | 'chars' | 'word_pages' | 'std' | 'layout'
 export interface Setup {
   msp: { method: MspMethod; per_page: string; round: string }
   structure: '' | 'ch' | 'sec' | 'roll'
@@ -65,8 +65,9 @@ const FALLBACK_METHODS: Record<MspMethod, MspMethodInfo> = {
   chars: { label: 'Body characters ÷ characters per page', per_page: 1500 },
   word_pages: { label: "Word's saved page count × body share", per_page: null },
   std: { label: 'Standard manuscript page (12-pt, double-spaced)', per_page: 276 },
+  layout: { label: 'Standard layout: set to Times New Roman 12 pt, double-spaced, 1-inch margins, then pages counted', per_page: null },
 }
-const ROUNDS: [string, string][] = [['1', 'Whole page (up)'], ['2', 'Half page'], ['4', 'Quarter page'], ['0', 'No rounding']]
+const ROUNDS: [string, string][] = [['1', 'Whole page (up)'], ['2', 'Half page'], ['4', 'Quarter page'], ['-4', 'Nearest ¼'], ['0', 'No rounding']]
 const STRUCTURES: [Setup['structure'], string, string][] = [
   ['', 'Detect', 'From the file and folder names'],
   ['ch', 'Chapters', 'One sheet per chapter (Ch 1, Ch 2 …)'],
@@ -84,9 +85,9 @@ function mspExample(s: Setup, methods: Record<string, MspMethodInfo>): string {
   const m = methods[s.msp.method] || FALLBACK_METHODS[s.msp.method]
   const pp = Number(s.msp.per_page) || m.per_page || 250
   const round = Number(s.msp.round)
-  const x = s.msp.method === 'chars' ? 15600 / pp : s.msp.method === 'word_pages' ? 10.4 : 2600 / pp
-  const v = round ? Math.ceil(x * round - 1e-9) / round : Math.round(x * 100) / 100
-  const how = s.msp.method === 'chars' ? `15,600 characters ÷ ${pp}` : s.msp.method === 'word_pages' ? '12 Word pages × 87% body' : `2,600 words ÷ ${pp}`
+  const x = s.msp.method === 'chars' ? 15600 / pp : s.msp.method === 'word_pages' ? 10.4 : s.msp.method === 'layout' ? 10.37 : 2600 / pp
+  const v = round < 0 ? Math.round(x * -round) / -round : round ? Math.ceil(x * round - 1e-9) / round : Math.round(x * 100) / 100
+  const how = s.msp.method === 'chars' ? `15,600 characters ÷ ${pp}` : s.msp.method === 'word_pages' ? '12 Word pages × 87% body' : s.msp.method === 'layout' ? 'laid out in the standard format: 10 pages + 37% of the last' : `2,600 words ÷ ${pp}`
   return `Example: ${how} = ${x.toFixed(2)} → ${v}`
 }
 
@@ -130,6 +131,9 @@ export function BookSetup({
               onChange={(e) => setMsp({ per_page: e.target.value })}
             />
           </label>
+        )}
+        {setup.msp.method === 'layout' && (
+          <div className="text-xs text-muted">A copy of each chapter is laid out (about 5–20 s per chapter); the Word file itself is not changed.</div>
         )}
         <div className={h}>Round to</div>
         <div role="radiogroup" aria-label="MS page rounding" className="inline-flex rounded-lg border border-border overflow-hidden">

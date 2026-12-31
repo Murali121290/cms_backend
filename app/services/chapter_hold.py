@@ -303,7 +303,7 @@ def resume_project_preview(db: Session, project, resume_date: Optional[date], ex
         t["stages"] += 1
         t["last_due_before"] = max(filter(None, [t["last_due_before"], r["old_due"]]))
         t["last_due_after"] = max(filter(None, [t["last_due_after"], r["due"]]))
-    order = {"manuscript": 0, "art": 1, "design": 2}
+    order = {"manuscript": 0, "art": 1, "design": 2, "cover": 3}
     track_list = sorted(({**t, "chapters": len(t["chapters"])} for t in tracks.values()),
                         key=lambda t: order.get(t["track"], 9))
     due = _project_due(db, code)

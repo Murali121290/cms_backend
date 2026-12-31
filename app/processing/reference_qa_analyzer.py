@@ -98,13 +98,20 @@ def parse_reference_log(log_path: str) -> Dict[str, Any]:
     has_numbered = "NUMERICAL VALIDATION" in content or "Before Stats:" in content or "Two-pass validation" in content
     has_conversion = "CONVERSION" in content or "Reference Conversion Log" in content or "Source Style:" in content or bool(re.search(r'\[\d+\]\s*TYPE:', content))
 
-    num_sections = sum([1 for flag in (has_apa, has_numbered, has_conversion) if flag])
+    # Step 4 uses the conversion log format, but nothing is converted
+    has_color = "colour only (Step 4)" in content
+    if has_color:
+        has_conversion = False
+
+    num_sections = sum([1 for flag in (has_apa, has_numbered, has_conversion, has_color) if flag])
     if num_sections > 1:
         metrics["log_type"] = "combined"
     elif has_numbered:
         metrics["log_type"] = "numbered_validation"
     elif has_conversion:
         metrics["log_type"] = "ai_conversion"
+    elif has_color:
+        metrics["log_type"] = "color_tagging"
     elif has_apa:
         metrics["log_type"] = "apa_validation"
 
@@ -417,6 +424,43 @@ def parse_reference_log(log_path: str) -> Dict[str, Any]:
             })
 
     # ------------------------------------------------------------------
+    # 3b. COLOUR TAGGING ONLY (STEP 4)
+    # ------------------------------------------------------------------
+    if has_color:
+        entries = [b for b in re.split(r'\n(?=\[\d+\]\s*\n)', content) if re.match(r'\[\d+\]\s*\n\s*TYPE:', b)]
+        not_tagged = sum(1 for b in entries if "NOT WRITTEN:" in b)
+        without_ai = sum(1 for b in entries if re.search(r'^\s*ERROR:', b, re.MULTILINE))
+        total = len(entries)
+        tagged = total - not_tagged
+        metrics["raw_counts"].update({
+            "references_found": total, "references_tagged": tagged,
+            "references_not_tagged": not_tagged, "tagged_without_ai": without_ai,
+        })
+        metrics["raw_counts"].setdefault("total_bibliography_entries", total)
+        for name, count, badge in (
+            ("references_found", total, "badge-blue"),
+            ("references_not_tagged", not_tagged, "badge-amber"),
+            ("references_tagged", tagged, "badge-green"),
+            ("tagged_without_ai", without_ai, "badge-amber"),
+        ):
+            metrics["metrics_table"].append({
+                "metric_name": name, "category": "Colour Tagging", "count": count,
+                "share_pct": round(count / max(total, 1) * 100, 1), "badge_class": badge,
+            })
+        metrics["metrics_table"].sort(key=lambda x: x["metric_name"].lower())
+        if not total:
+            checks.append({"status": "warning", "title": "⚠ No references found to colour",
+                           "message": "The reference list needs <ref-open>/<ref-close> markers or REF-N / REF-U paragraph styles."})
+        else:
+            checks.append({"status": "warning" if not_tagged else "success",
+                           "title": f"{'⚠' if not_tagged else '✓'} Colour Tagging: {tagged} of {total} references tagged",
+                           "message": "Step 4 did not change the reference text."
+                                      + (f" {not_tagged} could not be tagged; see the Word comments." if not_tagged else "")})
+            if without_ai:
+                checks.append({"status": "warning", "title": f"⚠ {without_ai} references tagged without AI",
+                               "message": "Please check their colour tags; each one has a Word comment."})
+
+    # ------------------------------------------------------------------
     # 4. LOCAL FALLBACK LOG (if nothing matched above)
     # ------------------------------------------------------------------
     if not num_sections:
@@ -467,7 +511,9 @@ def determine_qa_report_filename(file_path: str, process_type: str = "general", 
     pt = (process_type or "").lower()
     lt = (log_type or "").lower()
 
-    if pt in ("reference_structuring", "reference_conversion") or lt == "ai_conversion":
+    if pt == "reference_color_tagging" or lt == "color_tagging":
+        filename = f"{base}_Colour_Tagging_QA_Report.html"
+    elif pt in ("reference_structuring", "reference_conversion") or lt == "ai_conversion":
         filename = f"{base}_AI_Conversion_QA_Report.html"
     elif pt == "reference_number_validation" or lt == "numbered_validation":
         filename = f"{base}_Numbered_Validation_QA_Report.html"
@@ -576,13 +622,18 @@ def generate_reference_qa_report_html(
         b_cits_val = b_sum.get("total_citations", 48)
         a_cits_val = a_sum.get("total_citations", 47)
         tot_conv = raw_counts.get("total_converted", 18)
-        header_subtext = f'Document: <strong style="color: #f1f5f9;">{doc_display_name}</strong> &bull; Citations: {b_cits_val} &rarr; {a_cits_val} &bull; Bibliography: {b_refs_val} &rarr; {a_refs_val} &bull; Converted: {tot_conv}'
+        conv_label = (f"Colour tagged: {raw_counts['references_tagged']}" if "references_tagged" in raw_counts
+                      else f"Converted: {tot_conv}")
+        header_subtext = f'Document: <strong style="color: #f1f5f9;">{doc_display_name}</strong> &bull; Citations: {b_cits_val} &rarr; {a_cits_val} &bull; Bibliography: {b_refs_val} &rarr; {a_refs_val} &bull; {conv_label}'
     elif log_type == "ai_conversion":
         report_title = "S4C AI Reference Conversion QA Report"
         tot_conv = raw_counts.get("total_converted", 0)
         src_val = raw_counts.get("source_style", "Auto")
         tgt_val = raw_counts.get("target_style", "AUTO")
         header_subtext = f'Document: <strong style="color: #f1f5f9;">{doc_display_name}</strong> &bull; Converted: {tot_conv} &bull; Style: {src_val} &rarr; {tgt_val}'
+    elif log_type == "color_tagging":
+        report_title = "S4C Reference Colour Tagging QA Report"
+        header_subtext = f'Document: <strong style="color: #f1f5f9;">{doc_display_name}</strong> &bull; References tagged: {raw_counts.get("references_tagged", 0)} of {raw_counts.get("references_found", 0)}'
     elif log_type == "numbered_validation":
         report_title = "S4C Numbered Reference Validation QA Report"
         b_sum = parsed.get("before_summary", {})
@@ -616,12 +667,19 @@ def generate_reference_qa_report_html(
 
         bib_val_display = f"{b_refs_val} / {a_refs_val}" if b_refs_val != a_refs_val else f"{b_refs_val}"
         cit_val_display = f"{b_cits_val} / {a_cits_val}" if b_cits_val != a_cits_val else f"{b_cits_val}"
+        steps_done = "Numbered validation & AI conversion finished"
+        last_title, last_value = "AI Converted References", tot_conv
+        last_subtext = f"{journals} Journals &bull; {books} Books &bull; {dois} DOIs"
+        if "references_tagged" in raw_counts:  # Step 4 ran instead of the conversion
+            steps_done = "Validation & colour tagging finished"
+            last_title, last_value = "Colour Tagged References", raw_counts["references_tagged"]
+            last_subtext = f"of {raw_counts['references_found']} references found"
 
         kpi_grid_html = f"""
         <div class="kpi-card kpi-completion">
           <div class="kpi-title">Process Completion</div>
           <div class="kpi-value">100.0%</div>
-          <div class="kpi-subtext">Numbered validation & AI conversion finished</div>
+          <div class="kpi-subtext">{steps_done}</div>
           <div class="progress-bg">
             <div class="progress-fill" style="width: 100.0%;"></div>
           </div>
@@ -640,11 +698,24 @@ def generate_reference_qa_report_html(
         </div>
 
         <div class="kpi-card kpi-boxes">
-          <div class="kpi-title">AI Converted References</div>
-          <div class="kpi-value">{tot_conv}</div>
-          <div class="kpi-subtext">{journals} Journals &bull; {books} Books &bull; {dois} DOIs</div>
+          <div class="kpi-title">{last_title}</div>
+          <div class="kpi-value">{last_value}</div>
+          <div class="kpi-subtext">{last_subtext}</div>
         </div>
         """
+    elif log_type == "color_tagging":
+        kpi_grid_html = "".join(f"""
+        <div class="kpi-card {css}">
+          <div class="kpi-title">{title}</div>
+          <div class="kpi-value">{raw_counts.get(key, 0)}</div>
+          <div class="kpi-subtext">{subtext}</div>
+        </div>
+        """ for css, title, key, subtext in (
+            ("kpi-completion", "Tagged References", "references_tagged", "Colour tags applied"),
+            ("kpi-tables", "References Found", "references_found", "In the reference list"),
+            ("kpi-figures", "Not Tagged", "references_not_tagged", "See the Word comments"),
+            ("kpi-boxes", "Tagged Without AI", "tagged_without_ai", "Please check the tags"),
+        ))
     elif log_type == "ai_conversion":
         tot_conv = raw_counts.get("total_converted", 0)
         journals = raw_counts.get("journals", 0)

@@ -22,7 +22,7 @@ frontend/dist/
 *.bak
 *.md
 *.docx
-*.xlsx
+
 docs/
 # Local env files
 .env

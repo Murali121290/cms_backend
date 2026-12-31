@@ -355,6 +355,7 @@ def background_processing_task(
                 report_only = False
                 target_style = "Auto"
                 citation_format = "auto"
+                run_color_only = False
 
                 if process_type == "reference_structuring":
                     # Only run AI Conversion (Gemini); legacy ReferencesStructing.py is OFF
@@ -398,11 +399,14 @@ def background_processing_task(
                         target_style = str(options["target_style"])
                     if "citation_format" in options:
                         citation_format = str(options["citation_format"])
+                    run_color_only = bool(options.get("run_color_only", False))
+                    if run_color_only:
+                        run_conversion = False  # Step 4 replaces Step 3, as on PPH
 
                 logger.info(
                     f"[reference job] type={process_type} "
                     f"run_struct={run_struct} run_conversion={run_conversion} "
-                    f"run_num={run_num} run_apa={run_apa} report_only={report_only}"
+                    f"run_num={run_num} run_apa={run_apa} report_only={report_only} run_color_only={run_color_only}"
                 )
                 update_job_status(db, job_id, "processing", "Processing document references...", 40)
                 generated_files = references_engine_cls().process_document(
@@ -414,6 +418,7 @@ def background_processing_task(
                     report_only=report_only,
                     target_style=target_style,
                     citation_format=citation_format,
+                    run_color_only=run_color_only,
                 )
                 success_msg = f"References processing completed ({process_type})"
 

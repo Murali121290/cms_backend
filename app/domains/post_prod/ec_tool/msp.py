@@ -23,12 +23,34 @@ MSP_METHODS = {
     "chars": {"label": "Body characters ÷ characters per page", "per_page": CHARS_PER_PAGE},
     "word_pages": {"label": "Word's own page count × body share", "per_page": None},
     "std": {"label": "Standard manuscript page (12-pt double-spaced)", "per_page": STD_WORDS_PER_PAGE},
+    # POC (31-Dec-2026): a copy set to Times New Roman 12 pt, double-spaced, 1-inch margins, laid out and its pages counted
+    "layout": {"label": "Standard layout: set to Times New Roman 12 pt, double-spaced, 1-inch margins, then pages counted",
+               "per_page": None},
 }
 ROUNDING = {1: "rounded up to a whole page", 2: "rounded up to the next half page", 4: "rounded up to the next quarter page",
-            0: "not rounded (2 decimals)"}
+            0: "not rounded (2 decimals)", -4: "rounded to the nearest quarter page"}
 END_HEADING = re.compile(
     r"(?i)^\s*(?:<[^<>]*>\s*)*(references?|bibliography|figure legends?|figures?|tables?|boxes|box legends?|suggested readings?|selected references|further readings?)\s*:?\s*$"
 )
+
+
+UNTAB_OPEN = re.compile(r"(?i)^\s*<\s*(?:UN[-_ ]?TAB(?:LE)?|UNNUM(?:[-_ ]?TAB\w*)?)\s*\d*\s*>")
+UNTAB_CLOSE = re.compile(r"(?i)^\s*<\s*/\s*(?:UN[-_ ]?TAB(?:LE)?|UNNUM(?:[-_ ]?TAB\w*)?)\s*\d*\s*>")
+
+
+def end_index(texts: list[str], nesting: list[int] | None = None) -> int | None:
+    """Index of the References / Legends heading that ends the body; not a 'Table' header inside <UNTAB>…</UNTAB> (Hall 20)."""
+    inside = False
+    for j, t in enumerate(texts):
+        if UNTAB_OPEN.match(t or ""):
+            inside = True
+            continue
+        if UNTAB_CLOSE.match(t or ""):
+            inside = False
+            continue
+        if not inside and (not nesting or not nesting[j]) and END_HEADING.match(t or ""):
+            return j
+    return None
 
 
 def _clean(t: str) -> str:
@@ -36,10 +58,8 @@ def _clean(t: str) -> str:
 
 
 def count_msp(texts: list[str], paras: list, word_pages: int | None = None) -> dict:
-    stop_at = next(
-        (j for j, t in enumerate(texts) if END_HEADING.match(t) and getattr(paras[j], "table_nesting", 0) == 0),
-        len(texts),
-    )
+    stop = end_index(texts, [getattr(p, "table_nesting", 0) for p in paras])
+    stop_at = len(texts) if stop is None else stop
     body = [_clean(t) for t in texts[:stop_at]]
     words = sum(len(t.split()) for t in body)
     chars = sum(len(t) for t in body if t) + max(0, sum(1 for t in body if t) - 1)
@@ -61,6 +81,9 @@ def add_raw(a: dict | None, b: dict | None) -> dict:
     """Raw counts of two files of one sheet added together (roll-up / merged chapters)."""
     a, b = a or {}, b or {}
     out = {k: (a.get(k) or 0) + (b.get(k) or 0) for k in ("words", "chars", "total_words")}
+    if a.get("layout_pages") is not None or b.get("layout_pages") is not None:
+        out["layout_pages"] = round((a.get("layout_pages") or 0) + (b.get("layout_pages") or 0), 2)
+        out["layout"] = a.get("layout") or b.get("layout")
     pa, pb = _body_pages(a), _body_pages(b)
     out["body_pages"] = (pa or 0) + (pb or 0) if (pa is not None or pb is not None) else None
     return out
@@ -88,14 +111,30 @@ def msp_value(raw: dict, method: str = "words", per_page: float | None = None, r
             x, how = words / WORDS_PER_PAGE, f"no Word page count in the file → {words:,} body words ÷ {WORDS_PER_PAGE}"
         else:
             x, how = bp, f"Word page count × body share = {bp:.2f}"
+    elif method == "layout":
+        lp, info = raw.get("layout_pages"), raw.get("layout") or {}
+        if lp is None:  # not laid out (LibreOffice missing / failed / older read): the standard estimate
+            why = info.get("error") or "the chapter was read before this method was chosen — read it again"
+            x, how = words / STD_WORDS_PER_PAGE, f"layout count not available ({why}) → {words:,} body words ÷ {STD_WORDS_PER_PAGE} estimate"
+        else:
+            f = info.get("found") or {}
+            was = ", ".join(x for x in (f.get("font"), f"{f['size']:g} pt" if f.get("size") else "",
+                                        f"line spacing {f['spacing']:g}" if f.get("spacing") else "",
+                                        f"{f['margins']:g}-inch margins" if f.get("margins") else "") if x)
+            state = "already standard" if f.get("standard") else f"reformatted for counting (file: {was})" if was else "reformatted for counting"
+            x, how = lp, f"laid out in Times New Roman 12 pt, double-spaced, 1-inch margins ({state}) = {lp:g} pages"
     else:
         x, how = words / pp, f"{words:,} body words ÷ {pp:g}"
-    if round_to in (1, 2, 4):
+    if round_to == -4:
+        value = round(x * 4) / 4 if (words or chars or x) else 0
+        value = int(value) if float(value).is_integer() else value
+    elif round_to in (1, 2, 4):
         value = math.ceil(x * round_to - 1e-9) / round_to if (words or chars) else 0
         value = int(value) if float(value).is_integer() else value
     else:
         value = round(x, 2)
-    stop = " (counting stops at the References / Legends heading; tags removed)" if method != "word_pages" else ""
+    stop = (" (References / Legends, tables and pictures left out; tags removed)" if method == "layout"
+            else " (counting stops at the References / Legends heading; tags removed)" if method != "word_pages" else "")
     return value, f"{how} = {x:.2f} → {ROUNDING.get(round_to, ROUNDING[1])} = {value}{stop}"
 
 

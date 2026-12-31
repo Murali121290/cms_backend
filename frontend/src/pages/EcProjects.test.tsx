@@ -110,7 +110,8 @@ describe("EC Tool projects", () => {
 
   it("workbench in project mode: loads the project's chapters, saves edits, builds the next version", async () => {
     const ch = { file: "Chapter 1.docx", n: 1, sheet: "Ch 1", title: "Intro", author: "A", msp: 10, words: 2500, refs: 5, tables: 0, boxes: 0, item1_label: "Boxes",
-      figs: ["1.1"], errors: [], art: [{ label: "1.1", type: "", note: "" }], perms: [], flags: [], ev: {}, pkey: "ch:0001" };
+      figs: ["1.1"], errors: [], art: [{ label: "1.1", type: "", note: "" }], perms: [], flags: [], ev: {}, pkey: "ch:0001",
+      reviewed: { by: "PM1", at: "2026-12-31T10:00:00" } };  // Fill template opens only when every chapter is reviewed (step 3)
     const puts: any[] = [];
     let built = false;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url: any, init?: any) => {
