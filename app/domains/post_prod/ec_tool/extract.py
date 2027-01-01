@@ -60,7 +60,7 @@ CREDIT_START = re.compile(
     # feedback 31-Dec-2026: 'Derived from' (Schocken), 'Reused with permission' (Schocken 8), 'Based on Knowles’ theory' (Holzman 12),
     # '(I)mage originally published in:' / 'Image created by' (Holzman 27)
     r"derived\s+from\b|reused\b|(?-i:[Bb]ased\s+on\s+(?=[A-Z]))|(?:i?mage\s+|figure\s+|illustration\s+)?originally\s+published\b|"
-    r"(?:(?:the\s+)?(?:image|illustration|photo(?:graph)?|figure|drawing)\s+)?(?:created|drawn|photographed|provided)\s+by\s+\S)",
+    r"(?:(?:the\s+)?(?:image|illustration|photo(?:graph)?|figure|drawing|table)\s+)?(?:created|drawn|photographed|provided)\s+by\s+\S)",
     re.I,
 )
 # a footnote marker or 'Note:' in front of a credit: 'aModified from …' (Schocken), '*From …', 'Note: … compiled this chart' (Hall 7)
@@ -269,6 +269,12 @@ def trailing_credit(text: str) -> tuple[str, str]:
         rest = re.sub(r"^[^.:;()]{1,40}:\s*(?=\S)", lambda x: "" if CREDIT_LEAD.match(rest[x.end():]) else x.group(0), rest)
         if len(rest) >= 8 and CREDIT_LEAD.match(rest):  # 'If using the original: Used with permission from …' keeps the credit only
             return t[: mm.end()].strip(), rest
+    # Koyner 54: 'Figure 54.1: Pathophysiology of crush syndrome. Sever MS, Katı YA, Özkaya U. Destructive disasters … 2013.'
+    # — the legend's last part is a bare citation (author list + year), with no 'From'
+    for mm in re.finditer(r"[.!?]\s+", t):
+        rest = t[mm.end():].strip()
+        if len(rest) >= 30 and _bare_cite(rest) and re.search(r"\b(?:19|20)\d{2}\b", rest) and len(t[: mm.end()]) >= 10:
+            return t[: mm.end()].strip(), rest
     return t, ""
 
 
@@ -412,13 +418,53 @@ def _illustration_sheets(texts: list[str], n, paras: list | None = None) -> list
 
 
 BARE_CITE = re.compile(  # 'Soriano RP, Szilagyi PG, …', 'Conroy VM, Murray B, …', 'Smith, A. B., …'
-    r"^(?:(?:van|von|der|den|de|da|del|di|du|le|la)\s+)*[A-Z][\w'’\-]+,?\s+(?:[A-Z]{1,3}|[A-Z]\.(?:\s?[A-Z]\.)*)[,;.]\s")
+    r"^(?:(?:van|von|der|den|de|da|del|di|du|le|la)\s+)*[A-Z][\w'’\-]+,?\s+(?:[A-Z]{1,3}|[A-Z]\.(?:\s?[A-Z]\.)*)(?:[,;.]\s|\s+et\.?\s+al\b)")  # Koyner 29: 'Juurlink DN et al; …'
 
 
 def _bare_cite(text: str) -> bool:
     """A citation with no lead word: author list + a source shape (ed., year, publisher, journal)."""
     t = norm(text)
     return bool(BARE_CITE.match(t)) and bool(CITE_SHAPE.search(t)) and credit_ok(t) and len(t) >= 30
+
+
+def _block_close(texts: list[str], j: int, kind: str, num: str, reach: int = 200) -> int | None:
+    """Index of the '</TABLE 29.1>' / '</TAB 29.1>' / '</BOX 3.1>' line closing the block that holds caption j."""
+    want = re.sub(r"[\s]", "", str(num)).replace("–", "-")
+    word = r"(?:table|tab|t)" if kind == "Table" else r"(?:box|bx)"
+    rx = re.compile(rf"(?i)^\s*<\s*/\s*{word}\w*\s*([\d.\-–\s]+[A-Za-z]?)?\s*>")
+    for k in range(j + 1, min(len(texts), j + reach)):
+        m = rx.match(texts[k])
+        if m:
+            got = re.sub(r"\s", "", m.group(1) or "").replace("–", "-")
+            return k if not got or got == want or got.replace("-", ".") == want.replace("-", ".") else None
+        if k > j + 1 and CAPTION.match(texts[k]) and ITEM_STOP.match(texts[k]) and not re.search(rf"\b{re.escape(str(num))}\b", texts[k]):
+            return None  # another caption before any close tag
+    return None
+
+
+JOURNAL_CITE = re.compile(r"\b(?:19|20)\d{2}(?:\s+[A-Z][a-z]{2,8}(?:\s+\d{1,2})?)?\s*;\s*\d+\s*(?:\(\s*[\w\-\s]+\))?\s*:\s*[A-Za-z]?\d+")
+# the line opens with the journal citation itself ('Am J Psychiatry. 2016;173(5):543-546 …'), not a sentence that ends in one
+JOURNAL_START = re.compile(r"^\(?\s*(?:[A-Z][A-Za-z&]*\.?,?\s+){0,6}(?:Epub\s+)?" + JOURNAL_CITE.pattern[2:])
+
+
+BLOCK_MID_CREDIT = re.compile(
+    r"(?i)(?:^|[.;:)]\s+|\s)((?:source|sources)\s*:\s*\S.*|(?:adapted|modified|reprinted|reproduced|redrawn|taken|derived)\s+"
+    r"(?:with\s+permission\s+)?from\s+\S.*|data\s+from\s+\S.*)$")
+
+
+def _block_credit(line: str) -> str:
+    """The credit in a table block's last line: a lead-word credit, a bare citation, or one after '. Source:' mid-line."""
+    t = strip_marker(plain(line))
+    if len(t) < 12 or TAG.match(line or "") and not re.sub(r"^\s*<[^>]+>\s*", "", line or "").strip():
+        return ""
+    if (CREDIT_START.match(t) or CREDIT_LEAD.match(t)) and credit_ok(t):
+        return t
+    if _bare_cite(t):
+        return t
+    m = BLOCK_MID_CREDIT.search(t)
+    if m and credit_ok(m.group(1)) and len(m.group(1)) >= 15:
+        return norm(re.sub(r"(?i)^sources?\s*:\s*", "", m.group(1))) if re.match(r"(?i)sources?\s*:\s*(?:adapted|modified|from|data|reprinted)", m.group(1)) else norm(m.group(1))
+    return ""
 
 
 def legend_note(text: str) -> str:
@@ -463,7 +509,41 @@ ART_CAPTION = re.compile(  # 'ALGORITHM 2.1<tab>Management …' (Kollef), 'Diagr
     r"^\s*(?:<[^<>]*>\s*)*(algorithm|diagram)\s+(\d+(?:[.\-–]\d+)+[A-Za-z]?)\s*(?:[.:\t\u2002\u2003]|\s+(?=[A-Z])|$)\s*(.*)$", re.I)
 MEDIA_REF = re.compile(r"\b(Animation|Video)\s+(\d+[.\-–]\d+)\b")  # Schocken: '<MEDIA-SMALL-ICON> Animation 1.1', 'See Video 16.1'
 UNFIG_TAG = re.compile(r"(?i)^\s*<\s*UN[-_ ]?(?:IMAGE|FIG(?:URE)?)\s*[-_ ]?0*(\d*)\s*>")  # <UNIMAGE-001>, <UNFIG-2>, <UNFIG>
-ART_KIND_ORDER = {"Figure": 0, "Algorithm": 1, "Diagram": 2, "UnFig": 3, "Animation": 4, "Video": 5}
+ART_KIND_ORDER = {"Figure": 0, "Algorithm": 1, "Diagram": 2, "UnFig": 3, "Animation": 4, "Video": 5, "Visual abstract": 6}
+# a photo credit line under a picture tag: 'fizkes/Shutterstock', '© Getty Images', 'Courtesy of …', 'Photo by …'
+STOCK_CREDIT = re.compile(r"(?i)/\s*(?:shutterstock|getty|istock|adobe\s*stock|alamy|dreamstime|wikimedia)|^\s*(?:<[^<>]*>\s*)*"
+                          r"\(?\s*(?:©|courtesy\b|photo(?:graph)?\s+(?:by|courtesy)\b|credit\s*:)|\b(?:shutterstock|getty\s+images|istock)\b")
+VA_REF = re.compile(r"(?i)\bvisual\s+abstract\s+(\d+\.\d+)\b")
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def marked_text(p) -> str:
+    """The paragraph's text with superscript runs written ^…^ (deleted and moved-away text left out)."""
+    el = getattr(p, "element", None)
+    if el is None:
+        return ""
+    out = []
+    for r in el.iter(_W + "r"):
+        if any(a.tag in (_W + "del", _W + "moveFrom") for a in r.iterancestors()):
+            continue
+        t = "".join(x.text or "" for x in r.iter(_W + "t"))
+        if not t:
+            continue
+        va = r.find(f"{_W}rPr/{_W}vertAlign")
+        out.append(f"^{t}^" if va is not None and va.get(_W + "val") == "superscript" else t)
+    return "".join(out).replace("^^", "")
+
+
+def cite_list(s: str) -> list[int]:
+    """'3' → [3]; '1-3' → [1, 2, 3]; '13,17' → [13, 17] (reference numbers of a superscript citation)."""
+    out: list[int] = []
+    for part in re.split(r"\s*,\s*", s.strip()):
+        mm = re.fullmatch(r"(\d{1,3})\s*[-–]\s*(\d{1,3})", part)
+        if mm and int(mm.group(1)) <= int(mm.group(2)) <= int(mm.group(1)) + 20:
+            out += list(range(int(mm.group(1)), int(mm.group(2)) + 1))
+        elif part.isdigit():
+            out.append(int(part))
+    return out
 
 
 def extra_art(texts: list[str], n) -> tuple[list[dict], list[str]]:
@@ -472,25 +552,26 @@ def extra_art(texts: list[str], n) -> tuple[list[dict], list[str]]:
     [{kind, num, legend, note, pickup}], flags. A number from another chapter (Schocken Ch 19 'Video 16.1') is logged
     as this chapter's number with the old number as the pickup source, as the manual log does.
     """
-    raw: list[tuple[str, str, str, str]] = []
+    raw: list[tuple[str, str, str, str, str]] = []
     flags: list[str] = []
 
-    def add(kind: str, num: str, legend: str = "", note: str = "") -> None:
-        raw.append((kind, re.sub(r"[\-–]", ".", num), legend, note))
+    def add(kind: str, num: str, legend: str = "", note: str = "", credit: str = "") -> None:
+        raw.append((kind, re.sub(r"[\-–]", ".", num), legend, note, credit))
 
     def place() -> dict[tuple[str, str], dict]:
-        own = {(k, v) for k, v, _, _ in raw if n is None or v.split(".")[0] == str(n) or k == "UnFig"}
+        own = {(k, v) for k, v, _, _, _ in raw if n is None or v.split(".")[0] == str(n) or k == "UnFig"}
         rows: dict[tuple[str, str], dict] = {}
-        for kind, num, legend, note in raw:
+        for kind, num, legend, note, credit in raw:
             pickup = ""
             if (kind, num) not in own:  # numbered from another chapter
                 target = f"{n}.{num.split('.', 1)[1]}"
                 if (kind, target) in own:
                     continue  # a leftover of a tracked move (Kollef 75 'ALGORITHM 74.1' beside 'ALGORITHM 75.1')
                 pickup, num = f"{kind} {num}", target
-            x = rows.setdefault((kind, num), {"kind": kind, "num": num, "legend": "", "note": "", "pickup": ""})
+            x = rows.setdefault((kind, num), {"kind": kind, "num": num, "legend": "", "note": "", "pickup": "", "credit": ""})
             x["legend"] = x["legend"] or legend
             x["note"] = x["note"] or note
+            x["credit"] = x["credit"] or credit
             if pickup and not x["pickup"]:
                 x["pickup"] = pickup
                 flags.append(f"{pickup} is numbered from another chapter — logged as {kind} {num} with pickup source "
@@ -530,9 +611,26 @@ def extra_art(texts: list[str], n) -> tuple[list[dict], list[str]]:
                              f"{n if n is not None else 0}.{unfig_k}; confirm it is a figure")
             j = end or j + 1
         j += 1
+    # 12-book test (Kincheloe): '<CSN>CASE STUDY 1.1' / '<H1>“Viktor”' / '<IMG_PHOTO>' / 'YAKOBCHUK VIACHESLAV/Shutterstock' —
+    # a photo with no number: the manual log writes it as UNFIG 1-1 with the stock credit in the Permissions Log
+    for j, t in enumerate(texts):
+        if not re.match(r"(?i)^\s*<\s*IMG[_\- ]?(?:PHOTO|IMAGE|PIC)\w*\s*>\s*$", t or ""):
+            continue
+        unfig_k += 1
+        title = next((re.sub(r"^\s*(?:<[^<>]*>\s*)*", "", texts[i]) for i in range(j - 1, max(-1, j - 4), -1)
+                      if texts[i] and re.search(r"(?i)case\s+study|<CSN>|<CS-?T>", texts[i])), "")
+        credit = next((re.sub(r"^\s*(?:<[^<>]*>\s*)*", "", texts[i]).strip() for i in range(j + 1, min(len(texts), j + 3))
+                       if texts[i] and len(texts[i]) <= 150 and STOCK_CREDIT.search(texts[i])), "")
+        add("UnFig", f"{n if n is not None else 0}.{unfig_k}", legend=norm(title), note=(f"{norm(title)} photo" if title else "Photo (<IMG_PHOTO>)"),
+            credit=credit)
     for t in texts:
         for mm in MEDIA_REF.finditer(t or ""):
             add(mm.group(1).capitalize(), mm.group(2))
+    # 12-book test (Koyner): '<FIG-LEG>Visual Abstract 3.1' and '(see Visual Abstract 14.4)' — the manual log has an art row
+    # 'Visual abstract 3.1' for each
+    for t in texts:
+        for mm in VA_REF.finditer(t or ""):
+            add("Visual abstract", mm.group(1))
     out = sorted(place().values(), key=lambda x: (ART_KIND_ORDER.get(x["kind"], 9), _num_key(x["num"])))
     return out, flags
 
@@ -779,6 +877,29 @@ def _chapter(m, cfg) -> dict:
 
     # paragraphs with no inline tag carry their Word style as the tag (WK styles are the tag codes)
     tagged = [t if (not t or TAG.match(t) or not style_tag(p)) else f"<{style_tag(p)}>{t}" for p, t in zip(paras, texts)]
+    # Koyner 6 / 58 (WK split caption): '<TW>Table' / '<TN>6.2' / '<T1>Incidence of AKI …' → one caption line
+    # '<TW>Table 6.2 Incidence of AKI …'; the number and title lines are emptied so nothing reads them twice
+    split_caps = 0
+    for j, t in enumerate(tagged):
+        mw = re.match(r"(?i)^\s*<\s*(TW|FW|BW|BXW)\s*>\s*(table|figure|box)\s*$", t or "")
+        if not mw:
+            continue
+        nxt = [k for k in range(j + 1, min(j + 4, len(tagged))) if tagged[k]]
+        mn = re.match(r"(?i)^\s*<\s*(?:TN|FN|BN|BXN)\s*>\s*(\d+(?:\s*[.\-–]\s*\d+){1,2}[A-Za-z]?)\s*[.:]?\s*(.*)$", tagged[nxt[0]]) if nxt else None
+        if not mn:
+            continue
+        title = mn.group(2)
+        used = [nxt[0]]
+        if not title and len(nxt) > 1 and re.match(r"(?i)^\s*<\s*(?:T1|FT|BT|BXT|TT)\s*>", tagged[nxt[1]]):
+            title = re.sub(r"^\s*<[^>]+>\s*", "", tagged[nxt[1]])
+            used.append(nxt[1])
+        line = f"<{mw.group(1).upper()}>{mw.group(2).capitalize()} {re.sub(chr(32), '', mn.group(1))} {title}".strip()
+        texts[j] = tagged[j] = line
+        for k in used:
+            texts[k] = tagged[k] = ""
+        split_caps += 1
+    if split_caps:
+        _flag(flags, "Tables", f"{split_caps} caption(s) split over label / number / title lines (<TW>/<TN>/<T1>) — read as one caption")
 
     def tagline(tag: str, need_text: bool = False):
         for i, t in enumerate(tagged):
@@ -1288,6 +1409,10 @@ def _chapter(m, cfg) -> dict:
     for x in more_art:
         art.append({"kind": x["kind"], "num": x["num"], "label": x["num"], "parts": "", "type": "", "note": x["note"],
                     "legend": x["legend"][:300], **({"pickup": x["pickup"]} if x["pickup"] else {})})
+        if x.get("credit"):  # Kincheloe '<IMG_PHOTO>' + 'fizkes/Shutterstock'
+            cls, likely = classify_credit(x["credit"])
+            perms.append({"type": "Figure", "num": f"{x['kind']} {x['num']}", "cap": x["legend"][:200] or x["note"], "credit": x["credit"],
+                          "cls": cls, "likely": likely, "src": "Picture tag + credit line", "include": True})
     for msg in more_flags:
         _flag(flags, "Art", msg)
     # feedback 31-Dec-2026 (Holzman 23): '<FIG23.4>' placed in the text but no 'Figure 23.4' legend — logged and flagged
@@ -1390,10 +1515,28 @@ def _chapter(m, cfg) -> dict:
                               "src": "Caption line (credit after the title)", "include": True})
                 have.add((kind, num))
                 continue
+        # Koyner 29: the table is typed as paragraphs inside '<TABLE 29.1> … </TABLE 29.1>'; the credit is the block's last
+        # line, often 15+ lines below the caption, and may be a bare citation or a mid-line 'Source: …' / '. Adapted from …'
+        close_j = _block_close(texts, j, kind, num)
+        if close_j is not None:
+            last_x = next((k for k in range(close_j - 1, j, -1) if texts[k]), None)
+            got = _block_credit(texts[last_x]) if last_x is not None else ""
+            if got:
+                cls, likely = classify_credit(got)
+                cm = CAPTION.match(tt)
+                cap = leg_cap.get((kind, num)) or (cm.group(3) if cm else "")
+                if not norm(cap or ""):
+                    cap = next((texts[k] for k in range(j + 1, min(j + 4, close_j)) if texts[k] and not TAG.match(texts[k])), "")
+                perms.append({"type": kind, "num": num, "cap": norm(cap), "credit": got, "cls": cls, "likely": likely,
+                              "src": "Last line of the table block", "include": True})
+                have.add((kind, num))
+                continue
         outside = 0
         for x in range(j + 1, len(texts)):
             nt = texts[x]
-            if getattr(paras[x], "table_nesting", 0) == 0:
+            if close_j is not None and x >= close_j:
+                break
+            if getattr(paras[x], "table_nesting", 0) == 0 and close_j is None:
                 outside += 1
                 if outside > 8 or ITEM_STOP.match(nt) or (TAG.match(nt) and TAG.match(nt).group(1).upper() == "H1"):
                     break
@@ -1404,7 +1547,21 @@ def _chapter(m, cfg) -> dict:
                 sty = (getattr(paras[x], "style_name", None) or "") + " " + ((TAG.match(nt).group(1)) if TAG.match(nt) else "")
                 nxt = next((k for k in range(x + 1, len(texts)) if texts[k]), None)
                 last_cell = getattr(paras[x], "table_nesting", 0) and (nxt is None or not getattr(paras[nxt], "table_nesting", 0))
-                lead = bool(last_cell or re.search(r"(?i)TFN|TSN|SN\b|source|foot", sty))
+                # Merkin 3: 'Satoh N, Fukuda S, … Chromium-induced carcinoma …' as the first line right under the Word table
+                prv = next((k for k in range(x - 1, j, -1) if texts[k]), None)
+                right_after = (not getattr(paras[x], "table_nesting", 0) and prv is not None
+                               and getattr(paras[prv], "table_nesting", 0))
+                lead = bool(last_cell or right_after or re.search(r"(?i)TFN|TSN|SN\b|source|foot", sty))
+            first_line = not any(texts[k] for k in range(j + 1, x))
+            if not lead and first_line and re.fullmatch(r"\(\s*[A-Z][^()]{5,300}\b(?:19|20)\d{2}[^()]*\)\s*\.?", plain(nt) or "") \
+                    and re.search(r"(?i)\bet\s+al\b|;|\beds?\b", plain(nt)):
+                # Merkin 12-4: '(Fischer et al., 2015; Jimenez et al., 2024; …)' as the line right under the caption
+                lead, nt = True, plain(nt).strip().strip("().").strip()
+            if not lead and (mw := re.search(r"(?i)\b(?:(?:table|figure)\s+)?(?:reproduced|adapted|modified|reprinted)\s+with\s+"
+                                             r"(?:kind\s+)?permission\s+(?:from|of)\b.*$", plain(nt) or "")):
+                # Merkin 12.10: '… SQ, subcutaneous. Adapted with permission from DFCI Pink Book …' inside the table's last lines
+                if credit_ok(mw.group(0)):
+                    lead, nt = True, mw.group(0)
             if lead:
                 nt = strip_marker(plain(nt))
                 cls, likely = classify_credit(nt)
@@ -1427,7 +1584,7 @@ def _chapter(m, cfg) -> dict:
             continue
         style = mm.group(1).upper()
         note = strip_marker(plain(tt))
-        source_note = re.fullmatch(r"(?:[A-Z0-9]+-)*(?:T|BX\d?|NBX\d?)?-?SN\d?|TSN\d?", style)
+        source_note = re.fullmatch(r"(?:[A-Z0-9]+-)*(?:T|BX\d?|NBX\d?)?-?SN\d?|TSN\d?|(?:BX|NBX|T)SC\d?", style)  # Barnum 2: <BXSC>
         footnote = style in ("TFN", "TFN1") and re.search(
             r"(?i)\b(?:reprinted|reproduced|adapted|modified|source|data from|obtained from|courtesy|from|compiled|derived|reused|"
             r"originally\s+published)\b|©", note)
@@ -1443,17 +1600,41 @@ def _chapter(m, cfg) -> dict:
     # 'Graus et al. criteria (The lancet neurology. 15(4):391-404)' → 'Unnum table 2.6.3' (3rd table of section 2.6)
     if not capnums and word_table_list:
         k = 0
+        done_k: set[int] = set()
         for x in word_table_list:
             if x["feature"]:
                 continue
-            k += 1
+            first_ = norm(x.get("first") or "")
+            if not (k and re.search(r"(?i)\(\s*cont(?:inued|\.|'d)?\s*\)\s*$", first_)):  # a '(continued)' part is the same table
+                k += 1
+            if k in done_k:
+                continue
             cell = norm(x.get("cell1") or x.get("first") or "")
             mm = re.search(r"\(((?:[^()]|\([^()]*\))+)\)", cell)
             credit = norm(mm.group(1)) if mm else ""
-            if credit and (credit_ok(credit) or re.search(r"\d+\s*\(\d+\)\s*:\s*\d+", credit)) and not re.match(r"(?i)^(?:continued|cont\.?)$", credit):
+            src = "Unnumbered table (title cell)"
+            if re.match(r"(?i)^(?:continued|cont\.?)$", credit):
+                credit = ""
+            if not (credit and (credit_ok(credit) or re.search(r"\d+\s*\(\d+\)\s*:\s*\d+", credit))):
+                credit = ""
+                # Restrepo 2.14: 'Adapted from Clauw DJ. Fibromyalgia …' as the table's last cell or the line under it
+                for cand, where in ((x.get("last"), "last cell"), (x.get("after"), "line under the table")):
+                    c_ = strip_marker(norm(cand or ""))
+                    if c_ and (CREDIT_START.match(c_) or CREDIT_LEAD.match(c_)) and credit_ok(c_) and len(c_) >= 15:
+                        credit, src = c_, f"Unnumbered table ({where})"
+                        break
+                    # Restrepo 2.18 / 6.1: a bare journal citation 'Am J Psychiatry. 2016;173(5):543-546; N Engl J Med. …'
+                    if c_ and len(c_) <= 400 and JOURNAL_START.match(c_):
+                        credit, src = c_, f"Unnumbered table (journal citation, {where})"
+                        break
+                cap_ = first_
+            else:
+                cap_ = cell.replace(mm.group(0), "")
+            if credit:
+                done_k.add(k)
                 cls, likely = classify_credit(credit)
-                perms.append({"type": "Table", "num": f"Unnum table {k}", "unnum": k, "cap": norm(cell.replace(mm.group(0), ""))[:200],
-                              "credit": credit, "cls": cls, "likely": likely, "src": "Unnumbered table (title cell)", "include": True})
+                perms.append({"type": "Table", "num": f"Unnum table {k}", "unnum": k, "cap": norm(cap_)[:200],
+                              "credit": credit, "cls": cls, "likely": likely, "src": src, "include": True})
 
     def cap_line_of(kind: str, num: str) -> str:
         """The caption line of an item, as printed ('TABLE 75.2 Cause of Abdominal Pathology Based on Location')."""
@@ -1604,11 +1785,93 @@ def _chapter(m, cfg) -> dict:
             p["credit"] = f"{'From' if lead.lower() == 'as per' else lead} {ref_text[int(mm.group(3))]}"
             p["cls"], p["likely"] = classify_credit(p["credit"])
             p["src"] += f" → reference {mm.group(3)}"
+    have_r = {(p["type"], re.sub(r"[\-–]", ".", str(p["num"]))) for p in perms}
+    # 12-book test (Sweitzer): 'Table 2.2-1. Summary of Recommendations … after PCI³' — no credit line under the table; the title
+    # cites reference 3 and the manual log writes that reference as the credit. Marked 'Check'.
+    cited = 0
+    for j, tt in enumerate(texts):
+        cm = CAPTION.match(tt or "")
+        if not cm or CALLOUT_VERB.match(cm.group(3) or ""):
+            continue
+        kind = "Figure" if cm.group(1).lower().startswith("fig") else cm.group(1).capitalize()
+        num = re.sub(r"\s+", "", cm.group(2))
+        if kind == "Figure":
+            num = split_fig_num(num)[0]
+        if (kind, re.sub(r"[\-–]", ".", num)) in have_r:
+            continue
+        # 12-book test (Koyner 42.1): '… filtration rate (GFR). (taken from Damman et al[15]). ANP; Atrial …' — a credit in
+        # brackets in the middle of the legend; '[15]' / 'ref 15' points at the reference entry
+        pm = re.search(r"\(\s*((?:taken|adapted|modified|reproduced|reprinted|redrawn|derived)\s+(?:with\s+permission\s+)?from\s+"
+                       r"(?:[^()]|\([^()]*\)){3,250}?)\s*\)", cm.group(3) or "", re.I)
+        if pm and not PREV_EDITION.search(pm.group(1)):
+            credit = norm(pm.group(1))
+            rn = re.search(r"\[(\d{1,3})\]|\bref(?:erence)?s?\.?\s*(\d{1,3})\b|\s(\d{1,3})\s*$", credit)
+            src = "Credit in brackets inside the legend"
+            if rn and ref_text.get(int(next(g for g in rn.groups() if g))):
+                k = int(next(g for g in rn.groups() if g))
+                credit = f"{re.split(r'(?i)from', credit, 1)[0].strip().capitalize()} from {ref_text[k]}"
+                src += f" → reference {k}"
+            cls, likely = classify_credit(credit)
+            perms.append({"type": kind, "num": num, "cap": norm((cm.group(3) or "")[:pm.start()]).rstrip(" ."), "credit": credit,
+                          "cls": cls, "likely": likely, "src": src, "include": True})
+            have_r.add((kind, re.sub(r"[\-–]", ".", num)))
+            continue
+        if ref_text and len(plain(tt)) <= 300:
+            mm = re.search(r"\^\s*(\d{1,3}(?:\s*[-–,]\s*\d{1,3})*)\s*\^[\s.]*$", marked_text(paras[j]))
+            entries = [ref_text[k] for k in cite_list(mm.group(1)) if ref_text.get(k)] if mm else []
+            if not entries:
+                continue
+            credit = "; ".join(entries)
+            cls, _likely = classify_credit(credit)
+            cap = re.sub(r"\^[^^]*\^", "", re.sub(r"^\s*(?:<[^<>]*>\s*)*(?:figure|fig\.?|table|box)\s*\S+\s*[.:]?\s*", "",
+                                                  marked_text(paras[j]), flags=re.I)).strip()
+            perms.append({"type": kind, "num": num, "cap": norm(cap), "credit": credit, "cls": cls, "likely": "Check",
+                          "src": f"Title cites reference {mm.group(1)} (no credit line)", "include": True})
+            have_r.add((kind, re.sub(r"[\-–]", ".", num)))
+            cited += 1
+    if cited:
+        _flag(flags, "Permissions", f"{cited} table/figure title(s) cite a reference and have no credit line — the cited reference is "
+              "logged as the credit; confirm it is the source")
+    # 12-book test (Koyner): a visual abstract summarises one study; its permission row credits that study —
+    # '(Visual Abstract 17.1).¹³' → reference 13; 'Visual Abstract Paper Choices:' + the papers listed under it (Ch 10)
+    va_cred: dict[str, str] = {}
+    for j, tt in enumerate(texts):
+        if not tt or not VA_REF.search(tt):
+            continue
+        mt = marked_text(paras[j])
+        for mm in re.finditer(r"(?i)visual\s+abstract\s+(\d+\.\d+)\s*\)?\s*[.,;]?\s*\^\s*(\d{1,3}(?:\s*[-–,]\s*\d{1,3})*)\s*\^", mt):
+            ent = [ref_text[k] for k in cite_list(mm.group(2)) if ref_text.get(k)]
+            if ent and mm.group(1) not in va_cred:
+                va_cred[mm.group(1)] = "; ".join(ent)
+    choice = next((j for j, tt in enumerate(texts) if re.match(r"(?i)^\s*(?:<[^<>]*>\s*)*visual\s+abstract\s+paper\s+choices?\s*:?\s*$", tt or "")), None)
+    papers: list[str] = []
+    if choice is not None:
+        for tt in texts[choice + 1:choice + 30]:
+            pt = plain(tt)
+            if not pt:
+                continue
+            if TAG.match(tt or "") or not re.search(r"\b(?:19|20)\d\d\b", pt) or len(pt) < 40:
+                break
+            papers.append(pt)
+    va_nums = sorted({a["num"] for a in art if a.get("kind") == "Visual abstract"}, key=_num_key)
+    if papers and n is not None:
+        for k, pt in enumerate(papers, 1):
+            va_cred.setdefault(f"{n}.{k}", pt)
+    for num, credit in sorted(va_cred.items(), key=lambda x: _num_key(x[0])):
+        if ("Figure", f"Visual abstract {num}") in have_r:
+            continue
+        cls, _likely = classify_credit(credit)
+        perms.append({"type": "Figure", "num": f"Visual abstract {num}", "cap": f"Visual abstract {num}", "credit": credit, "cls": cls,
+                      "likely": "Check", "include": True,
+                      "src": "Paper listed under 'Visual Abstract Paper Choices'" if num not in va_nums and papers else "Reference cited after the visual abstract call-out"})
+    if papers and not va_nums:
+        _flag(flags, "Item 1/2", f"'Visual Abstract Paper Choices' lists {len(papers)} paper(s) — logged as visual abstract permission rows; "
+              "add the visual abstracts to Item 1 if this book counts them")
     # feedback 31-Dec-2026: one permission row per figure number ('4.26A' → 4.26, as the art log); tables renumbered with B8
     seen_: dict[tuple, list[str]] = {}
     kept_: list[dict] = []
     for p in perms:
-        if p["type"] == "Figure":
+        if p["type"] == "Figure" and re.match(r"\d", str(p["num"])):  # not 'UnFig 1.1' / 'Visual abstract 3.1'
             p["num"] = split_fig_num(p["num"])[0]
         elif p["type"] == "Table" and table_ren and not str(p["num"]).lower().startswith("unnum"):
             p["num"] = re.sub(rf"^{table_ren[0]}(?=[.\-–])", table_ren[1], str(p["num"]))

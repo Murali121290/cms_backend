@@ -213,3 +213,45 @@ def test_missing_template_is_a_clear_503(monkeypatch, tmp_path):
     with pytest.raises(HTTPException) as e:
         asyncio.run(r.header_preview(user=None))
     assert e.value.status_code == 503 and "EC_TOOL_TEMPLATE" in e.value.detail
+
+
+def test_anything_missed_can_be_added_in_review(project):
+    """1-Jan-2027: every kind the manual log has can be logged by hand — three-level numbers, unnumbered and visual abstracts."""
+    db, pm, pid = project
+    add = lambda **x: rv.review_chapter(pid, "ch:0001", rv.ReviewIn(add_perm=x), db=db, user=pm)["chapter"]
+    c = add(type="Table", num="2.2-1", credit="Thompson A. 2024 Guideline.")
+    c = add(type="Figure", num="Figure 1.1.1", credit="From X.")
+    c = add(type="UnFig", num="", credit="fizkes/Shutterstock")
+    c = add(type="UnFig", num="", credit="Boonkung/Shutterstock")
+    c = add(type="Visual abstract", num="1.4", credit="Kouz K, et al. 2021.")
+    c = add(type="Unnumbered table", num="", credit="Nussbaum A. Pocket Guide. 2014.")
+    c = add(type="Other", num="Case study photo", credit="Getty Images")
+    got = [(p["type"], p["num"]) for p in c["perms"] if p.get("review")]
+    assert got == [("Table", "2.2-1"), ("Figure", "1.1.1"), ("Figure", "UnFig 1.1"), ("Figure", "UnFig 1.2"),
+                   ("Figure", "Visual abstract 1.4"), ("Table", "Unnum table 1.1"), ("Other feature", "Case study photo")]
+    with pytest.raises(HTTPException):
+        add(type="Figure", num="", credit="From X.")  # a numbered kind needs its number
+    # art: an unnumbered figure with no number takes the next one; a visual abstract row
+    c = rv.review_chapter(pid, "ch:0001", rv.ReviewIn(add_art={"kind": "UnFig", "num": ""}), db=db, user=pm)["chapter"]
+    c = rv.review_chapter(pid, "ch:0001", rv.ReviewIn(add_art={"kind": "Visual abstract", "num": "1.4"}), db=db, user=pm)["chapter"]
+    assert [(a["kind"], a["num"]) for a in c["art"] if a.get("review")] == [("UnFig", "1.1"), ("Visual abstract", "1.4")]
+
+
+def test_remove_an_art_row_the_tool_read(project):
+    """An art row the tool read wrongly is taken out (not written), brought back with undo, and stays out after a re-read."""
+    from app.domains.post_prod.ec_tool import store
+    from app.domains.post_prod.ec_tool.projects import carry_edits
+    db, pm, pid = project
+    st, c = rv._chapter(pid, "ch:0001")
+    c["art"] = [{"kind": "Figure", "num": "1.1", "label": "1.1"}, {"kind": "Figure", "num": "28.32", "label": "28.32"}]
+    store.save_state(pid, st)
+    c = rv.review_chapter(pid, "ch:0001", rv.ReviewIn(remove_art={"kind": "Figure", "label": "28.32", "remove": True}), db=db, user=pm)["chapter"]
+    assert [a["label"] for a in c["art"]] == ["1.1"] and c["art_removed"][0]["label"] == "28.32"
+    again, _ = carry_edits(c, {**c, "art": [{"kind": "Figure", "num": "1.1", "label": "1.1"}, {"kind": "Figure", "num": "28.32", "label": "28.32"}],
+                               "art_removed": []})
+    assert [a["label"] for a in again["art"]] == ["1.1"] and [a["label"] for a in again["art_removed"]] == ["28.32"]
+    c = rv.review_chapter(pid, "ch:0001", rv.ReviewIn(remove_art={"kind": "Figure", "label": "28.32", "remove": False}), db=db, user=pm)["chapter"]
+    assert sorted(a["label"] for a in c["art"]) == ["1.1", "28.32"] and not c["art_removed"]
+    with pytest.raises(HTTPException) as e:
+        rv.review_chapter(pid, "ch:0001", rv.ReviewIn(remove_art={"kind": "Figure", "label": "9.9"}), db=db, user=pm)
+    assert e.value.status_code == 409

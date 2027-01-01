@@ -304,7 +304,31 @@ class ReviewIn(BaseModel):
     include_perm: dict | None = None  # {idx, type, num, include}: remove a row the tool read from the log (or bring it back)
     edit_perm: dict | None = None  # {idx, type, num, cap, credit, new_type?, new_num?}: caption / credit split as in the manuscript
     remove_review: dict | None = None  # {"art": label} | {"perm": [type, num]}: take back an item added in review
+    remove_art: dict | None = None  # {kind, label, remove}: an art row the tool read that is not in the log (or bring it back)
     reviewed: bool | None = None
+
+
+# 1-Jan-2027: anything the tool did not find can be added by hand, so the reviewed log is complete
+PERM_TYPES = ("Figure", "Table", "Box", "Photo")
+ART_PERM_KINDS = ("UnFig", "Visual abstract", "Algorithm", "Diagram", "Animation", "Video")  # written 'Figure' + 'UnFig 1.1'
+UNNUM_KINDS = {"Unnumbered table": ("Table", "Unnum table"), "Unnumbered box": ("Box", "Unnum box")}
+NUM_RX = r"\d+(?:\s*[.\-–]\s*\d+){1,2}[A-Za-z]?"  # 1.3 · 2.2-1 · 1.1.1
+
+
+def perm_key(c: dict, kind: str, num: str) -> tuple[str, str]:
+    """(type, number) written to the Permissions Log for a row added in review; a blank number on an unnumbered kind takes the next one."""
+    chap = str(c.get("id") or c.get("n") or "")
+    if kind in UNNUM_KINDS or kind == "UnFig" and not num:
+        t, word = UNNUM_KINDS.get(kind, ("Figure", "UnFig"))
+        if not num:
+            used = [p for p in c.get("perms") or [] if str(p.get("num") or "").startswith(word)]
+            num = f"{chap}.{len(used) + 1}" if chap else str(len(used) + 1)
+        return t, f"{word} {num}"
+    if kind in ART_PERM_KINDS:
+        return "Figure", f"{kind} {num}"
+    if kind == "Other":
+        return "Other feature", num
+    return kind, num
 
 
 def _same_num(a, b) -> bool:
@@ -332,6 +356,10 @@ def review_chapter(pid: int, pkey: str, body: ReviewIn, db: Session = Depends(ge
             a = body.add_art
             kind = (a.get("kind") or "Figure").strip()
             num = re.sub(r"\s+", "", str(a.get("num") or ""))
+            if not num and kind == "UnFig":  # unnumbered figure: the next one of the chapter (1.3 → UnFig 1.3; section 1.2 → 1.2.1)
+                chap = str(c.get("id") or c.get("n") or "")
+                k = len([x for x in c.get("art") or [] if x.get("kind") == "UnFig"]) + 1
+                num = f"{chap}.{k}" if chap else str(k)
             if not num:
                 raise HTTPException(status_code=400, detail="A number is needed for the art row.")
             parts = (a.get("parts") or "").strip()
@@ -345,17 +373,23 @@ def review_chapter(pid: int, pkey: str, body: ReviewIn, db: Session = Depends(ge
                 c.setdefault("figs", []).append(num)
         if body.add_perm:
             x = body.add_perm
-            if not x.get("num") or not (x.get("credit") or "").strip():
+            kind = (x.get("type") or "Figure").strip()
+            unnum = kind in UNNUM_KINDS or kind == "UnFig"
+            if not (x.get("credit") or "").strip() or (not x.get("num") and not unnum):
                 raise HTTPException(status_code=400, detail="A number and the credit text are needed for a permission row.")
-            # 'Figure 1.3' in the number: the word is the type, only '1.3' is the number (never 'Table Figure 1.3')
-            mm = re.match(r"(?i)^\s*(fig(?:ure)?\.?|table|box|photo)?\s*(\d+\s*[.\-–]\s*\d+[A-Za-z]?)\s*$", str(x["num"]))
-            if not mm:
-                raise HTTPException(status_code=400, detail="The number should look like 1.3 (or 'Figure 1.3').")
-            word = (mm.group(1) or "").lower()
-            ptype = "Figure" if word.startswith("fig") else word.capitalize() if word else (x.get("type") or "Figure")
-            if ptype not in ("Figure", "Table", "Box", "Photo"):
-                ptype = "Figure"
-            pnum = re.sub(r"\s+", "", mm.group(2))
+            if kind == "Other":
+                ptype, pnum = perm_key(c, kind, str(x["num"]).strip()[:60])
+            else:
+                # 'Figure 1.3' in the number: the word is the type, only '1.3' is the number (never 'Table Figure 1.3')
+                mm = re.match(rf"(?i)^\s*(fig(?:ure)?\.?|table|box|photo)?\s*({NUM_RX})?\s*$", str(x.get("num") or ""))
+                if not mm or (not mm.group(2) and not unnum):
+                    raise HTTPException(status_code=400, detail="The number should look like 1.3, 2.2-1 or 1.1.1 (or 'Figure 1.3').")
+                word = (mm.group(1) or "").lower()
+                if word:
+                    kind = "Figure" if word.startswith("fig") else word.capitalize()
+                if kind not in PERM_TYPES + ART_PERM_KINDS + tuple(UNNUM_KINDS):
+                    kind = "Figure"
+                ptype, pnum = perm_key(c, kind, re.sub(r"\s+", "", mm.group(2) or ""))
             same = [r for r in c.get("perms") or [] if r.get("type") == ptype and _same_num(r.get("num"), pnum)]
             if x.get("replace") and same:
                 # 'Figure 1.11 already exists — replace?' yes: the existing row takes the new caption and credit (no second row)
@@ -385,9 +419,9 @@ def review_chapter(pid: int, pkey: str, body: ReviewIn, db: Session = Depends(ge
             if r.get("review"):  # a row added in review: change it in place
                 r["cap"], r["credit"] = (x.get("cap") or "").strip()[:300], x["credit"].strip()
                 nt, nn = x.get("new_type"), re.sub(r"\s+", "", str(x.get("new_num") or ""))
-                if nt in ("Figure", "Table", "Box", "Photo"):
+                if nt in PERM_TYPES:
                     r["type"] = nt
-                if re.fullmatch(r"\d+[.\-–]\d+[A-Za-z]?", nn):
+                if re.fullmatch(NUM_RX, nn):
                     r["num"] = nn
             else:  # a row the tool read: keep its key, remember the hand split so a re-read keeps it
                 r["cap"], r["credit"] = (x.get("cap") or "").strip()[:300], x["credit"].strip()
@@ -398,6 +432,18 @@ def review_chapter(pid: int, pkey: str, body: ReviewIn, db: Session = Depends(ge
             if "perm" in body.remove_review:
                 t_, n_ = body.remove_review["perm"]
                 c["perms"] = [x for x in c.get("perms") or [] if not (x.get("review") and x.get("type") == t_ and str(x.get("num")) == str(n_))]
+        if body.remove_art:
+            # an art row the tool read that is not really in the log: kept aside (not written), 'undo' brings it back
+            x = body.remove_art
+            src, dst = ("art", "art_removed") if x.get("remove", True) else ("art_removed", "art")
+            rows = c.get(src) or []
+            k = next((i for i, a in enumerate(rows) if (a.get("kind") or "Figure") == (x.get("kind") or "Figure") and a.get("label") == x.get("label")), None)
+            if k is None:
+                raise HTTPException(status_code=409, detail="This art row changed — reload the chapter.")
+            row = rows.pop(k)
+            row["removed"] = _mark(user) if dst == "art_removed" else None
+            c.setdefault(dst, []).append(row)
+            c[src] = rows
         if body.reviewed is not None:
             c["reviewed"] = _mark(user) if body.reviewed else None
         c["rrev"] = int(c.get("rrev") or 0) + 1  # an older copy of this chapter (the workbench's auto-save) cannot overwrite it

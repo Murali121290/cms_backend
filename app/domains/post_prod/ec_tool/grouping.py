@@ -205,6 +205,52 @@ def _renumber_figures(c: dict, n: int) -> None:
                                       "fix the numbering in the file", "done": False})
 
 
+def section_numbers(c: dict, sid: str) -> None:
+    """Section books (Sweitzer 8.7, Restrepo 1.2): numbers with three levels.
+
+    - Every figure (or every table) numbered from one other section of the same chapter ('Figure 8.4-1' in section 8.7,
+      'Table 7.4-1' in 7.5) — the manual log renumbers it to the section: 8.7-1.
+    - Unnumbered figures get the section in front: 'UnFig 1.1' (chapter 1, first) → 'UnFig 1.2.1' (section 1.2, first).
+    """
+    major = sid.split(".")[0]
+    pre = lambda s: (re.match(r"^(\d+\.\d+)[.\-–]\d", str(s or "")) or [None, None])[1]
+    flags = c.setdefault("flags", [])
+    figs = [a for a in c.get("art") or [] if (a.get("kind") or "Figure") == "Figure"]
+    heads = {pre(a.get("label")) for a in figs}
+    if figs and len(heads) == 1 and None not in heads and heads != {sid} and next(iter(heads)).split(".")[0] == major:
+        old = heads.pop()
+        ren = lambda s: re.sub(rf"^{re.escape(old)}(?=[.\-–])", sid, str(s or ""))
+        for a in figs:
+            a["label"], a["num"] = ren(a.get("label")), ren(a.get("num"))
+        c["figs"] = [ren(x) for x in c.get("figs") or []]
+        for p in c.get("perms") or []:
+            if p.get("type") == "Figure":
+                p["num"] = ren(p["num"])
+        flags.append({"area": "Art", "msg": f"Figures are numbered {old}-x in section {sid} — logged as {sid}-x; fix the numbering in the file",
+                      "done": False})
+    tabs = [p for p in c.get("perms") or [] if p.get("type") == "Table" and pre(p.get("num"))]
+    items = ((c.get("ev") or {}).get("B8") or {}).get("items") or []
+    theads = {pre(x) for x in items if pre(x)} | {pre(p["num"]) for p in tabs}
+    if len(theads) == 1 and theads != {sid} and next(iter(theads)).split(".")[0] == major:
+        old = theads.pop()
+        ren = lambda s: re.sub(rf"^{re.escape(old)}(?=[.\-–])", sid, str(s or ""))
+        for p in tabs:
+            p["num"] = ren(p["num"])
+        if items:
+            c["ev"]["B8"]["items"] = [ren(x) for x in items]
+        flags.append({"area": "Tables", "msg": f"Tables are numbered {old}-x in section {sid} — logged as {sid}-x; fix the numbering in the file",
+                      "done": False})
+    chap = str(c.get("n")) if c.get("n") is not None else "0"
+    unf = lambda s: re.sub(rf"^(?:{re.escape(chap)}|0)\.(\d+)$", rf"{sid}.\1", str(s or ""))
+    for a in c.get("art") or []:
+        if a.get("kind") == "UnFig" and not str(a.get("num") or "").startswith(sid + "."):
+            a["num"] = a["label"] = unf(a.get("num"))
+    for p in c.get("perms") or []:
+        mm = re.match(r"^(UnFig)\s+(\S+)$", str(p.get("num") or ""))
+        if mm and not mm.group(2).startswith(sid + "."):
+            p["num"] = f"UnFig {unf(mm.group(2))}"
+
+
 def merge(files: list[dict], grouping: dict, naming: str = "id_title") -> list[dict]:
     """One chapter record per sheet, in sheet order, with slot (template 'Ch k'), id (H1) and sheet_name.
 
@@ -297,6 +343,7 @@ def merge(files: list[dict], grouping: dict, naming: str = "id_title") -> list[d
             nxt += 1
             if kind == "sec":
                 c["id"] = v
+                section_numbers(c, v)
                 for p in c.get("perms") or []:
                     if p.get("unnum"):
                         p["num"] = f"Unnum table {v}.{p['unnum']}"

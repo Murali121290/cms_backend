@@ -791,3 +791,59 @@ def test_short_part_references_jain4():
     assert short_ref_letters("4.13", ",B: The mucosa shows ischemic changes", True) == {"B"}
     assert short_ref_letters("4.29", "In the mucosa (29A) or submucosa (29B).", False) == {"A", "B"}
     assert short_ref_letters("13.2", "Seen in (A) and (12B).", False) == set()  # another figure's reference
+
+
+def _p_sup(text: str, sup: str, style: str | None = None) -> str:
+    """A paragraph ending in a superscript citation ('… after PCI' + '3' superscript)."""
+    ppr = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+    return (f'<w:p>{ppr}<w:r><w:t xml:space="preserve">{_esc(text)}</w:t></w:r>'
+            f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>{_esc(sup)}</w:t></w:r></w:p>')
+
+
+def test_img_photo_is_unnumbered_figure_with_credit(tmp_path):
+    """Kincheloe: '<IMG_PHOTO>' under a case study + 'name/Shutterstock' → UnFig 1.1 and its permission row."""
+    body = [_p("<CN>1"), _p("<CT>Stress and Coping"), _p("<CSN>CASE STUDY 1.1"), _p("<H1>“Viktor”"), _p("<IMG_PHOTO>"),
+            _p("YAKOBCHUK VIACHESLAV/Shutterstock"), _p("You are working in the emergency department when a client arrives."),
+            _p("<CSN>CASE STUDY 1.2"), _p("<IMG_PHOTO>"), _p("fizkes/Shutterstock"), _p("The clinic nurse is assessing Art.")]
+    ch = analyze_files([_docx(tmp_path / "Chapter 1.docx", body)])[0]
+    unf = [a for a in ch["art"] if a["kind"] == "UnFig"]
+    assert [a["num"] for a in unf] == ["1.1", "1.2"]
+    perms = {p["num"]: p["credit"] for p in ch["perms"]}
+    assert perms["UnFig 1.1"] == "YAKOBCHUK VIACHESLAV/Shutterstock"
+    assert perms["UnFig 1.2"] == "fizkes/Shutterstock"
+
+
+def test_table_title_citing_a_reference_gets_that_credit(tmp_path):
+    """Sweitzer: 'Table 2.2-1. Summary … after PCI³' with no credit line → credit = reference 3, marked Check."""
+    body = [_p("<CN>2"), _p("<CT>Revascularization"), _p("Text cites the table (Table 2.2-1)."),
+            _p_sup("Table 2.2-1. Summary of Recommendations for the Timing of NCS after PCI", "3"), _p("Class of Recommendation"),
+            _p("<H1>References"), _p("1. Alpha A. First paper. J One. 2020;1:1-2.", "ref"), _p("2. Beta B. Second paper. J Two. 2021;2:3-4.", "ref"),
+            _p("3. Thompson A, Fleischmann KE. 2024 Guideline for Perioperative Evaluation. Circulation. 2024;150:e351.", "ref")]
+    ch = analyze_files([_docx(tmp_path / "Chapter 2.docx", body)])[0]
+    p = next(p for p in ch["perms"] if p["type"] == "Table")
+    assert p["num"] == "2.2-1" and p["credit"].startswith("Thompson A, Fleischmann KE") and p["likely"] == "Check"
+    assert p["cap"] == "Summary of Recommendations for the Timing of NCS after PCI"
+
+
+def test_visual_abstracts_are_art_rows_with_the_cited_study(tmp_path):
+    """Koyner: '(Visual Abstract 17.1).¹' → art row 'Visual abstract 17.1' and a permission row crediting reference 1."""
+    body = [_p("<CN>17"), _p("<CT>Biomarkers"), _p_sup("NGAL outperformed other biomarkers (Visual Abstract 17.1).", "1"),
+            _p("<FIG-LEG>Visual Abstract 17.1"), _p("<H1>References"),
+            _p("1. Gamma G, Delta D. NGAL in cardiac surgery. Crit Care. 2022;26:10.", "ref"), _p("2. Eps E. Other. J. 2020;1:2.", "ref")]
+    ch = analyze_files([_docx(tmp_path / "Chapter 17.docx", body)])[0]
+    assert [a["num"] for a in ch["art"] if a["kind"] == "Visual abstract"] == ["17.1"]
+    p = next(p for p in ch["perms"] if p["num"] == "Visual abstract 17.1")
+    assert p["credit"].startswith("Gamma G, Delta D")
+
+
+def test_section_numbers_three_levels():
+    """Sweitzer 8.7: 'Figure 8.4-1' in section 8.7 → 8.7-1; Restrepo 1.2: 'UnFig 1.1' → 'UnFig 1.2.1'."""
+    from app.domains.post_prod.ec_tool.grouping import section_numbers
+    c = {"n": 8, "art": [{"kind": "Figure", "label": "8.4-1", "num": "8.4-1"}], "figs": ["8.4-1"],
+         "perms": [{"type": "Figure", "num": "8.4-1"}, {"type": "Table", "num": "8.7-1"}], "ev": {"B8": {"items": ["8.7-1"]}}}
+    section_numbers(c, "8.7")
+    assert c["art"][0]["label"] == "8.7-1" and c["perms"][0]["num"] == "8.7-1" and c["figs"] == ["8.7-1"]
+    assert any("8.4-x" in f["msg"] for f in c["flags"])
+    r = {"n": 1, "art": [{"kind": "UnFig", "label": "1.1", "num": "1.1"}], "perms": [{"type": "Figure", "num": "UnFig 1.1"}]}
+    section_numbers(r, "1.2")
+    assert r["art"][0]["num"] == "1.2.1" and r["perms"][0]["num"] == "UnFig 1.2.1"

@@ -19,6 +19,7 @@ interface Chapter {
   pkey: string; sheet: string; title: string; author: string; msp: number | null; refs: number | null; tables: number | null
   boxes: number; item1_label: string; item2?: number; item2_label?: string; art: Art[]; perms: Perm[]; flags: Flag[]
   ev?: Record<string, { rule?: string; text?: string }>; reviewed?: { by: string; at: string } | null; review_fields?: Record<string, unknown>
+  art_removed?: Art[]
 }
 
 const FIELDS: { k: keyof Chapter; cell: string; label: string; num?: boolean }[] = [
@@ -31,7 +32,26 @@ const FIELDS: { k: keyof Chapter; cell: string; label: string; num?: boolean }[]
 const ADD_AS: [string, string][] = [
   ['author', 'Author (H3)'], ['title', 'Title (H2)'], ['Figure', 'Figure'], ['perm', 'Permission credit'], ['item2', 'Unnumbered table (Item 2 +1)'],
   ['item1', 'Box (Item 1 +1)'], ['Algorithm', 'Algorithm'], ['Diagram', 'Diagram'], ['Animation', 'Animation'], ['Video', 'Video'], ['UnFig', 'Unnumbered figure'],
+  ['Visual abstract', 'Visual abstract'],
 ]
+/** Permission row types: anything the tool missed can be logged by hand (1-Jan-2027). */
+export const PERM_KINDS: [string, string][] = [
+  ['Figure', 'Figure'], ['Table', 'Table'], ['Box', 'Box'], ['Photo', 'Photo'], ['UnFig', 'Unnumbered figure'], ['Visual abstract', 'Visual abstract'],
+  ['Algorithm', 'Algorithm'], ['Diagram', 'Diagram'], ['Animation', 'Animation'], ['Video', 'Video'],
+  ['Unnumbered table', 'Unnumbered table'], ['Unnumbered box', 'Unnumbered box'], ['Other', 'Other feature'],
+]
+const ART_PERM = ['UnFig', 'Visual abstract', 'Algorithm', 'Diagram', 'Animation', 'Video']
+const UNNUM = ['UnFig', 'Unnumbered table', 'Unnumbered box']
+/** 1.3 · 2.2-1 · 1.1.1, with an optional 'Figure' / 'Table' word in front */
+export const PERM_NUM = /^\s*(fig(?:ure)?\.?|table|box|photo)?\s*(\d+(?:\s*[.\-\u2013]\s*\d+){1,2}[A-Za-z]?)?\s*$/i
+/** The (type, number) the log shows for a row added in review, as the server writes it (blank = unnumbered, numbered by the server). */
+export function permKey(kind: string, num: string): { type: string; num: string } {
+  if (kind === 'Unnumbered table') return { type: 'Table', num: `Unnum table ${num}` }
+  if (kind === 'Unnumbered box') return { type: 'Box', num: `Unnum box ${num}` }
+  if (ART_PERM.includes(kind)) return { type: 'Figure', num: `${kind} ${num}` }
+  if (kind === 'Other') return { type: 'Other feature', num }
+  return { type: kind, num }
+}
 type Tab = 'details' | 'art' | 'perms'
 
 /** A first guess at what the selected text is, from its shape. */
@@ -45,7 +65,7 @@ const CREDIT_AT = /(?:^|[.;:)\]]\s+|\(\s*)((?:reprinted|reproduced|adapted|modif
 export function splitLegend(text: string): { type: string; num: string; cap: string; credit: string } {
   let t = text.replace(/\u00a0/g, ' ').replace(/^(?:\s*<[^>]*>)+/, '').trim()
   let type = '', num = ''
-  const m = t.match(/^(fig(?:ure)?\.?|table|box|photo)\s*(\d+\s*[.\-\u2013]\s*\d+[A-Za-z]?)\s*[.:]?\s*/i)
+  const m = t.match(/^(fig(?:ure)?\.?|table|box|photo)\s*(\d+(?:\s*[.\-\u2013]\s*\d+){1,2}[A-Za-z]?)\s*[.:]?\s*/i)
   if (m) {
     const w = m[1].toLowerCase()
     type = w.startsWith('fig') ? 'Figure' : w[0].toUpperCase() + w.slice(1)
@@ -71,7 +91,7 @@ export function guessKind(text: string): string {
   if (t.length < 160 && !/\d/.test(t) && /^[A-Z][\w.'’-]+(?:\s+[A-Z][\w.'’-]*)+(?:\s*(?:,|and|&)\s*[A-Z][\w.'’-]+(?:\s+[A-Z][\w.'’-]*)*)*$/.test(t)) return 'author'
   return 'title'
 }
-const numFrom = (t: string) => (t.match(/(\d+\s*[.\-–]\s*\d+)/)?.[1] || '').replace(/\s+/g, '').replace('–', '-')
+const numFrom = (t: string) => (t.match(/(\d+(?:\s*[.\-–]\s*\d+){1,2})/)?.[1] || '').replace(/\s+/g, '').replace('–', '-')
 const partsFrom = (t: string) => {
   const found = new Set<string>()
   for (const m of t.matchAll(/(?:^|[\s(;])([A-H])(?=[.:)]\s|[.:)]$|,\s)/g)) found.add(m[1])
@@ -311,21 +331,24 @@ export function ChapterReview({ embedded }: { embedded?: ReviewEmbed } = {}) {
     else if (addAs === 'item1') ok = await patch({ set: { boxes: (ch.boxes || 0) + 1, item1_label: ch.item1_label || 'Unnumbered boxes' } }, 'Item 1 +1.')
     else if (addAs === 'perm') {
       // 'Figure 1.3' / 'Table 2.1' typed in the number box: the word sets the type, only the number is kept
-      const m = addNum.match(/^\s*(fig(?:ure)?\.?|table|box|photo)?\s*(\d+\s*[.\-–]\s*\d+[A-Za-z]?)\s*$/i)
-      if (!m) return toast.error('Type the figure or table number this credit belongs to (e.g. 1.3).')
+      // 'Figure 1.3' / 'Table 2.1' typed in the number box: the word sets the type; 2.2-1 and 1.1.1 are numbers too;
+      // unnumbered kinds may be left blank (the next number is given)
+      const m = permType === 'Other' ? ['', '', addNum.trim()] : addNum.match(PERM_NUM)
+      if (!m || (!m[2] && !UNNUM.includes(permType))) return toast.error('Type the number this credit belongs to (e.g. 1.3, 2.2-1 or 1.1.1).')
       const word = (m[1] || '').toLowerCase()
-      const type = word.startsWith('fig') ? 'Figure' : word ? word[0].toUpperCase() + word.slice(1) : permType
-      const num = m[2].replace(/\s+/g, '')
-      if (replace === undefined && ch.perms.some((p) => p.include && p.type === type && sameNum(p.num, num))) {
-        setDup({ type, num })  // ask first: replace the existing row, or add another
+      const kind = word.startsWith('fig') ? 'Figure' : word ? word[0].toUpperCase() + word.slice(1) : permType
+      const num = (m[2] || '').replace(/\s+/g, '')
+      const key = permKey(kind, num)
+      if (replace === undefined && num && ch.perms.some((p) => p.include && p.type === key.type && sameNum(p.num, key.num))) {
+        setDup(key)  // ask first: replace the existing row, or add another
         return
       }
       setDup(null)
-      ok = await patch({ add_perm: { type, num, cap: permCap.trim(), credit: permCredit.trim(), ...(replace ? { replace: true } : {}) } },
-        replace ? `${type} ${num}: caption and credit replaced.` : `Permission row added for ${type} ${num}.`)
+      ok = await patch({ add_perm: { type: kind, num, cap: permCap.trim(), credit: permCredit.trim(), ...(replace ? { replace: true } : {}) } },
+        replace ? `${key.type} ${key.num}: caption and credit replaced.` : `Permission row added for ${num ? `${key.type} ${key.num}` : kind}.`)
       if (ok) { setPermCap(''); setPermCredit(''); setTab('perms') }
     } else {
-      if (!addNum) return toast.error('Type the number (e.g. 13.4).')
+      if (!addNum && addAs !== 'UnFig') return toast.error('Type the number (e.g. 13.4).')
       ok = await patch({ add_art: { kind: addAs, num: addNum, parts: addAs === 'Figure' ? addParts : '', legend: text } }, `${addAs} ${addNum} added to the art log.`)
     }
     if (ok) setSel('')
@@ -477,6 +500,18 @@ export function ChapterReview({ embedded }: { embedded?: ReviewEmbed } = {}) {
                       <td className="py-1 text-right whitespace-nowrap">
                         <button type="button" className="text-primary" onClick={() => pluginSend({ type: 'find', text: `${a.kind && a.kind !== 'Figure' ? a.kind : 'Figure'} ${a.num || a.label.split(' ')[0]}` })}>⤴ show</button>
                         {a.review && files?.can_edit && <button type="button" className="ml-2 text-red-600" onClick={() => patch({ remove_review: { art: a.label } })}>remove</button>}
+                        {!a.review && files?.can_edit && <button type="button" className="ml-2 text-red-600"
+                          onClick={() => patch({ remove_art: { kind: a.kind || 'Figure', label: a.label, remove: true } }, `${a.kind && a.kind !== 'Figure' ? a.kind : 'Figure'} ${a.label} removed — it is not written to the art log.`)}>remove</button>}
+                      </td>
+                    </tr>
+                  ))}
+                  {(ch.art_removed || []).map((a, i) => (
+                    <tr key={`x${i}`} className="border-t border-border text-muted line-through" data-testid="art-removed">
+                      <td className="py-1 pr-2 whitespace-nowrap font-semibold">{a.kind && a.kind !== 'Figure' ? `${a.kind} ` : ''}{a.label}</td>
+                      <td className="py-1 pr-2">removed in review</td>
+                      <td className="py-1 text-right whitespace-nowrap" style={{ textDecoration: 'none' }}>
+                        {files?.can_edit && <button type="button" className="text-primary"
+                          onClick={() => patch({ remove_art: { kind: a.kind || 'Figure', label: a.label, remove: false } }, `${a.label} back in the art log.`)}>undo</button>}
                       </td>
                     </tr>
                   ))}
@@ -550,17 +585,17 @@ export function ChapterReview({ embedded }: { embedded?: ReviewEmbed } = {}) {
             {addAs === 'perm' && (
               <div className="grid grid-cols-[5.5rem_1fr] gap-x-2 gap-y-1 items-center text-xs" data-testid="perm-fields">
                 <label htmlFor="perm-type">Type</label>
-                <select id="perm-type" aria-label="Type" className={`${inputCls} w-32`} value={permType} onChange={(e) => setPermType(e.target.value)}>
-                  {['Figure', 'Table', 'Box', 'Photo'].map((t) => <option key={t}>{t}</option>)}
+                <select id="perm-type" aria-label="Type" className={`${inputCls} w-40`} value={permType} onChange={(e) => setPermType(e.target.value)}>
+                  {PERM_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
                 <label htmlFor="perm-num">Number</label>
-                <input id="perm-num" aria-label="Number" className={`${inputCls} w-32`} placeholder="1.3" value={addNum} onChange={(e) => setAddNum(e.target.value)} />
+                <input id="perm-num" aria-label="Number" className={`${inputCls} w-32`} placeholder={UNNUM.includes(permType) ? 'blank = next' : permType === 'Other' ? 'name / number' : '1.3 · 2.2-1 · 1.1.1'} value={addNum} onChange={(e) => setAddNum(e.target.value)} />
                 <label htmlFor="perm-cap">Caption</label>
                 <input id="perm-cap" aria-label="Caption" className={inputCls} placeholder="Caption / title" value={permCap} onChange={(e) => setPermCap(e.target.value)} />
                 <label htmlFor="perm-credit">Credit line</label>
                 <textarea id="perm-credit" aria-label="Credit line" className={`${inputCls} h-12`} placeholder="From … / Courtesy of … / Reprinted with permission …" value={permCredit} onChange={(e) => setPermCredit(e.target.value)} />
                 <span />
-                <div><button type="button" className={btnPrimary} disabled={!permCredit.trim() || !addNum.trim() || !files?.can_edit} onClick={() => add()}>Add permission row</button></div>
+                <div><button type="button" className={btnPrimary} disabled={!permCredit.trim() || (!addNum.trim() && !UNNUM.includes(permType)) || !files?.can_edit} onClick={() => add()}>Add permission row</button></div>
                 {dup && (
                   <div className="col-span-2 border border-amber-300 bg-amber-50 rounded p-2 space-y-1" role="alertdialog" aria-label="Row exists">
                     <div><b>{dup.type} {dup.num}</b> already has a permission row. Replace its caption and credit line?</div>
