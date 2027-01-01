@@ -1653,7 +1653,7 @@ export function BodCustomerReportPage() {
             </div>
             <div className="flex items-baseline justify-between mt-2">
               <span className="text-xl font-bold text-primary leading-none">{totalJobs}</span>
-              <span className="text-[9px] font-bold text-primary truncate">
+              <span className="text-xs font-bold text-primary truncate">
                 {baseJobs.reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
               </span>
             </div>

@@ -2080,7 +2080,7 @@ export function BodInternalPage() {
                 <span className="text-lg font-bold text-text leading-none">
                   {baseJobs.filter(j => j.status !== 'Suspended').length}
                 </span>
-                <span className="text-[9px] font-bold text-primary truncate">
+                <span className="text-xs font-bold text-primary truncate">
                   {baseJobs.filter(j => j.status !== 'Suspended').reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
                 </span>
               </div>
