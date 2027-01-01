@@ -136,8 +136,8 @@ export function BodCustomerReportPage() {
     const t = new Date()
     return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`
   })()
-  const [inflowGranularity, setInflowGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
-  const [deliveriesGranularity, setDeliveriesGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
+  const [inflowGranularity, setInflowGranularity] = useState<'daily' | 'weekly' | 'monthly'>('monthly')
+  const [deliveriesGranularity, setDeliveriesGranularity] = useState<'daily' | 'weekly' | 'monthly'>('monthly')
   const [inflowMonth, setInflowMonth] = useState<string>(currentMonthStr)
   const [deliveriesMonth, setDeliveriesMonth] = useState<string>(currentMonthStr)
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
@@ -608,11 +608,6 @@ export function BodCustomerReportPage() {
       return true
     }
 
-    // Active pipeline jobs are part of the daily operational floor
-    if (!isJobCompleted(job)) {
-      return true
-    }
-
     // When filtering specifically for completed jobs (Total Completed, Ahead, On-time, Delay),
     // include all completed jobs unless user explicitly requested a specific historical date window
     if (cardFilter === 'completed' || cardFilter === 'completed_ahead' || cardFilter === 'completed_ontime' || cardFilter === 'completed_delay') {
@@ -704,13 +699,8 @@ export function BodCustomerReportPage() {
     if (activeTab === 'chart') {
       const ym = (job.created_at || '').slice(0, 7)
       if (!ym) return false
-      if (inflowGranularity === 'monthly') {
-        const [yStr, mStr] = (inflowMonth || currentMonthStr).split('-')
-        const endDate = new Date(Number(yStr), Number(mStr) - 1, 1)
-        const sixMonthsAgo = new Date(endDate.getFullYear(), endDate.getMonth() - 5, 1)
-        const minYm = `${sixMonthsAgo.getFullYear()}-${String(sixMonthsAgo.getMonth() + 1).padStart(2, '0')}`
-        const maxYm = inflowMonth || currentMonthStr
-        return textMatch && ym >= minYm && ym <= maxYm
+      if (!inflowMonth) {
+        return textMatch
       }
       return textMatch && ym === inflowMonth
     }
@@ -883,9 +873,7 @@ export function BodCustomerReportPage() {
         const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1))
         return Math.ceil((((tmp.getTime() - yearStart.getTime()) / 86400000) + 1) / 7)
       }
-      const today = new Date()
-      const isCurrentMonth = year === today.getFullYear() && monthIdx === today.getMonth()
-      const maxDay = isCurrentMonth ? today.getDate() : daysInMonth
+      const maxDay = daysInMonth
       const weeks = new Map<number, { date: string, inflow: number, due: number, completed: number, delay: number }>()
       for (let day = 1; day <= maxDay; day++) {
         const wkNum = getIsoWeek(new Date(year, monthIdx, day))
@@ -1282,6 +1270,9 @@ export function BodCustomerReportPage() {
                   const val = `${y}-${String(mIdx + 1).padStart(2, '0')}`
                   setInflowMonth(val)
                   setDeliveriesMonth(val)
+                  setSelectedYear(y)
+                  setSelectedMonth(mIdx)
+                  setDatePreset('month')
                 }
                 return (
                   <div className="relative">
@@ -1357,20 +1348,48 @@ export function BodCustomerReportPage() {
                 )
               })()}
               <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-[11px] font-semibold">
-                {(['daily', 'weekly', 'monthly'] as const).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => {
-                      setInflowGranularity(g)
-                      setDeliveriesGranularity(g)
-                    }}
-                    className={`px-2.5 py-0.5 rounded-md capitalize transition-colors ${inflowGranularity === g ? 'bg-primary text-white' : 'text-muted hover:text-text'
-                      }`}
-                  >
-                    {g}
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!inflowMonth) {
+                      setInflowMonth(currentMonthStr)
+                      setDeliveriesMonth(currentMonthStr)
+                      setDatePreset('month')
+                    } else {
+                      setInflowMonth('')
+                      setDeliveriesMonth('')
+                      setInflowGranularity('monthly')
+                      setDeliveriesGranularity('monthly')
+                      setDatePreset('all')
+                    }
+                  }}
+                  className={`px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${!inflowMonth ? 'bg-primary text-white' : 'text-muted hover:text-text'}`}
+                >
+                  All
+                </button>
+                {(['daily', 'weekly', 'monthly'] as const).map((g) => {
+                  const isDisabled = !inflowMonth && (g === 'daily' || g === 'weekly')
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      disabled={isDisabled}
+                      onClick={() => {
+                        if (!inflowMonth) {
+                          setInflowMonth(currentMonthStr)
+                          setDeliveriesMonth(currentMonthStr)
+                          setDatePreset('month')
+                        }
+                        setInflowGranularity(g)
+                        setDeliveriesGranularity(g)
+                      }}
+                      className={`px-2.5 py-0.5 rounded-md capitalize transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${inflowMonth && inflowGranularity === g ? 'bg-primary text-white' : 'text-muted hover:text-text'
+                        }`}
+                    >
+                      {g}
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
@@ -1634,7 +1653,9 @@ export function BodCustomerReportPage() {
             </div>
             <div className="flex items-baseline justify-between mt-2">
               <span className="text-xl font-bold text-primary leading-none">{totalJobs}</span>
-              <span className="text-[9px] text-primary/80 truncate">All Books</span>
+              <span className="text-[9px] font-bold text-primary truncate">
+                {baseJobs.reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
+              </span>
             </div>
           </div>
 
