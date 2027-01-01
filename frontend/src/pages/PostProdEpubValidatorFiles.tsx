@@ -986,6 +986,9 @@ export function PostProdEpubValidatorFiles() {
 
   const [bodJob, setBodJob] = useState<any>(null);
   const [reviseFixNotes, setReviseFixNotes] = useState<Record<string, string>>({});
+  const [reviseFixCategories, setReviseFixCategories] = useState<Record<string, string>>({});
+  const [openReviseCategoryId, setOpenReviseCategoryId] = useState<string | null>(null);
+  const [reviseCategorySearch, setReviseCategorySearch] = useState('');
   const [reviseConfirmed, setReviseConfirmed] = useState(false);
 
   // Fetch BOD job details if navigating from BOD
@@ -1330,7 +1333,7 @@ export function PostProdEpubValidatorFiles() {
         {showBodCompleteModal && (canCompleteBodStage || isCheckQcOnly) && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
             <motion.div
-              className="bg-card rounded-2xl shadow-2xl border border-border w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden"
+              className="bg-card rounded-2xl shadow-2xl border border-border w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden"
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -1616,10 +1619,10 @@ export function PostProdEpubValidatorFiles() {
                                 {fixedCount} / {allRevisePoints.length} Fixed
                               </span>
                             </div>
-                            <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                            <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
                               {allRevisePoints.map((pt: any, idx: number) => (
                                 <div key={pt.id || idx} className="p-2 rounded border border-border/50 bg-background text-xs space-y-1.5">
-                                  <div className="flex items-start justify-between gap-2">
+                                  <div className="flex flex-col gap-2">
                                     <div className="min-w-0 flex-1 space-y-0.5">
                                       <div className="flex items-center gap-1.5">
                                         {pt.revision && (
@@ -1657,20 +1660,82 @@ export function PostProdEpubValidatorFiles() {
                                       )}
                                     </div>
                                     {pt.status !== 'fixed' && (
-                                      <div className="flex items-center gap-1.5 shrink-0">
-                                        <input
-                                          type="text"
+                                      <div className="flex items-center gap-2 pt-1.5 border-t border-border/40">
+                                        <textarea
+                                          rows={1}
                                           placeholder="Note (optional)"
                                           value={reviseFixNotes[pt.id] || ''}
-                                          onChange={(e) => setReviseFixNotes(prev => ({ ...prev, [pt.id]: e.target.value }))}
-                                          className="px-2 py-1 text-[11px] bg-card border border-border rounded w-28 focus:outline-none"
+                                          onChange={(e) => {
+                                            setReviseFixNotes(prev => ({ ...prev, [pt.id]: e.target.value }))
+                                            e.target.style.height = 'auto'
+                                            e.target.style.height = `${e.target.scrollHeight}px`
+                                          }}
+                                          className="flex-1 px-2 py-1 text-[11px] bg-card border border-border rounded min-h-[28px] resize-none overflow-hidden focus:outline-none"
                                         />
+                                        <div className="relative w-44">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setReviseCategorySearch('');
+                                              setOpenReviseCategoryId(prev => prev === pt.id ? null : pt.id);
+                                            }}
+                                            className="w-full px-2.5 py-1 text-[11px] bg-card border border-border rounded-md flex items-center justify-between gap-1.5 hover:border-primary/50 focus:outline-none cursor-pointer"
+                                          >
+                                            <span className={reviseFixCategories[pt.id] ? 'text-foreground font-medium truncate' : 'text-muted-foreground truncate'}>
+                                              {reviseFixCategories[pt.id] || 'Select category...'}
+                                            </span>
+                                            <ChevronDown size={12} className={`text-muted-foreground shrink-0 transition-transform duration-150 ${openReviseCategoryId === pt.id ? 'rotate-180' : ''}`} />
+                                          </button>
+                                          {openReviseCategoryId === pt.id && (
+                                            <div className="absolute left-0 top-full mt-1 z-50 w-56 max-h-60 overflow-y-auto bg-card border border-border rounded-xl shadow-xl py-1">
+                                              <div className="px-2 py-1 sticky top-0 bg-card border-b border-border/60">
+                                                <input
+                                                  type="text"
+                                                  value={reviseCategorySearch}
+                                                  onChange={(e) => setReviseCategorySearch(e.target.value)}
+                                                  placeholder="Search category..."
+                                                  autoFocus
+                                                  className="w-full px-2 py-1 text-[11px] bg-background border border-border rounded focus:outline-none focus:border-primary"
+                                                />
+                                              </div>
+                                              {[
+                                                'File Name Error', 'Metadata Error', 'EISBN No Error', 'Image Error', 'Entity Error',
+                                                'Tagging Error', 'Formatting Error', 'Text Error', 'Para Merge / Split Error', 'Listing Error',
+                                                'Alignment / Indent Error', 'Internal Linking Error', 'External Linking Error', 'Text Spacing Error',
+                                                'CSS Error', 'Rule Set Error', 'Top / Bottom Spacing Error', 'Epub Validator Error',
+                                                'Correction Error', 'Navigation Error', 'Hyphenation Error', 'Table Error',
+                                              ]
+                                                .filter(c => !reviseCategorySearch.trim() || c.toLowerCase().includes(reviseCategorySearch.trim().toLowerCase()))
+                                                .map(c => {
+                                                const selected = reviseFixCategories[pt.id] === c;
+                                                return (
+                                                  <button
+                                                    key={c}
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setReviseFixCategories(prev => ({ ...prev, [pt.id]: c }));
+                                                      setOpenReviseCategoryId(null);
+                                                    }}
+                                                    className={`w-full flex items-center justify-between px-3 py-1.5 text-left text-[11px] transition-colors cursor-pointer ${
+                                                      selected ? 'bg-primary/10 text-primary font-semibold' : 'text-foreground hover:bg-accent'
+                                                    }`}
+                                                  >
+                                                    <span className="truncate">{c}</span>
+                                                    {selected && <Check size={12} className="text-primary shrink-0" />}
+                                                  </button>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
+                                        </div>
                                         <button
                                           type="button"
+                                          disabled={!reviseFixCategories[pt.id]}
                                           onClick={async () => {
                                             try {
                                               const { data } = await api.put(`/bod/jobs/${bodJobId}/revise-points/${pt.id}`, {
                                                 status: 'fixed',
+                                                error_category: reviseFixCategories[pt.id],
                                                 fix_note: (reviseFixNotes[pt.id] || '').trim() || undefined,
                                               });
                                               setBodJob((prev: any) => prev ? { ...prev, reopen_history: data.reopen_history } : prev);
@@ -1678,7 +1743,7 @@ export function PostProdEpubValidatorFiles() {
                                               console.error(err);
                                             }
                                           }}
-                                          className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                                          className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                                         >
                                           Mark Fixed
                                         </button>
