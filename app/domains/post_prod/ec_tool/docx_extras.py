@@ -80,7 +80,17 @@ class DocxExtras:
                 lines = [t for t in (_text(p) for p in cell.iter(_q("p"))) if t]
                 first = lines[0] if lines else ""
                 cell1 = " ".join(lines)
-            out.append({"cols": cols, "first": first[:120], "cell1": cell1[:400], "feature": is_feature(cols, first)})
+            all_lines = [t for t in (_text(p) for p in tbl.iter(_q("p"))) if t]
+            after, sib = "", tbl.getnext()
+            for _ in range(3):  # the first text line right under the table (Restrepo: 'Adapted from Clauw DJ …')
+                if sib is None or sib.tag != _q("p"):
+                    break
+                after = _text(sib)
+                if after:
+                    break
+                sib = sib.getnext()
+            out.append({"cols": cols, "first": first[:120], "cell1": cell1[:400], "feature": is_feature(cols, first),
+                        "last": (all_lines[-1] if all_lines else "")[:400], "after": (after or "")[:400]})
         return out
 
     # ---- comments

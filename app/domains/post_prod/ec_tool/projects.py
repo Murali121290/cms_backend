@@ -137,6 +137,11 @@ def carry_edits(old: dict, new: dict) -> tuple[dict, list[str]]:
     if old.get("reviewed"):
         ch["reviewed"] = old["reviewed"]
     ch["rrev"] = int(old.get("rrev") or 0) + 1  # new content: an older copy in an open page cannot overwrite it
+    # art rows taken out in review stay out after a re-read (and can still be brought back)
+    gone = {akey(a): a for a in old.get("art_removed") or []}
+    if gone:
+        ch["art_removed"] = [{**a, "removed": gone[akey(a)].get("removed")} for a in ch.get("art") or [] if akey(a) in gone]
+        ch["art"] = [a for a in ch.get("art") or [] if akey(a) not in gone]
     have_art = {akey(a) for a in ch.get("art") or []}
     for a in old.get("art") or []:
         if a.get("review") and akey(a) not in have_art:
