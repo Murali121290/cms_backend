@@ -92,6 +92,7 @@ export function BodInternalJobPage() {
 
   const [job, setJob] = useState<any>(null)
   const [reviseFixNotes, setReviseFixNotes] = useState<Record<string, string>>({})
+  const [reviseFixCategories, setReviseFixCategories] = useState<Record<string, string>>({})
 
   useDocumentTitle("Inkflow - Books on Demand")
   const [users, setUsers] = useState<any[]>([])
@@ -2884,12 +2885,30 @@ export function BodInternalJobPage() {
                                           onChange={(e) => setReviseFixNotes(prev => ({ ...prev, [pt.id]: e.target.value }))}
                                           className="px-2 py-1 text-[11px] bg-background border border-border rounded w-32 focus:outline-none"
                                         />
+                                        <select
+                                          value={reviseFixCategories[pt.id] || ''}
+                                          onChange={(e) => setReviseFixCategories(prev => ({ ...prev, [pt.id]: e.target.value }))}
+                                          className="px-2 py-1 text-[11px] bg-background border border-border rounded w-36 focus:outline-none"
+                                        >
+                                          <option value="">Select category...</option>
+                                          {[
+                                            'File Name Error', 'Metadata Error', 'EISBN No Error', 'Image Error', 'Entity Error',
+                                            'Tagging Error', 'Formatting Error', 'Text Error', 'Para Merge / Split Error', 'Listing Error',
+                                            'Alignment / Indent Error', 'Internal Linking Error', 'External Linking Error', 'Text Spacing Error',
+                                            'CSS Error', 'Rule Set Error', 'Top / Bottom Spacing Error', 'Epub Validator Error',
+                                            'Correction Error', 'Navigation Error', 'Hyphenation Error', 'Table Error',
+                                          ].map(c => (
+                                            <option key={c} value={c}>{c}</option>
+                                          ))}
+                                        </select>
                                         <button
                                           type="button"
+                                          disabled={!reviseFixCategories[pt.id]}
                                           onClick={async () => {
                                             try {
                                               const { data } = await api.put(`/bod/jobs/${job.id}/revise-points/${pt.id}`, {
                                                 status: 'fixed',
+                                                error_category: reviseFixCategories[pt.id],
                                                 fix_note: (reviseFixNotes[pt.id] || '').trim() || undefined,
                                               })
                                               setJob((prev: any) => prev ? { ...prev, reopen_history: data.reopen_history } : prev)

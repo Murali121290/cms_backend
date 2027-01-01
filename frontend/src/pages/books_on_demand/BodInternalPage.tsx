@@ -2077,9 +2077,11 @@ export function BodInternalPage() {
                 </div>
               </div>
               <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-bold text-text leading-none">{totalJobs}</span>
-                <span className="text-[9px] font-bold text-primary truncate">
-                  {baseJobs.reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
+                <span className="text-lg font-bold text-text leading-none">
+                  {baseJobs.filter(j => j.status !== 'Suspended').length}
+                </span>
+                <span className="text-xs font-bold text-primary truncate">
+                  {baseJobs.filter(j => j.status !== 'Suspended').reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
                 </span>
               </div>
             </div>
@@ -2587,7 +2589,9 @@ export function BodInternalPage() {
               </div>
               <div className="text-right">
                 <span className="text-xl font-bold text-slate-600 leading-none">{suspendedJobsCount}</span>
-                <span className="text-[9px] text-slate-500/80 block mt-0.5">Suspended</span>
+                <span className="text-[9px] font-bold text-slate-500 block mt-0.5">
+                  {baseJobs.filter(j => j.status === 'Suspended').reduce((sum, j) => sum + (Number(j.pdf_page_count) || 0), 0).toLocaleString()} pp
+                </span>
               </div>
             </div>
           </div>
