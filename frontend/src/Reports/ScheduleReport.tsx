@@ -97,6 +97,7 @@ export interface OperationalRow {
   chapter: string;
   rawChapter: string;
   receivedDate: string;
+  printerDate: string;
   dueDate: string;
   mssCount: number | string;
   workflow: string;
@@ -311,7 +312,7 @@ const ScheduleReport = () => {
   // Project code → { title, clientName, status } and client code → company name lookup
   const { projectTitleMap, projectMetaMap, clientCodeToNameMap } = useMemo(() => {
     const titleMap = new Map<string, string>();
-    const metaMap = new Map<string, { clientName: string; status: string }>();
+    const metaMap = new Map<string, { clientName: string; status: string; dueDate: string }>();
     const codeMap = new Map<string, string>();
 
     for (const c of clientsList) {
@@ -335,6 +336,7 @@ const ScheduleReport = () => {
         metaMap.set(code, {
           clientName,
           status: (p.status || "").trim(),
+          dueDate: p.due_date ? formatDateOnly(p.due_date) : "—",
         });
       }
     }
@@ -518,6 +520,7 @@ const ScheduleReport = () => {
       const isCompleted = isDoneStatus(detail.stage_status) || trackFinished;
 
       const receivedDate = chInfo ? formatDateOnly(chInfo.created_at) : "—";
+      const printerDate = projMeta?.dueDate || "—";
       const dueDate = chInfo ? formatDateOnly(chInfo.due_date) : "—";
       const mssCount = chInfo?.manuscript_pages != null ? chInfo.manuscript_pages : "—";
 
@@ -614,6 +617,7 @@ const ScheduleReport = () => {
         chapter: formatReportChapterLabel(detail.chapters),
         rawChapter: detail.chapters || "—",
         receivedDate,
+        printerDate,
         dueDate,
         mssCount,
         workflow: (detail.workflow || "").trim() || "—",
@@ -1019,14 +1023,15 @@ const ScheduleReport = () => {
     const headers = [
       "Client",
       "Project",
-      "Chapter",
       "Received Date",
-      "Due Date",
+      "Project Manager",
+      "Chapter",
       "MSS Count",
       "Stage",
+      "Stage Due Date",
       "Assignee",
-      "PM",
       "Status",
+      "Printer Date",
     ];
 
     const STATUS_COL = headers.indexOf("Status");
@@ -1039,14 +1044,15 @@ const ScheduleReport = () => {
         values: [
           row.client,
           row.projectCode,
-          row.chapter,
           formatDateDDMMYYYY(row.receivedDate),
-          formatDateDDMMYYYY(row.dueDate),
+          row.projectManager,
+          row.chapter,
           row.mssCount,
           row.stage,
+          formatDateDDMMYYYY(row.dueDate),
           row.assignee,
-          row.projectManager,
           row.status,
+          formatDateDDMMYYYY(row.printerDate),
         ],
       };
     });
@@ -1082,7 +1088,7 @@ const ScheduleReport = () => {
       "MSS Count",
       "Stage",
       "Assignee",
-      "PM",
+      "Project Manager",
       "Planned Start",
       "Planned End",
       "Actual Start",
@@ -1684,14 +1690,15 @@ const ScheduleReport = () => {
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600 backdrop-blur text-center">
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Client</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Project</th>
-                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Chapter</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Received Date</th>
-                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Due Date</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Project Manager</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Chapter</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">MSS Count</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Stage</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Stage Due Date</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Assignee</th>
-                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">PM</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Status</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Printer Date</th>
                 </tr>
               </thead>
 
@@ -1724,7 +1731,17 @@ const ScheduleReport = () => {
                         </span>
                       </td>
 
-                      {/* 3. Chapter */}
+                      {/* 3. Received Date */}
+                      <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
+                        {formatDateDDMMYYYY(row.receivedDate)}
+                      </td>
+
+                      {/* 4. Project Manager */}
+                      <td className="px-3.5 py-2.5 text-slate-700 font-semibold">
+                        {row.projectManager}
+                      </td>
+
+                      {/* 6. Chapter */}
                       <td className="px-3.5 py-2.5 font-medium text-slate-800">
                         {(() => {
                           const ref = projectRefMap.get(row.projectCode);
@@ -1735,26 +1752,21 @@ const ScheduleReport = () => {
                         })()}
                       </td>
 
-                      {/* 4. Received Date */}
-                      <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
-                        {formatDateDDMMYYYY(row.receivedDate)}
-                      </td>
-
-                      {/* 5. Due Date */}
-                      <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
-                        {formatDateDDMMYYYY(row.dueDate)}
-                      </td>
-
-                      {/* 6. MSS Count */}
+                      {/* 7. MSS Count */}
                       <td className="px-3.5 py-2.5 text-center font-semibold text-slate-700">
                         {row.mssCount}
                       </td>
 
-                      {/* 7. Stage */}
+                      {/* 8. Stage */}
                       <td className="px-3.5 py-2.5">
                         <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-800">
                           {row.stage}
                         </span>
+                      </td>
+
+                      {/* 9. Stage Due Date */}
+                      <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
+                        {formatDateDDMMYYYY(row.dueDate)}
                       </td>
 
                       {/* 8. Assignee (First + Last Name format) */}
@@ -1766,14 +1778,14 @@ const ScheduleReport = () => {
                         )}
                       </td>
 
-                      {/* 9. PM (First + Last Name format) */}
-                      <td className="px-3.5 py-2.5 text-slate-700 font-semibold">
-                        {row.projectManager}
-                      </td>
-
                       {/* 14. Status */}
                       <td className="px-3.5 py-2.5 text-center">
                         {renderStatusBadge(row)}
+                      </td>
+
+                      {/* 15. Printer Date */}
+                      <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
+                        {formatDateDDMMYYYY(row.printerDate)}
                       </td>
                     </tr>
                   ))

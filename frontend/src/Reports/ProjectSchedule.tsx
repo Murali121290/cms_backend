@@ -1,5 +1,6 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { SearchableSelect } from "./Operations/ui";
 import {
   Search,
   Filter,
@@ -460,7 +461,7 @@ const ProjectSchedule = () => {
             projectTitle: p.title || p.project_title || "",
             chapterCount: p.chapter_count ?? 0,
             projectManager: formatUser(p.project_manager),
-            salesPerson: p.sales_person || "",
+            salesPerson: formatUser(p.sales_person),
             category: p.category || "",
             manuscriptPages: p.manuscript_pages ?? 0,
             proofPages: p.proof_pages ?? 0,
@@ -561,6 +562,12 @@ const ProjectSchedule = () => {
         if (valA > valB) return sortConfig.direction === "asc" ? 1 : -1;
         return 0;
       });
+    } else {
+      data = [...data].sort((a, b) => {
+        const clientCmp = (a.clientName || "").localeCompare(b.clientName || "");
+        if (clientCmp !== 0) return clientCmp;
+        return (a.projectCode || "").localeCompare(b.projectCode || "");
+      });
     }
 
     return data;
@@ -586,12 +593,20 @@ const ProjectSchedule = () => {
     const inProgressProjects = filteredData.filter(
       (p) => p.remarks.toLowerCase().includes("progress") || p.remarks.toLowerCase() === "active"
     ).length;
+    const planningProjects = filteredData.filter(
+      (p) => p.remarks.toLowerCase() === "planning"
+    ).length;
+    const holdProjects = filteredData.filter(
+      (p) => p.remarks.toLowerCase() === "hold" || p.remarks.toLowerCase() === "on hold"
+    ).length;
     const totalChapters = filteredData.reduce((acc, p) => acc + (p.chapterCount || 0), 0);
     const totalPages = filteredData.reduce((acc, p) => acc + (p.manuscriptPages || 0), 0);
     return {
       totalProjects,
       completedProjects,
       inProgressProjects,
+      planningProjects,
+      holdProjects,
       totalChapters,
       totalPages,
     };
@@ -894,18 +909,12 @@ const ProjectSchedule = () => {
 
     if (col.id === "client") {
       return (
-        <div className="flex flex-col gap-1">
-          <select
+        <div className="flex flex-col gap-1 min-w-[140px]">
+          <SearchableSelect
             value={value}
-            onChange={(e) => onChange(e.target.value)}
-            className="w-full rounded-md border border-border/80 bg-surface px-2 py-1 text-[11px] outline-none focus:border-primary text-text font-normal shadow-sm"
-          >
-            {clientOptions.map((item) => (
-              <option key={item} value={item}>
-                {item === "--ALL--" ? "All Clients" : item}
-              </option>
-            ))}
-          </select>
+            onChange={onChange}
+            options={clientOptions.map((item) => [item, item === "--ALL--" ? "All Clients" : item])}
+          />
         </div>
       );
     }
@@ -918,17 +927,13 @@ const ProjectSchedule = () => {
         ...Array.from(new Set([...discovered, ...(hasHold ? [] : ["Hold"])])),
       ];
       return (
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="w-full rounded-md border border-border/80 bg-surface px-2 py-1 text-[11px] outline-none focus:border-primary text-text font-normal shadow-sm"
-        >
-          {statuses.map((item) => (
-            <option key={item} value={item}>
-              {item === "--ALL--" ? "All Statuses" : item}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-[120px]">
+          <SearchableSelect
+            value={value}
+            onChange={onChange}
+            options={statuses.map((item) => [item, item === "--ALL--" ? "All Statuses" : item])}
+          />
+        </div>
       );
     }
 
@@ -938,51 +943,39 @@ const ProjectSchedule = () => {
         ...Array.from(new Set(projectData.map((row) => row.projectManager).filter(Boolean))),
       ];
       return (
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="w-full rounded-md border border-border/80 bg-surface px-2 py-1 text-[11px] outline-none focus:border-primary text-text font-normal shadow-sm"
-        >
-          {managers.map((item) => (
-            <option key={item} value={item}>
-              {item === "--ALL--" ? "All PMs" : item}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-[130px]">
+          <SearchableSelect
+            value={value}
+            onChange={onChange}
+            options={managers.map((item) => [item, item === "--ALL--" ? "All PMs" : item])}
+          />
+        </div>
       );
     }
 
     if (col.id === "billing_type") {
       const types = ["--ALL--", ...Array.from(new Set(projectData.map((row) => row.billingType).filter(Boolean)))];
       return (
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="w-full rounded-md border border-border/80 bg-surface px-2 py-1 text-[11px] outline-none focus:border-primary text-text font-normal shadow-sm"
-        >
-          {types.map((item) => (
-            <option key={item} value={item}>
-              {item === "--ALL--" ? "All Types" : item}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-[110px]">
+          <SearchableSelect
+            value={value}
+            onChange={onChange}
+            options={types.map((item) => [item, item === "--ALL--" ? "All Types" : item])}
+          />
+        </div>
       );
     }
 
     if (col.id === "alt_text") {
       const options = ["--ALL--", ...Array.from(new Set(projectData.map((row) => row.altText).filter(Boolean)))];
       return (
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="w-full rounded-md border border-border/80 bg-surface px-2 py-1 text-[11px] outline-none focus:border-primary text-text font-normal shadow-sm"
-        >
-          {options.map((item) => (
-            <option key={item} value={item}>
-              {item === "--ALL--" ? "All" : item}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-[90px]">
+          <SearchableSelect
+            value={value}
+            onChange={onChange}
+            options={options.map((item) => [item, item === "--ALL--" ? "All" : item])}
+          />
+        </div>
       );
     }
 
@@ -992,17 +985,13 @@ const ProjectSchedule = () => {
         ...Array.from(new Set(projectData.map((row) => row.accessibility).filter(Boolean))),
       ];
       return (
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="w-full rounded-md border border-border/80 bg-surface px-2 py-1 text-[11px] outline-none focus:border-primary text-text font-normal shadow-sm"
-        >
-          {options.map((item) => (
-            <option key={item} value={item}>
-              {item === "--ALL--" ? "All" : item}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-[90px]">
+          <SearchableSelect
+            value={value}
+            onChange={onChange}
+            options={options.map((item) => [item, item === "--ALL--" ? "All" : item])}
+          />
+        </div>
       );
     }
 
@@ -1207,28 +1196,31 @@ const ProjectSchedule = () => {
 
         <div className="bg-card border border-border/80 rounded-2xl p-4 shadow-xs flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">Unique Clients</p>
-            <p className="text-2xl font-bold text-text mt-1">{uniqueClientsCount}</p>
-          </div>
-          <div className="p-2.5 rounded-xl bg-indigo-500/10 text-indigo-500 border border-indigo-500/20">
-            <Layers size={20} />
-          </div>
-        </div>
-
-        <div className="bg-card border border-border/80 rounded-2xl p-4 shadow-xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">Active In-Progress</p>
-            <div className="flex items-center gap-2 mt-1">
-              <p className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">
-                {stats.inProgressProjects}
-              </p>
-              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                {stats.completedProjects} done
+            <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">Project Status</p>
+            <div className="flex flex-wrap items-center gap-2 mt-1.5">
+              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded border border-indigo-500/20">
+                {stats.inProgressProjects} Active
+              </span>
+              <span className="text-xs font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                {stats.holdProjects} Hold
+              </span>
+              <span className="text-xs font-bold text-sky-600 dark:text-sky-400 bg-sky-500/10 px-2 py-0.5 rounded border border-sky-500/20">
+                {stats.planningProjects} Planning
               </span>
             </div>
           </div>
           <div className="p-2.5 rounded-xl bg-indigo-500/10 text-indigo-500 border border-indigo-500/20">
             <Clock size={20} />
+          </div>
+        </div>
+
+        <div className="bg-card border border-border/80 rounded-2xl p-4 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">Completed</p>
+            <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{stats.completedProjects}</p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+            <Layers size={20} />
           </div>
         </div>
       </div>
@@ -1269,7 +1261,7 @@ const ProjectSchedule = () => {
             ref={tableContainerRef}
             onScroll={handleTableScroll}
             className={`overflow-x-auto overflow-y-auto ${
-              selectedProject ? "max-h-[300px]" : "max-h-[calc(100vh-290px)]"
+              selectedProject ? "max-h-[300px]" : "h-[calc(100vh-290px)] min-h-[360px]"
             } scrollbar-thin scrollbar-thumb-border/60 hover:scrollbar-thumb-border`}
           >
             <table className="w-full text-left border-collapse">

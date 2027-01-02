@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, Search, Check } from 'lucide-react'
 import { downloadStyledXlsx } from '@/utils/styledExcelExport'
 import type { ChapterStatus } from './api'
 import { STATUS_LABEL } from './model'
@@ -78,6 +79,92 @@ export const MAX_ROWS = 300
 export function MoreRows({ total }: { total: number }) {
   if (total <= MAX_ROWS) return null
   return <div className="p-2 text-xs text-muted">Showing first {MAX_ROWS} of {total} — use filters or Export for all.</div>
+}
+
+export function SearchableSelect({
+  value,
+  onChange,
+  options,
+  placeholder = '--ALL--',
+}: {
+  value: string
+  onChange: (val: string) => void
+  options: (string | string[])[]
+  placeholder?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDoc)
+    return () => document.removeEventListener('mousedown', onDoc)
+  }, [open])
+
+  const pairs = options.map((o) => (Array.isArray(o) ? [o[0], o[1] ?? o[0]] : [o, o]))
+  const currentLabel = pairs.find(([v]) => v === value)?.[1] ?? placeholder
+  const filtered = q.trim()
+    ? pairs.filter(([, label]) => label.toLowerCase().includes(q.trim().toLowerCase()))
+    : pairs
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => {
+          setOpen((v) => !v)
+          setQ('')
+        }}
+        className={`${inputCls} w-full flex items-center justify-between gap-2 text-left bg-card hover:border-primary/50 focus:border-primary focus:ring-2 focus:ring-primary/15 transition-all`}
+      >
+        <span className="truncate">{currentLabel}</span>
+        <ChevronDown size={14} className={`shrink-0 text-muted transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="absolute left-0 right-0 z-30 mt-1 rounded-xl border border-border bg-card shadow-lg overflow-hidden">
+          <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 bg-background/60">
+            <Search size={13} className="text-muted shrink-0" />
+            <input
+              autoFocus
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search..."
+              className="w-full bg-transparent text-xs text-text outline-none placeholder:text-muted"
+            />
+          </div>
+          <div className="max-h-56 overflow-y-auto py-1">
+            {filtered.length === 0 ? (
+              <div className="px-3 py-2 text-xs text-muted">No matches</div>
+            ) : (
+              filtered.map(([v, lbl]) => {
+                const active = v === value
+                return (
+                  <button
+                    key={v || '__all__'}
+                    type="button"
+                    onClick={() => {
+                      onChange(v)
+                      setOpen(false)
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                      active ? 'bg-primary/10 text-primary font-semibold' : 'text-text hover:bg-muted/20'
+                    }`}
+                  >
+                    <span className="truncate">{lbl}</span>
+                    {active && <Check size={12} className="shrink-0" />}
+                  </button>
+                )
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** Client-side Excel export of rows already scoped by the server. */
