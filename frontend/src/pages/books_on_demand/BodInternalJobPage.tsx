@@ -3353,7 +3353,7 @@ export function BodInternalJobPage() {
       {showHoldSupportModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowHoldSupportModal(false)} />
-          <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-lg flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
+          <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-2xl flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
             <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-muted/5 rounded-t-xl">
               <h2 className="text-lg font-bold flex items-center gap-2 text-text m-0">
                 {holdSupportType === 'Active' ? (
@@ -3846,7 +3846,7 @@ export function BodInternalJobPage() {
       {showReopenModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowReopenModal(false)} />
-          <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-lg flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
+          <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-2xl flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
             <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-[#FCE4D6]/50 rounded-t-xl">
               <div className="flex items-center gap-2">
                 <div className="p-1.5 rounded-lg bg-[#FCE4D6] text-[#C2410C]">
