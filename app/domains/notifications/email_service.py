@@ -314,11 +314,25 @@ def send_bod_bulk_dispatch_summary_email(
         + "\n\nBest regards,\nS4Carlisle Automated System\n"
     )
 
+    def _render_notes_html(job_dict: dict) -> str:
+        notes = job_dict.get("delivery_notes") or []
+        if not notes:
+            return "-"
+        items = "".join(
+            f"<li style='margin-bottom: 2px;'>{str(n.get('text') or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')}"
+            + (f" <span style='color:#64748b;'>[{n.get('image_filename')}]</span>" if n.get("image_filename") else "")
+            + "</li>"
+            for n in notes
+            if n.get("text") or n.get("image_filename")
+        )
+        return f"<ul style='margin:0; padding-left:16px;'>{items}</ul>" if items else "-"
+
     rows_html = "".join(
         f"<tr>"
-        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;\">{j.get('isbn') or '-'}</td>"
-        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;\">{j.get('title') or j.get('project_name') or '-'}</td>"
-        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: center;\">{j.get('pages') if j.get('pages') is not None else '-'}</td>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; vertical-align: top;\">{j.get('isbn') or '-'}</td>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; vertical-align: top; word-break: break-word;\">{j.get('title') or j.get('project_name') or '-'}</td>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: center; vertical-align: top;\">{j.get('pages') if j.get('pages') is not None else '-'}</td>"
+        f"<td style=\"padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; vertical-align: top; word-break: break-word; overflow-wrap: anywhere;\">{_render_notes_html(j)}</td>"
         f"</tr>"
         for j in dispatched_jobs
     )
@@ -341,12 +355,13 @@ def send_bod_bulk_dispatch_summary_email(
           <div style="padding: 20px 24px;">
             <p style="margin-top: 0;">Dear {contact},</p>
             <p>The following {title_phrase} been dispatched via {dispatch_mode}:</p>
-            <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
+            <table style="width: 100%; table-layout: fixed; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
               <thead>
                 <tr style="background-color: #f8fafc;">
-                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">ISBN</th>
-                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">Title</th>
-                  <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: center; color: #1e293b;">Pages</th>
+                  <th style="width: 19%; padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">ISBN</th>
+                  <th style="width: 24%; padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">Title</th>
+                  <th style="width: 10%; padding: 8px 10px; border: 1px solid #e2e8f0; text-align: center; color: #1e293b;">Pages</th>
+                  <th style="width: 47%; padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; color: #1e293b;">Delivery Notes</th>
                 </tr>
               </thead>
               <tbody>
@@ -359,8 +374,30 @@ def send_bod_bulk_dispatch_summary_email(
       </body>
     </html>
     """
+    attachments: list[dict] = []
+    for j in dispatched_jobs:
+        notes_dir = j.get("delivery_notes_dir")
+        if not notes_dir:
+            continue
+        for n in (j.get("delivery_notes") or []):
+            saved = n.get("saved_filename")
+            if not saved:
+                continue
+            img_path = os.path.join(notes_dir, os.path.basename(saved))
+            if os.path.isfile(img_path):
+                import mimetypes
+                ctype, _ = mimetypes.guess_type(img_path)
+                maintype, subtype = (ctype.split("/", 1) if ctype and "/" in ctype else ("image", "png"))
+                with open(img_path, "rb") as f:
+                    attachments.append({
+                        "content": f.read(),
+                        "filename": n.get("image_filename") or os.path.basename(img_path),
+                        "maintype": maintype,
+                        "subtype": subtype,
+                    })
+
     resolved_cc = cc_emails if cc_emails is not None else _bod_cc_emails()
-    return bool(send_email(recipient_email, subject, text_body, html_body, cc_emails=resolved_cc))
+    return bool(send_email(recipient_email, subject, text_body, html_body, cc_emails=resolved_cc, attachments=attachments or None))
 
 
 def send_bod_job_completed_email(manager_email: str, project_name: str, epub_filename: str):
