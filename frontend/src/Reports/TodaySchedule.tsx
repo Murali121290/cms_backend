@@ -74,6 +74,8 @@ export interface OperationalRow {
   projectCode: string;
   projectTitle: string;
   chapterNumber: string;
+  receivedDate: string;
+  printerDate: string;
   stageName: string;
   currentStage: string;
   workflow: string;
@@ -331,7 +333,7 @@ const TodaySchedule = () => {
   // Project code to title & client metadata lookup
   const { projectTitleMap, projectClientMap, divisionToCompanyMap } = useMemo(() => {
     const titleMap = new Map<string, string>();
-    const clientMap = new Map<string, { clientName?: string; divisionCode?: string }>();
+    const clientMap = new Map<string, { clientName?: string; divisionCode?: string; dueDate?: string }>();
     const divMap = new Map<string, string>();
     for (const p of projectsList) {
       const code = p.code || p.project_code || "";
@@ -346,6 +348,7 @@ const TodaySchedule = () => {
         clientMap.set(code, {
           clientName: clientName || undefined,
           divisionCode: divisionCode || undefined,
+          dueDate: p.due_date ? String(p.due_date).split("T")[0] : undefined,
         });
       }
     }
@@ -510,6 +513,8 @@ const TodaySchedule = () => {
           projectCode: item.project || "—",
           projectTitle: projectTitleMap.get(item.project) || item.project_title || "—",
           chapterNumber: item.chapters || "—",
+          receivedDate: item.created_at ? String(item.created_at).split("T")[0] : "—",
+          printerDate: projectClientMap.get(item.project)?.dueDate || "—",
           projectId: item.project_id ?? null,
           clientId: item.client_id ?? null,
           chapterId: item.chapter_id ?? null,
@@ -804,13 +809,15 @@ const TodaySchedule = () => {
     const exportData = filteredRows.map((r) => ({
       Client: r.client,
       "Project Code": r.projectCode,
+      "Received Date": r.receivedDate,
+      "Project Manager": r.projectManager,
+      "Printer Date": r.printerDate,
       Chapter: formatReportChapter(r.chapterNumber),
       "Planned Stage": r.stageName,
-      "Start Date": r.plannedStart,
-      "Due Date": r.plannedEnd,
+      "Planned Stage Start Date": r.plannedStart,
+      "Planned Stage Due Date": r.plannedEnd,
       "Current Stage": r.currentStage,
       Assignee: r.assignee,
-      "Project Manager": r.projectManager,
       "Stage Status": r.isDelayed ? `Delay (${r.delayDays}d)` : r.stageStatus,
       "Today Planned": r.isTodayPlanned ? "Yes" : "No",
     }));
@@ -1022,7 +1029,7 @@ const TodaySchedule = () => {
             }`}
         >
           <div>
-            <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">Completed</p>
+            <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">Today Completed</p>
             <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{kpis.completed}</p>
           </div>
           <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
@@ -1236,6 +1243,9 @@ const TodaySchedule = () => {
                   >
                     Project Code
                   </th>
+                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">Received Date</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">Project Manager</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">Printer Date</th>
                   <th
                     onClick={() => handleSort("chapterNumber")}
                     className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
@@ -1252,13 +1262,13 @@ const TodaySchedule = () => {
                     onClick={() => handleSort("plannedStart")}
                     className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
                   >
-                    Start Date
+                    Planned Stage Start Date
                   </th>
                   <th
                     onClick={() => handleSort("plannedEnd")}
                     className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
                   >
-                    Due Date
+                    Planned Stage Due Date
                   </th>
                   <th
                     onClick={() => handleSort("currentStage")}
@@ -1267,7 +1277,6 @@ const TodaySchedule = () => {
                     Current Stage
                   </th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Assignee</th>
-                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">PM</th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Operational Status</th>
                 </tr>
               </thead>
@@ -1296,6 +1305,21 @@ const TodaySchedule = () => {
                             ? <Link to={uiPaths.clientProject(row.clientId, row.projectId)} className="hover:underline">{row.projectCode}</Link>
                             : row.projectCode}
                         </span>
+                      </td>
+
+                      {/* Received Date */}
+                      <td className="px-3.5 py-3 text-muted whitespace-nowrap font-mono">
+                        {row.receivedDate}
+                      </td>
+
+                      {/* Project Manager */}
+                      <td className="px-3.5 py-3 text-text font-medium whitespace-nowrap">
+                        {row.projectManager}
+                      </td>
+
+                      {/* Printer Date */}
+                      <td className="px-3.5 py-3 text-muted whitespace-nowrap font-mono">
+                        {row.printerDate}
                       </td>
 
                       {/* Chapter */}
@@ -1349,11 +1373,6 @@ const TodaySchedule = () => {
                         ) : (
                           <span className="text-muted italic">Unassigned</span>
                         )}
-                      </td>
-
-                      {/* PM */}
-                      <td className="px-3.5 py-3 text-text font-medium whitespace-nowrap">
-                        {row.projectManager}
                       </td>
 
                       {/* Status Badges */}

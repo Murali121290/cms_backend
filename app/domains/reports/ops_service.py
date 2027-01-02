@@ -483,14 +483,14 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
         s = summary.setdefault(c.si, [0, 0])
         s[0] += 1
         s[1] += c.mss
-    summ = [{"index": i, "name": w.stages[i].name if i < end else COMPLETED, "chapters": v[0], "mss_pages": v[1]}
-            for i, v in sorted(summary.items())]
+    summ = [{"index": i, "name": w.stages[i].name, "chapters": v[0], "mss_pages": v[1]}
+            for i, v in sorted(summary.items()) if i < end]
     uniq = lambda vals: sorted({v for v in vals if v})  # noqa: E731
-    known_status = {"Active", "Planning", "Hold", "Completed"}
+    known_status = {"Active", "Planning", "Hold"}
     options = {"clients": uniq(c.client for c in w.chapters),
                "project_types": uniq(c.ptype for c in w.chapters),
                "project_groups": uniq(c.pgroup for c in w.chapters),
-               "project_statuses": uniq([*(p.status for p in w.projects.values()), *known_status]),
+               "project_statuses": [s for s in uniq([*(p.status for p in w.projects.values()), *known_status]) if s.strip().lower() not in ("completed", "complete")],
                "stages": [s.name for s in w.stages],
                "priorities": uniq(c.priority for c in w.chapters),
                "departments": uniq([*(c.department for c in w.chapters), *(s.team for s in w.stages)]),
@@ -498,6 +498,10 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
                "tracks": [t for t in ("manuscript", "art", "design", "sample") if any(c.track == t for c in w.chapters)],
                "has_trial": any(c.trial for c in w.chapters),
                **_cascade(w)}
+    rows = sorted(
+        (c for c in rows if str(c.status or "").strip().lower() not in ("completed", "complete")),
+        key=lambda c: ((c.client or "").lower(), (c.project or "").lower()),
+    )
     page = max(1, page)
     page_size = max(1, min(page_size, 1000))
     chunk = rows[(page - 1) * page_size: page * page_size]
@@ -509,10 +513,10 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
     return {"today": w.today.isoformat(), "total": len(rows), "total_mss_pages": sum(c.mss for c in rows),
             "page": page, "page_size": page_size, "summary": summ, "options": options,
             "stages": [_stage_out(w, i, True, False) for i in range(end)],
-            "rows": [_chapter_out(c) for c in chunk], "people": _people(w, refs)}
+            "rows": [{**_chapter_out(c), "project_due_date": _iso(_d(getattr(w.projects.get(c.project), "due_date", None)))} for c in chunk], "people": _people(w, refs)}
 
 
-EXPORT_HEAD = ["Client", "Project", "Chapter Title", "Received Date", "Priority", "Stage", "Assignee", "PM",
+EXPORT_HEAD = ["Client", "Project", "Received Date", "Project Manager", "Printer Date", "Chapter Title", "Priority", "Stage", "Assignee",
                "Planned Start Date", "Planned Completion Date", "MSS Pages", "Project Type", "Project Group",
                "Project Status", "Chapter Status"]
 
@@ -549,12 +553,12 @@ def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
         pm_usr = w.users.get(c.pm) if c.pm else None
         raw_status = "Waiting for allocation" if str(c.status or "").strip().lower() == "waiting" else c.status
         status_val = f"Delay ({c.delay_days}d)" if c.delay_days else raw_status
-        ws.append([c.client, c.project, c.title, _dmy(c.received), c.priority,
+        printer_date = _dmy(_iso(_d(getattr(w.projects.get(c.project), "due_date", None))))
+        ws.append([c.client, c.project, _dmy(c.received), full_name(pm_usr) or (c.pm or ""), printer_date, c.title, c.priority,
                    w.stages[c.si].name if c.si < w.end else COMPLETED, full_name(usr) or (c.assignee or ""),
-                   full_name(pm_usr) or (c.pm or ""),
                    _dmy(c.planned_start), _dmy(c.planned_end), c.mss, c.ptype, c.pgroup, c.pstatus,
                    status_val])
-    for col, width in zip("ABCDEFGHIJKLMNO", (22, 14, 28, 14, 10, 20, 20, 20, 14, 16, 10, 12, 18, 14, 22)):
+    for col, width in zip("ABCDEFGHIJKLMNOP", (22, 14, 28, 14, 20, 14, 10, 20, 20, 14, 16, 10, 12, 18, 14, 22)):
         ws.column_dimensions[col].width = width
     status_col = EXPORT_HEAD.index("Chapter Status") + 1
     delay_fill = PatternFill(start_color="FECACA", end_color="FECACA", fill_type="solid")

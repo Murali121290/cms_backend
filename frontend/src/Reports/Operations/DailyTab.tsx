@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { OverviewResponse } from './api'
 import { STATUS_LABEL, completedCountsOn, dailyRows, fmtDate, ownerName, personName, stageColor, type DayTag } from './model'
-import { ExportButton, Kpi, MAX_ROWS, MoreRows, Panel, Pill, StatusPill, Swatch, exportXlsx, inputCls, td, th } from './ui'
+import { ExportButton, Kpi, MAX_ROWS, MoreRows, Panel, Pill, SearchableSelect, StatusPill, Swatch, exportXlsx, inputCls, td, th } from './ui'
 import { ProjectDrawer } from './OverviewTab'
 
 const TAG_TONE: Record<DayTag, 'rd' | 'am' | 'pr' | ''> = {
@@ -32,10 +32,13 @@ export function DailyTab({ data }: { data: OverviewResponse }) {
           <div className="flex flex-wrap items-center gap-2">
             <b>Daily operations</b>
             <input type="date" className={inputCls} value={day} onChange={(e) => setDay(e.target.value || data.today)} />
-            <select className={inputCls} value={stage} onChange={(e) => setStage(e.target.value)}>
-              <option value="">{op ? 'All my stages' : 'All stages in my scope'}</option>
-              {scoped.map((s) => <option key={s.index} value={s.index}>{s.name}</option>)}
-            </select>
+            <div className="min-w-[210px]">
+              <SearchableSelect
+                value={stage}
+                onChange={setStage}
+                options={[['', op ? 'All my stages' : 'All stages in my scope'], ...scoped.map((s) => [String(s.index), s.name])]}
+              />
+            </div>
           </div>
         }
         right={<ExportButton onClick={doExport} />}

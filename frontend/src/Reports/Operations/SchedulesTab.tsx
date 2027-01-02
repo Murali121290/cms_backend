@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { opsApi, type ScheduleFilters } from './api'
 import { DONE_COLOR, SCHEDULE_TRACKS, fmtDate, isProductionView, personName, pruneSchedule, samplesOnly, scheduleCascade, stageColor, trackLabel } from './model'
-import { ExportButton, Panel, Pill, StatusPill, Swatch, inputCls, td, th } from './ui'
+import { ExportButton, Panel, Pill, SearchableSelect, StatusPill, Swatch, inputCls, td, th } from './ui'
 import { workflowDisplayName } from '@/utils/chapterTrack'
 
 /** Track badge: Sample in violet, plus an amber "Trial" badge for trial projects. */
@@ -21,8 +21,8 @@ function TrackBadges({ track, trial }: { track?: string; trial?: boolean }) {
   )
 }
 
-const DUE_STATUS = [['', '--ALL--'], ['overdue', 'Overdue'], ['today', 'Due today'], ['week', 'Due in 7 days'], ['future', 'Due later'], ['done', 'Completed']]
-const CHAPTER_STATUS = [['', '--ALL--'], ['In progress', 'In progress'], ['Delayed', 'Delayed'], ['Waiting', 'Waiting for assignee'], ['Hold', 'On hold / query'], ['Completed', 'Completed']]
+const DUE_STATUS = [['', '--ALL--'], ['overdue', 'Overdue'], ['today', 'Due today'], ['week', 'Due in 7 days'], ['future', 'Due later']]
+const CHAPTER_STATUS = [['', '--ALL--'], ['In progress', 'In progress'], ['Delayed', 'Delayed'], ['Waiting', 'Waiting for assignee'], ['Hold', 'On hold / query']]
 const PAGE = 100
 
 const label = 'mb-1 block text-[11px] font-bold uppercase tracking-wide text-text/80'
@@ -48,12 +48,11 @@ export function SchedulesTab() {
   const sel = (key: keyof ScheduleFilters, title: string, opts: (string | string[])[]) => (
     <div>
       <label className={label}>{title}</label>
-      <select className={`${inputCls} w-full`} value={(draft[key] as string) || ''} onChange={(e) => set({ [key]: e.target.value })}>
-        {opts.map((o) => {
-          const [v, t] = Array.isArray(o) ? o : [o, o]
-          return <option key={v} value={v}>{t}</option>
-        })}
-      </select>
+      <SearchableSelect
+        value={(draft[key] as string) || ''}
+        onChange={(val) => set({ [key]: val })}
+        options={opts}
+      />
     </div>
   )
   const summary = (d?.summary || []).map((s) => ({ ...s, color: s.index >= n ? DONE_COLOR : stageColor(s.index, n), fill: s.index >= n ? DONE_COLOR : stageColor(s.index, n) }))
@@ -72,7 +71,7 @@ export function SchedulesTab() {
             </datalist>
           </div>
           {sel('workflow', 'Workflow', [['', '--ALL--'], ...cas.workflows])}
-          {sel('stage', 'Stage name', [['', '--ALL--'], ...cas.stages, ['Completed', 'Completed']])}
+          {sel('stage', 'Stage name', [['', '--ALL--'], ...cas.stages])}
           {sel('project_type', 'Project type', [['', '--ALL--'], ...(o?.project_types || [])])}
           {sel('project_group', 'Project group', [['', '--ALL--'], ...(o?.project_groups || [])])}
           {sel('due_status', 'Due date status', DUE_STATUS)}
@@ -169,7 +168,7 @@ export function SchedulesTab() {
         <div className="max-h-[540px] overflow-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr>{['Client', 'Project', 'Chapter Title', 'Received Date', 'Priority', 'Stage', 'Assignee', 'PM', 'Planned Start Date', 'Planned Completion Date', 'MSS Pages', 'Project Type', 'Project Group', 'Project Status', 'Chapter Status'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
+              <tr>{['Client', 'Project', 'Received Date', 'Project Manager', 'Printer Date', 'Chapter Title', 'Priority', 'Stage', 'Assignee', 'Planned Start Date', 'Planned Completion Date', 'MSS Pages', 'Project Type', 'Project Group', 'Project Status', 'Chapter Status'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
             </thead>
             <tbody>
               {(d?.rows || []).map((c) => {
@@ -178,12 +177,13 @@ export function SchedulesTab() {
                   <tr key={c.project + '|' + c.chapter}>
                     <td className={td}>{c.client}</td>
                     <td className={td}><b>{c.project}</b></td>
-                    <td className={td}>{c.chapter_title || c.chapter}</td>
                     <td className={td}>{fmtDate(c.received)}</td>
+                    <td className={td}>{c.pm ? personName(d!.people, c.pm) : '—'}</td>
+                    <td className={td}>{fmtDate((c as { project_due_date?: string | null }).project_due_date)}</td>
+                    <td className={td}>{c.chapter_title || c.chapter}</td>
                     <td className={td}>{c.priority || '—'}</td>
                     <td className={td}>{s ? <><Swatch color={stageColor(c.stage_index, n)} />{s.name}</> : <Pill tone="ok">Done</Pill>}</td>
                     <td className={td}>{c.assignee ? personName(d!.people, c.assignee) : c.stage_index < n ? <Pill tone="pr">unassigned</Pill> : '—'}</td>
-                    <td className={td}>{c.pm ? personName(d!.people, c.pm) : '—'}</td>
                     <td className={td}>{fmtDate(c.planned_start)}</td>
                     <td className={td}>{fmtDate(c.planned_end)}</td>
                     <td className={td}>{c.mss_pages || ''}</td>
