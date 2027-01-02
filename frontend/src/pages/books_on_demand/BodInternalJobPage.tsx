@@ -105,7 +105,7 @@ export function BodInternalJobPage() {
   const [isUploading, setIsUploading] = useState(false)
   const [isUploadingCover, setIsUploadingCover] = useState(false)
   const [isOpeningValidator, setIsOpeningValidator] = useState(false)
-  const [activeTab, setActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files' | 'status' | 'reopen'>('stage')
+  const [activeTab, setActiveTab] = useState<'stage' | 'assignment' | 'duedate' | 'priority' | 'files' | 'status' | 'reopen' | 'delivery_notes'>('stage')
   const [holdSupportFilter, setHoldSupportFilter] = useState<'all' | 'Hold' | 'Support' | 'Query'>('all')
   const [holdStatusFilter, setHoldStatusFilter] = useState<'all' | 'Open' | 'Resolved'>('all')
   // Auto-raised BOD queries: which one is being resolved and its resolution notes
@@ -1955,6 +1955,22 @@ export function BodInternalJobPage() {
                   )}
                 </button>
               )}
+            <button
+              onClick={() => setActiveTab('delivery_notes')}
+              className={`pb-2 text-sm font-bold transition-colors border-b-2 flex items-center gap-1.5 ${activeTab === 'delivery_notes' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-text'}`}
+            >
+              Delivery Notes
+              {(() => {
+                const currentCount = Array.isArray(job.stage_history?.delivery_notes) ? job.stage_history.delivery_notes.length : 0
+                const historyCount = Array.isArray(job.stage_history?.delivery_notes_history) ? job.stage_history.delivery_notes_history.length : 0
+                const total = currentCount + historyCount
+                return total > 0 ? (
+                  <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-primary/10 border border-primary/30 text-primary font-mono font-bold">
+                    {total}
+                  </span>
+                ) : null
+              })()}
+            </button>
           </div>
 
           <div className="flex-1 overflow-y-auto pr-2 custom-scrollbar">
@@ -2787,6 +2803,123 @@ export function BodInternalJobPage() {
                       })}
                   </div>
                 )} */}
+              </div>
+            )}
+
+            {activeTab === 'delivery_notes' && (
+              <div className="space-y-4">
+                {(() => {
+                  const currentNotes: any[] = Array.isArray(job.stage_history?.delivery_notes) ? job.stage_history.delivery_notes : []
+                  const archivedBatches: any[] = Array.isArray(job.stage_history?.delivery_notes_history) ? job.stage_history.delivery_notes_history : []
+                  const auditEntries: any[] = Array.isArray(job.stage_history?.delivery_notes_audit) ? job.stage_history.delivery_notes_audit : []
+
+                  if (currentNotes.length === 0 && archivedBatches.length === 0 && auditEntries.length === 0) {
+                    return (
+                      <div className="p-6 text-center text-xs text-muted border border-dashed border-border rounded-lg">
+                        No delivery notes recorded for this job.
+                      </div>
+                    )
+                  }
+
+                  return (
+                    <div className="space-y-5">
+                      {currentNotes.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-primary">
+                            Current Delivery Notes ({currentNotes.length})
+                          </div>
+                          <div className="space-y-2">
+                            {currentNotes.map((dn: any, idx: number) => (
+                              <div key={dn.id || idx} className="p-3 rounded-lg border border-border bg-card space-y-1.5">
+                                {dn.text && <p className="text-xs text-text whitespace-pre-wrap m-0">{dn.text}</p>}
+                                {dn.saved_filename && (
+                                  <div className="pt-1">
+                                    <a
+                                      href={`/api/v2/bod/jobs/${job.id}/delivery-notes/images/${encodeURIComponent(dn.saved_filename)}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[11px] text-primary hover:underline inline-flex items-center gap-1"
+                                    >
+                                      📎 {dn.image_filename || dn.saved_filename}
+                                    </a>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {archivedBatches.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                            Dispatched Delivery Notes History ({archivedBatches.length})
+                          </div>
+                          <div className="space-y-3">
+                            {[...archivedBatches].reverse().map((batch: any, bIdx: number) => (
+                              <div key={bIdx} className="p-3 rounded-lg border border-border/70 bg-background/50 space-y-2">
+                                <div className="flex items-center justify-between text-[10px] font-semibold text-muted">
+                                  <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-mono font-bold">
+                                    {batch.revision || 'R0'}
+                                  </span>
+                                  <span>Dispatched: {batch.dispatched_at ? new Date(batch.dispatched_at).toLocaleString() : '-'}</span>
+                                </div>
+                                <div className="space-y-1.5">
+                                  {(batch.notes || []).map((dn: any, nIdx: number) => (
+                                    <div key={dn.id || nIdx} className="p-2 rounded border border-border/50 bg-card space-y-1">
+                                      {dn.text && <p className="text-xs text-text whitespace-pre-wrap m-0">{dn.text}</p>}
+                                      {dn.saved_filename && (
+                                        <a
+                                          href={`/api/v2/bod/jobs/${job.id}/delivery-notes/images/${encodeURIComponent(dn.saved_filename)}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="text-[11px] text-primary hover:underline inline-flex items-center gap-1"
+                                        >
+                                          📎 {dn.image_filename || dn.saved_filename}
+                                        </a>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {auditEntries.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                            Production / QC Edit Audit ({auditEntries.length})
+                          </div>
+                          <div className="space-y-2">
+                            {[...auditEntries].reverse().map((entry: any, eIdx: number) => (
+                              <div key={eIdx} className="p-2.5 rounded-lg border border-border/60 bg-background/40 space-y-1.5">
+                                <div className="flex items-center justify-between text-[10px] text-muted">
+                                  <span className="flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-mono font-bold">
+                                      {entry.revision || 'R0'}
+                                    </span>
+                                    <span>Stage: <strong className="text-text">{entry.stage || '-'}</strong> • By: <strong className="text-text">{entry.updated_by || '-'}</strong></span>
+                                  </span>
+                                  <span>{entry.updated_at ? new Date(entry.updated_at).toLocaleString() : '-'}</span>
+                                </div>
+                                <ul className="space-y-1 list-disc list-inside m-0 p-0 text-xs text-text">
+                                  {(entry.notes || []).map((dn: any, nIdx: number) => (
+                                    <li key={dn.id || nIdx}>
+                                      {dn.text || ''}
+                                      {dn.image_filename && <span className="text-muted ml-1">[{dn.image_filename}]</span>}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
               </div>
             )}
 
