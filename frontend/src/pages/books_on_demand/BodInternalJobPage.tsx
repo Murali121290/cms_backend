@@ -137,8 +137,9 @@ export function BodInternalJobPage() {
 
   // Reopen Modal State
   const [showReopenModal, setShowReopenModal] = useState(false)
-  const [reopenReason, setReopenReason] = useState('')
-  const [reopenFiles, setReopenFiles] = useState<File[]>([])
+  const [reopenPoints, setReopenPoints] = useState<{ description: string; files: File[]; draftAttachments?: { filename: string; saved_filename: string }[] }[]>([
+    { description: '', files: [], draftAttachments: [] },
+  ])
   const [isSubmittingReopen, setIsSubmittingReopen] = useState(false)
 
   // Suspend Modal State
@@ -883,26 +884,35 @@ export function BodInternalJobPage() {
 
   const handleReopenSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!reopenReason.trim()) {
-      toast.error('Please enter a reason/correction for reopening.')
+    const validPoints = reopenPoints.filter(p => p.description.trim())
+    if (validPoints.length === 0) {
+      toast.error('Please enter at least one issue/correction for reopening.')
       return
     }
 
     try {
       setIsSubmittingReopen(true)
       const formData = new FormData()
-      formData.append('reason', reopenReason.trim())
-      for (const file of reopenFiles) {
-        formData.append('files', file)
-      }
+      const combinedReason = validPoints.map((p, idx) => `${idx + 1}. ${p.description.trim()}`).join('\n')
+      formData.append('reason', combinedReason)
+      formData.append('points_json', JSON.stringify(validPoints.map(p => ({
+        description: p.description.trim(),
+        file_count: p.files.length,
+        draft_attachments: p.draftAttachments || [],
+      }))))
+
+      validPoints.forEach((pt) => {
+        pt.files.forEach((file) => {
+          formData.append('files', file)
+        })
+      })
 
       const res = await api.post(`/bod/jobs/${job.id}/reopen`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       })
       toast.success(res.data?.message || 'Job reopened successfully')
       setShowReopenModal(false)
-      setReopenReason('')
-      setReopenFiles([])
+      setReopenPoints([{ description: '', files: [], draftAttachments: [] }])
       navigate('/bod/internal')
     } catch (err: any) {
       console.error('Failed to reopen job:', err)
@@ -1041,7 +1051,7 @@ export function BodInternalJobPage() {
               variant="outline"
               size="sm"
               onClick={() => {
-                setReopenReason('')
+                setReopenPoints([{ description: '', files: [], draftAttachments: [] }])
                 setShowReopenModal(true)
               }}
               className="border-rose-500/50 text-rose-600 hover:bg-rose-500/10 font-semibold h-9 px-3.5"
@@ -3837,12 +3847,22 @@ export function BodInternalJobPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowReopenModal(false)} />
           <div className="relative bg-card rounded-xl shadow-2xl w-full max-w-lg flex flex-col border border-border animate-in fade-in zoom-in-95 duration-150">
-            <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-rose-500/5 rounded-t-xl">
-              <h2 className="text-lg font-bold flex items-center gap-2 text-rose-600 m-0">
-                <RotateCcw size={20} />
-                Reopen Completed Job
-              </h2>
+            <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-[#FCE4D6]/50 rounded-t-xl">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-[#FCE4D6] text-[#C2410C]">
+                  <RotateCcw size={18} className="text-[#EA580C]" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-[#7C2D12] m-0">
+                    Reopen Job for Revision
+                  </h2>
+                  <p className="text-[10px] text-muted m-0 truncate max-w-[260px]" title={job.isbn || job.pdf_filename}>
+                    {job.isbn || job.pdf_filename}
+                  </p>
+                </div>
+              </div>
               <button
+                type="button"
                 onClick={() => setShowReopenModal(false)}
                 className="text-muted hover:text-text transition-colors p-1 rounded-md"
               >
@@ -3851,83 +3871,114 @@ export function BodInternalJobPage() {
             </div>
 
             <form onSubmit={handleReopenSubmit}>
-              <div className="p-6 space-y-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
-                    Correction Reason <span className="text-rose-500">*</span>
-                  </label>
-                  <textarea
-                    rows={4}
-                    required
-                    placeholder="Specify the correction reason required for reopening this job (Mandatory)..."
-                    value={reopenReason}
-                    onChange={(e) => setReopenReason(e.target.value)}
-                    className="w-full p-3 bg-background border border-border rounded-lg text-sm text-text placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 resize-y"
-                  />
-                </div>
+              <div className="p-6 space-y-4 max-h-[65vh] overflow-y-auto">
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted">
+                  Revise Points / Issues <span className="text-rose-500">*</span>
+                </label>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-bold uppercase tracking-wider text-muted">
-                      Attach Files (Images, PDF, Excel, DOCX)
-                    </label>
-                    <span className="text-[11px] text-muted">Optional</span>
-                  </div>
-
-                  <div className="border border-dashed border-border rounded-lg p-3 bg-accent/20 hover:bg-accent/40 transition-colors text-center">
-                    <input
-                      type="file"
-                      id="reopen-file-input"
-                      multiple
-                      accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx"
-                      onChange={(e) => {
-                        if (e.target.files) {
-                          const newFiles = Array.from(e.target.files)
-                          setReopenFiles(prev => [...prev, ...newFiles])
-                          e.target.value = ''
-                        }
-                      }}
-                      className="hidden"
-                    />
-                    <label
-                      htmlFor="reopen-file-input"
-                      className="cursor-pointer flex flex-col items-center justify-center gap-1.5 text-xs text-muted hover:text-text"
-                    >
-                      <Paperclip size={20} className="text-rose-500" />
-                      <span>
-                        <span className="font-semibold text-rose-600">Click to browse</span> or drag and drop files
-                      </span>
-                      <span className="text-[10px] text-muted">
-                        Supports images, PDF, Excel (.xlsx, .xls, .csv), Word (.doc, .docx)
-                      </span>
-                    </label>
-                  </div>
-
-                  {reopenFiles.length > 0 && (
-                    <div className="mt-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                      {reopenFiles.map((file, fIdx) => (
-                        <div
-                          key={fIdx}
-                          className="flex items-center justify-between gap-2 p-2 rounded-md bg-background border border-border text-xs"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <File size={14} className="text-rose-500 shrink-0" />
-                            <span className="font-medium text-text truncate max-w-[260px]">{file.name}</span>
-                            <span className="text-[10px] text-muted shrink-0">({(file.size / 1024).toFixed(1)} KB)</span>
-                          </div>
+                <div className="space-y-3">
+                  {reopenPoints.map((pt, pIdx) => (
+                    <div key={pIdx} className="p-3.5 rounded-lg border border-border bg-background space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-[#9A3412]">Issue #{pIdx + 1}</span>
+                        {reopenPoints.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => setReopenFiles(prev => prev.filter((_, i) => i !== fIdx))}
-                            className="text-muted hover:text-rose-600 p-1 rounded transition-colors"
-                            title="Remove file"
+                            onClick={() => setReopenPoints(prev => prev.filter((_, i) => i !== pIdx))}
+                            className="text-[11px] text-rose-500 hover:underline cursor-pointer"
                           >
-                            <X size={14} />
+                            Remove
                           </button>
-                        </div>
-                      ))}
+                        )}
+                      </div>
+                      <textarea
+                        rows={2}
+                        required
+                        placeholder={`Describe issue #${pIdx + 1}...`}
+                        value={pt.description}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, description: val } : item))
+                        }}
+                        className="w-full p-2.5 bg-card border border-border rounded-lg text-xs text-text placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-[#F8B88B]/40 focus:border-[#F8B88B] resize-y"
+                      />
+                      <div>
+                        <input
+                          type="file"
+                          id={`internal-reopen-pt-file-${pIdx}`}
+                          multiple
+                          accept="image/*,.pdf,.txt,.xlsx,.xls,.csv,.doc,.docx"
+                          onChange={async (e) => {
+                            if (e.target.files && job?.id) {
+                              const newFiles = Array.from(e.target.files)
+                              e.target.value = ''
+                              for (const f of newFiles) {
+                                try {
+                                  const fd = new FormData()
+                                  fd.append('file', f)
+                                  const { data } = await api.post(`/bod/jobs/${job.id}/reopen-draft/upload`, fd, {
+                                    headers: { 'Content-Type': 'multipart/form-data' },
+                                  })
+                                  setReopenPoints(prev => prev.map((item, i) => i === pIdx ? {
+                                    ...item,
+                                    draftAttachments: [...(item.draftAttachments || []), { filename: data.filename, saved_filename: data.saved_filename }],
+                                  } : item))
+                                } catch {
+                                  setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, files: [...item.files, f] } : item))
+                                }
+                              }
+                            }
+                          }}
+                          className="hidden"
+                        />
+                        <label
+                          htmlFor={`internal-reopen-pt-file-${pIdx}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border border-dashed border-border bg-accent/20 hover:bg-accent/40 text-muted hover:text-text cursor-pointer"
+                        >
+                          <Paperclip size={12} className="text-[#EA580C]" />
+                          <span>Attach files (.txt, .pdf, img)</span>
+                        </label>
+                        {((pt.draftAttachments && pt.draftAttachments.length > 0) || pt.files.length > 0) && (
+                          <div className="mt-2 space-y-1">
+                            {(pt.draftAttachments || []).map((att, aIdx) => (
+                              <div key={`draft-${aIdx}`} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-muted/20 text-[11px]">
+                                <span className="truncate max-w-[240px] text-text">{att.filename}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, draftAttachments: (item.draftAttachments || []).filter((_, ai) => ai !== aIdx) } : item))}
+                                  className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            ))}
+                            {pt.files.map((file, fIdx) => (
+                              <div key={fIdx} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-muted/20 text-[11px]">
+                                <span className="truncate max-w-[240px] text-text">{file.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setReopenPoints(prev => prev.map((item, i) => i === pIdx ? { ...item, files: item.files.filter((_, fi) => fi !== fIdx) } : item))}
+                                  className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  )}
+                  ))}
                 </div>
+                <button
+                  type="button"
+                  disabled={!reopenPoints.length || !reopenPoints[reopenPoints.length - 1].description.trim()}
+                  onClick={() => setReopenPoints(prev => [...prev, { description: '', files: [], draftAttachments: [] }])}
+                  className="w-full py-2 rounded-lg text-xs font-bold bg-[#FCE4D6]/60 hover:bg-[#FCE4D6] text-[#9A3412] border border-dashed border-[#F8B88B] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  title={!reopenPoints.length || !reopenPoints[reopenPoints.length - 1].description.trim() ? 'Fill the current issue before adding another' : 'Add another issue'}
+                >
+                  + Add Issue
+                </button>
               </div>
 
               <div className="px-6 py-4 border-t border-border flex justify-end gap-3 bg-muted/5 rounded-b-xl">
@@ -3941,13 +3992,13 @@ export function BodInternalJobPage() {
                 </Button>
                 <Button
                   type="submit"
-                  disabled={isSubmittingReopen || !reopenReason.trim()}
-                  className="bg-rose-600 hover:bg-rose-700 text-white min-w-[130px]"
+                  disabled={isSubmittingReopen || reopenPoints.every(p => !p.description.trim())}
+                  className="bg-[#EA580C] hover:bg-[#C2410C] text-white min-w-[130px]"
                 >
                   {isSubmittingReopen ? (
-                    <span className="flex items-center gap-2"><Loader2 size={16} className="animate-spin" /> Reopening...</span>
+                    <span className="flex items-center gap-2"><Loader2 size={16} className="animate-spin" /> Submitting...</span>
                   ) : (
-                    <span className="flex items-center gap-1.5"><RotateCcw size={14} /> Reopen to QC</span>
+                    <span className="flex items-center gap-1.5"><RotateCcw size={14} /> Submit Revise to QC</span>
                   )}
                 </Button>
               </div>

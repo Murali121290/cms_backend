@@ -988,6 +988,7 @@ export function PostProdEpubValidatorFiles() {
   const [reviseFixNotes, setReviseFixNotes] = useState<Record<string, string>>({});
   const [reviseFixCategories, setReviseFixCategories] = useState<Record<string, string>>({});
   const [openReviseCategoryId, setOpenReviseCategoryId] = useState<string | null>(null);
+  const [reviseCategoryPos, setReviseCategoryPos] = useState<{ top: number; left: number } | null>(null);
   const [reviseCategorySearch, setReviseCategorySearch] = useState('');
   const [deliveryNotes, setDeliveryNotes] = useState<{ id: string; text: string; image_filename?: string; saved_filename?: string }[]>([]);
 
@@ -1682,7 +1683,9 @@ export function PostProdEpubValidatorFiles() {
                                         <div className="relative w-44">
                                           <button
                                             type="button"
-                                            onClick={() => {
+                                            onClick={(e) => {
+                                              const rect = e.currentTarget.getBoundingClientRect();
+                                              setReviseCategoryPos({ top: rect.bottom + 4, left: rect.left });
                                               setReviseCategorySearch('');
                                               setOpenReviseCategoryId(prev => prev === pt.id ? null : pt.id);
                                             }}
@@ -1694,7 +1697,10 @@ export function PostProdEpubValidatorFiles() {
                                             <ChevronDown size={12} className={`text-muted-foreground shrink-0 transition-transform duration-150 ${openReviseCategoryId === pt.id ? 'rotate-180' : ''}`} />
                                           </button>
                                           {openReviseCategoryId === pt.id && (
-                                            <div className="absolute left-0 top-full mt-1 z-50 w-56 max-h-60 overflow-y-auto bg-card border border-border rounded-xl shadow-xl py-1">
+                                            <div
+                                              style={reviseCategoryPos ? { position: 'fixed', top: reviseCategoryPos.top, left: reviseCategoryPos.left } : undefined}
+                                              className="z-[9999] w-56 max-h-60 overflow-y-auto bg-card border border-border rounded-xl shadow-xl py-1"
+                                            >
                                               <div className="px-2 py-1 sticky top-0 bg-card border-b border-border/60">
                                                 <input
                                                   type="text"
