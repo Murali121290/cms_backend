@@ -903,7 +903,7 @@
       "id": "CSS002",
       "name": "W3 CSS File Validation",
       "target_path": "OEBPS/css",
-      "enabled": true,
+      "enabled": false,
       "file_name_pattern": "*.css",
       "rule_config": {
         "ignore_patterns": [

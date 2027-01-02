@@ -988,7 +988,15 @@ export function PostProdEpubValidatorFiles() {
   const [reviseFixNotes, setReviseFixNotes] = useState<Record<string, string>>({});
   const [reviseFixCategories, setReviseFixCategories] = useState<Record<string, string>>({});
   const [openReviseCategoryId, setOpenReviseCategoryId] = useState<string | null>(null);
+  const [reviseCategoryPos, setReviseCategoryPos] = useState<{ top: number; left: number } | null>(null);
   const [reviseCategorySearch, setReviseCategorySearch] = useState('');
+  const [deliveryNotes, setDeliveryNotes] = useState<{ id: string; text: string; image_filename?: string; saved_filename?: string }[]>([]);
+
+  useEffect(() => {
+    if (Array.isArray(bodJob?.stage_history?.delivery_notes)) {
+      setDeliveryNotes(bodJob.stage_history.delivery_notes);
+    }
+  }, [bodJob]);
   const [reviseConfirmed, setReviseConfirmed] = useState(false);
 
   // Fetch BOD job details if navigating from BOD
@@ -1675,7 +1683,9 @@ export function PostProdEpubValidatorFiles() {
                                         <div className="relative w-44">
                                           <button
                                             type="button"
-                                            onClick={() => {
+                                            onClick={(e) => {
+                                              const rect = e.currentTarget.getBoundingClientRect();
+                                              setReviseCategoryPos({ top: rect.bottom + 4, left: rect.left });
                                               setReviseCategorySearch('');
                                               setOpenReviseCategoryId(prev => prev === pt.id ? null : pt.id);
                                             }}
@@ -1687,7 +1697,10 @@ export function PostProdEpubValidatorFiles() {
                                             <ChevronDown size={12} className={`text-muted-foreground shrink-0 transition-transform duration-150 ${openReviseCategoryId === pt.id ? 'rotate-180' : ''}`} />
                                           </button>
                                           {openReviseCategoryId === pt.id && (
-                                            <div className="absolute left-0 top-full mt-1 z-50 w-56 max-h-60 overflow-y-auto bg-card border border-border rounded-xl shadow-xl py-1">
+                                            <div
+                                              style={reviseCategoryPos ? { position: 'fixed', top: reviseCategoryPos.top, left: reviseCategoryPos.left } : undefined}
+                                              className="z-[9999] w-56 max-h-60 overflow-y-auto bg-card border border-border rounded-xl shadow-xl py-1"
+                                            >
                                               <div className="px-2 py-1 sticky top-0 bg-card border-b border-border/60">
                                                 <input
                                                   type="text"
@@ -1832,15 +1845,16 @@ export function PostProdEpubValidatorFiles() {
                 </div>
 
                 <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-border/60 shrink-0">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowBodCompleteModal(false)}
-                    disabled={isCompletingBod}
-                  >
-                    Cancel
-                  </Button>
                   {modalStep === 'checks' ? (
+                    <>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowBodCompleteModal(false)}
+                      disabled={isCompletingBod}
+                    >
+                      Cancel
+                    </Button>
                     <Button
                       variant="primary"
                       size="sm"
@@ -1850,8 +1864,120 @@ export function PostProdEpubValidatorFiles() {
                     >
                       Next: Manual verification
                     </Button>
+                    </>
                   ) : (
-                  <>
+                  <div className="w-full space-y-3">
+                  <div className="p-3 rounded-lg border border-border/60 bg-background/60 space-y-2 text-left">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-foreground">Delivery Notes (Optional)</span>
+                      <button
+                        type="button"
+                        disabled={
+                          deliveryNotes.length > 0 &&
+                          !deliveryNotes[deliveryNotes.length - 1].text.trim() &&
+                          !deliveryNotes[deliveryNotes.length - 1].saved_filename
+                        }
+                        onClick={() =>
+                          setDeliveryNotes(prev => [
+                            ...prev,
+                            { id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, text: '' },
+                          ])
+                        }
+                        className="text-[11px] font-semibold text-primary hover:underline disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        + Add Note
+                      </button>
+                    </div>
+                    {deliveryNotes.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground m-0">No delivery notes added.</p>
+                    ) : (
+                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                        {deliveryNotes.map((dn, idx) => (
+                          <div key={dn.id} className="p-2 rounded border border-border/50 bg-card space-y-1.5">
+                            <div className="flex items-start gap-2">
+                              <textarea
+                                ref={(el) => {
+                                  if (el) {
+                                    el.style.height = 'auto';
+                                    el.style.height = `${el.scrollHeight}px`;
+                                  }
+                                }}
+                                rows={2}
+                                value={dn.text}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setDeliveryNotes(prev => prev.map((x, i) => (i === idx ? { ...x, text: val } : x)));
+                                  e.target.style.height = 'auto';
+                                  e.target.style.height = `${e.target.scrollHeight}px`;
+                                }}
+                                placeholder={`Delivery note #${idx + 1}...`}
+                                className="flex-1 px-3 py-2 text-xs bg-background border border-border rounded-lg resize-none overflow-hidden focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setDeliveryNotes(prev => prev.filter((_, i) => i !== idx))}
+                                className="text-[11px] text-rose-500 hover:text-rose-600 px-1.5 py-1 cursor-pointer"
+                                title="Delete note"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <label className="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer">
+                                <Paperclip size={11} />
+                                <span>{dn.image_filename ? `Replace image (${dn.image_filename})` : 'Upload image'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const f = e.target.files?.[0];
+                                    e.target.value = '';
+                                    if (!f || !bodJobId) return;
+                                    const fd = new FormData();
+                                    fd.append('file', f);
+                                    try {
+                                      const { data } = await api.post(`/bod/jobs/${bodJobId}/delivery-notes/upload-image`, fd, {
+                                        headers: { 'Content-Type': 'multipart/form-data' },
+                                      });
+                                      setDeliveryNotes(prev =>
+                                        prev.map((x, i) =>
+                                          i === idx
+                                            ? { ...x, image_filename: data.filename, saved_filename: data.saved_filename }
+                                            : x
+                                        )
+                                      );
+                                    } catch (err) {
+                                      console.error(err);
+                                    }
+                                  }}
+                                />
+                              </label>
+                              {dn.saved_filename && bodJobId && (
+                                <a
+                                  href={`/api/v2/bod/jobs/${bodJobId}/delivery-notes/images/${encodeURIComponent(dn.saved_filename)}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[10px] text-muted-foreground hover:text-foreground underline"
+                                >
+                                  Preview
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-end gap-2.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowBodCompleteModal(false)}
+                    disabled={isCompletingBod}
+                  >
+                    Cancel
+                  </Button>
                   <Button
                     variant="ghost"
                     size="sm"
@@ -1889,6 +2015,13 @@ export function PostProdEpubValidatorFiles() {
                       }`}
                     onClick={async () => {
                       if (!qcReadiness?.all_passed || !manualVerified) return;
+                      if (bodJobId) {
+                        try {
+                          await api.put(`/bod/jobs/${bodJobId}/delivery-notes`, { delivery_notes: deliveryNotes });
+                        } catch (err) {
+                          console.error('Failed to save delivery notes', err);
+                        }
+                      }
                       setShowBodCompleteModal(false);
                       await completeBodQC();
                     }}
@@ -1901,7 +2034,8 @@ export function PostProdEpubValidatorFiles() {
                   </Button>
                     );
                   })()}
-                  </>
+                  </div>
+                  </div>
                   )}
                 </div>
               </div>

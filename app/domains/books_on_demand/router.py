@@ -3917,13 +3917,30 @@ def bulk_dispatch_jobs(
         if success:
             success_count += 1
             results.append({"job_id": jid, "job_name": job.pdf_filename, "success": True})
+            _base_dir = os.path.dirname(job.pdf_filepath) if job.pdf_filepath else os.path.join(
+                getattr(settings, "UPLOAD_DIR", "uploads"), "bod", "BOD", str(job.isbn or job.id)
+            )
             dispatched_summary.append({
                 "project_name": job.project_name,
                 "isbn": job.isbn,
                 "title": job.title,
                 "pages": job.pdf_page_count,
                 "filename": job.epub_filename or job.pdf_filename,
+                "delivery_notes": (job.stage_history or {}).get("delivery_notes") or [],
+                "delivery_notes_dir": os.path.join(_base_dir, "delivery_notes"),
             })
+            if isinstance(job.stage_history, dict) and job.stage_history.get("delivery_notes"):
+                archive = list(job.stage_history.get("delivery_notes_history") or [])
+                archive.append({
+                    "revision": job.revision or "R0",
+                    "dispatched_at": datetime.now(timezone.utc).isoformat(),
+                    "notes": list(job.stage_history.get("delivery_notes") or []),
+                })
+                job.stage_history["delivery_notes_history"] = archive
+                job.stage_history["delivery_notes"] = []
+                from sqlalchemy.orm.attributes import flag_modified
+                flag_modified(job, "stage_history")
+                db.commit()
         else:
             failed_count += 1
             results.append({"job_id": jid, "job_name": job.pdf_filename, "success": False, "error": err})
@@ -4078,13 +4095,29 @@ def bulk_manual_dispatch_jobs(
             send_bod_job_completed_email(manager_email, job.project_name, job.epub_filename or job.pdf_filename)
 
         built_zips.append((zip_filepath, zip_filename))
+        _base_dir = os.path.dirname(job.pdf_filepath) if job.pdf_filepath else os.path.join(
+            getattr(settings, "UPLOAD_DIR", "uploads"), "bod", "BOD", str(job.isbn or job.id)
+        )
         dispatched_summary.append({
             "project_name": job.project_name,
             "isbn": job.isbn,
             "title": job.title,
             "pages": job.pdf_page_count,
             "filename": job.epub_filename or job.pdf_filename,
+            "delivery_notes": (job.stage_history or {}).get("delivery_notes") or [],
+            "delivery_notes_dir": os.path.join(_base_dir, "delivery_notes"),
         })
+        if isinstance(job.stage_history, dict) and job.stage_history.get("delivery_notes"):
+            archive = list(job.stage_history.get("delivery_notes_history") or [])
+            archive.append({
+                "revision": job.revision or "R0",
+                "dispatched_at": datetime.now(timezone.utc).isoformat(),
+                "notes": list(job.stage_history.get("delivery_notes") or []),
+            })
+            job.stage_history["delivery_notes_history"] = archive
+            job.stage_history["delivery_notes"] = []
+            flag_modified(job, "stage_history")
+            db.commit()
 
     if not built_zips:
         raise HTTPException(status_code=400, detail="; ".join(errors) if errors else "No eligible jobs for manual dispatch")
@@ -5055,3 +5088,108 @@ def complete_inform_qc(
     db.commit()
     db.refresh(job)
     return {"status": "ok", "inform_qc_completed_at": now_iso}
+
+
+@router.get("/jobs/{job_id}/delivery-notes")
+def get_bod_delivery_notes(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Return delivery notes for a BOD job."""
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    history = dict(job.stage_history or {})
+    return {"delivery_notes": list(history.get("delivery_notes") or [])}
+
+
+@router.put("/jobs/{job_id}/delivery-notes")
+def save_bod_delivery_notes(
+    job_id: int,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Save/update the delivery notes list on a BOD job."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    notes = payload.get("delivery_notes")
+    if not isinstance(notes, list):
+        raise HTTPException(status_code=400, detail="delivery_notes must be a list")
+
+    history = dict(job.stage_history or {})
+    history["delivery_notes"] = notes
+    audit = list(history.get("delivery_notes_audit") or [])
+    audit.append({
+        "revision": job.revision or "R0",
+        "stage": job.stage,
+        "updated_by": getattr(current_user, "username", None) or str(getattr(current_user, "id", "")),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "notes": list(notes),
+    })
+    history["delivery_notes_audit"] = audit
+    job.stage_history = history
+    flag_modified(job, "stage_history")
+    db.commit()
+    db.refresh(job)
+    return {"status": "ok", "delivery_notes": notes}
+
+
+@router.post("/jobs/{job_id}/delivery-notes/upload-image")
+def upload_bod_delivery_note_image(
+    job_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user_from_cookie),
+):
+    """Upload an image for a BOD delivery note."""
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Filename is required")
+
+    settings = get_settings()
+    base_dir = os.path.dirname(job.pdf_filepath) if job.pdf_filepath else os.path.join(
+        getattr(settings, "UPLOAD_DIR", "uploads"),
+        "bod",
+        "BOD",
+        str(job.isbn or job.id),
+    )
+    notes_dir = os.path.join(base_dir, "delivery_notes")
+    os.makedirs(notes_dir, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    safe_name = f"{ts}_{os.path.basename(file.filename)}"
+    target_path = os.path.join(notes_dir, safe_name)
+    with open(target_path, "wb") as out_f:
+        shutil.copyfileobj(file.file, out_f)
+    return {"filename": os.path.basename(file.filename), "saved_filename": safe_name}
+
+
+@router.get("/jobs/{job_id}/delivery-notes/images/{filename}")
+def get_bod_delivery_note_image(
+    job_id: int,
+    filename: str,
+    db: Session = Depends(get_db),
+):
+    """Serve a delivery note image."""
+    from fastapi.responses import FileResponse
+
+    job = db.query(BodJob).filter(BodJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    settings = get_settings()
+    base_dir = os.path.dirname(job.pdf_filepath) if job.pdf_filepath else os.path.join(
+        getattr(settings, "UPLOAD_DIR", "uploads"),
+        "bod",
+        "BOD",
+        str(job.isbn or job.id),
+    )
+    img_path = os.path.join(base_dir, "delivery_notes", os.path.basename(filename))
+    if not os.path.exists(img_path):
+        raise HTTPException(status_code=404, detail="Image not found")
+    return FileResponse(img_path)
