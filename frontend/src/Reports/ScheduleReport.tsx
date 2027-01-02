@@ -1025,13 +1025,13 @@ const ScheduleReport = () => {
       "Project",
       "Received Date",
       "Project Manager",
-      "Printer Date",
       "Chapter",
       "MSS Count",
       "Stage",
       "Stage Due Date",
       "Assignee",
       "Status",
+      "Printer Date",
     ];
 
     const STATUS_COL = headers.indexOf("Status");
@@ -1046,13 +1046,13 @@ const ScheduleReport = () => {
           row.projectCode,
           formatDateDDMMYYYY(row.receivedDate),
           row.projectManager,
-          formatDateDDMMYYYY(row.printerDate),
           row.chapter,
           row.mssCount,
           row.stage,
           formatDateDDMMYYYY(row.dueDate),
           row.assignee,
           row.status,
+          formatDateDDMMYYYY(row.printerDate),
         ],
       };
     });
@@ -1692,13 +1692,13 @@ const ScheduleReport = () => {
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Project</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Received Date</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Project Manager</th>
-                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Printer Date</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Chapter</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">MSS Count</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Stage</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Stage Due Date</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Assignee</th>
                   <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Status</th>
+                  <th className="px-3.5 py-3 border border-slate-200 text-center whitespace-normal">Printer Date</th>
                 </tr>
               </thead>
 
@@ -1741,11 +1741,6 @@ const ScheduleReport = () => {
                         {row.projectManager}
                       </td>
 
-                      {/* 5. Printer Date */}
-                      <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
-                        {formatDateDDMMYYYY(row.printerDate)}
-                      </td>
-
                       {/* 6. Chapter */}
                       <td className="px-3.5 py-2.5 font-medium text-slate-800">
                         {(() => {
@@ -1786,6 +1781,11 @@ const ScheduleReport = () => {
                       {/* 14. Status */}
                       <td className="px-3.5 py-2.5 text-center">
                         {renderStatusBadge(row)}
+                      </td>
+
+                      {/* 15. Printer Date */}
+                      <td className="px-3.5 py-2.5 text-slate-600 font-mono text-[11px]">
+                        {formatDateDDMMYYYY(row.printerDate)}
                       </td>
                     </tr>
                   ))

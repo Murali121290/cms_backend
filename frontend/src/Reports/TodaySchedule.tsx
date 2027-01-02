@@ -811,7 +811,6 @@ const TodaySchedule = () => {
       "Project Code": r.projectCode,
       "Received Date": r.receivedDate,
       "Project Manager": r.projectManager,
-      "Printer Date": r.printerDate,
       Chapter: formatReportChapter(r.chapterNumber),
       "Planned Stage": r.stageName,
       "Planned Stage Start Date": r.plannedStart,
@@ -820,6 +819,7 @@ const TodaySchedule = () => {
       Assignee: r.assignee,
       "Stage Status": r.isDelayed ? `Delay (${r.delayDays}d)` : r.stageStatus,
       "Today Planned": r.isTodayPlanned ? "Yes" : "No",
+      "Printer Date": r.printerDate,
     }));
 
     const headers = exportData.length > 0 ? Object.keys(exportData[0]) : [];
@@ -1245,7 +1245,6 @@ const TodaySchedule = () => {
                   </th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Received Date</th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Project Manager</th>
-                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">Printer Date</th>
                   <th
                     onClick={() => handleSort("chapterNumber")}
                     className="px-3.5 py-3 whitespace-nowrap cursor-pointer hover:bg-muted/20 transition-colors bg-card"
@@ -1278,6 +1277,7 @@ const TodaySchedule = () => {
                   </th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Assignee</th>
                   <th className="px-3.5 py-3 whitespace-nowrap bg-card">Operational Status</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap bg-card">Printer Date</th>
                 </tr>
               </thead>
 
@@ -1315,11 +1315,6 @@ const TodaySchedule = () => {
                       {/* Project Manager */}
                       <td className="px-3.5 py-3 text-text font-medium whitespace-nowrap">
                         {row.projectManager}
-                      </td>
-
-                      {/* Printer Date */}
-                      <td className="px-3.5 py-3 text-muted whitespace-nowrap font-mono">
-                        {row.printerDate}
                       </td>
 
                       {/* Chapter */}

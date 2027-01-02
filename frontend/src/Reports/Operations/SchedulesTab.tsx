@@ -168,7 +168,7 @@ export function SchedulesTab() {
         <div className="max-h-[540px] overflow-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr>{['Client', 'Project', 'Received Date', 'Project Manager', 'Printer Date', 'Chapter Title', 'Priority', 'Stage', 'Assignee', 'Planned Start Date', 'Planned Completion Date', 'MSS Pages', 'Project Type', 'Project Group', 'Project Status', 'Chapter Status'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
+              <tr>{['Client', 'Project', 'Received Date', 'Project Manager', 'Chapter Title', 'Priority', 'Stage', 'Assignee', 'Planned Start Date', 'Planned Completion Date', 'MSS Pages', 'Project Type', 'Project Group', 'Project Status', 'Chapter Status', 'Printer Date'].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
             </thead>
             <tbody>
               {(d?.rows || []).map((c) => {
@@ -179,7 +179,6 @@ export function SchedulesTab() {
                     <td className={td}><b>{c.project}</b></td>
                     <td className={td}>{fmtDate(c.received)}</td>
                     <td className={td}>{c.pm ? personName(d!.people, c.pm) : '—'}</td>
-                    <td className={td}>{fmtDate((c as { project_due_date?: string | null }).project_due_date)}</td>
                     <td className={td}>{c.chapter_title || c.chapter}</td>
                     <td className={td}>{c.priority || '—'}</td>
                     <td className={td}>{s ? <><Swatch color={stageColor(c.stage_index, n)} />{s.name}</> : <Pill tone="ok">Done</Pill>}</td>
@@ -191,6 +190,7 @@ export function SchedulesTab() {
                     <td className={td}>{c.project_group || '—'}</td>
                     <td className={td}>{c.project_status || '—'}</td>
                     <td className={td}><StatusPill status={c.status} />{c.delay_days ? <span className="ml-1 text-xs text-muted">{c.delay_days}d</span> : null}</td>
+                    <td className={td}>{fmtDate((c as { project_due_date?: string | null }).project_due_date)}</td>
                   </tr>
                 )
               })}

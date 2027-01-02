@@ -516,9 +516,9 @@ def schedules(db: Session, viewer: User, f: ScheduleFilters, page: int = 1, page
             "rows": [{**_chapter_out(c), "project_due_date": _iso(_d(getattr(w.projects.get(c.project), "due_date", None)))} for c in chunk], "people": _people(w, refs)}
 
 
-EXPORT_HEAD = ["Client", "Project", "Received Date", "Project Manager", "Printer Date", "Chapter Title", "Priority", "Stage", "Assignee",
+EXPORT_HEAD = ["Client", "Project", "Received Date", "Project Manager", "Chapter Title", "Priority", "Stage", "Assignee",
                "Planned Start Date", "Planned Completion Date", "MSS Pages", "Project Type", "Project Group",
-               "Project Status", "Chapter Status"]
+               "Project Status", "Chapter Status", "Printer Date"]
 
 
 def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
@@ -554,10 +554,10 @@ def schedules_xlsx(db: Session, viewer: User, f: ScheduleFilters) -> bytes:
         raw_status = "Waiting for allocation" if str(c.status or "").strip().lower() == "waiting" else c.status
         status_val = f"Delay ({c.delay_days}d)" if c.delay_days else raw_status
         printer_date = _dmy(_iso(_d(getattr(w.projects.get(c.project), "due_date", None))))
-        ws.append([c.client, c.project, _dmy(c.received), full_name(pm_usr) or (c.pm or ""), printer_date, c.title, c.priority,
+        ws.append([c.client, c.project, _dmy(c.received), full_name(pm_usr) or (c.pm or ""), c.title, c.priority,
                    w.stages[c.si].name if c.si < w.end else COMPLETED, full_name(usr) or (c.assignee or ""),
                    _dmy(c.planned_start), _dmy(c.planned_end), c.mss, c.ptype, c.pgroup, c.pstatus,
-                   status_val])
+                   status_val, printer_date])
     for col, width in zip("ABCDEFGHIJKLMNOP", (22, 14, 28, 14, 20, 14, 10, 20, 20, 14, 16, 10, 12, 18, 14, 22)):
         ws.column_dimensions[col].width = width
     status_col = EXPORT_HEAD.index("Chapter Status") + 1
